@@ -175,10 +175,7 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 		return errors.New("a GitHub review notice requires Dispatch custody, supervision and an Envoy sender")
 	}
 	if first := row.FirstPublish; first != nil && first.ReviewSession != "" {
-		accepted, err := r.resolveReviewSend(ctx, first.ReviewSession, first.DedupeKey)
-		if err != nil || accepted {
-			return err
-		}
+		var err error
 		row, err = r.replaceReviewPublish(ctx, row, record.FirstPublish{Message: first.Message, Payload: first.Payload, DedupeKey: first.DedupeKey})
 		if err != nil {
 			return err
