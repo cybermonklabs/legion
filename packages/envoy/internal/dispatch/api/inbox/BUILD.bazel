@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agent_states_seen.go",
         "ask_as_of.go",
+        "ask_count_operations.go",
         "bridge_access_testhooks.go",
         "bridge_conversations_testhooks.go",
         "bridge_inbox_testhooks.go",
@@ -42,7 +43,6 @@ go_library(
         "route_api_v1_me_replies+get.go",
         "route_api_v1_me_state+get.go",
         "route_api_v1_me_threads_{id}_read+put.go",
-        "route_api_v2_me_asks_by-session+get.go",
         "route_api_v2_me_asks_waiting-count+get.go",
         "route_api_v2_me_inbox+get.go",
         "route_api_v2_me_marks+get.go",
@@ -63,6 +63,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/dispatchops/askcounts",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
