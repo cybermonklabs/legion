@@ -1,13 +1,15 @@
 // Package blockcut finds the stretch of a long paragraph that holds a change, so that the document
 // editor's code reads and writes that stretch and not the whole block. It compares letters and knows
 // no rule of Markdown: a stretch ends with its paragraph, or at a blank whose neighbours stand once in
-// the block's nodes, once in its text, and in no attribute. What it answers is a guess. The editor's code decides
+// the block's nodes, once in its text, and in no attribute. Letters, digits and commas are neighbours:
+// another sign can be one that the text alone holds. What it answers is a guess. The editor's code decides
 // whether the stretch reads and writes alone as it does in its block.
 package blockcut
 
 import (
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -72,9 +74,9 @@ func OfEdit(block *pmdoc.Node, text string, changes []pmdoc.Range) (cuts []Cut, 
 }
 
 const (
-	mostBlanks = 32
-	beside     = 24
-	leaf       = "\ufffc"
+	mostBlanks  = 64
+	wordsBeside = 24
+	leaf        = "\ufffc"
 )
 
 type block struct {
@@ -260,33 +262,31 @@ func blanks(text string, from, step int, found func(at int) bool) {
 }
 
 func (b *block) placeOf(at int, own, other string, within textparts.Range) (place int, ok bool) {
-	_, size := utf8.DecodeRuneInString(own[at:])
-	from, to := at, at+size
-	for size := beside; size > 0; size /= 2 {
-		if start := runeFrom(own, max(at-size, within.Start)); strings.Contains(other, own[start:to]) {
-			from = start
+	from, to := at, at
+	for from > within.Start && at-from < wordsBeside {
+		char, size := utf8.DecodeLastRuneInString(own[within.Start:from])
+		if !inWords(char) {
 			break
 		}
+		from -= size
 	}
-	for size := beside; size > 0; size /= 2 {
-		if end := runeFrom(own, min(at+size, within.End)); end > to && strings.Contains(other, own[from:end]) {
-			to = end
+	for to < within.End && to-at < wordsBeside {
+		char, size := utf8.DecodeRuneInString(own[to:within.End])
+		if !inWords(char) {
 			break
 		}
+		to += size
 	}
 	key := own[from:to]
-	place = strings.Index(other, key)
-	if place < 0 || strings.Contains(other[place+1:], key) || strings.Index(own, key) != from || strings.Contains(own[from+1:], key) || strings.Contains(b.values, key) {
+	if strings.TrimSpace(key) == "" || strings.Index(own, key) != from || strings.Contains(own[from+1:], key) || strings.Contains(b.values, key) {
 		return 0, false
 	}
-	return place + at - from, true
+	place = strings.Index(other, key)
+	return place + at - from, place >= 0 && !strings.Contains(other[place+1:], key)
 }
 
-func runeFrom(text string, at int) int {
-	for at < len(text) && !utf8.RuneStart(text[at]) {
-		at++
-	}
-	return at
+func inWords(char rune) bool {
+	return char == ' ' || char == ',' || unicode.IsLetter(char) || unicode.IsDigit(char)
 }
 
 func (b *block) stretchOf(first, last border, starts, ends bool) (stretch, bool) {

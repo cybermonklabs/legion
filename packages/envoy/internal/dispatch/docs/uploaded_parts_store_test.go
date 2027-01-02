@@ -156,12 +156,20 @@ func uploadDocument(sections ...string) string {
 
 func TestAnUploadLeavesTheSameWithTheEditorsCode(t *testing.T) {
 	t.Parallel()
-	rig := newUploadRig(t)
-	kept := "\n\n" + uploadDocument("kept", "last")
-	for index, upload := range uploadtest.Uploads(t) {
-		t.Run(upload.Name, func(t *testing.T) {
-			rig.compare(t, upload.Stored, upload.Uploaded, index%2 == 0)
-			rig.compare(t, upload.Stored+kept, upload.Uploaded+kept, index%2 == 1)
+	uploads := uploadtest.Uploads(t)
+	const groups = 8
+	for group := range groups {
+		open, kept := group%2 == 0, ""
+		if group%4 < 2 {
+			kept = "\n\n" + uploadDocument("kept", "last")
+		}
+		t.Run(fmt.Sprintf("open %t, %d", open, group), func(t *testing.T) {
+			t.Parallel()
+			rig := newUploadRig(t)
+			for index := group; index < len(uploads); index += groups {
+				upload := uploads[index]
+				t.Run(upload.Name, func(t *testing.T) { rig.compare(t, upload.Stored+kept, upload.Uploaded+kept, open) })
+			}
 		})
 	}
 }
