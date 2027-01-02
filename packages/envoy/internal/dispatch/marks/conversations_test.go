@@ -18,7 +18,6 @@ var (
 	later  = sooner.Add(time.Hour)
 )
 
-// A conversationWrite writes a mark of bob on the conversation that root begins, and says what it answers.
 type conversationWrite func(tx pgx.Tx, root string) (string, error)
 
 func stamp(at *time.Time) *string {

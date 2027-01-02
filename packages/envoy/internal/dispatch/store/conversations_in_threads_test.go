@@ -60,7 +60,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 	}
 	writeConversation(t, database, `update user_agent_comment_thread_dismissed set uncovered = array[comment_id, gen_random_uuid()] where login = 'bob'`)
 	older := queryOne[[]string](t, ctx, database, "the older rows", `select array_agg(to_jsonb(d)::text order by d.comment_id) from user_agent_comment_thread_dismissed d`)
-	threads := queryOne[[]string](t, ctx, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null}')::text order by u.thread_id) from user_threads u`)
+	threads := queryOne[[]string](t, ctx, database, "the threads", `select array_agg((to_jsonb(u) || '{"agent_session_id":null,"uncovered":null}')::text order by u.thread_id) from user_threads u`)
 	if err := storetest.MigrateThrough(ctx, database, conversationsLastVersion); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestDismissedConversationsMoveIntoThreads(t *testing.T) {
 	want := queryOne[[]string](t, ctx, database, "the rows that the older ones make", `
 		select array_agg(to_jsonb(jsonb_populate_record(null::user_threads, (to_jsonb(d) - 'comment_id' - 'project_key') || jsonb_build_object(
 			'thread_id', d.comment_id, 'subject_project', d.project_key, 'kind', 'comment', 'agent_session_id', root.direct_session_id,
-			'read_through', root.created_at, 'unread', false, 'version', 0)))::text order by d.comment_id)
+			'read_through', root.created_at, 'unread', false, 'muted', false, 'version', 0)))::text order by d.comment_id)
 		from user_agent_comment_thread_dismissed d join comments root on root.id = d.comment_id`)
 	held := queryOne[[]string](t, ctx, database, "the conversations", `select array_agg(to_jsonb(u)::text order by u.thread_id) from user_threads u where u.agent_session_id is not null`)
 	if len(want) != 3 || !slices.Equal(held, want) {

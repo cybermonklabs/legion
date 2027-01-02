@@ -315,7 +315,8 @@ func TestADismissalCoversTheAnswersThatItsReaderMayRead(t *testing.T) {
 	}
 
 	d.HiddenNoLonger(t)
-	d.wantUnread(t, "once HIDDEN is public", d.outsider, roots[d.outsider.name], slices.Clone(hidden[d.outsider.name]))
+	passed := len(hidden[d.outsider.name]) - 1
+	d.wantUnread(t, "once HIDDEN is public, after they read past all but the last", d.outsider, roots[d.outsider.name], slices.Clone(hidden[d.outsider.name][passed:]))
 	d.wantUnread(t, "once HIDDEN is public", d.member, roots[d.narrow.name], slices.Clone(hidden[d.narrow.name]))
 }
 
