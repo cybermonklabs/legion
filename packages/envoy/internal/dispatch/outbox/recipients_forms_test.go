@@ -3,6 +3,7 @@ package outbox
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,22 @@ func TestTheLookupPathAddsTheRowOfACopyRecordedOnAnySubjectOfItsSession(t *testi
 				t.Errorf("a copy that an earlier batch recorded on %s: rows %+v, want %+v", row.recorded, got, want)
 			}
 		})
+	}
+}
+
+// A session id as long as Envoy's bound gets its row, and one a byte longer gets none.
+func TestTheLookupPathWritesTheRowOfASessionAtEnvoysBound(t *testing.T) {
+	t.Parallel()
+	atBound := strings.Repeat("s", native.NativeSessionIDMaxBytes)
+	event := &batchEvent{}
+	for _, session := range []string{atBound, atBound + "s"} {
+		subject := contracts.LegacyAgentSubject(session)
+		event.destinationsOf = append(event.destinationsOf, destination{subject: subject, reason: model.RecipientReasonFollower})
+		event.outcome.reached = append(event.outcome.reached, subject)
+	}
+	want := []eventRecipient{{Kind: model.RecipientKindSession, Addressee: atBound, Reason: model.RecipientReasonFollower, Place: 1}}
+	if got := (Deps{}).lookupPathRecipients(event); !slices.Equal(got, want) {
+		t.Errorf("the rows of a session at the bound and of one past it: %+v, want %+v", got, want)
 	}
 }
 
