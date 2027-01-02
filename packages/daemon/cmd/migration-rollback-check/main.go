@@ -341,7 +341,7 @@ func fetchMissingBlobs(ids []string) error {
 		return nil
 	}
 	for _, remote := range remotes {
-		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", remote, "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin")
+		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin", "--end-of-options", remote)
 		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), os.Stderr
 		if fetch.Run() == nil {
 			break

@@ -3484,11 +3484,13 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	head := setup.Run(origin, "git", "rev-parse", "HEAD")
 	for _, tc := range []struct {
 		name   string
+		remote string
 		broken int
 	}{
 		{name: "origin"},
-		{name: "a broken promisor remote before the origin", broken: 1},
-		{name: "a broken promisor remote listed twice before the origin", broken: 2},
+		{name: "a broken promisor remote before the origin", remote: "broken", broken: 1},
+		{name: "a broken promisor remote listed twice before the origin", remote: "broken", broken: 2},
+		{name: "a broken promisor remote whose name starts with a dash before the origin", remote: "-broken", broken: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := fixturegit.Isolated(t, t.TempDir())
@@ -3497,11 +3499,11 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			run.Run(clone, fixturegit.InitWorkTree("", "")...)
 			wantPromisors := ""
 			if tc.broken > 0 {
-				run.Run(clone, "git", "config", "remote.broken.url", testbin.FileURL(broken))
+				run.Run(clone, "git", "config", "remote."+tc.remote+".url", testbin.FileURL(broken))
 			}
 			for range tc.broken {
-				run.Run(clone, "git", "config", "--add", "remote.broken.promisor", "true")
-				wantPromisors += "remote.broken.promisor true\n"
+				run.Run(clone, "git", "config", "--add", "remote."+tc.remote+".promisor", "true")
+				wantPromisors += "remote." + tc.remote + ".promisor true\n"
 			}
 			wantPromisors += "remote.origin.promisor true\n"
 			run.Run(clone, "git", "remote", "add", "origin", testbin.FileURL(filepath.Join(origin, ".git")))
