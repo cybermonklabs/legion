@@ -1,3 +1,48 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 all_files()
+
+# keep
+test_suite(
+    name = "api_release_one_test",
+    tests = [
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_acceptances_and_answer_routes_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_agent_lists_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_comment_routes_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_direct_post_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_direct_thread_writes_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_legacy_reply_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_message_reply_routes_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_message_writes_and_takes_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_moved_post_carries_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_moved_post_readers_and_owners_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_moved_post_writes_and_attempts_test",
+        "//packages/envoy/internal/dispatch/api/tests/conversations:release_one_route_inventory_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_agent_lists_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_direct_post_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_legacy_reply_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_message_writes_and_takes_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_moved_post_readers_and_owners_test",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:release_one_side_questions_and_capture_test",
+        "//packages/envoy/internal/dispatch/api/tests/inbox:release_one_legacy_reply_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_acceptances_and_answer_routes_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_agent_lists_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_answer_gate_refusals_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_answer_gate_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_comment_routes_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_direct_post_attempts_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_direct_post_creates_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_direct_post_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_direct_reply_credentials_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_direct_thread_writes_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_inbox_marks_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_legacy_reply_delivery_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_message_writes_and_takes_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_moved_post_carries_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_moved_post_readers_and_owners_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_moved_post_writes_and_attempts_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_session_reads_test",
+        "//packages/envoy/internal/dispatch/api/tests/rest:release_one_side_questions_and_capture_test",
+        "//packages/envoy/internal/dispatch/api/tests/search:release_one_direct_post_search_test",
+    ],
+)

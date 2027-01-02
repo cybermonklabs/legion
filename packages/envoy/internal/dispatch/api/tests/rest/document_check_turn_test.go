@@ -119,9 +119,9 @@ func TestAMessageIsAnsweredWhileTheTextOfEarlierWritesIsChecked(t *testing.T) {
 				t.Fatalf("%s answered while the document's other read hangs, so nothing here is tested: %s", check.name, check.answer())
 			}
 			var published []string
-			for !strings.HasPrefix(strings.Join(published, " "), "message.created") {
+			for !strings.HasPrefix(strings.Join(published, " "), "comment.created") {
 				event := testwait.Receive(t, "the message's event", events)
-				if event.Type == "artifact.version" || event.Type == "message.created" {
+				if event.Type == "artifact.version" || event.Type == "comment.created" {
 					published = append([]string{event.Type}, published...)
 				}
 			}
@@ -197,9 +197,10 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")
 	waiting := process.sendAll(t, writes)
-	if places := process.awaitPlaces(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
-		t.Errorf("while the documents' texts are checked, of %d writes that change one %s; want all in memory", len(waiting), places)
-	}
+	testwait.Until(t, "each write of the document to wait in memory", func() (turnCount, bool) {
+		places := process.count(t, waiting)
+		return places, places.InMemory == len(waiting)
+	})
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
