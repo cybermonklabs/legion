@@ -534,6 +534,27 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	}
 }
 
+// TestSeedWithoutMigratingFillsASchemaWithoutTheSearchWordChanges: the schema of a release before
+// migration 20270102060000 has no table search_word_changes and no pass over it, since its triggers
+// write the totals themselves. Seed with Migrate false, as --no-migrate runs it, ends there too.
+func TestSeedWithoutMigratingFillsASchemaWithoutTheSearchWordChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`create or replace function public.search_word_counts_add(p_project_keys text[], p_searches tsvector[], p_signs integer[]) returns void language sql as 'select'`,
+		`drop function public.search_word_changes_apply(integer)`,
+		`drop table public.search_word_changes`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the schema, %s: %v", statement, err)
+		}
+	}
+	if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale), Out: io.Discard}); err != nil {
+		t.Errorf("Seed without migrating: %v", err)
+	}
+}
+
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	s := newSizes(testScale)

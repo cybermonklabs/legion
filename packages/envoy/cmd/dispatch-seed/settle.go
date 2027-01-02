@@ -134,6 +134,9 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 			break
 		}
 	}
+	if held, err := schemaCarriesTable(ctx, r.database, searchWordChangesTable); err != nil || !held {
+		return err
+	}
 	if err := r.database.ApplySearchWordChanges(ctx); err != nil {
 		return fmt.Errorf("add the changes of the search word counts to their totals: %w", err)
 	}
@@ -176,7 +179,9 @@ const staleExcerptCounts = `
 
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-const searchWordChangesOpen = `select count(*) from search_word_changes`
+const searchWordChangesTable = "search_word_changes"
+
+const searchWordChangesOpen = `select count(*) from ` + searchWordChangesTable
 
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
@@ -191,8 +196,12 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
 		return fmt.Errorf("count the items owed a search table row: %w", err)
 	}
-	if err := r.database.Pool.QueryRow(ctx, searchWordChangesOpen).Scan(&words); err != nil {
-		return fmt.Errorf("count the open changes of the search word counts: %w", err)
+	if held, err := schemaCarriesTable(ctx, r.database, searchWordChangesTable); err != nil {
+		return err
+	} else if held {
+		if err := r.database.Pool.QueryRow(ctx, searchWordChangesOpen).Scan(&words); err != nil {
+			return fmt.Errorf("count the open changes of the search word counts: %w", err)
+		}
 	}
 	if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 		return fmt.Errorf("count the issues owed their task count: %w", err)
