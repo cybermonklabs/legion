@@ -105,22 +105,28 @@ func (c Config) CheckCodex() error {
 	return nil
 }
 
+// checkScopedCodex checks that each listed issue can keep its implementer's Codex thread, which
+// lives on the issue's volume beside its workspace, for the issue's whole life. Under actors each
+// issue's actor keeps its volume, and the workspace on it, from the actor's create until the issue's
+// cleanup or an operator's rescue, and no launch deletes it, so only the project of each entry is
+// checked. A Kubernetes issue Sandbox keeps its volume only on a microVM with a disk workspace. A tmux
+// pane runs on the daemon's host and has no volume of the issue to keep.
 func (c Config) checkScopedCodex() error {
 	if c.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
 	}
-	if c.Runtime.Kubernetes == nil {
-		return fmt.Errorf("%s requires Kubernetes to retain the selected issue's workspace", codexIssuesKey)
+	k := c.Runtime.Kubernetes
+	if k == nil && c.Runtime.Actors == nil {
+		return fmt.Errorf("%s requires Kubernetes or actors to retain the selected issue's workspace", codexIssuesKey)
 	}
-	sandbox := c.Runtime.Kubernetes.Sandbox
 	for index, issue := range c.CodexIssues {
 		entry := index + 1
 		switch {
 		case claim.ProjectOfKey(issue) != c.Project:
 			return fmt.Errorf("%s entry %d must belong to project %s", codexIssuesKey, entry, c.Project)
-		case sandbox.MicroVM == nil || !sandbox.runsInMicroVM(issue):
+		case k != nil && (k.Sandbox.MicroVM == nil || !k.Sandbox.runsInMicroVM(issue)):
 			return fmt.Errorf("%s entry %d needs a microVM. Check %s.type and %s.canary_issues", codexIssuesKey, entry, sandboxKey, sandboxKey)
-		case sandbox.VirtualWorkspace(issue, ""):
+		case k != nil && k.Sandbox.VirtualWorkspace(issue, ""):
 			return fmt.Errorf("%s entry %d needs a retained disk workspace and is named in %s.issues", codexIssuesKey, entry, virtualKey)
 		}
 	}
