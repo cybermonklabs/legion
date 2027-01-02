@@ -4598,6 +4598,7 @@ The store's migrations are forward-only: the schema holds no down migration, and
 ```sql
 DROP VIEW IF EXISTS events.ci_job_deliveries_mv;
 DROP VIEW IF EXISTS events.ci_run_deliveries_mv;
+REVOKE ON CLUSTER events SELECT ON events.delivery_reader_fields, SELECT ON events.delivery_record_answers FROM legion_dispatch_reader;
 DROP VIEW IF EXISTS events.delivery_record_answers;
 DROP VIEW IF EXISTS events.delivery_reader_fields;
 DROP VIEW IF EXISTS events.delivery_coverage_spend_loader;
@@ -4626,9 +4627,10 @@ DROP TABLE IF EXISTS events.ci_run_deliveries;
 
 ### Rolling back the returned objects alone
 
-A later migration drops the two views of `20270102000552_authoritative_read_objects`, makes `events.authoritative_read_checks`, `events.delivery_record_objects` and `events.delivery_absent_objects` again with the statements of `20270101115533_delivery_ledger` (in that order), and then drops the constraint, the sort key's last part and the column. The sort key goes in an ALTER of its own: ClickHouse refuses to drop a column of the key in the ALTER that takes it out of the key (`ALTER_OF_COLUMN_IS_FORBIDDEN`, 524). After the rollback, two records that differed only in their returned objects are one row.
+A later migration takes back the grant of the two views of `20270102000552_authoritative_read_objects` and drops them, makes `events.authoritative_read_checks`, `events.delivery_record_objects` and `events.delivery_absent_objects` again with the statements of `20270101115533_delivery_ledger` (in that order), and then drops the constraint, the sort key's last part and the column. Without the REVOKE, `legion_dispatch_reader` keeps SELECT on both names and reads any later view made under one of them. The sort key goes in an ALTER of its own: ClickHouse refuses to drop a column of the key in the ALTER that takes it out of the key (`ALTER_OF_COLUMN_IS_FORBIDDEN`, 524). After the rollback, two records that differed only in their returned objects are one row. Dropping the column deletes every returned object the records hold: a later run of this migration gives each stored record an empty `returned`, which answers no reader.
 
 ```sql
+REVOKE ON CLUSTER events SELECT ON events.delivery_reader_fields, SELECT ON events.delivery_record_answers FROM legion_dispatch_reader;
 DROP VIEW IF EXISTS events.delivery_record_answers;
 DROP VIEW IF EXISTS events.delivery_reader_fields;
 -- here: 20270101115533_delivery_ledger's CREATE OR REPLACE VIEW of authoritative_read_checks, delivery_record_objects and delivery_absent_objects
