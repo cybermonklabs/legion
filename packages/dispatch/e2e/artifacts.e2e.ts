@@ -366,8 +366,12 @@ test("an upload over a document a delete took says to press Upload again, and th
   const stored = async () => (await listIssueArtifacts(issue.key)).map(({ id }) => id);
   await page.goto(`/issues/${issue.key}`);
   await openArtifacts(page, false);
-  const named = readOfName(issue.key, "notes.md");
-  const read = page.waitForResponse((answer) => named(new URL(answer.url())));
+  const read = page.waitForResponse((answer) => {
+    const { pathname, searchParams } = new URL(answer.url());
+    return (
+      pathname === `/api/v2/artifacts/${made.artifact.id}` && searchParams.get("include") === "text"
+    );
+  });
   await page.getByLabel("Upload artifact").setInputFiles(await notesFile(testInfo));
   expect((await read).status(), "the page read the base it would replace").toBe(200);
 

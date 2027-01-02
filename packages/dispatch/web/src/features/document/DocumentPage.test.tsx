@@ -741,6 +741,33 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   }
 });
 
+test("a version named on a project's document is shown, and its answer is not kept as a read of the whole document", async () => {
+  const user = userEvent.setup();
+  const mocks = [
+    ...documentReads(),
+    spyOn(api, "createArtifactVersion").mockResolvedValue(
+      savedVersion(5, { named: true, summary: "Settled the rollout" })
+    ),
+  ];
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(await inHeader().findByRole("button", { name: "Name version" }));
+    const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+    await waitFor(() => expect(within(dialog).getByLabelText("What changed?")).toHaveFocus());
+    await user.paste("Settled the rollout");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByTestId("version-view")).toBeVisible();
+    expect(queryClient.getQueryData<unknown>(["artifact", "artifact-1"])).toBeUndefined();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
 const day = (number: number) => `2026-09-${String(number).padStart(2, "0")}T00:00:00Z`;
 
 function savedVersion(number: number, fields: Partial<Version> = {}): Version {
@@ -1260,6 +1287,66 @@ test("a project's document keeps its text when its versions cannot be read, and 
       await within(list).findByRole("option", { name: /^Version 2 — First draft,/u })
     ).toBeVisible();
   } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("a project's document keeps its versions when a later read of them fails, and the Version menu reads them again", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await inHeader().findByRole("button", { name: "Compare" });
+    spyOn(api, "listArtifactVersions").mockRejectedValueOnce(
+      new ApiError(503, { code: "UNAVAILABLE", error: "not now" })
+    );
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1", "versions"] })
+    );
+    const list = await openList(user, "Version");
+    expect(within(list).getByRole("option", { name: /^Version 2 — First draft,/u })).toBeVisible();
+    expect(versionOffsets()).toEqual([0, 0]);
+    await user.click(screen.getByRole("button", { name: "Retry loading versions" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry loading versions" })).toBeNull()
+    );
+    expect(versionOffsets()).toEqual([0, 0, 0]);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("a comparison opened at an old version's address starts from that version, though it is not read yet", async () => {
+  const user = userEvent.setup();
+  const mocks = [...documentReads(), ...answerProjectDocuments(manyVersions({}))];
+  const third = Promise.withResolvers<void>();
+  spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => {
+    await third.promise;
+    return { ...savedVersion(Number(number)), markdown: "Use SQLite\n" };
+  });
+  const { queryClient, view } = renderDocumentPage(
+    null,
+    "/projects/CORE/documents/design-notes?version=3"
+  );
+  const from = () => screen.getByRole("button", { name: pickNamed("Compare Design notes from") });
+
+  try {
+    await screen.findByTestId("artifact-header");
+    await user.click(await inHeader().findByRole("button", { name: "Compare" }));
+    expect(from()).toHaveTextContent("Version 3");
+    await act(async () => third.resolve());
+    const changes = await screen.findByTestId("change-view");
+    expect(changes.querySelector("del")?.textContent).toBe("SQLite");
+    expect(from()).toHaveTextContent("Version 3");
+  } finally {
+    third.resolve();
     view.unmount();
     queryClient.clear();
     for (const mock of mocks) mock.mockRestore();

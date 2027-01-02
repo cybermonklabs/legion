@@ -15,7 +15,6 @@ import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
-import { answeredNotFound } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -69,13 +68,9 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   usePageReadsPending(row.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
-  const { afterOptions, onScrollEnd, read, versions } = useDocumentVersions(row.data, version);
+  const { older, read, versions } = useDocumentVersions(row.data, version);
   const artifact = useMemo(() => row.data && { ...row.data, versions }, [row.data, versions]);
-  const comparison = useComparison(
-    artifact,
-    version,
-    artifact && { afterOptions, count: artifact.version_count, onScrollEnd }
-  );
+  const comparison = useComparison(artifact, version, older);
   useDocumentTitle(
     artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
   );
@@ -108,7 +103,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   }
 
   const isDoc = artifact.kind === "doc";
-  const noSuchVersion = version !== undefined && answeredNotFound(read?.error);
+  const noSuchVersion = read?.error instanceof ApiError && read.error.code === "VERSION_NOT_FOUND";
   if (!isDoc && read !== undefined && read.data === undefined && !noSuchVersion) {
     return (
       <ArtifactQueryStates

@@ -603,7 +603,7 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 type IssueOrProject = { issue: string } | { project: string };
 
-type ArtifactFilters = NonNullable<Query<"/api/v2/issues/{key}/artifacts", "get">>;
+type ArtifactFilters = Query<"/api/v2/projects/{key}/artifacts", "get">;
 
 export type ArtifactOwner = IssueOrProject | { session: string };
 
@@ -939,7 +939,7 @@ function documentAt(
           code: "ARTIFACT_NOT_FOUND",
           error: `No document ${address} on ${key}.`,
         })
-      : new ApiError(409, {
+      : new ApiError(400, {
           code: "ARTIFACT_REFERENCE_AMBIGUOUS",
           error: `"${address}" names ${rows.length} documents on ${key}; use a slug: ${named}`,
         });
@@ -2460,28 +2460,20 @@ export class DispatchApiClient {
   }
 
   /** The one place that knows the address of the list that holds an owner's documents. */
-  #artifactsOf(owner: IssueOrProject, filters: ArtifactFilters, init?: RequestInit) {
+  #artifactsOf(owner: IssueOrProject, filters: ArtifactFilters) {
     return "issue" in owner
-      ? this.read("/api/v2/issues/{key}/artifacts", { key: owner.issue }, filters, init)
+      ? this.read("/api/v2/issues/{key}/artifacts", { key: owner.issue }, filters)
       : this.read(
           "/api/v2/projects/{key}/artifacts",
           { key: owner.project },
-          { issue: "none", ...filters },
-          init
+          { issue: "none", ...filters }
         );
   }
 
-  async #documentAt(
-    owner: IssueOrProject,
-    address: string,
-    include?: ArtifactFilters["include"],
-    init?: RequestInit
-  ): Promise<ArtifactV2> {
-    const { items } = await this.#artifactsOf(
-      owner,
-      { include, include_deleted: true, slug: address },
-      init
-    );
+  /** The row alone. The list answers each document that the name can mean, and with texts asked
+   *  for, one of them outside the schema refuses the whole answer. */
+  async #documentAt(owner: IssueOrProject, address: string): Promise<ArtifactV2> {
+    const { items } = await this.#artifactsOf(owner, { include_deleted: true, slug: address });
     return documentAt(items ?? [], address, owner);
   }
 
@@ -2500,8 +2492,8 @@ export class DispatchApiClient {
     );
   }
 
-  listProjectArtifacts(key: string, query: Query<"/api/v2/projects/{key}/artifacts", "get">) {
-    return this.read("/api/v2/projects/{key}/artifacts", { key }, query);
+  listProjectArtifacts(key: string, query: ArtifactFilters) {
+    return this.#artifactsOf({ project: key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2560,7 +2552,9 @@ export class DispatchApiClient {
   }
 
   async getIssueArtifactTextWithBlocks(key: string, slug: string): Promise<ArtifactText> {
-    return textWithBlocks(await this.#documentAt({ issue: key }, slug, ["text", "blocks"]));
+    const same = sameRead();
+    const { id } = await this.#documentAt({ issue: key }, slug);
+    return same(() => this.getArtifactTextWithBlocks(id));
   }
 
   async getArtifactTextWithBlocks(id: string): Promise<ArtifactText> {
@@ -2570,7 +2564,16 @@ export class DispatchApiClient {
   }
 
   async ownerArtifactText(owner: IssueOrProject, slug: string): Promise<ArtifactText> {
-    return textOf(await this.#documentAt(owner, slug, ["text"], readsAsks));
+    const same = sameRead();
+    const { id, kind } = await this.#documentAt(owner, slug);
+    if (kind !== "doc") {
+      throw new ApiError(400, { code: "NOT_DOCUMENT", error: "artifact is not a document" });
+    }
+    return textOf(
+      await same(() =>
+        this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"] }, readsAsks)
+      )
+    );
   }
 
   rebuildArtifact(

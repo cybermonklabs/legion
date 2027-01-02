@@ -40,7 +40,8 @@ export function useComparison(
   const shown = useComparedTexts(artifact?.id ?? "", pair?.from, pair?.to ?? "current", false);
   const versions = versionsNewestFirst(artifact?.versions ?? null);
   const newest = versions[0]?.number;
-  const shownOlder = versions.find(({ number }) => number === version && number !== newest);
+  const shownOlder =
+    version !== undefined && newest !== undefined && version < newest ? version : undefined;
   return {
     older,
     pair,
@@ -56,7 +57,7 @@ export function useComparison(
       setHeld({
         address: page,
         pair: {
-          from: (shownOlder ?? versions[1])?.number,
+          from: shownOlder ?? versions[1]?.number,
           to: isDoc ? undefined : newest,
         },
       });
