@@ -768,16 +768,16 @@ test("the links of a text that no part of the page gathers go in one list of iss
   await warmMarkdownRenderer();
   const client = appClient();
   const keys = ["CORE-1", "CORE-2", "CORE-3"];
-  const names = ["plan.md", "notes.md"];
+  const slugs = ["plan-md", "notes-md"];
   const issues = spyOn(linkedIssues, "read").mockImplementation(async (key) => ({
-    documents: names.map((name) => ({
-      id: `${key}-${name}`,
+    documents: slugs.map((slug) => ({
+      id: `${key}-${slug}`,
       kind: "doc" as const,
       latest_version: 1,
-      name,
+      name: slug.replace("-", "."),
       primary: false,
       retired: false,
-      slug: name.replace(".", "-"),
+      slug,
     })),
     key,
     status: "todo",
@@ -788,7 +788,7 @@ test("the links of a text that no part of the page gathers go in one list of iss
   const getReferenceReads = spyOn(api, "getReferenceReads");
   const markdown = keys
     .map((key) =>
-      [key, ...names.map((name) => `[${key} ${name}](dispatch://${key}/artifact/${name})`)].join(
+      [key, ...slugs.map((slug) => `[${key} ${slug}](dispatch://${key}/artifact/${slug})`)].join(
         " "
       )
     )
@@ -804,14 +804,14 @@ test("the links of a text that no part of the page gathers go in one list of iss
     await waitFor(() => {
       for (const key of keys) {
         within(container).getByRole("link", { name: new RegExp(`The work of ${key}$`) });
-        for (const name of names) {
-          expect(client.getQueryData(["issue-document", key, name])).toMatchObject({ name });
+        for (const slug of slugs) {
+          expect(client.getQueryData(["issue-document", key, slug])).toMatchObject({ slug });
         }
       }
     });
     expect(getLinkedIssues.mock.calls).toEqual([[keys]]);
     expect(getReferenceReads.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
-      keys.flatMap((key) => names.map((name) => issueDocumentRead(key, name))).sort(),
+      keys.flatMap((key) => slugs.map((slug) => issueDocumentRead(key, slug))).sort(),
     ]);
     expect(getLinkedDocument).not.toHaveBeenCalled();
   } finally {
