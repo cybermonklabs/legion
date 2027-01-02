@@ -1,0 +1,875 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type nextChangeRun struct {
+	*besideRun
+	db      *pgx.Conn
+	reads   atomic.Int64
+	workers []claim.Token
+}
+
+func newNextChangeRun(t *testing.T) *nextChangeRun {
+	t.Helper()
+	var envoy atomic.Pointer[url.URL]
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		target := envoy.Load()
+		if target == nil {
+			http.Error(w, "the Envoy listener has not started", http.StatusServiceUnavailable)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, req)
+	}))
+	t.Cleanup(relay.Close)
+	issuer, identity := besideDispatchIdentity(t)
+	s := &nextChangeRun{besideRun: &besideRun{t: t}}
+	s.r, s.client = newNextChangeRig(t, func(r *tasksRig) {
+		s.listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "defect-beside-run", "ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1", "ENVOY_API_TOKEN="+besideListenerToken,
+			"ENVOY_OIDC_ISSUER="+issuer, "ENVOY_OIDC_AUDIENCE="+besideListenerAudience,
+			"ENVOY_OIDC_ACCOUNTS="+besideDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL="+besideDispatchPrincipal)
+		r.cfg.EnvoyURL = s.listener.url
+		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
+		if err := os.WriteFile(r.cfg.EnvoyTokenFile, []byte(besideListenerToken+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target, err := url.Parse(s.listener.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envoy.Store(target)
+		issue := r.key
+		r.tune = func(o *overrides) {
+			o.beforeTaskSnapshot = func(_ context.Context, read string) {
+				if read == issue {
+					s.reads.Add(1)
+				}
+			}
+		}
+	}, "ENVOY_URL="+relay.URL, "ENVOY_ACCOUNT_TOKEN_FILE="+identity)
+	s.architect = s.r.worker(claim.RoleArchitect)
+	bus, err := nats.Connect(s.r.cfg.NatsURLs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bus.Close)
+	s.inbox = s.architectInbox(bus)
+	s.db, err = pgx.Connect(t.Context(), s.r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to the scratch Dispatch database: %v", err)
+	}
+	t.Cleanup(func() { _ = s.db.Close(testwait.Context(t)) })
+	return s
+}
+
+func newNextChangeRig(t *testing.T, configure func(*tasksRig), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
+	natsURL := testnats.InProcessURL(t)
+	testnats.CreateStream(t, workflowJetStream(t, natsURL), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	proof := newLiveProofOn(t, natsURL)
+	r := newTasksPodRig(t, &proof, false)
+	r.repo.Identify(attestationRepositoryID)
+
+	repository := "/repos/" + liveRepo
+	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
+	routes := http.NewServeMux()
+	app.registerRoutes(routes, repository)
+	roleContents := repository + "/contents/" + repositoryRolesDir
+	routes.HandleFunc("GET "+roleContents, func(w http.ResponseWriter, req *http.Request) {
+		out, err := r.git.Try(r.repo.Dir(), "git", "ls-tree", "--name-only", req.URL.Query().Get("ref")+":"+repositoryRolesDir)
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		var entries []map[string]string
+		for name := range strings.Lines(out) {
+			entries = append(entries, map[string]string{"name": strings.TrimSpace(name), "type": "file"})
+		}
+		app.write(w, http.StatusOK, entries)
+	})
+	routes.HandleFunc("GET "+roleContents+"/{name}", func(w http.ResponseWriter, req *http.Request) {
+		out, err := r.git.Try(r.repo.Dir(), "git", "show", "--no-ext-diff", req.URL.Query().Get("ref")+":"+repositoryRolesDir+"/"+req.PathValue("name"))
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		_, _ = fmt.Fprint(w, out)
+	})
+	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet {
+			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {
+				r.pullAnswers(w, req)
+				return
+			}
+			if ref, found := strings.CutPrefix(req.URL.Path, repository+"/commits/"); found && strings.HasSuffix(ref, "/pulls") {
+				commitPulls(r, app, w, req, strings.TrimSuffix(ref, "/pulls"))
+				return
+			}
+		}
+		if r.repo.Handler(w, req) {
+			return
+		}
+		if ref, commit := strings.CutPrefix(req.URL.Path, repository+"/commits/"); req.Method == http.MethodGet && commit {
+			out, err := r.git.Try(r.repo.Dir(), "git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+			if err != nil {
+				http.NotFound(w, req)
+				return
+			}
+			sha := strings.TrimSpace(out)
+			if strings.Contains(req.Header.Get("Accept"), "vnd.github.sha") {
+				_, _ = fmt.Fprint(w, sha)
+				return
+			}
+			app.write(w, http.StatusOK, map[string]string{"sha": sha})
+			return
+		}
+		routes.ServeHTTP(w, req)
+	}})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	r.cfg.DispatchTokenBroker = true
+	r.cfg.DispatchTokenFile = ""
+	if configure != nil {
+		configure(r)
+	}
+	client := typedPlanDispatchClient(t, r.cfg)
+	r.boot()
+	r.registerArchitects()
+	return r, client
+}
+
+func commitPulls(r *tasksRig, app *rigGitHubCore, w http.ResponseWriter, req *http.Request, sha string) {
+	listed := httptest.NewRecorder()
+	all := req.Clone(req.Context())
+	all.URL.Path, all.URL.RawQuery = "/repos/"+liveRepo+"/pulls", "state=all&per_page=100"
+	r.pullAnswers(listed, all)
+	var pulls []map[string]any
+	if err := json.Unmarshal(listed.Body.Bytes(), &pulls); listed.Code != http.StatusOK || err != nil {
+		http.Error(w, "the pull requests of the repository could not be read", http.StatusInternalServerError)
+		return
+	}
+	_, onMain := r.git.Try(r.repo.Dir(), "git", "merge-base", "--is-ancestor", sha, "main")
+	r.githubMu.Lock()
+	merged := maps.Clone(r.merged)
+	r.githubMu.Unlock()
+	found := []map[string]any{}
+	for _, pull := range pulls {
+		number, _ := pull["number"].(float64)
+		head, _ := pull["head"].(map[string]any)
+		atHead := head != nil && head["sha"] == sha
+		merge, wasMerged := merged[int(number)]
+		if onMain == nil && wasMerged && (merge == sha || atHead) || onMain != nil && atHead {
+			found = append(found, pull)
+		}
+	}
+	app.write(w, http.StatusOK, found)
+}
+
+func (s *nextChangeRun) repositoryRead() {
+	t := s.t
+	t.Helper()
+	var id int64
+	var branch string
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to read "+liveRepo+" from GitHub at the project's setup", func() bool {
+		err := s.db.QueryRow(t.Context(), `select coalesce((select repository_id from project_repository_ids where project = $1 and repo = $2), 0),
+			coalesce((select default_branch from repository_default_branches where repo = $2), '')`, s.r.cfg.Project, liveRepo).Scan(&id, &branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id == attestationRepositoryID && branch == "main"
+	})
+}
+
+func (s *nextChangeRun) open(id, base string) besideWork {
+	t := s.t
+	t.Helper()
+	branch := claim.IssueBranch(s.r.key) + "." + id
+	head := s.r.repo.Commit(t, branch, map[string]string{id + ".txt": id + "\n"}, "Implement "+id)
+	var pull map[string]any
+	s.r.hub("join", http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"head": branch, "base": "main", "title": s.r.key + " " + id},
+		http.StatusCreated, &pull)
+	number, _ := pull["number"].(float64)
+	if number == 0 {
+		t.Fatalf("GitHub opened no pull request of %s: %+v", branch, pull)
+	}
+	pull["user"] = map[string]any{"login": "fixture-worker", "type": "User"}
+	s.webhook("pull_request", fmt.Sprintf("open-%s-%d", s.r.key, int(number)), map[string]any{"action": "opened", "number": int(number), "pull_request": pull})
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("Dispatch to record pull request #%d of %s from its webhook", int(number), id), func() bool {
+		var recorded bool
+		err := s.db.QueryRow(t.Context(), `select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2
+			and head_sha = $3 and issue_key = $4 and state = 'open' and attribution_complete)`, liveRepo, int(number), head, s.r.key).Scan(&recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recorded
+	})
+	if base != "" {
+		if pulled := s.r.repo.Head(t, "main"); pulled != base {
+			t.Fatalf("UNKNOWN: main moved from %s to %s while %s opened", base, pulled, id)
+		}
+	}
+	return besideWork{id: id, branch: branch, head: head, pull: int(number)}
+}
+
+func (s *nextChangeRun) webhook(event, delivery string, payload map[string]any) {
+	t := s.t
+	t.Helper()
+	payload["repository"] = map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
+		"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}}
+	payload["installation"] = map[string]int{"id": 77}
+	payload["sender"] = map[string]string{"login": "fixture-worker", "type": "User"}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(findingWebhookSecret))
+	mac.Write(body)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listener.url+"/webhook/github", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", event)
+	request.Header.Set("X-GitHub-Delivery", delivery)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(response.Body)
+		t.Fatalf("Envoy webhook %s %s = %d %s", event, delivery, response.StatusCode, answer)
+	}
+}
+
+func (s *nextChangeRun) take(id string, role claim.Role, head string, pulls ...int) attestationTask {
+	s.t.Helper()
+	task := takeAttestationTask(s.r, s.client, id, role, head, pulls...)
+	if !slices.Contains(s.workers, task.worker.token) {
+		s.workers = append(s.workers, task.worker.token)
+	}
+	return task
+}
+
+func (s *nextChangeRun) passed(w besideWork, id string) {
+	s.t.Helper()
+	review := s.take(id, claim.RoleReviewer, w.head, w.pull)
+	review.submit(s.t, s.client, report.Facts{Summary: "Independent review of " + w.id + ".", Verdict: "pass", Commit: w.head, Body: "{}"})
+	review.worker.endTurn()
+}
+
+func (s *nextChangeRun) generatedBy(role string, of attestationTask, w besideWork) attestationTask {
+	s.t.Helper()
+	return s.take("generated/"+role+"/1/"+of.saved.Task, claim.Role(role), w.head, w.pull)
+}
+
+func (s *nextChangeRun) retroDone(of attestationTask, w besideWork) {
+	s.t.Helper()
+	retro := s.generatedBy("retro", of, w)
+	retro.submit(s.t, s.client, report.Facts{Summary: "Retro of " + w.id + ".", Rating: new(4), RatingReason: new("The plan gave " + w.id + " an independent review.")})
+	retro.worker.endTurn()
+}
+
+func (s *nextChangeRun) declareExactWait(task attestationTask, wakeAt time.Time) besideWait {
+	t := s.t
+	t.Helper()
+	task.worker.mu.Lock()
+	secret := task.worker.secret
+	task.worker.mu.Unlock()
+	status, body := s.r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{ClaimToken: task.worker.token,
+		SessionID: task.worker.session, Secret: secret, WaitingOn: "the service y needs", WakeAt: wakeAt.Format(time.RFC3339)}, false)
+	var declared api.WaitResponse
+	if err := json.Unmarshal(body, &declared); status != http.StatusOK || err != nil || declared.Wait == nil ||
+		declared.Wait.TaskAttempt != task.start.Run || declared.Wait.TaskLaunch != task.start.Launch || !declared.Wait.WakeAt.Equal(wakeAt) {
+		t.Fatalf("UNKNOWN: Y's wait of 24 hours on attempt %s = %d %s (%v)", task.start.Run, status, body, err)
+	}
+	wait := s.currentWait(declared.Wait.ID)
+	if wait == nil || wait.Attempt != task.start.Run || wait.Launch != task.start.Launch || wait.Session != task.saved.Session ||
+		!wait.WakeAt.Equal(wakeAt) {
+		t.Fatalf("UNKNOWN: Dispatch holds no current wait %s on Y's attempt %s until %s, as Y declared: %+v",
+			declared.Wait.ID, task.start.Run, wakeAt.Format(time.RFC3339), wait)
+	}
+	return besideWait{id: wait.ID, wakeAt: wait.WakeAt, declaredAt: wait.DeclaredAt, attempt: wait.Attempt, launch: wait.Launch,
+		task: wait.Task, session: wait.Session}
+}
+
+func (s *nextChangeRun) stops(token claim.Token) int {
+	stops := 0
+	for _, call := range s.r.rt.Calls() {
+		if call.Method == "Stop" && call.Locator.Claim == token || call.Method == "Release" && call.Released.Claim == token {
+			stops++
+		}
+	}
+	return stops
+}
+
+func (s *nextChangeRun) runState(view dispatch.WorkflowSnapshot, run besideRunning, receipt string) string {
+	t := s.t
+	t.Helper()
+	attempt := attestationAttempt(t, view, run.task.start.Run)
+	slot := typedPlanSlot(t, view, run.id)
+	attempts := 0
+	for _, each := range view.Attempts {
+		if each.Definition.ID == run.id {
+			attempts++
+		}
+	}
+	starts, stops := launchesOfToken(s.r.rt, run.task.worker.token), s.stops(run.task.worker.token)
+	held, found, err := s.r.st.ReadClaim(t.Context(), run.task.worker.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, inTurn := held.OpenTurn()
+	goesOn := attempts == 1 && slot.Attempt == attempt.ID && slot.Key == run.task.saved.Task && len(attempt.Launches) == 1 &&
+		attempt.Launches[0].Number == run.task.start.Launch && attempt.Launches[0].Session == run.task.saved.Session &&
+		!attempt.Launches[0].Retired && starts == run.starts
+	if receipt == "" {
+		goesOn = goesOn && attempt.Current && attempt.Report == nil && attempt.Launches[0].EndedAt == nil &&
+			attempt.Launches[0].ScopeEndedAt == nil && stops == 0 && found && inTurn
+	} else {
+		goesOn = goesOn && attempt.Report != nil && attempt.Report.ID == receipt
+	}
+	if goesOn {
+		return run.name + " goes on"
+	}
+	return fmt.Sprintf("%s ended: attempt %+v, slot %+v, %d attempts of %s, %d process starts (want %d), %d process stops, in a turn %t",
+		run.name, attempt, slot, attempts, run.id, starts, run.starts, stops, found && inTurn)
+}
+
+func (s *nextChangeRun) goesOn(view dispatch.WorkflowSnapshot, when string, run besideRunning, receipt string) {
+	s.t.Helper()
+	if state := s.runState(view, run, receipt); state != run.name+" goes on" {
+		s.t.Fatalf("%s: %s", when, state)
+	}
+}
+
+func (s *nextChangeRun) holdsWhile(when string, mark int64, runs ...besideRunning) {
+	t := s.t
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to finish a read of the issue made "+when, func() bool {
+		return s.reads.Load() >= mark+2
+	})
+	parts := []string{s.nextChangeStart()}
+	failed := parts[0] != "the next change did not start"
+	view := readTypedPlan(t, s.client, s.r.key)
+	for _, run := range runs {
+		state := s.runState(view, run, "")
+		failed = failed || state != run.name+" goes on"
+		parts = append(parts, state)
+	}
+	if failed {
+		t.Fatalf("%s: %s", when, strings.Join(parts, "; "))
+	}
+	t.Logf("%s: %s, judged after %d daemon reads of the issue", when, strings.Join(parts, "; "), s.reads.Load()-mark)
+}
+
+func (s *nextChangeRun) fixStarts() []string {
+	t := s.t
+	t.Helper()
+	view := readTypedPlan(t, s.client, s.r.key)
+	var started []string
+	for _, id := range s.fixes {
+		slot := typedPlanSlot(t, view, id)
+		launches, err := s.r.st.TaskLaunches(t.Context(), s.r.key, slot.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, launch := range launches {
+			if starts := launchesOfToken(s.r.rt, launch.Claim); starts != 0 {
+				started = append(started, fmt.Sprintf("%s launch %d of attempt %s, process %s started %d times", id, launch.Launch, launch.Attempt, launch.Claim, starts))
+			}
+		}
+	}
+	return started
+}
+
+func (s *nextChangeRun) nextChangeStart() string {
+	t := s.t
+	t.Helper()
+	view := readTypedPlan(t, s.client, s.r.key)
+	var granted []string
+	for _, attempt := range view.Attempts {
+		if slices.Contains(s.fixes, attempt.Definition.ID) {
+			granted = append(granted, fmt.Sprintf("%s attempt %s", attempt.Definition.ID, attempt.ID))
+		}
+	}
+	var started []string
+	if len(granted) != 0 {
+		if testwait.Holds(stepRecordsWait, testwait.Poll, func() bool { started = s.fixStarts(); return len(started) != 0 }) {
+			return "the next change started: Dispatch granted " + strings.Join(granted, ", ") + ", and " + strings.Join(started, ", ")
+		}
+		return "the next change was granted and did not start: Dispatch granted " + strings.Join(granted, ", ")
+	}
+	if started = s.fixStarts(); len(started) != 0 {
+		return "the next change started: " + strings.Join(started, ", ")
+	}
+	for _, id := range s.fixes {
+		if slot := typedPlanSlot(t, view, id); slot.Ready || slot.LaunchReady {
+			return fmt.Sprintf("the next change became ready: %s is %+v", id, slot)
+		}
+	}
+	return "the next change did not start"
+}
+
+func (s *nextChangeRun) mergerEvidence(merger attestationTask, receipt string, a besideWork) {
+	t := s.t
+	t.Helper()
+	kept, err := s.client.RunReportReceipt(t.Context(), s.r.key, merger.start.Run, receipt)
+	if err != nil || kept.ID != receipt || !kept.ForLaunch(s.r.key, merger.start.Run, merger.start.Launch, merger.saved.Session) ||
+		kept.Facts.Verdict != "fail" || kept.Facts.Commit != a.head || !slices.Equal(kept.Facts.FailedTasks, []string{a.id}) {
+		t.Fatalf("the merger's defect report after the merge is not A's merger's failure of %s at %s: %+v (%v)", a.id, a.head, kept, err)
+	}
+}
+
+func (s *nextChangeRun) maxSeq() int64 {
+	var seq int64
+	for _, event := range scratchEventsOf(s.t, s.r.dispatch.base, s.r.key) {
+		seq = max(seq, event.Seq)
+	}
+	return seq
+}
+
+func (s *nextChangeRun) failedCheck(commit string) string {
+	t := s.t
+	t.Helper()
+	var recorded struct {
+		Result struct {
+			ID        string `json:"id"`
+			CommitSHA string `json:"commit_sha"`
+			Verdict   string `json:"verdict"`
+		} `json:"result"`
+	}
+	s.r.person(http.MethodPost, "/api/v1/issues/"+s.r.key+"/results", map[string]string{
+		"check": "proof", "verdict": "fail", "commit": commit, "surface": "cli", "run": "check a",
+		"observed": "The proof of a failed after its merge.", "negative_control": "Break the change and require a failure.",
+	}, http.StatusCreated, &recorded)
+	if recorded.Result.ID == "" || recorded.Result.CommitSHA != commit || recorded.Result.Verdict != "fail" {
+		t.Fatalf("UNKNOWN: Dispatch recorded the failed check after the merge as %+v, want a failure at %s", recorded.Result, commit)
+	}
+	return recorded.Result.ID
+}
+
+func (s *nextChangeRun) settlement(after int64, tasks ...string) int64 {
+	t := s.t
+	t.Helper()
+	var settled int64
+	var seen []string
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("Dispatch to settle %q from the failed check", tasks), func() bool {
+		seen = seen[:0]
+		for _, event := range scratchEventsOf(t, s.r.dispatch.base, s.r.key) {
+			if event.Seq <= after {
+				continue
+			}
+			var changed struct {
+				Task string `json:"task"`
+			}
+			_ = json.Unmarshal(event.Payload, &changed)
+			seen = append(seen, fmt.Sprintf("%d %s %s %s", event.Seq, event.Type, event.Actor.ID, changed.Task))
+			if event.Type == report.TaskChangedEvent && event.Actor.ID == "dispatch-check-states" && slices.Contains(tasks, changed.Task) {
+				settled = event.Seq
+				return true
+			}
+		}
+		return false
+	})
+	s.t.Logf("Dispatch settled %q at sequence %d; events after %d: %q", tasks, settled, after, seen)
+	return settled
+}
+
+func (s *nextChangeRun) testedFailure(tester attestationTask, result string) {
+	t := s.t
+	t.Helper()
+	var results []string
+	if err := s.db.QueryRow(t.Context(), `select coalesce(array(select jsonb_array_elements_text(task #> '{tested_failure,results}')), '{}')
+		from workflow_task_attempts where issue_key = $1 and id = $2`, s.r.key, tester.start.Run).Scan(&results); err != nil {
+		t.Fatalf("read the tested failure of %s: %v", tester.start.Run, err)
+	}
+	if !slices.Equal(results, []string{result}) {
+		t.Fatalf("the tester's defect after the merge rests on results %q, want the failed check %s", results, result)
+	}
+}
+
+func (s *nextChangeRun) deployedCheck(a besideWork, merge string) string {
+	t := s.t
+	t.Helper()
+	hub := func(path string, into any) error {
+		request, err := http.NewRequest(http.MethodGet, s.r.githubURL+path, nil)
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Authorization", "Bearer agent-of-deploy")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET %s = %s", path, response.Status)
+		}
+		return json.NewDecoder(response.Body).Decode(into)
+	}
+	deployed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/healthz" {
+			http.NotFound(w, req)
+			return
+		}
+		var ref struct {
+			Object struct {
+				SHA string `json:"sha"`
+			} `json:"object"`
+		}
+		var tree struct {
+			Tree []struct {
+				Path string `json:"path"`
+			} `json:"tree"`
+		}
+		if err := errors.Join(hub("/repos/"+liveRepo+"/git/ref/heads/main", &ref), hub("/repos/"+liveRepo+"/git/trees/"+ref.Object.SHA, &tree)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("X-Build-Revision", ref.Object.SHA)
+		if slices.ContainsFunc(tree.Tree, func(entry struct {
+			Path string `json:"path"`
+		}) bool {
+			return entry.Path == a.id+".txt"
+		}) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(deployed.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, deployed.URL+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := deployed.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := health.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	revision := health.Header.Get("X-Build-Revision")
+	var pull struct {
+		Merged         bool   `json:"merged"`
+		MergeCommitSHA string `json:"merge_commit_sha"`
+	}
+	if err := hub(fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, a.pull), &pull); err != nil {
+		t.Fatal(err)
+	}
+	if !pull.Merged || pull.MergeCommitSHA != merge || revision != pull.MergeCommitSHA || health.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("UNKNOWN: the deployed build answered %s at revision %q; GitHub merged %s#%d (%t) at %q, want a failure at A's merge %s",
+			health.Status, revision, liveRepo, a.pull, pull.Merged, pull.MergeCommitSHA, merge)
+	}
+	status, body := s.r.agent(http.MethodPost, "/api/v1/issues/"+s.r.key+"/results", map[string]any{
+		"actor": map[string]string{"kind": "session", "id": s.architect.session}, "check": "deployed-health", "verdict": "fail",
+		"commit": revision, "surface": "api", "run": "GET /healthz", "observed": health.Status,
+		"negative_control": "Deploy a build whose health endpoint fails and require a failure.",
+	})
+	var recorded struct {
+		Result struct {
+			ID           string `json:"id"`
+			Session      string `json:"session"`
+			Role         string `json:"role"`
+			CheckBlockID string `json:"check_block_id"`
+			CommitSHA    string `json:"commit_sha"`
+			Verdict      string `json:"verdict"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &recorded); status != http.StatusCreated || err != nil || recorded.Result.ID == "" ||
+		recorded.Result.Session != s.architect.session || recorded.Result.Role != "architect" || recorded.Result.CheckBlockID != "deployed-health" ||
+		recorded.Result.CommitSHA != merge || recorded.Result.Verdict != "fail" {
+		t.Fatalf("UNKNOWN: the architect's failed check of the deployed build = %d %s (%v)", status, body, err)
+	}
+	return recorded.Result.ID
+}
+
+func (s *nextChangeRun) besideDefect(what, receipt string, first *dispatch.WorkflowSnapshot, running ...besideRunning) {
+	t := s.t
+	t.Helper()
+	if first != nil {
+		if want := (dispatch.WorkflowDefect{Attempt: s.aRun, Receipt: receipt}); !slices.Contains(first.Defects, want) {
+			t.Fatalf("%s is not on the issue at the first read after it came: defects %+v, want %+v", what, first.Defects, want)
+		}
+	} else if open := s.openDefects(); !slices.Contains(open, receipt) {
+		t.Fatalf("%s is not on the issue at the first read after it came: open defects %q, want %s", what, open, receipt)
+	}
+	view := readTypedPlan(t, s.client, s.r.key)
+	for _, run := range running {
+		s.goesOn(view, "after "+what+" while B runs", run, "")
+	}
+	s.receipts = append(s.receipts, receipt)
+	s.noticedOnce(receipt)
+}
+
+func (s *nextChangeRun) openDefects() []string {
+	var state struct {
+		Blockers []struct {
+			Rule string   `json:"rule"`
+			Keys []string `json:"keys"`
+		} `json:"blockers"`
+	}
+	s.r.person(http.MethodGet, "/api/v2/issues/"+s.r.key+"/close", nil, http.StatusOK, &state)
+	var open []string
+	for _, blocker := range state.Blockers {
+		if blocker.Rule == "CLOSE_DEFECT_OPEN" {
+			open = append(open, blocker.Keys...)
+		}
+	}
+	return open
+}
+
+type besideNotice struct {
+	kind, post, state string
+	attempt, event    int64
+	settled           bool
+}
+
+type besideRelay struct {
+	envelope idleRigEnvelope
+	post     string
+	attempt  int64
+	event    int64
+}
+
+func (s *nextChangeRun) notices(receipt string) ([]besideNotice, int) {
+	t := s.t
+	t.Helper()
+	var notices []besideNotice
+	var unsettled int
+	rows, err := s.db.Query(t.Context(), `select i.post_kind, i.post_id::text, i.state, i.attempt, i.event_id, i.settled_at is not null
+		from delivery_intents i
+		left join comments c on i.post_kind = 'comment' and c.id = i.post_id
+		left join messages m on i.post_kind = 'message' and m.id = i.post_id
+		where i.event_owner = $1 and i.target = $2 and position($3 in coalesce(c.body, m.body, '')) > 0
+		union all
+		select 'message', m.id::text, 'unrelayed', 0, 0, false from messages m
+		where m.issue_key = $4 and m.target = $2 and position($3 in m.body) > 0
+			and not exists (select from delivery_intents i where i.post_kind = 'message' and i.post_id = m.id)
+		order by 2, 4`, "issue:"+s.r.key, "session:"+s.architect.session, "`"+receipt+"`", s.r.key)
+	if err != nil {
+		t.Fatalf("read the posts to the architect %s: %v", s.architect.session, err)
+	}
+	for rows.Next() {
+		var notice besideNotice
+		if err := rows.Scan(&notice.kind, &notice.post, &notice.state, &notice.attempt, &notice.event, &notice.settled); err != nil {
+			t.Fatal(err)
+		}
+		notices = append(notices, notice)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(t.Context(), `select count(*) from delivery_intents where settled_at is null and event_owner = $1`,
+		"issue:"+s.r.key).Scan(&unsettled); err != nil {
+		t.Fatalf("read the unsettled deliveries of %s: %v", s.r.key, err)
+	}
+	return notices, unsettled
+}
+
+func (s *nextChangeRun) drainRelays() {
+	for {
+		select {
+		case envelope := <-s.inbox:
+			s.relayed = append(s.relayed, envelope)
+		default:
+			return
+		}
+	}
+}
+
+func (s *nextChangeRun) relaysOf(receipt string) []besideRelay {
+	s.drainRelays()
+	var relays []besideRelay
+	for _, envelope := range s.relayed {
+		if !strings.Contains(envelope.text(), "`"+receipt+"`") {
+			continue
+		}
+		var relayed struct {
+			Event struct {
+				ID int64 `json:"id"`
+			} `json:"event"`
+			Delivery struct {
+				Attempt   int64  `json:"attempt"`
+				CommentID string `json:"comment_id"`
+				MessageID string `json:"message_id"`
+			} `json:"delivery"`
+		}
+		_ = json.Unmarshal([]byte(envelope.Payload), &relayed)
+		relays = append(relays, besideRelay{envelope: envelope, post: relayed.Delivery.CommentID + relayed.Delivery.MessageID,
+			attempt: relayed.Delivery.Attempt, event: relayed.Event.ID})
+	}
+	return relays
+}
+
+func (s *nextChangeRun) noticedOnce(receipt string) {
+	t := s.t
+	t.Helper()
+	var notices []besideNotice
+	var unsettled int
+	var relays []besideRelay
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		relays = s.relaysOf(receipt)
+		notices, unsettled = s.notices(receipt)
+		return len(notices) != 0 && unsettled == 0 && len(relays) != 0
+	}) {
+		t.Fatalf("the architect %s got no delivered message for defect %s: posts %+v, %d unsettled deliveries of the issue, relays %+v",
+			s.architect.session, receipt, notices, unsettled, relays)
+	}
+	if len(notices) != 1 || len(relays) != 1 {
+		t.Fatalf("the architect %s got %d messages for defect %s with %d relays, want one: posts %+v, relays %+v",
+			s.architect.session, len(notices), receipt, len(relays), notices, relays)
+	}
+	notice, relay := notices[0], relays[0]
+	if notice.state != "sent" || !notice.settled || relay.post != notice.post || relay.attempt != notice.attempt || relay.event != notice.event {
+		t.Fatalf("the architect %s's message for defect %s is not the one Envoy relayed: post %+v, relay %+v",
+			s.architect.session, receipt, notice, relay)
+	}
+}
+
+func (s *nextChangeRun) architectTurnsEnd() {
+	for {
+		select {
+		case p := <-s.architect.prompts:
+			if before, begun := s.architect.begunAt(p); begun {
+				s.architect.awaitTurn(p, before)
+			} else {
+				s.architect.startTurn(p)
+			}
+			s.architect.endTurn()
+		default:
+			return
+		}
+	}
+}
+
+func (s *nextChangeRun) noTurnButWaits(waiting attestationTask) {
+	t := s.t
+	t.Helper()
+	var busy []string
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		busy = busy[:0]
+		s.architectTurnsEnd()
+		for _, attempt := range readTypedPlan(t, s.client, s.r.key).Attempts {
+			if attempt.ID != waiting.start.Run && !slices.Contains(s.fixes, attempt.Definition.ID) && attempt.Current && attempt.Report == nil && len(attempt.Launches) != 0 {
+				busy = append(busy, "attempt "+attempt.Definition.ID+" has no report")
+			}
+		}
+		for _, token := range append([]claim.Token{s.architect.token}, s.workers...) {
+			held, found, err := s.r.st.ReadClaim(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, inTurn := held.OpenTurn(); found && inTurn {
+				busy = append(busy, string(token)+" takes a turn")
+			}
+		}
+		return len(busy) == 0
+	}) {
+		t.Fatalf("UNKNOWN: an agent still works while Y waits and W needs Y: %q", busy)
+	}
+}
+
+func (s *nextChangeRun) teamSeq(attempt string) int64 {
+	t := s.t
+	t.Helper()
+	var granted int64
+	if err := s.db.QueryRow(t.Context(), `select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		s.r.key, attempt).Scan(&granted); err != nil {
+		t.Fatalf("read the grant of attempt %s: %v", attempt, err)
+	}
+	return granted
+}
+
+func (s *nextChangeRun) reportedAt(after int64, receipt string) int64 {
+	t := s.t
+	t.Helper()
+	var seen []string
+	for _, event := range scratchEventsOf(t, s.r.dispatch.base, s.r.key) {
+		if event.Seq <= after {
+			continue
+		}
+		seen = append(seen, fmt.Sprintf("%d %s %s", event.Seq, event.Type, event.Actor.ID))
+		if strings.Contains(string(event.Payload), receipt) {
+			return event.Seq
+		}
+	}
+	t.Fatalf("UNKNOWN: Dispatch holds no event of report %s after sequence %d: %q", receipt, after, seen)
+	return 0
+}
+
+func (s *nextChangeRun) startedOnce(fix attestationTask, id, receipt string, mark int, after int64, done ...attestationTask) {
+	t := s.t
+	t.Helper()
+	view := readTypedPlan(t, s.client, s.r.key)
+	for _, work := range done {
+		if a := attestationAttempt(t, view, work.start.Run); !a.Delivered && !a.PassStands {
+			t.Fatalf("the next change's %s started before %s was done: %+v", id, work.saved.Task, a)
+		}
+	}
+	attempt := attestationAttempt(t, view, fix.start.Run)
+	attempts := 0
+	for _, each := range view.Attempts {
+		if each.Definition.ID == id {
+			attempts++
+		}
+	}
+	if attempts != 1 || attempt.Definition.FixesDefect != receipt || len(attempt.Launches) != 1 ||
+		attempt.Launches[0].Number != fix.start.Launch || attempt.Launches[0].Session != fix.saved.Session {
+		t.Fatalf("the next change's %s is not one start bound to defect %s: %d attempts, attempt %+v", id, receipt, attempts, attempt)
+	}
+	requireAttestationDispatchBinding(s.r, fix.start, fix.saved.Session)
+	var starts, early int
+	for i, call := range s.r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == fix.worker.token {
+			starts++
+			if i < mark {
+				early++
+			}
+		}
+	}
+	if starts != 1 || early != 0 {
+		t.Fatalf("the next change's %s has %d process starts, %d of them before the last planned work was done, want exactly one after it", id, starts, early)
+	}
+	if granted := s.teamSeq(fix.start.Run); granted < after {
+		t.Fatalf("Dispatch granted the next change's %s at sequence %d, not after the last planned work was done at sequence %d", id, granted, after)
+	}
+	fix.worker.endTurn()
+}
