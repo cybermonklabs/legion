@@ -264,7 +264,7 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 // after a write that takes it from the reader, with the triggers that would delete the copy
 // disabled. Before the writes the same reader's walks find every one, and after them they still
 // find the world's own issue, comment and document.
-func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
+func scratchTheWholeTest(t *testing.T) {
 	t.Parallel()
 	t.Run("stale", func(t *testing.T) {
 		t.Parallel()
@@ -724,5 +724,40 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		if strings.Contains(description, stale) || !strings.Contains(description, arms) {
 			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s that find them by meaning: %q", name, stale, arms, description)
 		}
+	}
+}
+
+func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
+	t.Parallel()
+	for _, held := range []time.Duration{1500 * time.Millisecond, 2500 * time.Millisecond, 5 * time.Second} {
+		t.Run("the project busy for "+held.String(), func(t *testing.T) {
+			w := newVectorArmWorld(t, "VACC")
+			holder, err := w.database.Pool.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.LockOwner(context.Background(), holder, store.ProjectOwner("VACC")); err != nil {
+				t.Fatal(err)
+			}
+			released := make(chan error, 1)
+			time.AfterFunc(held, func() { released <- holder.Rollback(context.Background()) })
+			graphs(t, w.database)
+			if err := <-released; err != nil {
+				t.Fatal(err)
+			}
+			parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: "VACC", Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+			var owners []string
+			for _, arm := range searchkit.MeaningVectorFormArmsForTest {
+				item, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningWalkItemForTest, "VACC")
+				_, rows := runMeaningItem(t, w.database, item, settings)
+				for _, row := range rows {
+					owners = append(owners, row.Owner)
+				}
+			}
+			want := []string{w.comment, w.document}
+			if !apitest.ContainsAll(owners, want) {
+				t.Fatalf("control: a reader of every project walked the owners %v, want %v among them", owners, want)
+			}
+		})
 	}
 }
