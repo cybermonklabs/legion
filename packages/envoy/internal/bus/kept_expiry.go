@@ -59,17 +59,18 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For         time.Duration
-	Key         string
-	Since       time.Time
-	Receipts    bool
-	Keyed       bool
-	Receipt     KeptReceipt
-	Origin      string
-	Copy        *KeptCopyIdentity
-	CopyInvalid bool
-	WriterCopy  *KeptCopyIdentity
-	RoleCopy    string
+	For           time.Duration
+	Key           string
+	Since         time.Time
+	Receipts      bool
+	Keyed         bool
+	Receipt       KeptReceipt
+	Origin        string
+	Copy          *KeptCopyIdentity
+	CopyInvalid   bool
+	WriterCopy    *KeptCopyIdentity
+	RoleCopy      string
+	RoleCopyPlace uint64
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -127,6 +128,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		keep.RoleCopy = header.Get(RoleCopyHeader)
+		keep.RoleCopyPlace, _ = strconv.ParseUint(header.Get(RoleCopyPlaceHeader), 10, 64)
 	}
 	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
@@ -180,6 +182,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.RoleCopy != "" {
 			header.Set(RoleCopyHeader, k.RoleCopy)
+			if k.RoleCopyPlace != 0 {
+				header.Set(RoleCopyPlaceHeader, strconv.FormatUint(k.RoleCopyPlace, 10))
+			}
 		}
 	}
 	return header

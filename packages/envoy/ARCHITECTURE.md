@@ -4385,8 +4385,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
 - A holder whose client knows no role service gets its role's mail through its listener (`internal/holdermail`), and the copy in the role's mailbox stays the message.
-  The listener stores each copy on the holder's own subject under the header `Envoy-Role-Copy`, with an id made of the session, its epoch and the copy, so a second read stores nothing twice and a session that takes the role again gets the copy again.
+  The listener stores each copy on the holder's own subject, with an id made of the session, its epoch and the copy, so a second read stores nothing twice and a session that takes the role again gets the copy again.
+  The header `Envoy-Role-Copy` holds the id of the copy, and `Envoy-Role-Copy-Place` the number at which it stood in the mailbox, which a receipt needs once the service shows the copy to the listener no more.
   Such a stored message is no mail of the listener: it asks the service again before it gives the message out, and passes over it without a word where the copy is gone or the session lost the role.
+  A session that was passed over because it lacked a project gets the copy once it has the project again: the log drops a second store of one id for 72 hours, so the copy then goes in under an id that names the place of the last one.
   Where nobody can say, the message waits, and it holds no other message of the session back.
   The listener asks for that copy alone where it knows its place, and looks through the whole mailbox only where the copy is not there or its place is not known.
   So the listener writes no dead letter for it, reports no end of it and hands it to no other session: the service tells the sender, and keeps the copy for the next holder.
@@ -4607,6 +4609,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
+  It holds none of the role service's calls on the mail of a session's role (`natsgrant.RoleDispatchListener`), since no session registers at it and the service believes the session that a listener names.
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
   It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs, and it writes none.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.

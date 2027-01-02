@@ -43,15 +43,18 @@ type Service interface {
 }
 
 // Message is one copy of a role's mailbox for the session that holds the role with the epoch of Held.
+// PassedOver is the number in the log of its last store that the session was passed over at, or 0.
 type Message struct {
-	Session string
-	Held    native.HeldRole
-	Copy    native.RoleMailCopy
-	Item    contracts.Envelope
+	Session    string
+	Held       native.HeldRole
+	Copy       native.RoleMailCopy
+	Item       contracts.Envelope
+	PassedOver uint64
 }
 
 // Host is the listener. Caller answers false for a session whose messages another listener gives out.
-// Store answers no error where the log holds the message already, and ErrTooLarge where it never can.
+// Store answers no error where the log holds the message already and the session still gets it from there, and
+// ErrTooLarge where the log never can hold it. It stores the message again where the session is past it.
 // TellGap tells the session once for each time. Refusal is the kind of a refusal of a
 // message that the session's client does not take, and empty for one that it takes.
 type Host interface {
@@ -84,6 +87,7 @@ type mailbox struct {
 	turn    uint64
 	places  map[string]uint64
 	taken   map[string]bool
+	passed  map[string]uint64
 	owed    map[string]uint64
 	refused map[string]native.RoleRefuseRequest
 	wanted  bool
@@ -92,10 +96,14 @@ type mailbox struct {
 }
 
 func (b *mailbox) act(by native.VerifiedDelegatedCaller) {
-	if b.by.Scope.Scope != by.Scope.Scope || !slices.Equal(b.by.Scope.Projects, by.Scope.Projects) {
+	if !b.sees(by) {
 		b.fromTheStart()
 	}
 	b.by = by
+}
+
+func (b *mailbox) sees(by native.VerifiedDelegatedCaller) bool {
+	return b.by.Scope.Scope == by.Scope.Scope && slices.Equal(b.by.Scope.Projects, by.Scope.Projects)
 }
 
 func (b *mailbox) fromTheStart() {
@@ -262,7 +270,7 @@ func (r *Reader) boxLocked(by native.VerifiedDelegatedCaller, held native.HeldRo
 	if b == nil || b.epoch < held.HolderEpoch {
 		b = &mailbox{
 			roleOf: of, epoch: held.HolderEpoch, by: by,
-			places: map[string]uint64{}, taken: map[string]bool{}, owed: map[string]uint64{},
+			places: map[string]uint64{}, taken: map[string]bool{}, passed: map[string]uint64{}, owed: map[string]uint64{},
 			refused: map[string]native.RoleRefuseRequest{}, wake: make(chan struct{}, 1),
 		}
 		r.boxes[of] = b
@@ -395,12 +403,12 @@ func (r *Reader) repeatEnds(b *mailbox) {
 func (r *Reader) take(b *mailbox, copied native.RoleMailCopy) error {
 	r.mu.Lock()
 	b.places[copied.Copy] = copied.Seq
-	taken := b.taken[copied.Copy]
+	taken, passed := b.taken[copied.Copy], b.passed[copied.Copy]
 	r.mu.Unlock()
 	if taken {
 		return nil
 	}
-	m := Message{Session: b.session, Held: b.held(), Copy: copied}
+	m := Message{Session: b.session, Held: b.held(), Copy: copied, PassedOver: passed}
 	var refusal string
 	var newer *native.UnsupportedEnvelopeFormatError
 	_, err := native.ReadEnvelope([]byte(copied.Body))
@@ -500,7 +508,9 @@ func (r *Reader) forget(b *mailbox) bool {
 // still stands. A copy that the client has acknowledged gets its receipt first, and is passed over. After
 // a call without an answer every copy waits for a moment without a call, so that a silent service holds
 // no other message of the session back. Each answer goes by the rights that the session has now.
-func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string) Verdict {
+// At is the number of the message in the log. A session that is passed over there can get the right to see the
+// copy back, and then the copy is stored again.
+func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string, at uint64) Verdict {
 	b, ours := r.boxOf(session, held)
 	switch {
 	case !ours:
@@ -510,6 +520,7 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 	}
 	r.mu.Lock()
 	place, owed := b.owed[copyID]
+	by := b.by
 	quiet := r.Clock.Now().Before(r.quiet)
 	r.mu.Unlock()
 	switch {
@@ -517,8 +528,8 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 		return Wait
 	case !owed:
 		_, verdict, _ := r.find(ctx, b, copyID)
-		if verdict == PassOver {
-			r.ended(b, copyID)
+		if verdict == PassOver && !r.passOver(b, copyID, by, at) {
+			return Wait
 		}
 		return verdict
 	case r.Done(ctx, session, held, copyID, place):
@@ -592,9 +603,25 @@ func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, V
 	}
 }
 
+func (r *Reader) passOver(b *mailbox, copyID string, by native.VerifiedDelegatedCaller, at uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !b.sees(by) {
+		return false
+	}
+	b.end(copyID)
+	b.passed[copyID] = at
+	return true
+}
+
 func (r *Reader) ended(b *mailbox, copyID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	b.end(copyID)
+	delete(b.passed, copyID)
+}
+
+func (b *mailbox) end(copyID string) {
 	delete(b.places, copyID)
 	delete(b.taken, copyID)
 	delete(b.owed, copyID)

@@ -1388,7 +1388,11 @@ func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) 
 				t.Parallel()
 				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
 				require.NoError(t, err)
-				rights, err := natsgrant.RoleListener(machine, scope)
+				callsOf := natsgrant.RoleListener
+				if kind == natsgrant.KindDispatchListener {
+					callsOf = natsgrant.RoleDispatchListener
+				}
+				rights, err := callsOf(machine, scope)
 				require.NoError(t, err)
 				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
 				require.NoError(t, err)

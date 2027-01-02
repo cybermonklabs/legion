@@ -108,14 +108,31 @@ func roleCopyMsgID(sessionID string, epoch uint64, copyID string) string {
 
 func (h roleMailHost) Store(ctx context.Context, m holdermail.Message) error {
 	forward := roleForward{item: m.Item, sessionID: m.Session, holderEpoch: m.Held.HolderEpoch}
-	keep := bus.ForwardKeep(m.Copy.OriginSubject, bus.Keep{RoleCopy: m.Copy.Copy + roleCopyPlaceMark + strconv.FormatUint(m.Copy.Seq, 10)})
-	_, err := publishPastInProcess(ctx, h.cfg.clk(), func() (bus.StoredAck, error) {
-		return h.cfg.keepPublish(ctx, contracts.LegacyAgentSubject(m.Session), forward.forwarded(), roleCopyMsgID(m.Session, m.Held.HolderEpoch, m.Copy.Copy), keep)
-	})
-	if copyTooLarge(err) {
-		return fmt.Errorf("%w: %w", holdermail.ErrTooLarge, err)
+	keep := bus.ForwardKeep(m.Copy.OriginSubject, bus.Keep{RoleCopy: m.Copy.Copy, RoleCopyPlace: m.Copy.Seq})
+	first := roleCopyMsgID(m.Session, m.Held.HolderEpoch, m.Copy.Copy)
+	for msgID := first; ; {
+		ack, err := publishPastInProcess(ctx, h.cfg.clk(), func() (bus.StoredAck, error) {
+			return h.cfg.keepPublish(ctx, contracts.LegacyAgentSubject(m.Session), forward.forwarded(), msgID, keep)
+		})
+		switch {
+		case copyTooLarge(err):
+			return fmt.Errorf("%w: %w", holdermail.ErrTooLarge, err)
+		case err != nil || !ack.Duplicate:
+			return err
+		}
+		if past, err := h.past(ctx, m, ack.Sequence); err != nil || !past {
+			return err
+		}
+		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
 	}
-	return err
+}
+
+func (h roleMailHost) past(ctx context.Context, m holdermail.Message, sequence uint64) (bool, error) {
+	if sequence <= m.PassedOver {
+		return true, nil
+	}
+	floor, known, err := h.cfg.client.SessionReadFloor(ctx, m.Session)
+	return known && sequence <= floor, err
 }
 
 func roleGapNotice(sessionID, role string, at time.Time) contracts.Envelope {
@@ -170,16 +187,12 @@ type roleCopy struct {
 	place uint64
 }
 
-const roleCopyPlaceMark = "@"
-
 func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy, bool) {
 	keep := bus.KeepOf(msg.Subject, msg.Header)
 	if keep.RoleCopy == "" {
 		return roleCopy{}, false
 	}
-	id, place, _ := strings.Cut(keep.RoleCopy, roleCopyPlaceMark)
-	copied := roleCopy{id: id}
-	copied.place, _ = strconv.ParseUint(place, 10, 64)
+	copied := roleCopy{id: keep.RoleCopy, place: keep.RoleCopyPlace}
 	copied.held.Project, copied.held.Role = contracts.ParseRoleClaimKey(checked.Role())
 	if epoch := checked.Envelope().HolderEpoch; epoch != nil && *epoch > 0 && *epoch <= native.JSONSequenceMax {
 		copied.held.HolderEpoch = uint64(*epoch)
@@ -187,11 +200,11 @@ func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy
 	return copied, true
 }
 
-func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCopy) holdermail.Verdict {
+func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCopy, at uint64) holdermail.Verdict {
 	if m == nil {
 		return holdermail.Wait
 	}
-	return m.reader.Judge(ctx, sessionID, copied.held, copied.id)
+	return m.reader.Judge(ctx, sessionID, copied.held, copied.id, at)
 }
 
 func (m *holderMail) done(ctx context.Context, sessionID string, copied roleCopy) bool {
@@ -256,7 +269,7 @@ func (m *holderMail) stop() {
 }
 
 func (m *sessionRelays) judgeRoleCopy(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, copied roleCopy, reserve func() bool) roleFrameResult {
-	verdict := m.cfg.roleMail.judge(ctx, sessionID, copied)
+	verdict := m.cfg.roleMail.judge(ctx, sessionID, copied, msg.StreamSeq)
 	if verdict == holdermail.Give || reserve != nil && !reserve() {
 		return roleFrameResult{}
 	}
