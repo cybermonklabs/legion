@@ -601,7 +601,7 @@ func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
 	case !w.inputsCanStand(a):
 		return false
 	case a.Report != nil:
-		return (a.PassStands || w.passStandsOn(a, w.inputsCanStand) || w.reviewAwaitsChecks(a)) && !w.roundReturns(a)
+		return (a.PassStands || w.passStandsOn(a, w.inputsCanStand) || w.reviewAwaitsChecks(a))
 	}
 	launch := a.LatestLaunch()
 	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
