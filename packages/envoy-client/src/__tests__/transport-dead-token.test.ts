@@ -398,7 +398,7 @@ describe("no second request goes out", () => {
     ["the new trade is refused, at the only try", noEntry, false, /^no entry lists/],
     ["the new trade is refused, at any try", noEntry, true, /^no entry lists/],
     ["the broker does not answer, at any try", silence, true, /^the broker did not answer/],
-    ["the credential gives nothing, at any try", () => ({}), true, /BROKER_TOKEN_NOT_ACTIVE/],
+    ["the credential gives nothing, at any try", () => ({}), true, /^unauthorized$/],
   ])("without a credential where %s", async (_, later, retry, said) => {
     const { url, asked } = listener(dead);
 
