@@ -160,7 +160,7 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 	handled := func(kind string) {
 		t.Helper()
 		var events wholeList[scratchEvent]
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/events", nil, http.StatusOK, &events)
+		r.person(http.MethodGet, issueEventsPath(r.key), nil, http.StatusOK, &events)
 		at := slices.IndexFunc(events, func(e scratchEvent) bool {
 			if e.Type != kind {
 				return false
@@ -188,13 +188,13 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 	}
 	handled("artifact.version")
 	var reviews wholeList[scratchReview]
-	r.person(http.MethodGet, "/api/v2/artifacts/"+spec+"/reviews", nil, http.StatusOK, &reviews)
+	r.person(http.MethodGet, documentReviewsPath(spec), nil, http.StatusOK, &reviews)
 	if len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
 		t.Fatalf("the later draft must remain unapproved while the first approval stands: %+v", reviews)
 	}
 	assertRunning("the later unapproved draft")
 	var approved scratchReview
-	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &approved)
+	r.person(http.MethodPost, documentReviewsPath(spec), map[string]string{"state": "approved"}, http.StatusCreated, &approved)
 	if approved.Version != 2 || approved.State != "approved" {
 		t.Fatalf("the later approval did not approve Spec v2: %+v", approved)
 	}

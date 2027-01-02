@@ -77,12 +77,12 @@ func proveNativeFinding(t *testing.T, name string) {
 			createdIssue
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{
-			"project": r.cfg.Project, "parent": root, "title": "Deliver the child change", "spec": "Deliver the child change.",
+		r.person(http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": r.cfg.Project, "parent": root, "title": "Deliver the child change", "spec": "Deliver the child change.", "force": true,
 		}, http.StatusCreated, &child)
 		r.specs[child.Key] = child.PrimaryArtifactID
 		r.issues = append(r.issues, walkIssue{key: child.Key, title: "Deliver the child change"})
-		r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+		r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 		r.on(child.Key)
 		childInbox, _ = findingInbox(t, listener, bus, r.worker(claim.RoleArchitect))
 	}

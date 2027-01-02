@@ -85,7 +85,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Helper()
 		artifact := fixture.uploadDocument(issue, "verification.md", ":::check{#delivery when=\"default_branch\"}\nThe default branch contains the agreed document.\n:::\n")
 		fixture.approve(artifact)
-		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/results", map[string]any{
+		dispatchCallAs(t, baseURL, http.MethodPost, issueResultsPath(issue), map[string]any{
 			"check": "delivery", "verdict": "pass", "commit": blockersDefaultHead,
 			"observed":         "The default branch at the reported revision contains the agreed document.",
 			"negative_control": "Remove handover.md from the default branch tree. The document check must fail.",

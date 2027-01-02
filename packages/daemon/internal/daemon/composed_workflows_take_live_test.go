@@ -312,7 +312,7 @@ func (f *composedOutside) finish(starts []composedWorkerStart, receipts []report
 func (f *composedOutside) publishPlan(label string, team composedTeam, issue, markdown string) string {
 	f.t.Helper()
 	client, session := f.architectClient(team)
-	answer := f.callWith(client, label, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	answer := f.callWith(client, label, http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": "plan.md", "content": markdown, "actor": map[string]string{"kind": "session", "id": session},
 	}, http.StatusCreated)
 	var uploaded struct {

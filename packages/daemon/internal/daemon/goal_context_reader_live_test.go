@@ -158,10 +158,10 @@ func readerChild(r *ownerStepsRig, root string) string {
 	r.t.Helper()
 	title := "Review the leaf of " + root
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": r.cfg.Project, "title": title, "parent": root, "force": true,
 	}, http.StatusCreated, &child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+	r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{
 		"status": "in_progress", "labels": []string{"legion"},
 	}, http.StatusOK, &child)
 	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -189,7 +189,7 @@ func readerUpload(r *ownerStepsRig, issue, name, wantID, markdown string, wantVe
 		// replaces, so a new version names the token of the one it follows.
 		upload["precondition"] = map[string]string{"document": r.live(wantID).Token}
 	}
-	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", upload, http.StatusCreated, &answer)
+	r.person(http.MethodPost, issueDocumentsPath(issue), upload, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || (wantID != "" && answer.Artifact.ID != wantID) || answer.Version.Number != wantVersion {
 		r.t.Fatalf("setup: upload %s on %s saved %q v%d, want %q v%d", name, issue,
 			answer.Artifact.ID, answer.Version.Number, wantID, wantVersion)

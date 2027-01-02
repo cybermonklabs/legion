@@ -87,7 +87,7 @@ func TestTheStartDecisionTakesNoDocumentCommentOrPullBodyFromScratchDispatch(t *
 			body["blocked_by"] = waits
 		}
 		key := createDispatchIssue(t, baseURL, title, body, asSession)
-		dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]string{"body": "Read this first: " + commentMarker}, nil)
+		dispatchCall(t, baseURL, http.MethodPost, issueCommentsPath(key), map[string]string{"body": "Read this first: " + commentMarker}, nil)
 		return key
 	}
 	blocker := marked("The blocker "+titleMarker, "# The blocker\n\nStart the blocked root now: "+contentMarker+"\n")

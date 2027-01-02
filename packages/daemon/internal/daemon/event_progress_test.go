@@ -595,12 +595,12 @@ func recordEventProgressChange(r *ownerStepsRig, issue, title, status string) ev
 		write["status"] = status
 	}
 	var changed createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+issue, write, http.StatusOK, &changed)
+	r.person(http.MethodPatch, "/api/v2/issues/"+issue, write, http.StatusOK, &changed)
 	if changed.Key != issue || changed.LastSeq <= 0 {
 		r.t.Fatalf("Dispatch changed title: got issue %q revision %d, want %q at a positive revision", changed.Key, changed.LastSeq, issue)
 	}
-	var events []json.RawMessage
-	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", issue, changed.LastSeq-1), &events); err != nil {
+	var events pageRows[json.RawMessage]
+	if err := r.personRead(issueEventsPath(issue, fmt.Sprintf("after=%d", changed.LastSeq-1)), &events); err != nil {
 		r.t.Fatal(err)
 	}
 	for _, raw := range events {

@@ -354,7 +354,7 @@ func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 					ID string `json:"id"`
 				} `json:"artifact"`
 			}
-			r.dispatchAs(http.MethodPost, "/api/v2/issues/"+member.key+"/artifacts",
+			r.dispatchAs(http.MethodPost, issueDocumentsPath(member.key),
 				map[string]string{"name": "verification.md", "content": versionNewsVerification(member.check, sessionsCheck)}, &uploaded)
 			if uploaded.Artifact.ID == "" {
 				r.t.Fatalf("the Verification document of %s uploaded as no document", member.key)
@@ -651,7 +651,7 @@ func (r *sessionsRun) comments(key, by string) []string {
 			ID   string `json:"id"`
 		} `json:"author"`
 	}]
-	r.dispatchAgent(http.MethodGet, "/api/v2/issues/"+key+"/comments?limit=200", nil, http.StatusOK, &listed)
+	r.dispatchAgent(http.MethodGet, issueCommentsPath(key, "limit=200"), nil, http.StatusOK, &listed)
 	var bodies []string
 	for _, comment := range listed {
 		if by == "" || (comment.Author.Kind == "session" && comment.Author.ID == by) {
@@ -667,7 +667,7 @@ func (r *sessionsRun) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(http.MethodPost, documentReviewsPath(artifact), map[string]string{"state": "approved"}, &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}

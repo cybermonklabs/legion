@@ -45,15 +45,15 @@ func TestTheDaemonReadsALongListWholeAgainstScratchDispatch(t *testing.T) {
 	}
 	review := func(version int, state string) {
 		t.Helper()
-		dispatchCall(t, d.base, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews",
+		dispatchCall(t, d.base, http.MethodPost, documentReviewsPath(notes),
 			map[string]any{"version": version, "state": state, "reason": "Round 0"}, nil)
 	}
 	review(1, "approved")
 	var first struct {
 		Token string `json:"token"`
 	}
-	dispatchCall(t, d.base, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", nil, &first)
-	dispatchCall(t, d.base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	dispatchCall(t, d.base, http.MethodGet, "/api/v2/artifacts/"+notes+"?include=text", nil, &first)
+	dispatchCall(t, d.base, http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": "notes.md", "content": "The second draft.\n", "precondition": map[string]string{"document": first.Token},
 	}, nil)
 	review(2, "changes_requested")

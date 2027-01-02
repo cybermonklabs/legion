@@ -136,7 +136,7 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 	var posted struct {
 		ID string `json:"id"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v2/issues/"+child.key+"/comments", map[string]any{
+	r.dispatchAgent(http.MethodPost, issueCommentsPath(child.key), map[string]any{
 		"body": body, "actor": map[string]string{"kind": "session", "id": session},
 	}, 0, &posted)
 	if posted.ID == "" || sessionsApprovedReview(child.key, root.key, r.comments(child.key, "")) == "" {

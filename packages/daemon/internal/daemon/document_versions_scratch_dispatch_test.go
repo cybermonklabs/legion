@@ -183,7 +183,7 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+"/api/v2/issues/"+issueKey+"/artifacts", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+issueDocumentsPath(issueKey), bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("seed: build the upload onto %s: %v", issueKey, err)
 	}

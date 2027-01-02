@@ -68,17 +68,17 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	client := typedPlanDispatchClient(t, cfg)
 	createIssue := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": cfg.Project, "title": title}
+		body := map[string]any{"project": cfg.Project, "title": title, "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var issue scratchIssue
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", body, &issue)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues", body, &issue)
 		return issue.Key
 	}
 	activate := func(issue string) {
 		t.Helper()
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue,
 			map[string]any{"status": "todo", "labels": []string{"legion"}}, nil)
 	}
 	selectPlan := func(issue, child string) {

@@ -418,7 +418,7 @@ func prepareGroupedReturn(t *testing.T, dispatchEnv ...string) groupedReturnSetu
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	producerRefs := planBlock + "a " + planBlock + "b"
 	checkRefs := producerRefs + " " + planBlock + "j"

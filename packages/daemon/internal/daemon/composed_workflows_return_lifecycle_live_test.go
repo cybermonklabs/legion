@@ -233,7 +233,7 @@ func (r *returnLifecycle) recordCheck(revision, verdict string) int64 {
 func (r *returnLifecycle) writeCheck(revision, verdict string) string {
 	t := r.t
 	t.Helper()
-	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/results", map[string]string{
+	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, issueResultsPath(r.issue), map[string]string{
 		"check": returnLifecycleCheck, "commit": revision, "verdict": verdict, "surface": "cli", "run": "check the selected revision",
 		"observed":         "Independent test on " + revision + " returned " + verdict,
 		"negative_control": "Give the test the broken input at the original revision.",
@@ -607,13 +607,14 @@ func testReturnPrerequisiteTester(t *testing.T) {
 		t.Fatalf("opposite ordinary results share the same identity %s", passedResult)
 	}
 	r.requireCheck(revision, "unknown", "pass_and_fail")
-	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPost, "/api/v1/results/"+failedResult+"/retract", map[string]string{
-		"reason": "The first run used an invalid preflight setup. The corrected setup tests the same checkout.",
+	status, answer := dispatchAnswerAs(t, r.board.base, http.MethodPut, "/api/v2/results/"+failedResult+"/state", map[string]string{
+		"state": "retracted", "reason": "The first run used an invalid preflight setup. The corrected setup tests the same checkout.",
 	}, asPerson)
 	var retraction struct {
-		ResultID string `json:"result_id"`
+		ID        string          `json:"id"`
+		Retracted json.RawMessage `json:"retracted"`
 	}
-	if status != http.StatusCreated || json.Unmarshal(answer, &retraction) != nil || retraction.ResultID != failedResult {
+	if status != http.StatusOK || json.Unmarshal(answer, &retraction) != nil || retraction.ID != failedResult || len(retraction.Retracted) == 0 {
 		t.Fatalf("retract the incorrect preflight result %s: HTTP %d %s", failedResult, status, answer)
 	}
 	composedCapture(t, r.name+"-retracted-"+failedResult+".json", json.RawMessage(answer))

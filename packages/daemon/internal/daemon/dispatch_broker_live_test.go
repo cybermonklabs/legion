@@ -288,7 +288,7 @@ func (r *dispatchBrokerRig) setUp() {
 		"The issue every role write of the rig addresses.\n\n:::requirement{#r1}\nA role writes every kind with its own token.\n:::\n")
 	r.pDaemon = r.createIssue(rigP, "The daemon's own reads and writes on an issue of its project", "")
 	r.qIssue = r.createIssue(rigQ, "An issue of the other project", "")
-	r.call(http.MethodPost, "/api/v2/issues/"+r.pIssue+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, issueDocumentsPath(r.pIssue), false, map[string]any{
 		"name": "verification.md", "actor": rigSetupActor,
 		"content": fmt.Sprintf("How %s is proved.\n\n:::check{#%s serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"bash scripts/e2e/dispatch-broker.sh\" negative_control=\"A token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role.\"}\nA role records a result with its own token.\n:::\n",
 			r.pIssue, rigCheck, r.pIssue),
@@ -391,7 +391,7 @@ func (r *dispatchBrokerRig) artifacts(issue string) map[string]string {
 		Name string `json:"name"`
 		Slug string `json:"slug"`
 	}]
-	r.call(http.MethodGet, "/api/v2/issues/"+issue+"/artifacts?limit=200", false, nil, http.StatusOK, &listed)
+	r.call(http.MethodGet, issueDocumentsPath(issue, "limit=200"), false, nil, http.StatusOK, &listed)
 	ids := map[string]string{}
 	for _, artifact := range listed {
 		ids[artifact.Name], ids[artifact.Slug] = artifact.ID, artifact.ID
@@ -459,7 +459,7 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v2/issues/"+issue+"/comments", true, map[string]any{
+	r.call(http.MethodPost, issueCommentsPath(issue), true, map[string]any{
 		"body": "Which branch does this run stand on?", "mentions": []map[string]string{{"target": target}},
 	}, http.StatusCreated, &comment)
 	if comment.ID == "" || len(comment.Deliveries) != 1 || comment.Deliveries[0].Target != target {
@@ -2120,11 +2120,11 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 	})
 	r.call(http.MethodPatch, "/api/v2/issues/"+refs.delivery, true,
 		map[string]any{"repo": rigDeliveryRepository}, http.StatusOK, nil)
-	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, issueDocumentsPath(refs.delivery), false, map[string]any{
 		"actor": rigSetupActor, "name": "verification.md",
 		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, http.StatusCreated, nil)
-	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/results", true, map[string]any{
+	r.call(http.MethodPost, issueResultsPath(refs.delivery), true, map[string]any{
 		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",
@@ -2551,7 +2551,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	var foreignEvents pageRows[struct {
 		ID int64 `json:"id"`
 	}]
-	r.call(http.MethodGet, "/api/v2/issues/"+r.qIssue+"/events?after=0&limit=1", false, nil, http.StatusOK, &foreignEvents)
+	r.call(http.MethodGet, issueEventsPath(r.qIssue, "after=0&limit=1"), false, nil, http.StatusOK, &foreignEvents)
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
@@ -3032,7 +3032,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	var onIssue wholeList[struct {
 		Body string `json:"body"`
 	}]
-	r.call(http.MethodGet, "/api/v2/issues/"+r.pIssue+"/comments?limit=200", false, nil, http.StatusOK, &onIssue)
+	r.call(http.MethodGet, issueCommentsPath(r.pIssue, "limit=200"), false, nil, http.StatusOK, &onIssue)
 	held := 0
 	for _, each := range onIssue {
 		if strings.TrimSpace(each.Body) == comment {

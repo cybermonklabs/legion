@@ -244,7 +244,7 @@ func (p *provenSessionsRun) child(title string) (string, error) {
 
 func (p *provenSessionsRun) events(key string) ([]provenSessionsEvent, error) {
 	var events wholeList[provenSessionsEvent]
-	err := p.personRead("/api/v2/issues/"+key+"/events", &events)
+	err := p.personRead(issueEventsPath(key), &events)
 	return events, err
 }
 

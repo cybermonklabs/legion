@@ -157,7 +157,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 	recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + issue + ":did-not-land"})
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Hand it to Legion."}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPost, issueCommentsPath(issue), map[string]any{"body": "Hand it to Legion."}, nil, asPerson)
 
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))

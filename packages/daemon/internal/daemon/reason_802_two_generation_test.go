@@ -675,7 +675,7 @@ func TestImportKeepsCarriedCompletionAndTheEarlierFailedReport(t *testing.T) {
 
 func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil)
 	transport := signedScratchDaemonTransport(t, "LEGION", http.DefaultTransport)
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), transport)
 	failed := reason802WriterRun{generation: 3, role: "implementer", result: "failed", head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -687,7 +687,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		var created struct {
 			Key string `json:"key"`
 		}
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "LEGION", "title": t.Name(), "labels": []string{"legion"}, "force": true,
 		}, &created)
 		issue := created.Key
@@ -973,7 +973,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "OTHER", "name": "Other scratch project"}, nil)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": "OTHER", "name": "Other scratch project"}, nil)
 		other := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "OTHER", http.DefaultTransport))
 		receipt, err := other.ImportTaskWorkflow(t.Context(), issue, body)
 		var refusal *dispatch.Error

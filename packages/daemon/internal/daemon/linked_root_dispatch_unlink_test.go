@@ -35,8 +35,8 @@ func newScratchCloseRoot(t *testing.T, linked bool) (*scratchDispatch, *dispatch
 	if linked {
 		key := createScratchDispatchIssue(t, board.base)
 		var child scratchIssue
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": project, "title": "A linked issue running as its own tree", "parent": key, "repo": repo, "labels": []string{"legion"},
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": project, "title": "A linked issue running as its own tree", "parent": key, "repo": repo, "labels": []string{"legion"}, "force": true,
 		}, &child, asPerson)
 		issue, parent = child.Key, &key
 	} else {
@@ -93,7 +93,7 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 			reopened := movedByPerson(t, board.base, issue, "in_progress")
 			deliver(scratchLinkedRootEvent(t, board.base, issue, reopened.LastSeq, "issue.updated", "in_progress", "status", "closed_at"))
 			var detached scratchIssue
-			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": nil}, &detached, asPerson)
+			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"parent": nil}, &detached, asPerson)
 			deliver(scratchLinkedRootEvent(t, board.base, issue, detached.LastSeq, "issue.updated", "in_progress", "parent"))
 			if local := recordOf(t, w.pool, w.records, issue); local.Parent != nil || local.LastDispatchSeq != detached.LastSeq ||
 				local.Generation != closed.Generation || local.DispatchStatus != "in_progress" {

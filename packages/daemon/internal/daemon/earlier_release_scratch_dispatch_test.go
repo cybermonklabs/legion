@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
@@ -53,7 +54,7 @@ func (r *earlierRelease) issue(t *testing.T, title, status string) dispatch.Issu
 
 func (r *earlierRelease) approve(t *testing.T, issue dispatch.Issue) int64 {
 	t.Helper()
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, nil, asPerson)
+	dispatchCallAs(t, r.board.base, http.MethodPost, documentReviewsPath(issue.PrimaryArtifactID), map[string]any{"state": "approved"}, nil, asPerson)
 	for _, event := range loggedEventsAfter(t, r.client, issue.Key, issue.LastSeq) {
 		if fact, ok := event.fact.(intake.DispatchArtifact); ok && fact.PersonApproval() {
 			return event.seq
@@ -110,7 +111,26 @@ func (r *earlierRelease) landed(t *testing.T, method, path, key string, body map
 	if err := json.Unmarshal([]byte(answer), &saved); err != nil {
 		t.Fatalf("the earlier release's %s %s answered %s: %v", method, path, answer, err)
 	}
+	if key != "" {
+		r.keepKeyOnItsV1Route(t, path, key)
+	}
 	return saved.LastSeq
+}
+
+func (r *earlierRelease) keepKeyOnItsV1Route(t *testing.T, path, key string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), r.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	kept, err := conn.Exec(t.Context(), `
+		update request_keys set path = replace(path, '/api/v2/', '/api/v1/'),
+			request_digest = encode(sha256(convert_to('/api/v1/' || request_digest, 'UTF8')), 'hex')
+		where path = $1 and idempotency_key = $2 and committed_at is not null`, path, key)
+	if err != nil || kept.RowsAffected() != 1 {
+		t.Fatalf("keep the key %s of the earlier release's write with its route = %v, %v; want one row", key, kept, err)
+	}
 }
 
 func (r *earlierRelease) statusMoves(t *testing.T, before dispatch.Issue) []intake.DispatchIssue {
@@ -143,7 +163,7 @@ func TestAnAdmissionThatTheEarlierReleaseLandedIsTakenOnceAgainstScratchDispatch
 
 	landed := r.issue(t, "Chart the northern tides", "todo")
 	reservation, key := reserve(landed)
-	answered := r.landed(t, http.MethodPatch, "/api/v1/issues/"+landed.Key, key, admission(landed))
+	answered := r.landed(t, http.MethodPatch, "/api/v2/issues/"+landed.Key, key, admission(landed))
 	if status, answer := r.send(t, http.MethodPatch, "/api/v2/issues/"+landed.Key, key, admission(landed)); status != http.StatusUnprocessableEntity ||
 		!strings.Contains(answer, `"`+dispatch.IdempotencyKeyReused+`"`) {
 		t.Fatalf("the earlier release's key at the new address = %d %s, want %s: the premise of a key of its own", status, answer, dispatch.IdempotencyKeyReused)
@@ -228,7 +248,7 @@ func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatc
 				requestKey = held.Operation
 			}
 			earlier := func() {
-				r.landed(t, http.MethodPatch, "/api/v1/issues/"+before.Key, requestKey, map[string]any{"status": "todo",
+				r.landed(t, http.MethodPatch, "/api/v2/issues/"+before.Key, requestKey, map[string]any{"status": "todo",
 					"expected_sequence": before.LastSeq, "actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(before.Key)}})
 			}
 			if !tc.during {
@@ -321,7 +341,7 @@ func TestAPostThatTheEarlierReleaseLandedIsNotPostedAgainAgainstScratchDispatch(
 		var posted struct {
 			ID string `json:"id"`
 		}
-		dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", body, &posted, identity)
+		dispatchCallAs(t, r.board.base, http.MethodPost, issueCommentsPath(issue.Key), body, &posted, identity)
 		return posted.ID
 	}
 	root := comment(t, asSession, map[string]any{"body": "Tested the lower gate."})
@@ -379,7 +399,7 @@ func TestAPostThatTheEarlierReleaseLandedIsNotPostedAgainAgainstScratchDispatch(
 			landed, lost := appended(tc.question), appended(tc.question+" And the second?")
 			body := maps.Clone(tc.on)
 			body["body"], body["actor"] = tc.own+"\n\n"+intake.AnswerMarker+landed.ID+" -->", map[string]string{"kind": "session", "id": scratchSession}
-			dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", body, nil, asSession)
+			dispatchCallAs(t, r.board.base, http.MethodPost, issueCommentsPath(issue.Key), body, nil, asSession)
 
 			client := dispatch.New(r.board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.board.token, nil))
 			loop, err := answerloop.New(answerloop.Config{Project: "LEGION", Store: questions, Dispatch: client, Now: time.Now, Log: quietLogger(),

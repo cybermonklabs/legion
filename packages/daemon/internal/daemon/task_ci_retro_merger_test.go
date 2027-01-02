@@ -32,7 +32,7 @@ func TestCIFailureDuringRetroAndMergeWaitsForTheMerger(t *testing.T) {
 The change builds.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#work role="implementer" merges="true" workspace="worktree"}
 Implement the change.
 :::

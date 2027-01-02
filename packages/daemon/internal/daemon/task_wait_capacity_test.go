@@ -756,7 +756,7 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 func onlyEligibilityMoved(t *testing.T, baseURL, issue, blocker string, revision int64) {
 	t.Helper()
 	var events wholeList[scratchEvent]
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+issue+"/events", nil, &events)
+	dispatchCall(t, baseURL, http.MethodGet, issueEventsPath(issue), nil, &events)
 	moved := slices.DeleteFunc(events, func(event scratchEvent) bool { return event.Seq != revision+1 })
 	var eligibility struct {
 		Key           string   `json:"key"`

@@ -1577,7 +1577,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v2/issues/"+issue.key+"/artifacts",
+	r.dispatch.user(http.MethodPost, issueDocumentsPath(issue.key),
 		map[string]string{"name": "plan.md", "content": r.planText(issue)}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
@@ -1618,7 +1618,7 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v2/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, documentReviewsPath(issue.spec), map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})

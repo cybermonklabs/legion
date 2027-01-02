@@ -73,7 +73,7 @@ func dumpIssueEvents(base, key string) ([]json.RawMessage, error) {
 	all := []json.RawMessage{}
 	after := -1
 	for range 100 {
-		path := fmt.Sprintf("/api/v2/issues/%s/events?limit=%d", url.PathEscape(key), page)
+		path := issueEventsPath(key, fmt.Sprintf("limit=%d", page))
 		if after >= 0 {
 			path += fmt.Sprintf("&after=%d", after)
 		}

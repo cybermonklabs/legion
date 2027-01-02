@@ -293,7 +293,7 @@ func (r *handoffRecordsLive) approveSourceSpec(issue, artifact string) handoffSp
 		t.Fatalf("Dispatch has no primary spec for %s", issue)
 	}
 	var review handoffSpecReview
-	r.dispatch.user(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews",
+	r.dispatch.user(http.MethodPost, documentReviewsPath(artifact),
 		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, &review)
 	if review.ID == "" || !review.matches(artifact, 1) {
 		t.Fatalf("the review of %s's spec = %+v, want approval of %s at version 1", issue, review, artifact)
@@ -393,12 +393,12 @@ func (d *handoffDispatch) approveTesterCheck(issue, check string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	d.user(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+	d.user(http.MethodPost, issueDocumentsPath(issue), map[string]string{
 		"name": "verification.md",
 		"content": ":::check{#" + check + " when=\"before_merge\" surface=\"cli\" run=\"check implementation\"}\n" +
 			"The implementation passes its independent check.\n:::\n",
 	}, http.StatusCreated, &created)
-	d.user(http.MethodPost, "/api/v2/artifacts/"+created.Artifact.ID+"/reviews",
+	d.user(http.MethodPost, documentReviewsPath(created.Artifact.ID),
 		map[string]any{"state": "approved", "version": 1}, http.StatusCreated, nil)
 }
 
