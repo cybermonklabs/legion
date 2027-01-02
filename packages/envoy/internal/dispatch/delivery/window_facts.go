@@ -632,9 +632,9 @@ func windowReviewer(login string) string {
 // and that has an approval a writers-only read returned (pull_request_reviews.write_access), is
 // queued, has its reviews unread, an approval no writers-only read has returned among the reasons,
 // or has a queue place no read has answered (windowSubject);
-// and every open row a chain from one of those reaches by head_ref, up to the default branch. A
-// chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
-// answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
+// and every open row a chain from one of those reaches by head_ref, up to the default branch.
+// A chain steps onto one pull request per head branch, which the answer marks SelectedLayer.
+// Branches from a fork and heads recovered only for verification supply no layer.
 // Before the reconcile's first complete read the default branch is unknown: every approved,
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
@@ -686,7 +686,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	if err != nil {
 		return read, err
 	}
-	byHeadRef := windowLayers(all)
+	byHeadRef := windowLayers(all, every)
 	selected := make([]bool, len(all))
 	for i, p := range all {
 		if !windowSubject(p, read.Repository, check) && !(every && windowEverySubject(p, read.Repository)) {
@@ -735,10 +735,10 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	return read, nil
 }
 
-func windowLayers(all []WindowPullRequest) map[string]int {
+func windowLayers(all []WindowPullRequest, every bool) map[string]int {
 	byHeadRef := make(map[string]int, len(all))
 	for i, p := range all {
-		if p.closedRead || p.cross != nil && *p.cross {
+		if p.closedRead || !every && p.Head.recoveredForVerification || p.cross != nil && *p.cross {
 			continue
 		}
 		if taken, ok := byHeadRef[p.Head.HeadRef]; ok && (all[taken].cross != nil || p.cross == nil) {
@@ -842,6 +842,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var mergeableReadAt, requiredCheckStart *time.Time
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
+			&p.Head.recoveredForVerification,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
@@ -968,6 +969,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	}
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
+			h.recovered_for_verification,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
 			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),

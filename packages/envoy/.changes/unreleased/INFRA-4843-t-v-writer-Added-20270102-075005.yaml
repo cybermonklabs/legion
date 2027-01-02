@@ -1,21 +1,30 @@
 kind: Added
 body: |-
-  Dispatch posts its own finished check run, `Dispatch verification`, on the open pull request
-  heads of each repository in `DISPATCH_VERIFICATION_REPOS`. An input that can change a decision
-  (check states, step records, task runs, reports and launches, the design gate, head rows, issue
-  links, fork facts and stacked bases) marks its issue owed in `verification_owed`; a change of
-  which pull requests decide at a head marks every open pull request there. The writer decides
-  each open pull request of an owed issue twice, and stores and posts nothing where the two reads
-  differ. It stores each changed decision in `verification_decisions` with its revision, and posts
-  one run for each head through the named check publisher. A head passes only where every pull
-  request that decides there passes; where a pull request of the repository is open at a head,
-  forks there decide nothing. A run whose conclusion, title, summary and revision are unchanged is
-  not posted again, and a success is not posted where a newer decision superseded it or the pull
-  request left that head. At boot the writer marks each head that has no run of its App carrying
-  the newest decision. Each post logs `dispatch: verification: posted the check run` once for each
-  pull request that decides it, with `repository`, `pr`, `head`, `check_run_id`, `conclusion` and
-  the `revision` of that pull request's own decision. The writer keeps the run it logged last at
-  each head in `verification_logged_runs`, so a post whose read failed is logged by the retry.
+  Dispatch publishes `Dispatch verification` on open pull request heads in
+  `DISPATCH_VERIFICATION_REPOS`. Input writes queue their marks without locking an issue's owed
+  row. At commit PostgreSQL advances each affected issue's generation once, in issue-key order,
+  and wakes the writer. The writer serves only the mark version it read and retains backoff
+  when any head of an issue fails.
+
+  Each round reads the open heads for all owed issues together, including heads whose last
+  stored decision names a former owner. An unowned pull request fails verification. A head passes
+  when every deciding pull request passes. The writer stores a new revision when a pull request's
+  head, owner or decision changes. The writer checks branches, ownership and privacy before
+  rendering and rechecks those facts, owed marks and revisions before sending either conclusion.
+  Changes to a head branch, link ownership or stacked base state wake the affected issues.
+
+  Catch-up queues issues and open heads with stored successes when the App, repository list
+  or canonical origin changes. With the same scope on restart it marks heads that lack a current
+  confirmed publication for the deciding pull requests. Publication reads use lower-case repository keys.
+  Membership changes queue the published head itself while a pull request remains open there.
+  Task report decision changes wake the issue even when the report's state stays the same.
+  The writer keeps unmatched posts owed and logs `dispatch: verification: posted the check run`
+  for each deciding pull request before saving the receipt. An interrupted receipt can replay those
+  lines. Recovery includes acknowledged updates and pull requests that moved or closed.
+  Each run's summary links each pull request's stored decision on Dispatch's canonical address
+  (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
+  beside the `dispatch verification` command that prints it; with no server URL it names the
+  command alone. Neither names anything of an issue of a private project.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843

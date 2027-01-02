@@ -60,7 +60,7 @@ func newWriterCarryRig(t *testing.T) writerCarryRig {
 	testserver.HoldRole(t, r.Handler, apitest.CarryIssue, "tester", apitest.CarrySession)
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	publisher := &keptPublisher{}
-	return writerCarryRig{MarksRig: r, publisher: publisher, writer: &verification.Writer{AppID: 1, Pool: database.Pool,
+	return writerCarryRig{MarksRig: r, publisher: publisher, writer: &verification.Writer{AppID: 1,
 		Reader: delivery.NewVerificationReader(deps), Publisher: publisher,
 		Repos: verification.RepoEntries{{Repo: apitest.MarksOwnRepo, Project: apitest.MarksProject}}}}
 }
@@ -68,7 +68,7 @@ func newWriterCarryRig(t *testing.T) writerCarryRig {
 func (r writerCarryRig) storedK1(t *testing.T, head string) []verificationCounted {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := r.Database.Pool.Exec(ctx, `insert into verification_owed (issue_key) values ($1)`, apitest.CarryIssue); err != nil {
+	if _, err := r.Database.Pool.Exec(ctx, `select verification_owe($1)`, apitest.CarryIssue); err != nil {
 		t.Fatalf("owe the writer %s: %v", apitest.CarryIssue, err)
 	}
 	lease, err := r.Database.Pool.Acquire(ctx)

@@ -214,11 +214,12 @@ func (s *server) writeStoredVerification(w http.ResponseWriter, r *http.Request,
 
 // verificationIssueVisible reports whether the viewer can see the issue's project.
 func verificationIssueVisible(ctx context.Context, pool *store.Pool, issue string, viewer model.Viewer) (bool, error) {
-	var visible bool
-	if err := pool.QueryRow(ctx, apidelivery.IssueVisibleToViewer, issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+	statement := `select (select ` + access.ProjectClause("i.project_key", "$2") + ` from issues i where i.key = $1::text)`
+	var visible *bool
+	if err := pool.QueryRow(ctx, statement, issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
 		return false, fmt.Errorf("read the visibility of %s: %w", issue, err)
 	}
-	return visible, nil
+	return visible != nil && *visible, nil
 }
 
 // verificationV2Of answers a decision of the pull request at pr.Head, stored at revision (0 for a

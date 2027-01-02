@@ -273,6 +273,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"user_threads_comment":                                  {},
 	"user_threads_message":                                  {},
 	"user_threads_record":                                   {},
+	"verification_flush_owed":                               {},
 	"verification_owe":                                      {},
 	"verification_owe_head":                                 {},
 	"verification_owe_on_check_state_sets":                  {},

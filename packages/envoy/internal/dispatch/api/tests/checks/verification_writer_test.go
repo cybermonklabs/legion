@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,7 +69,6 @@ func newAPIWriter(t *testing.T, served *api.ServerForTest, project string) *apiW
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	return &apiWriter{t: t, pool: pool, github: github, logs: logs, writer: &verification.Writer{
 		AppID:  client.AppID(),
-		Pool:   pool,
 		Reader: apidelivery.NewVerificationReader(*deps),
 		Publisher: &mergewindow.CheckPublisher{Pool: pool, GitHub: client, CheckName: checknames.DispatchVerificationCheck,
 			Tables: mergewindow.CheckRunTables, Log: log, Clock: clock.Real()},
@@ -340,6 +341,132 @@ func TestThePublishedDecisionAtAMergeOfMainCountsNoManualPassWithoutARecord(t *t
 	run, _ := w.run(apitest.NewHeadCommit)
 	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
 		t.Fatalf("at M, with k1 recorded at C alone, #70's run is %+v; want a failure that names k1", run)
+	}
+}
+
+func TestTheWriterRequiresAManualResultAtARealMergeOfMain(t *testing.T) {
+	// Not parallel: it turns off DISPATCH_FORWARD_MERGE_MANUAL_RESULTS.
+	t.Setenv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "off")
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+	parent, merge := verificationMergeOfMain(t, origin, work)
+	r.push(t, 70, "feature", apitest.HeadCommit, parent)
+	r.Pass(t, "k1", parent)
+	recordAssigneeGateAcceptanceOf(t, r, 70, parent)
+	w.pass()
+	if run, _ := w.run(parent); run.Conclusion != "success" {
+		t.Fatalf("at the first parent, #70's run is %+v; want success", run)
+	}
+	r.push(t, 70, "feature", parent, merge)
+	recordAssigneeGateAcceptanceOf(t, r, 70, merge)
+	w.pass()
+	if run, _ := w.run(merge); run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
+		t.Fatalf("at the merge, with k1 recorded at %s alone, #70's run is %+v; want a failure that names k1", parent, run)
+	}
+	r.Pass(t, "k1", merge)
+	verificationCheckStates(t, r)()
+	w.pass()
+	if run, _ := w.run(merge); run.Conclusion != "success" {
+		t.Fatalf("at the merge, after recording k1 at %s, #70's run is %+v; want success", merge, run)
+	}
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	if answer.Revision <= 0 || answer.Head != merge || !answer.Pass || answer.LegionPR || len(answer.Missing) != 0 ||
+		len(answer.Counted) != 2 || answer.Counted[0].Kind != "check" ||
+		answer.Counted[0].ID != "k1" || answer.Counted[0].Commit != merge || answer.Counted[0].Carried != nil {
+		t.Fatalf("stored decision at the merge = %+v; want success with the manual result counted at %s", answer, merge)
+	}
+}
+
+func TestAPassThenAMergeOfMainThenACommitEachPostTheirOwnHeadsRun(t *testing.T) {
+	// Not parallel: it turns off DISPATCH_FORWARD_MERGE_MANUAL_RESULTS.
+	t.Setenv("DISPATCH_FORWARD_MERGE_MANUAL_RESULTS", "off")
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+	parent, merge := verificationMergeOfMain(t, origin, work)
+	next := origin.Commit(t, work, merge, "change after the merge", map[string]string{"feature.txt": "a further change\n"})
+
+	type write struct{ head, method, conclusion string }
+	var want []write
+	for _, step := range []struct {
+		before, head, conclusion string
+	}{
+		{apitest.HeadCommit, parent, "success"},
+		{parent, merge, "failure"},
+		{merge, next, "failure"},
+	} {
+		r.push(t, 70, "feature", step.before, step.head)
+		recordAssigneeGateAcceptanceOf(t, r, 70, step.head)
+		if step.head == parent {
+			r.Pass(t, "k1", parent)
+		}
+		w.pass()
+		want = append(want, write{step.head, http.MethodPost, step.conclusion})
+		posted := w.github.Posted()
+		got := make([]write, 0, len(posted))
+		for _, run := range posted {
+			got = append(got, write{run.Head, run.Method, run.Conclusion})
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("GitHub writes after moving to %s = %+v; want %+v", step.head, got, want)
+		}
+		if step.conclusion == "failure" && !strings.Contains(posted[len(posted)-1].Summary, "missing check: k1 ") {
+			t.Fatalf("the run at %s has summary %q; want it to name the missing check k1", step.head, posted[len(posted)-1].Summary)
+		}
+	}
+}
+
+func verificationMergeOfMain(t *testing.T, origin *mergewindowtest.Origin, work string) (parent, merge string) {
+	t.Helper()
+	parent = origin.SHA("p11")
+	base := origin.Commit(t, work, origin.SHA("main"), "advance main", map[string]string{"base.txt": "a main-branch change\n"})
+	origin.Git(t, work, "push", "--quiet", "origin", base+":refs/heads/main")
+	origin.Git(t, work, "checkout", "--quiet", "--detach", parent)
+	origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", "origin/main")
+	merge = origin.Git(t, work, "rev-parse", "HEAD")
+	origin.Push(t, work, merge)
+	if parents := origin.Git(t, work, "rev-list", "--parents", "-n", "1", merge); parents != merge+" "+parent+" "+base {
+		t.Fatalf("merge ancestry = %s; want the pull request head %s merged with main at %s", parents, parent, base)
+	}
+	return parent, merge
+}
+
+func TestARequiredCheckResultArrivingAtTheHeadTurnsTheRunToSuccess(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	w := newAPIWriter(t, r.served, "GATE")
+	settle := verificationCheckStates(t, r)
+	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	settle()
+	w.pass()
+	before := w.revision(70)
+	if run, _ := w.run(apitest.HeadCommit); before == 0 || run.Conclusion != "failure" || !strings.Contains(run.Summary, "missing check: k1 ") {
+		t.Fatalf("with #70 accepted and no result at its head, revision %d and run %+v; want a stored failure naming k1", before, run)
+	}
+	r.Pass(t, "k1", apitest.HeadCommit)
+	settle()
+	w.pass()
+	after := w.revision(70)
+	if run, _ := w.run(apitest.HeadCommit); after <= before || run.Conclusion != "success" {
+		t.Fatalf("after recording k1 at #70's head, revision %d (was %d) and run %+v; want a new revision and success", after, before, run)
+	}
+}
+
+func verificationCheckStates(t *testing.T, r gateRig) func() {
+	t.Helper()
+	database := api.ServerDepsForTest(r.served).Store
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := &testserver.CheckStatesRig{Database: database, Served: r.served, Callers: callers}
+	rig.Settler = rig.NewSettler(t, "check states")
+	return func() {
+		t.Helper()
+		testserver.SettleOwed(t, rig)
 	}
 }
 
