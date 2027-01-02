@@ -39,7 +39,10 @@ const REPLACED = [
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
-const SHELL_POLLS = [/^\/api\/v2\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
+const SHELL_POLLS = [
+  /^\/api\/v2\/agents\/states(\?|$)/,
+  /^\/api\/v2\/me\/credential-requests(\?|$)/,
+];
 
 interface Seeded {
   readonly question: string;

@@ -44,6 +44,7 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
 import { thePageLeftItThere } from "../../lib/readers-place";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { credentialPage } from "../credentials/pending-fixture";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useReferenceQuery } from "../refs/reference-queries";
@@ -2239,7 +2240,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", 0);
   listed([session]);
   const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
     [

@@ -1,17 +1,34 @@
-import type { CredentialPendingRow } from "@legion/contracts";
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import type { CredentialPendingRow } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
-import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
+import {
+  type CredentialRequests,
+  credentialPendingKey,
+  credentialPendingQuery,
+  credentialWaitingCountQuery,
+} from "../../api/credential-pending";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { armHeldClick } from "../../components/held-press";
+import {
+  causedByReader,
+  focusableIn,
+  focusedOutOfSight,
+  focusNoScroll,
+  inSightWhole,
+  ownStopOf,
+  pressLive,
+  pressOfWrite,
+  useFocusLossOwner,
+  type WritePress,
+} from "../../components/focus-place";
+import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -56,7 +73,6 @@ function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
 function RequestReasonLine({ reason }: { reason: string }): ReactNode {
   return (
     <span className={`${textMutedOnCanvas} whitespace-pre-wrap [overflow-wrap:anywhere]`}>
-      {}
       {reason === "" ? "It gives no reason." : reason}
     </span>
   );
@@ -101,16 +117,18 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
     onError: () => {
-      void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
     },
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
-    onSuccess: (_result, { recordId }, press: WritePress) =>
-      holdThrough(
+    onSuccess: (_result, { recordId }, press: WritePress) => {
+      void queryClient.invalidateQueries({ queryKey: credentialWaitingCountQuery().queryKey });
+      return holdThrough(
         recordId,
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
-      ),
+      );
+    },
     request: ({ recordId }) => credentialDismissalRequest(recordId),
     target: () => undefined,
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
@@ -162,7 +180,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
 }
 
 export function CredentialRequestsSection({
-  credentials: { requests, status },
+  credentials: { next, requests, status },
   elementTiming,
 }: {
   credentials: CredentialRequests;
@@ -171,15 +189,46 @@ export function CredentialRequestsSection({
   const { agents, isError, isPending, refilling } = useAgentStates({
     sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
   });
+  const section = useRef<HTMLElement>(null);
+  const heldBeforeRead = useRef<ReadonlySet<string | null>>(new Set());
+  const morePressed = useRef<WritePress>(null);
+  const more = useReadPress(next?.reading === true, () => {
+    morePressed.current = pressOfWrite();
+    return next?.read();
+  });
+  const hasMore = next !== undefined;
+  useLayoutEffect(() => {
+    if (hasMore) heldBeforeRead.current = new Set(requests.map((row) => row.record_id));
+  }, [hasMore, requests]);
+  const firstNewStop = () => {
+    const rows = [...(section.current?.querySelectorAll("[data-credential-request]") ?? [])];
+    const held = rows.filter((row) =>
+      heldBeforeRead.current.has(row.getAttribute("data-credential-request"))
+    );
+    const clips = new Map<Element, boolean>();
+    return [...rows.filter((row) => !held.includes(row)), ...held.slice(-1)]
+      .map((row) => focusableIn(row)[0])
+      .find((stop) => stop !== undefined && inSightWhole(stop, clips));
+  };
+  useFocusLossOwner(section, () => {
+    if (!pressLive(morePressed.current) || focusedOutOfSight()) return false;
+    const stop = firstNewStop();
+    return stop !== undefined && focusNoScroll(stop);
+  });
+  const moreLeft = useFocusHandOff((control) =>
+    section.current === null || causedByReader(control)
+      ? undefined
+      : (firstNewStop() ?? ownStopOf(section.current))
+  );
   if (status === "failed") {
     return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }
-  if (requests.length === 0) {
+  if (requests.length === 0 && next === undefined) {
     return null;
   }
 
   return (
-    <section aria-labelledby="credential-requests-heading" className="mb-6">
+    <section aria-labelledby="credential-requests-heading" className="mb-6" ref={section}>
       <h2
         className={`text-sm font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
@@ -192,7 +241,7 @@ export function CredentialRequestsSection({
         {requests.map((row) => {
           const isSignIn = signInScopes(row) !== null;
           return (
-            <li key={row.record_id}>
+            <li data-credential-request={row.record_id} key={row.record_id}>
               {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
               <div className="mt-1 flex flex-col gap-1 text-xs">
                 {!isSignIn && (
@@ -212,6 +261,24 @@ export function CredentialRequestsSection({
           );
         })}
       </ul>
+      {next === undefined ? null : (
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          {next.failed ? (
+            <p className={`text-sm ${dangerText}`} role="alert">
+              Couldn't load more credential requests.
+            </p>
+          ) : null}
+          <Button
+            onClick={more.onClick}
+            pending={next.reading}
+            ref={moreLeft}
+            type="button"
+            variant="ghost"
+          >
+            {next.failed ? "Retry" : "Show more credential requests"}
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

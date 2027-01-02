@@ -111,6 +111,10 @@ esac
 echo "stand-in go: $*" >&2
 exit 64
 `,
+  flock: `#!/bin/bash
+echo "stand-in flock: $*" >&2
+exit 64
+`,
   bun: `#!/bin/bash
 set -u
 case "\${1:-} \${2:-}" in
@@ -633,7 +637,7 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short")
   );
 
-  test("with --earlier, a machine without Go is refused before any read, unless a bus is given", async () => {
+  test("a machine without Go is refused before any read, with a bus given too, unless a folder holds the built broker", async () => {
     const withoutGo = mkdtempSync(join(fixtures, "without-go-"));
     for (const name of ["crane", "bun", "bunx"]) {
       symlinkSync(join(bin, name), join(withoutGo, name));
@@ -645,22 +649,29 @@ describe.concurrent("release-smoke.sh", () => {
       if (found === null) throw new Error(`this row needs ${name} on PATH`);
       symlinkSync(found, join(withoutGo, name));
     }
-    const refusal = "the command go is needed";
-    const args = [tag, earlierRow, "--earlier", earlier];
-    const refused = await smoke(args, { shell: { PATH: withoutGo } });
-    expect(refused).toMatchObject({
-      code: 2,
-      stdout: "",
-      stderr: expect.stringContaining(refusal),
-    });
-    const buses: Record<string, string>[] = [
-      { DISPATCH_E2E_BROKER_BIN_DIR: bin },
-      { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
-    ];
-    for (const bus of buses) {
-      const given = await smoke(args, { shell: { ...bus, PATH: withoutGo } });
-      expect(given.stderr).not.toContain(refusal);
+    const twoServers = [tag, earlierRow, "--earlier", earlier];
+    const bus = { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" };
+    const broker = { DISPATCH_E2E_BROKER_BIN_DIR: bin };
+    // With no tag published, a run that is not refused ends at the digests and starts no stack.
+    const smokeWithoutGo = (args: readonly string[], given: Readonly<Record<string, string>>) =>
+      smoke(args, { shell: { ...given, PATH: withoutGo }, tags: {} });
+    const refused = await Promise.all([
+      smokeWithoutGo([tag, row], {}),
+      smokeWithoutGo(twoServers, {}),
+      smokeWithoutGo(twoServers, bus),
+    ]);
+    for (const run of refused) {
+      expect(run).toMatchObject({
+        code: 2,
+        stdout: "",
+        stderr: expect.stringContaining("the command go is needed"),
+      });
     }
+    const started = await Promise.all([
+      smokeWithoutGo(twoServers, broker),
+      smokeWithoutGo(twoServers, { ...broker, ...bus }),
+    ]);
+    for (const run of started) expect(run.record?.result, run.stderr).toBe("UNKNOWN");
   }, 50_000);
 
   test(

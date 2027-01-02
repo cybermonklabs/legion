@@ -61,7 +61,10 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
-  http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
+  http.get("/api/v2/me/credential-requests", ({ request }) => {
+    const counts = new URL(request.url).searchParams.get("limit") === "0";
+    return Response.json({ items: [], next: null, total: counts ? 0 : null });
+  }),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),

@@ -24,7 +24,7 @@ import {
 import type { ReactNode } from "react";
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
-import { credentialPendingQuery } from "../api/credential-pending";
+import { credentialPendingQuery, credentialWaitingCountQuery } from "../api/credential-pending";
 import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
@@ -807,29 +807,38 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
   }
 });
 
-test("the credential list held null is asked again after a gap", async () => {
+test("after a gap a credential count held null is asked again, and a list held null that nothing draws is left to its next reader", async () => {
   jest.useFakeTimers();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null);
   const queryClient = newClient();
+  const list = credentialPendingQuery();
+  const count = credentialWaitingCountQuery();
   let hook: { unmount: () => void } | undefined;
   try {
-    await queryClient.prefetchQuery(credentialPendingQuery());
-    expect(queryClient.getQueryData(credentialPendingQuery().queryKey)).toBeNull();
+    await queryClient.prefetchInfiniteQuery(list);
+    await queryClient.prefetchQuery(count);
+    expect(queryClient.getQueryData(list.queryKey)?.pages).toEqual([null]);
+    expect(queryClient.getQueryData(count.queryKey)).toBeNull();
     hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
     openFeed();
 
     rotate();
     await advance(150);
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(getCredentialWaitingCount).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(list.queryKey)?.pages).toEqual([null]);
 
     const before = sockets.sockets.length;
     act(() => sockets.latest().restart());
     await waitFor(() => expect(sockets.sockets).toHaveLength(before + 1));
     openFeed("0", true);
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getCredentialWaitingCount).toHaveBeenCalledTimes(2));
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(list.queryKey)).toBeUndefined();
   } finally {
     hook?.unmount();
     getCredentialPending.mockRestore();
+    getCredentialWaitingCount.mockRestore();
     realClock();
   }
 });

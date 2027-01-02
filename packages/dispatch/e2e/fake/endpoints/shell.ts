@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from "@legion/contracts";
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { Result } from "../../../web/src/api/paths";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import { pinnedIssues } from "./issues";
@@ -18,12 +19,23 @@ export const shellEndpoints: readonly Endpoint[] = [
   myInbox,
   myReplies,
   getEndpoint(
-    "/api/v1/credential-requests",
+    "/api/v2/me/credential-requests",
     (world, ask) => {
-      if (singleQuery(ask, "approver") !== "me") throw new UnmodelledQuery("expected approver=me");
-      return { pending: [...world.credentialRequests] };
+      const waiting = world.credentialRequests.filter(awaitsDecision);
+      switch (ask.query.toString()) {
+        case "limit=50":
+          return { items: [...world.credentialRequests], next: null, total: null };
+        case "state=pending&limit=0":
+          return { items: [], next: null, total: waiting.length };
+        case "state=pending&sort=requested_at&limit=1": {
+          const oldest = waiting.sort((a, b) => a.requested_at.localeCompare(b.requested_at));
+          return { items: oldest.slice(0, 1), next: null, total: null };
+        }
+        default:
+          throw new UnmodelledQuery("expected the list, the count or the oldest of the requests");
+      }
     },
-    ["approver"]
+    ["limit", "sort", "state"]
   ),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
   getEndpoint("/api/v1/projects", (world) =>

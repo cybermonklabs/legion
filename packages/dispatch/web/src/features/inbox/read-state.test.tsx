@@ -39,6 +39,7 @@ import {
 } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { compareTimestamps } from "../../lib/timestamps";
+import { credentialPage } from "../credentials/pending-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
@@ -158,7 +159,8 @@ function newestTurn(id: string): Element {
 
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", 0);
   restores.push(
     mockCommentThreadReads([
       {
@@ -562,7 +564,8 @@ test.each(["comment", "ask"] as const)(
     const narrow = widenToReadingPane();
     const viewport = installIntersectionObserver();
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getCredentialPending", { pending: [] });
+    spy("getCredentialPending", credentialPage([]));
+    spy("getCredentialWaitingCount", 0);
     spy("getIssueSubscribers", { rows: [] });
     const reads = threadReads(kind);
     restores.push(reads.read);
@@ -645,7 +648,8 @@ test("a question's thread is not read while its newest reply is below the fold o
   const narrow = widenToReadingPane();
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", 0);
   spy("getIssueSubscribers", { rows: [] });
   const reads = threadReads("ask");
   restores.push(reads.read);
@@ -693,7 +697,8 @@ test("a question's thread with neither a reply nor an answer is read once the qu
   const narrow = widenToReadingPane();
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", { pending: [] });
+  spy("getCredentialPending", credentialPage([]));
+  spy("getCredentialWaitingCount", 0);
   spy("getIssueSubscribers", { rows: [] });
   const read = spyOn(api, "getAsk").mockResolvedValue({
     ...askRead(openAsk({ created_at: LATER, id: "thread-1", issue_key: "CORE-1" })),

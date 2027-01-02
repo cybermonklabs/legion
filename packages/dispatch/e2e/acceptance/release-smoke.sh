@@ -214,7 +214,7 @@ if [[ -n $earlier ]]; then
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
 fi
 needed=(git crane jq curl sha256sum cmp tar bun bunx)
-[[ -z $earlier || -n ${DISPATCH_E2E_BROKER_BIN_DIR:-}${DISPATCH_E2E_NATS_URLS:-} ]] || needed+=(go)
+[[ -n ${DISPATCH_E2E_BROKER_BIN_DIR:-} ]] || needed+=(go flock)
 for command in "${needed[@]}"; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
 done
