@@ -640,8 +640,9 @@ func (r *failoverRun) readLoad(path string) {
 			Entries  []mixEntryRecord  `json:"entries"`
 			Schedule mixScheduleRecord `json:"schedule"`
 		} `json:"mix"`
-		Warmup warmupRecord `json:"warmup"`
-		Window windowRecord `json:"window"`
+		Warmup  warmupRecord     `json:"warmup"`
+		Window  windowRecord     `json:"window"`
+		Minutes []minuteFailures `json:"minutes"`
 	}
 	if err == nil {
 		err = json.Unmarshal(text, &sum)
@@ -650,7 +651,7 @@ func (r *failoverRun) readLoad(path string) {
 		r.record.Load.SummaryError = err.Error()
 		return
 	}
-	r.record.Load.SentPerS, r.record.Load.Window = sum.Requests.SentPerS, sum.Window
+	r.record.Load.SentPerS, r.record.Load.Window, r.record.Load.Minutes = sum.Requests.SentPerS, sum.Window, sum.Minutes
 	var mean, writes float64
 	for _, e := range sum.Mix.Entries {
 		mean += e.PerSecond
