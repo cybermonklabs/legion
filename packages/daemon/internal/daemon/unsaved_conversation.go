@@ -312,11 +312,6 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		if told {
 			return nil
 		}
-		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
-			where source = $1 and starts_with(event_id, $2) and processed_at > now() - $3::interval)`,
-			unsavedNoticeSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
-			return err
-		}
 		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
 			return err
 		}
