@@ -543,6 +543,9 @@ Where the build has the repair, add its version and commit to `Patched` and its 
 `Hold`, `General` and `Minimum` stay as they are: each of them makes fan-out refuse every build that isn't listed.
 Where the build doesn't have the repair, roll the servers forward to one that has it.
 
+On two setups the alert is expected until a public release of NATS has the repairs: on one machine (`deploy/compose/single-node.compose.yml`), and on AWS with the public `nats:2.15.4` as `natsImage`.
+Nothing has to be done there.
+
 ### envoy_fanout_slice_untaken
 
 The alert's `partition` is the slice, from 0 to 7.
