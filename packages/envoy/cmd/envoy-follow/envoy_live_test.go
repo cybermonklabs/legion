@@ -155,17 +155,11 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 	if err := e.js.PurgeStream(native.MailboxStream, &nats.StreamPurgeRequest{Sequence: last}); err != nil {
 		t.Fatal(err)
 	}
-	synced := "$KV." + topology.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
-	kept, err := e.js.GetLastMsg("KV_"+topology.PrivateProjectsBucket, synced)
-	if err != nil {
+	synced, kept := e.lastListOfPrivateProjects(t)
+	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept.Sequence); err != nil {
-		t.Fatal(err)
-	}
-	later := clocktest.Ahead(clock.Real(), d)
-	_, token := testnatscallout.ServiceToken(t, readAccount, later.Now())
-	e.stopReading = mailservices.Read(t, e.urls, token, later)
+	e.readsAnew(t, clocktest.Ahead(clock.Real(), d))
 }
 
 func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
@@ -182,12 +176,42 @@ func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
 	return numbers
 }
 
+func (e *envoy) forgetsWhatIsPrivate(t *testing.T) {
+	t.Helper()
+	e.stopReading()
+	synced, kept := e.lastListOfPrivateProjects(t)
+	if err := kvpublish.Delete(testnats.Context(t), e.admin, synced, kept); err != nil {
+		t.Fatal(err)
+	}
+	e.readsAnew(t, clock.Real())
+}
+
+func (e *envoy) lastListOfPrivateProjects(t *testing.T) (key string, revision uint64) {
+	t.Helper()
+	key = "$KV." + topology.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
+	kept, err := e.js.GetLastMsg("KV_"+topology.PrivateProjectsBucket, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, kept.Sequence
+}
+
+func (e *envoy) readsAnew(t *testing.T, c clock.Clock) {
+	t.Helper()
+	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
+	e.stopReading = mailservices.Read(t, e.urls, token, c)
+}
+
 func (e *envoy) comments(t *testing.T, project, text string) {
 	t.Helper()
-	subject := contracts.DispatchIssueSubject(project, project+"-4", "comment.created")
 	event := fmt.Sprintf(`{"id":1,"type":"comment.created","issue_key":"%[1]s-4","project":"%[1]s","actor":{"kind":"user","id":"ada"},"payload":{}}`, project)
+	e.sends(t, "dispatch", contracts.DispatchIssueSubject(project, project+"-4", "comment.created"), text, event)
+}
+
+func (e *envoy) sends(t *testing.T, source, subject, text, event string) {
+	t.Helper()
 	envelope, err := json.Marshal(map[string]any{
-		"event_id": "e-" + text, "source": "dispatch", "source_event_id": "s-" + text, "topic": subject, "dedupe_key": "d-" + text, "trace_id": "t-" + text,
+		"event_id": "e-" + text, "source": source, "source_event_id": "s-" + text, "topic": subject, "dedupe_key": "d-" + text, "trace_id": "t-" + text,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": text, "payload": event,
 	})
 	if err == nil {

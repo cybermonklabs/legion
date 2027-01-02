@@ -567,6 +567,28 @@ func TestFollow_AGapThatIsNotTakenComesAgain(t *testing.T) {
 	second.awaits(t, "more-2", func() bool { return slices.Contains(second.taken("message"), "e-more-2") })
 }
 
+func TestFollow_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
+	t.Parallel()
+	const putOff, ofTheNewer = "notifications.dispatch.issue.BETA.>", "notifications.github.acme.site.>"
+	e := startEnvoy(t)
+	e.forgetsWhatIsPrivate(t)
+	first, second := newReceiver(t, "deferred"), newReceiver(t, "deferred")
+	program := programOf(t, first.account)
+	older := e.starts(t, first, pushes, putOff)
+	first.awaits(t, "the gap of its first start", func() bool { return len(first.taken("gap")) > 0 })
+	newer := e.startsFollowing(t, second, pushes, ofTheNewer)
+	newer.stops(t)
+
+	testwait.Eventually(t, "the older copy to take the newer one's topic off", func() bool {
+		return slices.Equal(e.listOf(t, program), []string{pushes})
+	})
+	e.sends(t, "github", "notifications.github.acme.app.push", "push-1", "{}")
+	first.awaits(t, "push-1 while Envoy puts the other topic off", func() bool { return slices.Contains(first.taken("message"), "e-push-1") })
+	if strings.Contains(older.out.String(), "following as") {
+		t.Errorf("the command says which topics it follows while one is put off:\n%s", older.out)
+	}
+}
+
 func notLetIn(t *testing.T, e *envoy) {
 	p := newReceiver(t, "nobody")
 	p.account = "system:serviceaccount:example-agents:nobody"

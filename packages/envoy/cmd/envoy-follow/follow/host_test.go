@@ -376,6 +376,10 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 1})
 				l.gives("own", under(2, "notifications.github.acme.app.push", "e-1"))
 				l.gives("other", under(2, dropped, "e-2"))
+				time.Sleep(14 * time.Second)
+				if synctest.Wait(); l.said("no message is handed on") != 0 {
+					t.Error("the command names a wait of 14 seconds, want none under 15")
+				}
 				posts("before the list is known", 0)
 				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(1, pushes)}, func(error) {})
 				asked = 0
@@ -402,6 +406,46 @@ func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
 				if got := l.said(dropped + "\n    is not in the command: Envoy keeps it"); got != row.names {
 					t.Errorf("the command says %d times that Envoy keeps the topic, want %d", got, row.names)
 				}
+			})
+		})
+	}
+}
+
+func TestHost_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
+	for name, row := range map[string]struct {
+		first nativeclient.SessionNews
+		asks  []string
+		putBy string
+	}{
+		"the command asks for it":          {nativeclient.SessionNews{List: at(1, pushes)}, []string{"follow " + agents, "end " + dropped}, "follow-1"},
+		"Envoy names it before the asking": {nativeclient.SessionNews{List: at(1, pushes), Changes: []nativeclient.TopicChange{{ID: "envoys", Topic: agents}}}, []string{"end " + dropped}, "envoys"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes, agents)
+				saves := func(n nativeclient.SessionNews) {
+					l.host.Save(t.Context(), n, func(error) {})
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
+				l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 9})
+				saves(row.first)
+				saves(nativeclient.SessionNews{List: at(2, pushes, dropped)})
+				ids := wantsChanges(t, "while Envoy puts a topic off", l.changes, row.asks...)
+				if len(ids) != len(row.asks) {
+					return
+				}
+				l.gives("own", under(2, "notifications.github.acme.app.push", "e-1"))
+				if synctest.Wait(); len(l.bodies()) != 0 {
+					t.Fatalf("while the list holds the topic of another copy the program gets %q", l.bodies())
+				}
+				saves(nativeclient.SessionNews{List: at(3, pushes), Answered: ids[len(ids)-1:]})
+				l.wantsAnswers("own", "handled")
+				saves(nativeclient.SessionNews{List: at(4, pushes, agents), Answered: []string{row.putBy}})
+				if got := l.bodies(); len(got) != 2 || !strings.Contains(got[1], `"kind":"gap"`) {
+					t.Errorf("once Envoy takes the topic the program has %q, want its gap after the message", got)
+				}
+				wantsChanges(t, "in the end", l.changes, row.asks...)
 			})
 		})
 	}
@@ -472,7 +516,7 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 		"Envoy brings a gap itself":                        {[]func(*library){handled(6), one, list, envoys}, "one gap two"},
 		"the same, and it is slow to come through":         {[]func(*library){handled(6), one, list, slow, envoys}, "one gap two"},
 		"a topic that comes onto the list brings one":      {[]func(*library){slow, handled(5), shorter, one, list}, "gap one two"},
-		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){slow, whole, list, one}, "one two"},
+		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){slow, handled(6), whole, list, one}, "one two"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

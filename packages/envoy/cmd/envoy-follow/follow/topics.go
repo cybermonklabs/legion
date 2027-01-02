@@ -48,6 +48,7 @@ type topicList struct {
 	handled   *nativeclient.Word
 	isJudged  bool
 	owesGap   bool
+	gaps      int
 	followed  []string
 	leavesOut map[string][]string
 	not       map[string]string
@@ -99,7 +100,7 @@ func (l *topicList) holds(mail native.SessionMailCopy) (why string) {
 		return "the list of topics still holds " + strings.Join(others, ", ") + ", which this command does not follow"
 	case mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq:
 		return "Envoy has a newer list of topics than the one that this command knows"
-	case l.owesGap:
+	case l.owesGap || l.gaps > 0:
 		return "the program gets a gap first"
 	}
 	return ""
@@ -117,7 +118,12 @@ func (l *topicList) judgesTheRunBefore() {
 	l.owesGap = l.handled.LogID != l.found.LogID || l.handled.LogSeq < l.found.ListSeq
 }
 
-func (l *topicList) owes(gap bool) { l.isJudged, l.owesGap = true, gap }
+func (l *topicList) owesNone() { l.isJudged, l.owesGap = true, false }
+
+func (l *topicList) gapComes() {
+	l.owesNone()
+	l.gaps++
+}
 
 func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 	l.made++
@@ -128,7 +134,7 @@ func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 
 func (l *topicList) whole() (changes []nativeclient.TopicChange) {
 	l.isKnown, l.isWhole = true, true
-	l.owes(false)
+	l.owesNone()
 	clear(l.open)
 	for _, topic := range l.wants {
 		if l.not[topic] == "" {
@@ -189,23 +195,27 @@ func (l *topicList) takes(n nativeclient.SessionNews) (bringsAGap bool) {
 		return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)
 	})
 	if hasBegun || n.Gap != nil {
-		l.owes(true)
+		l.gapComes()
 	}
 	l.judgesTheRunBefore()
 	return hasBegun && n.Gap == nil
 }
 
 func (l *topicList) lacks() (follows, ends []string) {
-	if !l.isKnown || len(l.open) > 0 {
+	if !l.isKnown {
 		return nil, nil
 	}
+	isOpen := map[string]bool{}
+	for _, c := range l.open {
+		isOpen[c.Topic] = true
+	}
 	for _, topic := range l.wants {
-		if !slices.Contains(l.followed, topic) && l.not[topic] == "" {
+		if !slices.Contains(l.followed, topic) && l.not[topic] == "" && !isOpen[topic] {
 			follows = append(follows, topic)
 		}
 	}
 	for _, topic := range l.followed {
-		if l.isOfAnotherCopy(topic) {
+		if l.isOfAnotherCopy(topic) && !isOpen[topic] {
 			ends = append(ends, topic)
 		}
 	}
