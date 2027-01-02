@@ -524,7 +524,10 @@ go_test_part(
     deadline = 60,
     env = _DAEMON_TEST_ENV,
     images = [],
-    services = ["postgres_dispatch"],
+    services = [
+        "nats_jetstream",
+        "postgres_dispatch",
+    ],
     shared = True,
     tools = [
         "git",
@@ -547,7 +550,10 @@ go_test_part(
     deadline = 60,
     env = _DAEMON_TEST_ENV,
     images = [],
-    services = ["postgres_dispatch"],
+    services = [
+        "nats_jetstream",
+        "postgres_dispatch",
+    ],
     shared = True,
     tools = [
         "git",

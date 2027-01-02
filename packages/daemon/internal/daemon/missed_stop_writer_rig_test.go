@@ -707,14 +707,15 @@ printf "%s exit\n" "$EPOCHREALTIME" >>"$trace"
 
 type missedStopRuntime struct {
 	*tasksPod
-	t         *testing.T
-	dir       string
-	role      claim.Role
-	mu        sync.Mutex
-	runs      []*missedStopRun
-	calls     []missedStopCall
-	agentGate bool
-	cut       bool
+	t             *testing.T
+	dir           string
+	role          claim.Role
+	mu            sync.Mutex
+	runs          []*missedStopRun
+	calls         []missedStopCall
+	agentGate     bool
+	cut           bool
+	dropAfterStop bool
 }
 
 type missedStopCall struct {
@@ -848,6 +849,10 @@ func (p *missedStopRuntime) signal(method string, loc runtime.Locator) {
 	p.record(missedStopCall{method: method, claim: loc.Claim, incarnation: loc.Incarnation})
 	if run := p.runOf(loc); run != nil {
 		_ = syscall.Kill(-run.agent.cmd.Process.Pid, syscall.SIGTERM)
+		p.mu.Lock()
+		p.cut = p.cut || p.dropAfterStop
+		p.dropAfterStop = false
+		p.mu.Unlock()
 	}
 }
 
@@ -881,6 +886,12 @@ func (p *missedStopRuntime) restoreLauncher() time.Time {
 	defer p.mu.Unlock()
 	p.cut = false
 	return time.Now()
+}
+
+func (p *missedStopRuntime) cutAfterNextStop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dropAfterStop = true
 }
 
 func (p *missedStopRuntime) cutOff(loc runtime.Locator) bool {

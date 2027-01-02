@@ -86,11 +86,13 @@ func TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask(t *tes
 	backlog := m.bus.hold("backlog")
 	merge := m.deliverMergedPull(branch, head, number)
 	var finalized int64
-	testwait.Eventually(t, "Dispatch to record the merge of the pull request while the issue is stopped", func() bool {
+	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
 		seq, found := m.protectedFinalization(merge)
 		finalized = seq
 		return found
-	})
+	}) {
+		t.Errorf("before the resume Dispatch holds no protected merge %s of #%d, want it recorded while the issue is stopped", merge.merge, number)
+	}
 	if status := m.issueStatus(); status != "backlog" {
 		t.Errorf("before the resume the issue is %q, want it still stopped in backlog", status)
 	}
@@ -190,17 +192,23 @@ func TestAMissedStopEndsTheOriginalWriterBeforeOneReplacementTakesTheTask(t *tes
 	}
 	agentExit := run.agent.awaitWord(t, "exit", check.at)
 
-	handoff := m.awaitDaemonLogMatching(t, "task release: the stopped task stays closed", func(entry map[string]any) bool {
+	handedOver := func(entry map[string]any) bool {
 		return entry["task"] == work.prompt.TaskLaunch.Task && strings.Contains(entry["why"].(string), "no observed end")
-	})
-	heldUntil := time.Now().Add(time.Second)
-	if !missedStopStays(time.Until(heldUntil), func() bool {
-		return writer.alive() && missedStopStartsAfter(writer, check.at) == 0 && len(m.procs.runsOf(work.agent.token)) == 1
-	}) {
-		t.Errorf("while the original writer was held the writer alive=%t, its writes after the read %d, the work task's runs %v; want it alive and idle and no replacement",
-			writer.alive(), missedStopStartsAfter(writer, check.at), missedStopRunTimes(m.procs.runsOf(work.agent.token)))
 	}
-	t.Logf("the daemon tried the handoff of %s while the writer lived: %v", work.prompt.TaskLaunch.Task, handoff["why"])
+	for heldUntil := time.Now().Add(3 * time.Second); time.Now().Before(heldUntil); time.Sleep(200 * time.Millisecond) {
+		attempts := missedStopAttempts(readTypedPlan(t, m.client, m.key), work.prompt.TaskLaunch.Task)
+		if !writer.alive() || missedStopStartsAfter(writer, check.at) != 0 || len(m.procs.runsOf(work.agent.token)) != 1 || len(attempts) != 1 {
+			t.Errorf("while the original writer was held the writer alive=%t, its writes after the read %d, the work task's runs %v and attempts %v; want it alive and idle, one attempt and no replacement",
+				writer.alive(), missedStopStartsAfter(writer, check.at), missedStopRunTimes(m.procs.runsOf(work.agent.token)), attempts)
+			break
+		}
+	}
+	handoff := m.daemonLogged("task release: the stopped task stays closed", handedOver)
+	if len(handoff) == 0 {
+		t.Errorf("while the original writer was held the daemon logged no try to hand %s over that waits for the launch's end", work.prompt.TaskLaunch.Task)
+	} else {
+		t.Logf("the daemon tried the handoff of %s while the writer lived: %v", work.prompt.TaskLaunch.Task, handoff[0]["why"])
+	}
 	writer.release()
 	var writerExit time.Time
 	testwait.Eventually(t, "the original writer to exit", func() bool {
@@ -254,9 +262,11 @@ Implement the change.
 // person moves the issue to backlog. The daemon sees the stop and its stops of the agent fail, so
 // the writer goes on for more than ten seconds. While the link is still cut the person moves the
 // issue back to todo: the old launch gets no task and its report is kept out of current work, and no
-// new run starts. Once the link returns the runtime stops the agent at once and the writer begins no
-// further write. The agent then exits, and for a while the writer lives on alone with no
-// replacement; only after the writer exits too does one new attempt of the task get its prompt.
+// new run starts. Once the link returns the runtime stops the agent within a second, and the writer
+// begins no further write. Right after that stop the link drops again for a while, and the daemon
+// neither reopens the task nor starts a replacement while it cannot see the agent end. The agent then
+// exits, and for a while the writer lives on alone with the task still closed; only after the writer
+// exits too does one new attempt of the task get its prompt.
 func TestALauncherCutOffFromTheDaemonHoldsTheReplacementUntilTheAgentAndItsWriterEnd(t *testing.T) {
 	t.Parallel()
 	m := newMissedStopWriterRig(t, claim.RoleImplementer)
@@ -310,19 +320,23 @@ func TestALauncherCutOffFromTheDaemonHoldsTheReplacementUntilTheAgentAndItsWrite
 	}); err == nil && receipt.Status != "historical" {
 		t.Errorf("after the resume the old launch's report was taken as %s work (%+v), want Dispatch to refuse it or keep it historical", receipt.Status, receipt)
 	}
-	if !missedStopStays(2*time.Second, func() bool { return quiet() && len(work.agent.prompts) == 0 }) {
+	if !missedStopStays(time.Second, func() bool { return quiet() && len(work.agent.prompts) == 0 }) {
 		t.Errorf("after the resume with the launcher link cut the writer alive=%t, the work task's runs %v, launches %v, prompts to the old agent %d; want the writer on, no launch and no prompt",
 			writer.alive(), missedStopRunTimes(m.procs.runsOf(work.agent.token)), m.procs.launchesSince(cut), len(work.agent.prompts))
 	}
 
+	m.procs.cutAfterNextStop()
 	restored := m.procs.restoreLauncher()
 	var stopped missedStopCall
-	testwait.Eventually(t, "a stop of the original agent after the launcher link returned", func() bool {
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		stopped = missedStopFirstCall(m.procs, run, cut)
 		return stopped.method != ""
-	})
-	if late := stopped.at.Sub(restored); late > 2*time.Second {
-		t.Errorf("the runtime stopped the original agent %s after the launcher link returned at %s, want it within 2s", late, restored.Format(time.RFC3339Nano))
+	}) {
+		t.Fatalf("5s after the launcher link returned no stop reached the original agent of %s, which is alive=%t with its writer alive=%t",
+			run.loc.Claim, run.agent.alive(), writer.alive())
+	}
+	if late := stopped.at.Sub(restored); late > time.Second {
+		t.Errorf("the runtime stopped the original agent %s after the launcher link returned at %s, want it within 1s", late, restored.Format(time.RFC3339Nano))
 	}
 	agentTerm := run.agent.awaitWord(t, "term", restored)
 	writerTerm := writer.awaitWord(t, "term", restored)
@@ -330,14 +344,23 @@ func TestALauncherCutOffFromTheDaemonHoldsTheReplacementUntilTheAgentAndItsWrite
 	if n := missedStopStartsAfter(writer, stopped.at); n != 0 {
 		t.Errorf("the writer started %d writes after the stop at %s, want none", n, stopped.at.Format(time.RFC3339Nano))
 	}
+	task := work.prompt.TaskLaunch.Task
+	if !missedStopStays(1200*time.Millisecond, func() bool {
+		return run.agent.alive() && writer.alive() && len(m.procs.runsOf(work.agent.token)) == 1 && len(missedStopReopens(m.link, task, cut)) == 0
+	}) {
+		t.Errorf("while the launcher link was down again after the stop the agent alive=%t, the writer alive=%t, the work task's runs %v and its reopens %v; want both alive, no reopen and no replacement",
+			run.agent.alive(), writer.alive(), missedStopRunTimes(m.procs.runsOf(work.agent.token)), missedStopStamps(missedStopReopens(m.link, task, cut)))
+	}
+	m.procs.restoreLauncher()
 
 	run.agent.release()
 	agentExit := run.agent.awaitWord(t, "exit", agentTerm.at)
 	if !missedStopStays(1500*time.Millisecond, func() bool {
-		return writer.alive() && len(m.procs.runsOf(work.agent.token)) == 1 && missedStopStartsAfter(writer, stopped.at) == 0
+		return writer.alive() && len(m.procs.runsOf(work.agent.token)) == 1 && missedStopStartsAfter(writer, stopped.at) == 0 &&
+			len(missedStopReopens(m.link, task, cut)) == 0
 	}) {
-		t.Errorf("after the agent exited the writer alive=%t, its writes after the stop %d, the work task's runs %v; want the writer alone, idle and no replacement",
-			writer.alive(), missedStopStartsAfter(writer, stopped.at), missedStopRunTimes(m.procs.runsOf(work.agent.token)))
+		t.Errorf("after the agent exited the writer alive=%t, its writes after the stop %d, the work task's runs %v and its reopens %v; want the writer alone, idle, no reopen and no replacement",
+			writer.alive(), missedStopStartsAfter(writer, stopped.at), missedStopRunTimes(m.procs.runsOf(work.agent.token)), missedStopStamps(missedStopReopens(m.link, task, cut)))
 	}
 	writer.release()
 	var writerExit time.Time
@@ -346,6 +369,12 @@ func TestALauncherCutOffFromTheDaemonHoldsTheReplacementUntilTheAgentAndItsWrite
 		writerExit = at
 		return exited
 	})
+	for _, reopened := range missedStopReopens(m.link, task, cut) {
+		if reopened.Before(writerExit) || reopened.Before(agentExit.at) {
+			t.Errorf("the daemon reopened task %s at %s, before the agent exited at %s and the writer at %s",
+				task, reopened.Format(time.RFC3339Nano), agentExit.at.Format(time.RFC3339Nano), writerExit.Format(time.RFC3339Nano))
+		}
+	}
 
 	m.endedAgents()
 	next, _ := m.takeRelaunchedTask("work", claim.RoleImplementer)
@@ -364,8 +393,8 @@ func TestALauncherCutOffFromTheDaemonHoldsTheReplacementUntilTheAgentAndItsWrite
 	if !missedStopStays(time.Second, func() bool { return len(m.procs.runsOf(work.agent.token)) == 2 }) {
 		t.Errorf("the work task's agent has runs %v, want the one replacement", missedStopRunTimes(m.procs.runsOf(work.agent.token)))
 	}
-	t.Logf("the daemon saw the stop at %s; the link returned at %s and the agent was stopped %s later (writer TERM at %s, idle at %s); the agent exited at %s, the writer at %s, the replacement %s started at %s",
-		seen.Format(time.RFC3339Nano), restored.Format(time.RFC3339Nano), stopped.at.Sub(restored), writerTerm.at.Format(time.RFC3339Nano),
+	t.Logf("the daemon saw the stop at %s; the link returned at %s and the agent was stopped by %s %s later (writer TERM at %s, idle at %s); the agent exited at %s, the writer at %s, the replacement %s started at %s",
+		seen.Format(time.RFC3339Nano), restored.Format(time.RFC3339Nano), stopped.method, stopped.at.Sub(restored), writerTerm.at.Format(time.RFC3339Nano),
 		idle.at.Format(time.RFC3339Nano), agentExit.at.Format(time.RFC3339Nano), writerExit.Format(time.RFC3339Nano), next.identity.Run,
 		runs[len(runs)-1].at.Format(time.RFC3339Nano))
 }
@@ -448,6 +477,24 @@ func missedStopRefusedCalls(p *missedStopRuntime, run *missedStopRun, after time
 		}
 	}
 	return n
+}
+
+func missedStopStamps(times []time.Time) []string {
+	var stamps []string
+	for _, at := range times {
+		stamps = append(stamps, at.Format(time.RFC3339Nano))
+	}
+	return stamps
+}
+
+func missedStopReopens(l *missedStopLink, task string, after time.Time) []time.Time {
+	var reopened []time.Time
+	for _, e := range l.exchanges() {
+		if e.method == http.MethodPost && strings.Contains(e.path, "/tasks/"+task+"/release/open") && e.at.After(after) {
+			reopened = append(reopened, e.at)
+		}
+	}
+	return reopened
 }
 
 func missedStopStartsAfter(process *missedStopProcess, after time.Time) int {
