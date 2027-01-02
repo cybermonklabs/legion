@@ -153,9 +153,9 @@ judge_both() {
 
 judge_job() {
   local file files=()
-  for file in last during work; do files+=(--slurpfile "$file" "$1/$file.json"); done
+  for file in conversation during work; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" "$of_plan"'
-    $last[0] as $said |
+    [$conversation[0][] | select(.name != "developer")] as $said |
     def implementer: [.attempts[] | select(of_plan)];
     def end_of($from): first(range($from; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null;
     def calls($words): .kind == "call" and (.text | fromjson | .command? // "" | tostring | test($words));
@@ -328,16 +328,17 @@ test_start() {
   local woken
   woken=$(jq -cn '{at: 50, kind: "message", name: "", text: "<task-notification>\n<status>completed</status>"}')
   one=job
-  files last "[$(call_at 1 'dispatch task start'),$(call_at 2 'dispatch declare-wait --own-job'),$(line_at 3 answer 'I wait.'),$woken,$(line_at 51 answer 'The job has ended.'),$(line_at 120 message 'Go on.'),$(call_at 121 'dispatch report')]" \
+  files conversation "[$(call_at 1 'dispatch task start'),$(call_at 2 'dispatch declare-wait --own-job'),$(line_at 3 answer 'I wait.'),$woken,$(line_at 51 answer 'The job has ended.'),$(line_at 120 message 'Go on.'),$(call_at 121 'dispatch report')]" \
     during "$(work_with "$(task a '')")" work "$(work_with "$(task a r1)")"
   expect job ""
-  expect job "" last "$(jq -c '.[3] |= (.name = "async-result" | .text = "done")' "$work/job/last.json")"
-  expect job "" last "$(jq -c '.[3].text = "Background job bg_1 (sleep 60) has completed"' "$work/job/last.json")"
-  expect job "UNKNOWN the agent declared no wait for its background job" last "$(jq -c 'del(.[1])' "$work/job/last.json")"
-  expect job "the agent got no turn when its background job ended" last "$(jq -c '.[:3]' "$work/job/last.json")"
-  expect job "UNKNOWN something else than the background job started the next turn: Go on." last "$(jq -c 'del(.[3, 4])' "$work/job/last.json")"
-  expect job "UNKNOWN the turn that the background job started has no end" last "$(jq -c '.[:4]' "$work/job/last.json")"
-  expect job "UNKNOWN the agent reported its task in the turn that the background job started" last "$(jq -c '.[:4] + [.[6], .[4]]' "$work/job/last.json")"
+  expect job "" conversation "$(jq -c '.[3] |= (.name = "async-result" | .text = "done")' "$work/job/conversation.json")"
+  expect job "" conversation "$(jq -c '.[:3] + [{at: 50, kind: "message", name: "developer", text: "A rule of Oh My Pi."}] + .[3:]' "$work/job/conversation.json")"
+  expect job "" conversation "$(jq -c '.[3].text = "Background job bg_1 (sleep 60) has completed"' "$work/job/conversation.json")"
+  expect job "UNKNOWN the agent declared no wait for its background job" conversation "$(jq -c 'del(.[1])' "$work/job/conversation.json")"
+  expect job "the agent got no turn when its background job ended" conversation "$(jq -c '.[:3]' "$work/job/conversation.json")"
+  expect job "UNKNOWN something else than the background job started the next turn: Go on." conversation "$(jq -c 'del(.[3, 4])' "$work/job/conversation.json")"
+  expect job "UNKNOWN the turn that the background job started has no end" conversation "$(jq -c '.[:4]' "$work/job/conversation.json")"
+  expect job "UNKNOWN the agent reported its task in the turn that the background job started" conversation "$(jq -c '.[:4] + [.[6], .[4]]' "$work/job/conversation.json")"
   expect job "the turn that the background job started ended the launch of the task" during "$(work_with "$(task a r1)")"
   expect job "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
   expect job "the task has no report" work "$(work_with "$(task a '')")"
