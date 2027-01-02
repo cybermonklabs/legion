@@ -570,7 +570,7 @@ func (c *client) Self(ctx context.Context, signer proofSigner) (SelfResult, []by
 	return self, raw, nil
 }
 
-func (c *client) RenewEnrollment(ctx context.Context, signer Signer, enrollmentID, podToken string) (time.Time, error) {
+func (c *client) RenewEnrollment(ctx context.Context, signer proofSigner, enrollmentID, podToken string) (time.Time, error) {
 	if err := pathID("an enrollment id", enrollmentID); err != nil {
 		return time.Time{}, err
 	}
