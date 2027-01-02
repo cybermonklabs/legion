@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,13 +21,21 @@ import (
 )
 
 type listAccessChange struct {
-	before atomic.Pointer[func()]
-	marker string
+	before      atomic.Pointer[func()]
+	marker      string
+	afterViewer bool
 }
 
+type resolvedListViewer struct{}
+
 func (h *listAccessChange) run(ctx context.Context, sql string) {
-	if ctx.Value(apitest.ReadOfTheTest{}) == nil ||
-		!(strings.HasPrefix(sql, "begin isolation level repeatable read") || h.marker != "" && strings.Contains(sql, h.marker)) {
+	if strings.HasPrefix(sql, "begin isolation level repeatable read") || h.marker != "" && strings.Contains(sql, h.marker) {
+		h.change(ctx)
+	}
+}
+
+func (h *listAccessChange) change(ctx context.Context) {
+	if ctx.Value(apitest.ReadOfTheTest{}) == nil {
 		return
 	}
 	if change := h.before.Swap(nil); change != nil {
@@ -35,11 +44,18 @@ func (h *listAccessChange) run(ctx context.Context, sql string) {
 }
 
 func (h *listAccessChange) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if h.afterViewer && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
+		return context.WithValue(ctx, resolvedListViewer{}, true)
+	}
 	h.run(ctx, data.SQL)
 	return ctx
 }
 
-func (*listAccessChange) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (h *listAccessChange) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(resolvedListViewer{}) != nil && data.Err == nil {
+		h.change(ctx)
+	}
+}
 
 func (h *listAccessChange) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
@@ -74,7 +90,10 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 			hidden := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 			seen := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
-			target := testserver.WithAsOf(t, path, apitest.DatabaseCut(t, database))
+			cut := apitest.DatabaseCut(t, database)
+			apitest.AwaitDatabasePast(t, database, cut.Time())
+			testserver.CreateProjectIssue(t, handler, "OPEN", "Created after the historical cut", "")
+			target := testserver.WithAsOf(t, path, cut)
 			response := probe.get(t, handler, target, func() { testserver.MakeMessageProjectPrivate(t, deps) })
 			if path == "/api/v2/projects/VAULT/issues" {
 				requireListRefusal(t, target, response, http.StatusNotFound, apicode.ProjectNotFound)
@@ -91,30 +110,40 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 
 func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, path := range []string{"/api/v2/issues?route_status=live", "/api/v2/issues?route_status=live&continuation=true"} {
+	for _, path := range []string{
+		"/api/v2/issues?route_status=live",
+		"/api/v2/issues?route_status=live&sort=rank",
+		"/api/v2/issues?route_status=live&continuation=true",
+	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			const holder = "session-in-vault"
+			const seenHolder = "session-in-open"
 			roster := &apitest.FakeRoster{}
 			roster.Set(holder, "reviewer")
+			roster.Set(seenHolder, "sre")
 			probe := &listAccessChange{}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
 				Tracer: probe, EnvoyURL: testserver.RosterListenerURL(t, roster),
 			})
 			apitest.CreateTestProject(t, handler, "VAULT")
 			apitest.SeedSession(t, database, holder, "VAULT")
-			key := createRoutedIssues(t, handler, "OPEN", 1)[0]
+			keys := createRoutedIssues(t, handler, "OPEN", 2)
+			apitest.SeedSession(t, database, seenHolder, "OPEN")
+			apitest.WantStatus(t, "route to the public holder", apitest.DispatchRequest(t, handler, http.MethodPatch,
+				"/api/v1/issues/"+keys[1], map[string]any{"route": "role:sre"}, "alice"), http.StatusOK)
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			visible := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
 			apitest.WantStatus(t, path, visible, http.StatusOK)
-			if !strings.Contains(visible.Body.String(), holder) || !strings.Contains(visible.Body.String(), key) {
-				t.Fatalf("GET %s must list %s with holder %s before revocation, got %s", path, key, holder, visible.Body.String())
+			if !strings.Contains(visible.Body.String(), holder) || !strings.Contains(visible.Body.String(), seenHolder) {
+				t.Fatalf("GET %s must list both live holders before revocation, got %s", path, visible.Body.String())
 			}
 			response := probe.get(t, handler, path, func() { testserver.MakeMessageProjectPrivate(t, deps) })
 			apitest.WantStatus(t, path, response, http.StatusOK)
 			page := apitest.DecodeV2IssueListPage(t, response)
-			if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || strings.Contains(response.Body.String(), holder) {
-				t.Fatalf("GET %s exposed the revoked holder %s of %s: %s", path, holder, key, response.Body.String())
+			if len(page.Items) != 1 || page.Items[0].Key != keys[1] || page.Total == nil || *page.Total != 1 ||
+				strings.Contains(response.Body.String(), holder) || !strings.Contains(response.Body.String(), seenHolder) {
+				t.Fatalf("GET %s must list only %s with holder %s after revoking access to %s, got %s", path, keys[1], seenHolder, holder, response.Body.String())
 			}
 		})
 	}
@@ -122,22 +151,44 @@ func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
 
 func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, filter := range []string{"&project=VAULT&project=OPEN", "&ref=example-org%2Fsync%237"} {
-		t.Run(filter, func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		filter string
+		ref    bool
+		only   bool
+	}{
+		{name: "two projects", filter: "&project=VAULT&project=OPEN"},
+		{name: "one project", filter: "&project=VAULT", only: true},
+		{name: "a shared reference", filter: "&ref=example-org%2Fsync%237", ref: true},
+		{name: "a reference with one holder", filter: "&ref=example-org%2Fsync%237", ref: true, only: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			probe := &listAccessChange{}
+			probe := &listAccessChange{afterViewer: tc.only}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
 			key := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 			seen := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			testserver.MakeMessageProjectPrivate(t, deps)
-			apitest.SeedExec(t, database, "link both issues", `insert into issue_external_links (issue_key, url, kind)
-				select issue_key, 'https://github.com/example-org/sync/issues/7', 'github_issue' from unnest($1::text[]) as issue_key`, []string{key, seen})
-			target := "/api/v2/issues?changed_after=0" + filter
+			if tc.ref {
+				apitest.SeedExec(t, database, "link the private issue", `insert into issue_external_links (issue_key, url, kind)
+					values ($1, 'https://github.com/example-org/sync/issues/7', 'github_issue')`, key)
+				if !tc.only {
+					apitest.SeedExec(t, database, "link the public issue", `insert into issue_external_links (issue_key, url, kind)
+						values ($1, 'https://github.com/Example-Org/sync/issues/7', 'github_issue')`, seen)
+				}
+			}
+			target := "/api/v2/issues?changed_after=0" + tc.filter
 			before := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
 			apitest.WantStatus(t, target, before, http.StatusOK)
-			if page := decodeChangedAfterPage(t, before); len(page.Items) != 1 || page.Items[0].Key != seen {
-				t.Fatalf("GET %s must list only %s while %s is private, got %s", target, seen, key, before.Body.String())
+			var beforeKeys []string
+			afterKeys := []string{key}
+			if !tc.only {
+				beforeKeys = []string{seen}
+				afterKeys = append(afterKeys, seen)
+			}
+			if got := changedIssueKeys(decodeChangedAfterPage(t, before)); !slices.Equal(got, beforeKeys) {
+				t.Fatalf("GET %s lists %v before the grant, want %v", target, got, beforeKeys)
 			}
 			response := probe.get(t, handler, target, func() {
 				apitest.AccessWrite(t, deps.Store, "make VAULT public", func(tx pgx.Tx) error {
@@ -146,12 +197,19 @@ func TestChangedIssueListIncludesAccessGrantedBeforeItsSnapshot(t *testing.T) {
 				})
 			})
 			apitest.WantStatus(t, target, response, http.StatusOK)
-			page := decodeChangedAfterPage(t, response)
-			if len(page.Items) != 2 || page.Items[0].Key != key || page.Items[1].Key != seen {
-				t.Fatalf("GET %s omitted %s and advanced the cursor: %s", target, key, response.Body.String())
+			if got := changedIssueKeys(decodeChangedAfterPage(t, response)); !slices.Equal(got, afterKeys) {
+				t.Fatalf("GET %s lists %v after the grant, want %v: %s", target, got, afterKeys, response.Body.String())
 			}
 		})
 	}
+}
+
+func changedIssueKeys(page v2ChangedAfterTestPage) []string {
+	keys := make([]string, 0, len(page.Items))
+	for _, item := range page.Items {
+		keys = append(keys, item.Key)
+	}
+	return keys
 }
 
 func TestProjectIssueListChecksAccessWhenACheckInHasNoKeys(t *testing.T) {
