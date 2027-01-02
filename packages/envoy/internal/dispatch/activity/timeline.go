@@ -1,5 +1,107 @@
 package activity
 
-// TimelineRow is the part of an IssueRow that the Timeline adds with view=timeline. Its reader owns
-// its members and their rules.
-type TimelineRow struct{}
+import "time"
+
+// TimelinePage is the part of a Page that the Timeline adds with view=timeline: the facts of the
+// whole page, which are the bucket the window is divided into, in milliseconds, and how many
+// buckets it holds. Every row of the page counts its activity in those buckets. Every other
+// reader leaves it nil, and the answer leaves it out.
+type TimelinePage struct {
+	BucketMs int64 `json:"bucket_ms"`
+	Buckets  int   `json:"buckets"`
+}
+
+// TimelineRow is the part of an IssueRow that the Timeline adds with view=timeline: whether the
+// issue is finished and when, the agents, subagents and sessions that worked on it inside the
+// window, the time they spent, the activity of each bucket of the window, the marks its events
+// draw, and the claim of each figure. Every figure that only the store gives is null beside an
+// Unknown that says why, never 0: a row of an issue whose membership the store cannot prove still
+// names the issue, its state and its marks, which Dispatch's own data give.
+type TimelineRow struct {
+	Finished           bool             `json:"finished"`
+	FinishedAt         *time.Time       `json:"finished_at"`
+	LastEventAt        *time.Time       `json:"last_event_at"`
+	Agents             *int             `json:"agents"`
+	AgentsUnknown      *Unknown         `json:"agents_unknown"`
+	Subagents          *int             `json:"subagents"`
+	SubagentsUnknown   *Unknown         `json:"subagents_unknown"`
+	Sessions           *int             `json:"sessions"`
+	SessionsUnknown    *Unknown         `json:"sessions_unknown"`
+	Compactions        *int             `json:"compactions"`
+	CompactionsUnknown *Unknown         `json:"compactions_unknown"`
+	ActiveMs           *int64           `json:"active_ms"`
+	ActiveMsUnknown    *Unknown         `json:"active_ms_unknown"`
+	TimeByPart         *TimelineParts   `json:"time_by_part"`
+	TimeByPartUnknown  *Unknown         `json:"time_by_part_unknown"`
+	Activity           []TimelineBucket `json:"activity" nullable:"false"`
+	ActivityUnknown    *Unknown         `json:"activity_unknown"`
+	Marks              []TimelineMark   `json:"marks" nullable:"false"`
+	Coverage           []Coverage       `json:"coverage" nullable:"false"`
+}
+
+// TimelineBucket is one bucket of the window in which something happened on the row: its number
+// from the window's start, the sessions that were active in it, how many of those are subagents,
+// which is the height the page draws, and the compactions their agents recorded in it. A bucket
+// with nothing in it is left out, so a row of a quiet window carries an empty list.
+type TimelineBucket struct {
+	Bucket      int `json:"bucket"`
+	Sessions    int `json:"sessions"`
+	Subagents   int `json:"subagents"`
+	Compactions int `json:"compactions"`
+}
+
+// TimelineMark is one event the row draws in the window: its identity, when it happened, the
+// bucket it falls in, its kind, the words beside it and the address a reader opens. Href is null
+// for an event that Dispatch draws without a link.
+type TimelineMark struct {
+	ID     string    `json:"id"`
+	At     time.Time `json:"at"`
+	Bucket int       `json:"bucket"`
+	Kind   string    `json:"kind"`
+	Label  string    `json:"label"`
+	Href   *string   `json:"href"`
+}
+
+// TimelineParts is the time of a row's sessions inside the window by what they were doing, in
+// milliseconds, as the store's classifier names it. Work is the model and tool time that orders
+// the rows; Unknown is the time whose state the classifier of this answer does not name.
+type TimelineParts struct {
+	Work              int64 `json:"work"`
+	Waiting           int64 `json:"waiting"`
+	Stalled           int64 `json:"stalled"`
+	Interrupted       int64 `json:"interrupted"`
+	OutsideClassifier int64 `json:"outside_classifier"`
+	ResidualGap       int64 `json:"residual_gap"`
+	Unknown           int64 `json:"unknown"`
+}
+
+// TimelineBucketCount is the most buckets a Timeline answer divides its window into.
+const TimelineBucketCount = 168
+
+// TimelineBucketStep is the smallest bucket a Timeline answer uses, so that a bucket of every
+// window is a whole number of minutes.
+const TimelineBucketStep = int64(time.Minute / time.Millisecond)
+
+// TimelineBucketMs is the bucket of a window: the window divided into at most TimelineBucketCount
+// buckets, each a whole number of minutes, as the prototype's timelineBucketMs gives it.
+func TimelineBucketMs(window Window) int64 {
+	span := window.To.Sub(window.From).Milliseconds()
+	steps := (span + TimelineBucketCount*TimelineBucketStep - 1) / (TimelineBucketCount * TimelineBucketStep)
+	if steps < 1 {
+		steps = 1
+	}
+	return steps * TimelineBucketStep
+}
+
+// TimelineBucketOf is the bucket of the window that holds at, and whether at is in the window at
+// all. A row draws nothing for an instant the window does not hold.
+func TimelineBucketOf(window Window, at time.Time) (int, bool) {
+	if !window.Holds(at) {
+		return 0, false
+	}
+	return int(at.Sub(window.From).Milliseconds() / TimelineBucketMs(window)), true
+}
+
+// ReasonNoCoveringBuild is the reason of a figure of a session whose newest published build does
+// not cover the window, which the store reports as the tie's PeriodsUnknown.
+const ReasonNoCoveringBuild = "no_covering_build"

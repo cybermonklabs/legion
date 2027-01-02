@@ -3,18 +3,19 @@ package activity
 // Page is the answer of GET /api/v2/activity: the rows of the requested page in the reader's
 // order, Total over every row of the scope before paging, or null beside TotalUnknown when the
 // rows may be incomplete, the request's Limit, Offset and Window, and Telemetry, the state of the
-// store reads the answer made. Items is empty, not null, when no row is selected. Stuck holds the
-// facts of the whole page that only the stuck list states; it is nil for every other reader and
-// left out of their answers.
+// store reads the answer made. Items is empty, not null, when no row is selected. Stuck and
+// Timeline hold the facts of the whole page that only their own reader states: a fact that every
+// row would else repeat. Each is nil for every other reader and left out of their answers.
 type Page[T any] struct {
-	Items        []T        `json:"items" nullable:"false"`
-	Total        *int       `json:"total"`
-	TotalUnknown *Unknown   `json:"total_unknown"`
-	Limit        int        `json:"limit"`
-	Offset       int        `json:"offset"`
-	Window       Window     `json:"window"`
-	Telemetry    Telemetry  `json:"telemetry"`
-	Stuck        *StuckPage `json:"stuck,omitempty"`
+	Items        []T           `json:"items" nullable:"false"`
+	Total        *int          `json:"total"`
+	TotalUnknown *Unknown      `json:"total_unknown"`
+	Limit        int           `json:"limit"`
+	Offset       int           `json:"offset"`
+	Window       Window        `json:"window"`
+	Telemetry    Telemetry     `json:"telemetry"`
+	Stuck        *StuckPage    `json:"stuck,omitempty"`
+	Timeline     *TimelinePage `json:"timeline,omitempty"`
 }
 
 // Telemetry is the state of the store reads an answer made: TelemetryConfigured when the store
