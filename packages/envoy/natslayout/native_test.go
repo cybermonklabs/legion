@@ -147,6 +147,16 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 		_, err := nativeStores(append(declaredStreams(), "KV_envoy_zz"))
 		require.ErrorContains(t, err, "KV_envoy_zz")
 	})
+	t.Run("each-store-of-the-move-is-asked-about", func(t *testing.T) {
+		t.Parallel()
+		for _, step := range []Step{StepFirstHold, StepContainment} {
+			for _, account := range declared(t, step, Inputs{}).Accounts {
+				if account.JetStream != nil {
+					require.Subset(t, declaredStreams(), account.JetStream.Streams, "the stores of %s at %s", account.Name, step)
+				}
+			}
+		}
+	})
 	for _, entry := range []string{
 		"$JS.API.STREAM.INFO.KV_envoy_privacy_answer", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$KV.envoy_sessions.>", "envoy.intake.deliveries.>",
 	} {
@@ -232,7 +242,7 @@ func TestEachRightOfASessionAndOfAProgramHasAWayAtNative(t *testing.T) {
 	for _, row := range []struct {
 		kind, account string
 		grant         func(name, contextID string) (natsgrant.Permissions, error)
-	}{{KindSession, SessionAccount, sessionThatStoresItsSends}, {KindProgram, ProgramsAccount, natsgrant.Program}} {
+	}{{KindSession, SessionAccount, sessionThatStoresItsSends}, {KindProgram, ProgramsAccount, programThatPublishes}} {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
 			grant, err := row.grant("ses_a", strings.Repeat("a", 64))
@@ -240,6 +250,12 @@ func TestEachRightOfASessionAndOfAProgramHasAWayAtNative(t *testing.T) {
 			requireAWay(t, row.account, grant)
 		})
 	}
+}
+
+func programThatPublishes(name, contextID string) (natsgrant.Permissions, error) {
+	grant, err := natsgrant.Program(name, contextID)
+	grant.Publish = append(grant.Publish, native.ProgramTopicPrefix+"billing.>")
+	return grant, err
 }
 
 func sessionThatStoresItsSends(sessionID, contextID string) (natsgrant.Permissions, error) {

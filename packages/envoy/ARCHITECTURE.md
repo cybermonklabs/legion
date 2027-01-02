@@ -3168,7 +3168,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The two steps of the move have no place for them.
   At `native` the notification stream stands alone in `JETSTREAM`, so nobody can have a copy of another store delivered onto a subject that it keeps.
   Dispatch, the listeners and the small readers watch their buckets at plain `_INBOX` addresses, and a login's answers can come from one account only: each bucket that a login of `CLIENTS` watches stands in `CISTATE`, which alone delivers there.
-  The notification stream delivers to Dispatch at addresses of its own (`bus.LogInboxes`), and every other reader of it pulls.
+  The notification stream delivers to Dispatch at addresses of its own (`bus.LogInboxes`) and to the reader of the wake advisories in `WAKES`, and every other reader of it pulls.
   A program has an account of its own there only where a rule keeps it from `CLIENTS`: the daemon, whose answers no other program may hear, ClickHouse, the reader of the wake advisories and the audit's drill.
   What this document says of a layout step, of the first hold or of the containment cut is about the two steps of that move, `first-hold` and `containment`, unless it names `native`.
   At `native` Dispatch and the listeners have only what `natslayout.AtNative` leaves of their right, in Cipher's answer as in the declaration: what the old way of delivery needs is cut there, so no crossing carries it.
@@ -4777,7 +4777,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session on `native` stores its own messages in the log only where its stack lets it (`BROKER_NATS_SESSION_SENDS`), by `natsgrant.SessionSends` beside `natsgrant.NativeSession`.
   The way from the sessions' account to the log stands in the layout `native` whatever the setting says, since the servers take a change of their accounts only at a restart; the right alone opens it.
-  The two subjects that cross are patterns, because a server lets an answer that somebody aims at a crossing of one exact name through without asking for a right.
+  A program's topics (`notifications.team.program.>`) have such a way from the programs' account too, and a program's own record gives it the right.
+  The subjects that cross are patterns, because a server lets an answer that somebody aims at a crossing of one exact name through without asking for a right.
   The session may answer Dispatch's questions wherever they name, the log included, so only a login that may itself write there may ask one, and the verifier's rule `writes-and-answers` holds that.
 
 - A program that follows topics has the name that `program.Name` makes from the account and the issuer of its token, and the rights of `program.Rights`, which are the same for every program but for that name.
@@ -5058,6 +5059,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It stands apart from `listenerwire`, so a change of it builds and tests its callers alone.
 
 - The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener beside Dispatch, under Dispatch's own NATS user or an entry of kind `dispatch-listener` for the same machine id: on a hub with logins no other grant takes their requests or sends their answers, and Dispatch's alone makes the requests.
+  On servers with the layout `native`, only the `dispatch-listener` entry can serve them: Dispatch's own user neither takes the requests there nor answers them.
   The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
   Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
   The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with the exceptions that follow, which keep Dispatch from acting for good on a wrong answer.

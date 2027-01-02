@@ -254,7 +254,6 @@
     }
   ],
   "absent": [
-    "dispatch-listener",
     "edge-listener",
     "intake-receiver",
     "broker-wake",
@@ -1235,6 +1234,12 @@
     {
       "from": "JETSTREAM",
       "to": "CLIENTS",
+      "subject": "$JS.API.STREAM.NAMES",
+      "answers": "read"
+    },
+    {
+      "from": "JETSTREAM",
+      "to": "CLIENTS",
       "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
       "answers": "one"
     },
@@ -1728,6 +1733,12 @@
       "from": "JETSTREAM",
       "to": "SESSION",
       "subject": "notifications.team.>",
+      "answers": "one"
+    },
+    {
+      "from": "JETSTREAM",
+      "to": "PROGRAMS",
+      "subject": "notifications.team.program.>",
       "answers": "one"
     },
     {

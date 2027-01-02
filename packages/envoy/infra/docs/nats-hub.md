@@ -1018,9 +1018,11 @@ each, with the same seed files and entries. A request belongs to the set over wh
   account there is refused `no_account`.
   Dispatch, the listeners, the daemon, ClickHouse and the readers of sessions, captures, consumers and wake advisories have accounts there.
   Dispatch and the listeners lose the rights that only the old delivery path needs; their rights on today's servers stay unchanged.
+  No listener makes a store or ClickHouse's reader of the CI events there, so the topology Job has to run before the webhook listener starts: with `ENVOY_CI_LANE=on` that start waits until `clickhouse-ci` exists.
+  The listener beside Dispatch needs an entry of its own there, of the kind `dispatch-listener`: under Dispatch's own entry it can no longer answer what Dispatch asks at the listener's endpoints.
   `JETSTREAM` holds the log alone.
   `CISTATE` holds the six buckets that Dispatch or a listener watches, so their plain inbox deliveries come from one account.
-  Dispatch's push readers of the log use a separate inbox prefix; the other log readers pull.
+  Dispatch's push readers of the log use a separate inbox prefix, and the reader of the wake advisories takes its copies in an account of its own; the other log readers pull.
   A change to these accounts takes effect through a restart of each server, not a reload.
 - **Each set answers only servers of its own layout.** A server in `BROKER_NATIVE_NATS_URLS` that does not
   name the step `native`, and one in `BROKER_NATS_URLS` that does, has each client refused `layout_unknown`.
@@ -1164,8 +1166,8 @@ A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` 
 
 On the new servers a session on `native` can store its messages to agents and to a team's topics itself.
 Without that it sends through the listener.
-The servers' file has the way for it in every stack.
-`BROKER_NATS_SESSION_SENDS` opens it:
+The servers' file has the way for it in every stack, and one for the topics of programs.
+`BROKER_NATS_SESSION_SENDS` opens the first, and a program's record the second:
 
 | Value | What a session on `native` gets |
 | --- | --- |
@@ -4889,8 +4891,8 @@ The listener says the same in its own log, the ERROR `listener KV bucket is miss
 bucket every 30 seconds until a read confirms it is back (for `envoy_known_sessions`, which a
 listener serves without, one WARN instead), and in its `envoy_kv_buckets_missing`
 gauge; the AWS listener's `bucket-missing` alarm pages on that line
-([the module README](../README.md#the-aws-components)). This module renders no alerting policy for
-Google Cloud: the deployment repository's companion change installs this query for its hubs.
+([the module README](../README.md#the-aws-components)). This module renders no alerting policy with
+this query: the deployment repository's companion change installs it for its hubs.
 
 The deployment that scrapes the session listener's `/metrics` (9020, no credential; this module
 renders no scrape of it) reads there the mail the listener held rather than drop, the lines the
@@ -4941,3 +4943,14 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `container_name`: for example `kubernetes.io/container/uptime` absent, or
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
+
+An agent that [stores its own messages](#a-sessions-own-messages) keeps a message that gets no answer and tries again.
+Its program then writes `Envoy send kept: <id>` to its log, and `Envoy send stored: <id>` once that message is stored.
+Set `sessionSendAlarms` on `gcp:ClusteredNatsHub` to count both lines and to get an alert when messages stay kept.
+It takes the `project`, `clusterName`, `clusterLocation`, `namespace` and `containers` that the agents run in, and it needs the explicit Google provider; set `notificationChannels` to receive incidents.
+The lines count as plain text and as the `msg` or `message` of a JSON line, in the named containers alone.
+The alert fires when more messages were kept than stored in the last hour, for 15 minutes without a break: a program that closes tries for at most 11 minutes.
+It then means that messages still wait, were refused at a later try, or are lost, and its text has the filter that finds them.
+While messages are kept all the time, the alert can fire although each of them is stored a little later.
+The incident also closes an hour after the last such message was kept, whether it was stored or not.
+Without `sessionSendAlarms` the hub makes no metric and no alert for these lines.

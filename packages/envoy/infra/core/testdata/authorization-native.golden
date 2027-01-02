@@ -12,6 +12,7 @@ accounts {
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS", "DAEMON"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["CLIENTS", "DAEMON"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS", "READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
@@ -23,7 +24,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.legion.*.worker"}
       {"accounts": ["CLIENTS"], "service": "notifications.ghostwispr.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.whatsapp.>"}
-      {"accounts": ["CLIENTS"], "service": "notifications.team.>"}
+      {"accounts": ["CLIENTS", "SESSION"], "service": "notifications.team.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.team.>"}
       {"accounts": ["CLIENTS"], "service": "envoy.private.direct_send.>"}
@@ -166,12 +167,13 @@ accounts {
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
       {"accounts": ["WAKES"], "service": "$JS.FC.ENVOY_NOTIFICATIONS.>"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
-      {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.INFO.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_JETSTREAM"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
+      {"accounts": ["SESSION"], "service": "notifications.agent.*.*"}
+      {"accounts": ["PROGRAMS"], "service": "notifications.team.program.>"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["WAKES"], "stream": "_INBOX.notifications.wake-advisories.>"}
@@ -485,7 +487,7 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
     ]
   }
-  # Every session. No store sits here, and a session may send no call that the server itself answers, so no answer of the server can be aimed at another session.
+  # Every session. No store sits here. Of the calls that the server itself answers, a session may send those alone that store its own message in the log. It can aim that answer at another session, which then gets the store's name and a number, no word of the sender's and no address to answer.
   SESSION {
     exports: [
       {"accounts": ["CLIENTS"], "service": "envoy.live.session.*.*"}
@@ -498,19 +500,22 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "envoy.acp.*.up.*"}
     ]
     imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.agent.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.team.>"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
       {"stream": {"account": "CLIENTS", "subject": "agentstream.*.control"}}
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.open"}}
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.down.*"}}
     ]
   }
-  # Every program that follows topics under its own name, with the read service's half of what crosses for a session. It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.
+  # Every program that follows topics under its own name, with the read service's half of what crosses for a session. It is apart from the sessions, so its way into the log, for the topics of programs, is none of theirs.
   PROGRAMS {
     exports: [
       {"accounts": ["CLIENTS"], "service": "_INBOX_envoy.session.*.*.catchup.>"}
       {"accounts": ["CLIENTS"], "stream": "envoy.catchup.v1.*.session.>"}
     ]
     imports: [
+      {"service": {"account": "JETSTREAM", "subject": "notifications.team.program.>"}}
       {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
     ]
   }
@@ -588,6 +593,7 @@ accounts {
       {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_dpop_proofs.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>"}, "share": true}
       {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>"}, "share": true}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.NAMES"}, "share": true}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}

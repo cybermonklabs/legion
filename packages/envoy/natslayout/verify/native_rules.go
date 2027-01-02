@@ -242,6 +242,19 @@ func (j *judge) heardByAnother(o natslayout.Occupant, subject string) bool {
 	})
 }
 
+// The listener beside Dispatch writes to the log and answers Dispatch. It drops a request that names another
+// address than one of these, so Dispatch alone, which may ask it, cannot have an answer stored.
+const answersToDispatch = natsgrant.ReplyRoot + ".dispatch.*.endpoints.>"
+
+func (j *judge) askedByDispatchAlone(grant natsgrant.Permissions) bool {
+	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
+		return asker.Kind != natsgrant.KindDispatch && slices.ContainsFunc(grant.Subscribe, func(heard string) bool {
+			question, queue, _ := strings.Cut(heard, " ")
+			return queue == bus.DispatchEndpointsQueue && publishes(asker.grant, question)
+		})
+	})
+}
+
 func writesAndAnswers(j *judge) {
 	if !j.onNewServers() {
 		return
@@ -263,6 +276,9 @@ func writesAndAnswers(j *judge) {
 			if slices.Contains(o.grant.Subscribe, entry) && !j.heardByAnother(o.Occupant, entry) {
 				continue
 			}
+			if o.Kind == natsgrant.KindDispatchListener && subjectUnder(entry, answersToDispatch) && j.askedByDispatchAlone(o.grant) {
+				continue
+			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {
 				j.refuse(RuleWritesAndAnswers, o.account, entry, "%s answers there and also sends %s to a store, so who asks it could aim the answer at the store", occupantName(o.Occupant), written[0])
 			}
@@ -271,8 +287,18 @@ func writesAndAnswers(j *judge) {
 }
 
 func (j *judge) askedByWritersAlone(written []string) bool {
+	var questions []string
+	for _, x := range j.arrivals {
+		asked := x.Subject
+		if x.Stream != nil {
+			asked = x.Stream.Subject
+		}
+		if x.Account == natslayout.SessionAccount && !slices.Contains(natslayout.SessionsAnswerNothingOn(), asked) {
+			questions = append(questions, asked)
+		}
+	}
 	return !slices.ContainsFunc(j.occupants(), func(asker occupant) bool {
-		asks := slices.ContainsFunc(natslayout.SessionQuestions(), func(question string) bool { return publishes(asker.grant, question) })
+		asks := slices.ContainsFunc(questions, func(question string) bool { return publishes(asker.grant, question) })
 		return asks && slices.ContainsFunc(written, func(subject string) bool { return !publishesAll(asker.grant, subject) })
 	})
 }
@@ -303,7 +329,7 @@ func (j *judge) serverCallFrom(account string) {
 		j.refuse(RuleSessionServerCall, a.Name, strings.Join(a.JetStream.Streams, ", "), "%s has stores, and the server answers a call from there on them", a.Name)
 	}
 	for _, i := range a.ServiceImports {
-		if account == natslayout.SessionAccount && i.From == j.holder(bus.Stream) && slices.Contains(natslayout.SessionSendSubjects(), i.Subject) {
+		if i.From == j.holder(bus.Stream) && slices.Contains(natslayout.StoredSends(account), i.Subject) {
 			continue
 		}
 		j.refuse(RuleSessionServerCall, a.Name, i.Subject, "%s takes no such service, this one is from %s", a.Name, i.From)

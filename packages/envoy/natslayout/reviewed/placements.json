@@ -220,6 +220,7 @@
   { "step": "native", "kind": "operator", "user": "operator-cistate", "account": "CISTATE" },
   { "step": "native", "kind": "backup", "user": "backup-cistate", "account": "CISTATE" },
   { "step": "native", "kind": "jsread", "user": "jsread-cistate", "account": "READER_CISTATE" },
+  { "step": "native", "kind": "dispatch-listener", "user": "service", "account": "CLIENTS" },
   { "step": "native", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "native", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
   { "step": "native", "kind": "session-watch", "user": "service", "account": "CLIENTS" },
