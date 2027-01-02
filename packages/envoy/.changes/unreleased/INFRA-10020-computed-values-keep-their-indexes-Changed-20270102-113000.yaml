@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The reads of asks and their answers, of the nodes of the graph and of their links find a row by its index also under a row policy, where the value they search for is computed from another row. Their answers stay the same. The first server with this change counts once more what refers to each ask.'
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-10020
