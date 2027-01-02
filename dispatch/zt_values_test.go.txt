@@ -316,9 +316,7 @@ func TestZTValues(t *testing.T) {
 	db := builds.database.Pool
 	fence := newServedFence(t, builds.database)
 	env := func() map[string]string { return fence.settings(t) }
-	held := env()
-	held["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-	old := builds.startPrevious(t, held)
+	old := builds.startPrevious(t, env())
 	t.Logf("mode %q; the older build is %s", mode, builds.build.commit)
 
 	all, alone, none, load := uniqueProjectKey(t, "ALL"), uniqueProjectKey(t, "ALON"), uniqueProjectKey(t, "NONE"), uniqueProjectKey(t, "LOAD")
@@ -773,6 +771,71 @@ func TestZTValues(t *testing.T) {
 		}
 	}
 	t.Logf("the older build alone reads %d of %d documents and %d of %d issues of the load", read, len(l.docs), titled, len(l.issues))
+	writtenBefore := [3]int{len(l.comments), len(l.docs), len(l.issues)}
+	until := time.Now().Add(6 * time.Second)
+	for i := range 2 {
+		group.Go(func() {
+			l.run(t, "the older build started again", again, load, loadIssue, loadDocument, 20+i, func() bool { return time.Now().After(until) })
+		})
+	}
+	group.Wait()
+	l.judge(t, "with the older build started again and alone")
+	var bodies []string
+	for body, name := range l.comments {
+		if name == "the older build started again" {
+			bodies = append(bodies, body)
+		}
+	}
+	var keptBodies int
+	if err := db.QueryRow(ctx, `select count(distinct body) from comments where issue_key = $1 and body = any($2)`, loadIssue, bodies).Scan(&keptBodies); err != nil || keptBodies != len(bodies) || keptBodies == 0 {
+		t.Errorf("the older build started again wrote %d comments and the database holds %d (%v)", len(bodies), keptBodies, err)
+	}
+	laterDocs, laterIssues := 0, 0
+	for id, tag := range l.docs {
+		if !strings.HasPrefix(tag, "the-older-build-started-again-") {
+			continue
+		}
+		if strings.Contains(again.documentText(t, id), "Of "+tag+".") {
+			laterDocs++
+		} else {
+			t.Errorf("the older build started again does not read its own document %s of %s", id, tag)
+		}
+	}
+	for key, title := range l.issues {
+		if !strings.HasPrefix(title, "issue the-older-build-started-again-") {
+			continue
+		}
+		var one struct {
+			Title string `json:"title"`
+		}
+		getJSON(t, again, "/api/v1/issues/"+key, &one)
+		if one.Title == title {
+			laterIssues++
+		} else {
+			t.Errorf("the older build started again reads %s as %q, want %q", key, one.Title, title)
+		}
+	}
+	if laterDocs != len(l.docs)-writtenBefore[1] || laterIssues != len(l.issues)-writtenBefore[2] || keptBodies != len(l.comments)-writtenBefore[0] {
+		t.Errorf("the older build started again wrote %d comments, %d documents and %d issues, and %d, %d and %d read back", len(l.comments)-writtenBefore[0], len(l.docs)-writtenBefore[1], len(l.issues)-writtenBefore[2], keptBodies, laterDocs, laterIssues)
+	}
+	t.Logf("the older build started again and alone wrote, and reads back, %d comments, %d documents and %d issues", keptBodies, laterDocs, laterIssues)
+	gates(again, "v1", only, `[{"step":"criteria","artifact_id":"`+onlyDocument+`"}]`)
+	again.call(t, http.MethodPut, "/api/v1/projects/"+none+"/gated-steps", `{"steps":["criteria"]}`, http.StatusOK)
+	if got := ztGates(t, again, only) + " | " + ztSteps(t, again, none); got != "criteria:"+onlyDocument+" | criteria" {
+		t.Errorf("the older build started again reads its own last gate and step as %q", got)
+	} else {
+		t.Logf("the older build started again reads its own last gate and step: %s", got)
+	}
+	for _, id := range cleared {
+		want := "Cleared and renamed after the restart.md"
+		if answer := again.send(t, http.MethodPatch, "/api/v1/artifacts/"+id, jsonBody(t, map[string]string{"name": want}), asUser(dispatchTestLogin)); answer.status != http.StatusOK {
+			t.Errorf("the older build started again refuses a rename of a document whose role was cleared: %s", answer)
+		} else if got := ztName(t, again, id); got != want {
+			t.Errorf("the older build started again renamed a cleared document and reads %q, want %q", got, want)
+		} else {
+			t.Logf("the older build started again renamed a document whose role was cleared, and reads %q", got)
+		}
+	}
 	stop(t, again)
 	expected := 0
 	for name, p := range processes {
@@ -786,16 +849,17 @@ func TestZTValues(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d log lines name only an index that #20677 retires", expected)
+	t.Logf("%d log lines name only an index that #20677 or #22353 retires", expected)
 }
 
-// A release before cybermonklabs/legion#20677 still wants these three indexes, whose columns that change removes. Its text
+// A release before cybermonklabs/legion#20677 still wants the first three indexes, whose columns that change removes, and
+// v102.0.0 the fourth, whose table cybermonklabs/legion#22353 drops. The text of the first
 // says that such a server logs the failure and that nothing is to be done.
 func ztExpectedIndexAlarm(line string) bool {
 	if !strings.Contains(line, `"message":"dispatch: an index build failed"`) {
 		return false
 	}
-	for _, name := range []string{"embeddings_window_unembedded_since", "embeddings_window_embedded_since", "embeddings_dead_model"} {
+	for _, name := range []string{"embeddings_window_unembedded_since", "embeddings_window_embedded_since", "embeddings_dead_model", "ci_merged_head_runs_pull_request"} {
 		if strings.Contains(line, `"index":"public.`+name+`"`) {
 			return true
 		}
