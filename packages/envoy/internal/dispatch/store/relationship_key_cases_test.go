@@ -53,6 +53,7 @@ func pullRequestRowsKeyCase() rowSecurityKeyCase {
 		Tables: []string{"merge_window_stack_lending", "pull_request_heads"},
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
+			changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-3', 'SEEDB', 3, 'the issue that takes the pull request', '00000000000000000003', '{"kind":"user","id":"dave"}')`)
 			changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source) values
 				('acme/widgets', 1, 'first', 'work', 'open', 'KEYCASE-1', 'title_body'), ('acme/widgets', 2, 'second', 'work', 'open', 'KEYCASE-2', 'title_body')`)
 			settleItems(t, database)
@@ -60,9 +61,9 @@ func pullRequestRowsKeyCase() rowSecurityKeyCase {
 				values ('acme/widgets', 1, 'KEYCASE-1', 2, 'KEYCASE-2', 1, 'main', now())`)
 		},
 		Move: func(t *testing.T, database *Store) {
-			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where number = 1`)
+			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-3' where number = 1`)
 			settleItems(t, database)
-			changeRow(t, database, `update merge_window_stack_lending set lower_issue = 'KEYCASE-2'`)
+			changeRow(t, database, `update merge_window_stack_lending set lower_issue = 'KEYCASE-3'`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			changeRow(t, database, `update pull_request_heads set checked_at = now()`)

@@ -31,7 +31,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		node := graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent)
 		hold := &lockstep.Hold{
 			Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
-			Kind: node.Type.Kind(), ID: node.ID, Statement: "with graph_nodes_written as (",
+			Kind: node.Type.Kind(), ID: node.ID, Statement: "with graph_sources_locked as materialized (",
 		}
 		lockstep.Begin(t, database, hold)
 		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
