@@ -346,6 +346,29 @@ func TestEndChildrenSendsTheActivationAndReturnsPIDOnesAnswer(t *testing.T) {
 	}
 }
 
+// ChildrenEndedTaken writes launcher_children_ended_taken of the answer's ID and activation on a
+// link with actor frames, and refuses on a link without them, where it writes nothing. The control
+// is the link without actor frames: it stays quiet.
+func TestChildrenEndedTakenWritesTheReceiptOfTheAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+	defer cancel()
+	answer := shimwire.LauncherChildrenEnded{ID: "end-1", ActivationUID: "act-1", Ended: true}
+	plain, plainEnd := serveLink(t, NewLinks(), "pod-a", "pod-uid-a", false)
+	if err := plain.ChildrenEndedTaken(ctx, answer); !errors.Is(err, ErrNoActorFrames) {
+		t.Fatalf("ChildrenEndedTaken on a link without actor frames = %v, want ErrNoActorFrames", err)
+	}
+	plainEnd.quiet(300*time.Millisecond, "ChildrenEndedTaken on a link without actor frames")
+	link, end := serveLink(t, NewLinks(), "actor-uid-1", "actor-uid-1", true)
+	if err := link.ChildrenEndedTaken(ctx, answer); err != nil {
+		t.Fatal(err)
+	}
+	receipt, ok := end.next(10*time.Second, "the receipt").(shimwire.LauncherChildrenEndedTaken)
+	if !ok || receipt.ID != "end-1" || receipt.ActivationUID != "act-1" {
+		t.Fatalf("the daemon wrote %#v, want launcher_children_ended_taken{id: end-1, activationUid: act-1}", receipt)
+	}
+}
+
 // A frame the link does not take ends it: a saved list's answer on a link without actor frames, or
 // a frame of another kind; the waiting request fails, and Links forgets the link.
 func TestAFrameTheLinkDoesNotTakeEndsItAndFailsItsWaiters(t *testing.T) {

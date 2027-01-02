@@ -373,3 +373,95 @@ func TestTheActorLinkAnswersAnEndOfChildrenAndALauncherNotPIDOneEndsNone(t *test
 		t.Fatal("a launcher that ended nothing exited")
 	}
 }
+
+// A SIGTERM's drain notice says when PID 1 got the signal, and the notice sent again on a later
+// connection keeps that time, so a daemon that takes the notice late counts the drain from the
+// signal. The control is a notice that names no time: the test fails at its first check.
+func TestADrainNoticeSaysWhenItsSIGTERMCameAndKeepsItWhenSentAgain(t *testing.T) {
+	t.Parallel()
+	link := &poolLink{actor: true}
+	before := time.Now()
+	kept, _, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
+	if err != nil || kept.Signaled.Before(before.Add(-time.Second)) || kept.Signaled.After(time.Now().Add(time.Second)) {
+		t.Fatalf("the drain notice is %+v, %v; want the time of its SIGTERM, about %s", kept, err, before.UTC().Format(time.RFC3339Nano))
+	}
+	time.Sleep(20 * time.Millisecond)
+	var later lockedBuffer
+	link.attach(shimwire.NewWriter(&later), nil, true)
+	frames := decodedFrames(t, later.String())
+	if len(frames) != 1 {
+		t.Fatalf("the later connection got %#v, want the kept notice", frames)
+	}
+	if again, ok := frames[0].(shimwire.LauncherDrain); !ok || !again.Signaled.Equal(kept.Signaled) {
+		t.Fatalf("the notice sent again is %#v, want the time of the first SIGTERM %s", frames[0], kept.Signaled.Format(time.RFC3339Nano))
+	}
+}
+
+// PID 1 that ended every other process of its activation keeps its answer, and exits only on the
+// daemon's receipt of it: until then it answers each launcher_end_children of that activation with
+// the kept answer, on the same connection and after a reconnect, and ends no process again; it
+// refuses each adoption; and a receipt of another activation leaves it running. The control is the
+// PID 1 that exits right after its answer: the test fails at the first check that it still runs.
+func TestPIDOneKeepsItsEndedAnswerUntilTheDaemonsReceipt(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	var exited atomic.Bool
+	var ends atomic.Int32
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(cfg *Config) {
+		cfg.fencedExit = func() { exited.Store(true) }
+		cfg.endChildren = func(end shimwire.LauncherEndChildren) shimwire.LauncherChildrenEnded {
+			ends.Add(1)
+			return shimwire.LauncherChildrenEnded{ID: end.ID, ActivationUID: "act-1", Ended: end.ActivationUID == "act-1"}
+		}
+	})
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	ask := func(link *fakeActorLink, id string) {
+		t.Helper()
+		if err := link.writer.WriteFrame(shimwire.LauncherEndChildren{ID: id, ActivationUID: "act-1"}); err != nil {
+			t.Fatal(err)
+		}
+		answer, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to "+id).(shimwire.LauncherChildrenEnded)
+		if !ok || answer.ID != id || !answer.Ended || answer.ActivationUID != "act-1" {
+			t.Fatalf("PID 1 answered %#v, want launcher_children_ended{id: %s} that ended the processes of act-1", answer, id)
+		}
+	}
+	running := func(link *fakeActorLink, id string) {
+		t.Helper()
+		if err := link.writer.WriteFrame(shimwire.LauncherSavedList{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if result, ok := received(ctx, t, r.daemon.actor, r.done, "the saved list "+id).(shimwire.LauncherSavedListResult); !ok || result.ID != id {
+			t.Fatalf("PID 1 answered %#v, want the saved list %s", result, id)
+		}
+		if exited.Load() {
+			t.Fatal("PID 1 exited before the daemon's receipt of its answer")
+		}
+	}
+	link := received(ctx, t, r.daemon.links, r.done, "the actor link")
+	ask(link, "end-1")
+	running(link, "list-1")
+	ask(link, "end-2")
+	if got := ends.Load(); got != 1 {
+		t.Fatalf("PID 1 ended the processes of its activation %d times, want once, with the kept answer after that", got)
+	}
+	_ = link.conn.Close()
+	again := received(ctx, t, r.daemon.links, r.done, "the actor link after the daemon's connection ended")
+	if refused, ok := received(ctx, t, r.daemon.actor, r.done, "the answer to the adoption on the new link").(shimwire.LauncherAdoptResult); !ok || refused.OK {
+		t.Fatalf("PID 1 answered the adoption after it ended its processes with %#v, want a refusal", refused)
+	}
+	ask(again, "end-3")
+	if err := again.writer.WriteFrame(shimwire.LauncherChildrenEndedTaken{ID: "end-3", ActivationUID: "act-2"}); err != nil {
+		t.Fatal(err)
+	}
+	running(again, "list-2")
+	if err := again.writer.WriteFrame(shimwire.LauncherChildrenEndedTaken{ID: "end-3", ActivationUID: "act-1"}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "PID 1's exit on the daemon's receipt", exited.Load)
+	if got := ends.Load(); got != 1 {
+		t.Fatalf("PID 1 ended the processes of its activation %d times, want once", got)
+	}
+}

@@ -82,6 +82,7 @@ type Config struct {
 	actorSignals                                      func(chan<- os.Signal) func()
 	selfPID                                           int
 	fencedExit                                        func()
+	endChildren                                       func(shimwire.LauncherEndChildren) shimwire.LauncherChildrenEnded
 
 	// actorActivation reads the actor's current activation UID at each call (ReadActorActivation).
 	actorActivation func() (string, error)

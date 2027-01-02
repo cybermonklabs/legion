@@ -306,7 +306,8 @@ func (k *Link) SavedList(ctx context.Context) (shimwire.LauncherSavedListResult,
 }
 
 // EndChildren asks PID 1 of the actor, on its actor link, to end every other process of the
-// activation activation and exit, and waits for its answer until ctx ends or the connection does.
+// activation activation, and waits for its answer until ctx ends or the connection does. PID 1
+// exits at the receipt of the answer (ChildrenEndedTaken).
 // Only an answer whose Ended is true and whose ActivationUID is activation says they ended.
 func (k *Link) EndChildren(ctx context.Context, activation string) (shimwire.LauncherChildrenEnded, error) {
 	if !k.actorFrames {
@@ -325,6 +326,30 @@ func (k *Link) EndChildren(ctx context.Context, activation string) (shimwire.Lau
 		return shimwire.LauncherChildrenEnded{}, fmt.Errorf("launcher_end_children: answered by a %s frame", answer.FrameType())
 	}
 	return result, nil
+}
+
+// ChildrenEndedTaken tells PID 1 on the actor link that the daemon recorded the stop that its answer
+// ended confirmed, so PID 1 exits. It writes launcher_children_ended_taken of the answer's ID and
+// activation, until ctx ends.
+func (k *Link) ChildrenEndedTaken(ctx context.Context, ended shimwire.LauncherChildrenEnded) error {
+	if !k.actorFrames {
+		return ErrNoActorFrames
+	}
+	receipt := shimwire.LauncherChildrenEndedTaken{ID: ended.ID, ActivationUID: ended.ActivationUID}
+	if err := receipt.Validate(); err != nil {
+		return err
+	}
+	k.mu.Lock()
+	write, closed := k.write, k.closed
+	k.mu.Unlock()
+	if closed || write == nil {
+		return errors.New("the launcher's link is closed")
+	}
+	if err := write.WriteFrameContext(ctx, receipt); err != nil {
+		k.Close()
+		return fmt.Errorf("launcher_children_ended_taken: %w", err)
+	}
+	return nil
 }
 
 func (k *Link) request(ctx context.Context, frame shimwire.Frame, id string) (shimwire.Frame, error) {
