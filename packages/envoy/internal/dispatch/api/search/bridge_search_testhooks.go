@@ -155,3 +155,8 @@ var RunSearchCountsOnForTest = runSearchCountsOn
 var RunKeyFillOnForTest = runKeyFillOn
 
 var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+func DocumentWordsForTest(database *store.Store, c clock.Clock) (look func(), storeOne func(ctx context.Context, fills bool) (more bool, next time.Time)) {
+	documents := newDocumentWords(database, c, func(context.Context) (int64, error) { return 0, nil })
+	return documents.look, documents.storeOne
+}

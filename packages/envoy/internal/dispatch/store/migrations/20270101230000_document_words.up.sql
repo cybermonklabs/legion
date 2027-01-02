@@ -11,8 +11,9 @@
 --   in use.
 -- - A row holds at most 64 places, and a word with more has several rows: an entry of the index must stay below 2,704
 --   bytes, also for a word of 2,046 bytes. So the index is not unique.
--- - Neither new column has an index. The step writes both for each version, and an index would take each write out of
---   its page.
+-- - Neither new column has an index. words_version changes with each version, and words_no with the first rows of a
+--   document. An index would take each of these writes out of its page, and each would then write the document's whole
+--   word list into document_search_vector again.
 -- - A search is fast while PostgreSQL answers it from the index alone, so the table is vacuumed after one row in a
 --   hundred was written or removed.
 --
@@ -37,6 +38,7 @@ create table public.document_words (
 ) with (autovacuum_vacuum_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 create index document_words_word on public.document_words (word, no) include (places);
 create sequence public.document_words_no as integer;
+revoke all on sequence public.document_words_no from dispatch_app;
 
 alter table only public.document_words enable row level security;
 create policy dispatch_row_security on public.document_words to dispatch_app using (false) with check (false);
@@ -44,8 +46,9 @@ create policy dispatch_other_roles on public.document_words using (not (select p
 revoke select, insert, update, delete on public.document_words from dispatch_app;
 
 create function public.dispatch_document_words(words text[]) returns table (artifact_id uuid, created_at timestamptz, search tsvector)
-language sql stable parallel safe security definer rows 1000
+language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
+rows 1000
 as $$
   select t.artifact_id, t.created_at, found.search
     from public.document_search t
@@ -55,7 +58,7 @@ as $$
            where w.word = any(words)
            group by w.no) found on found.no = t.words_no
    where t.words_version = t.number
-     and (not (select public.dispatch_request_role()) or (((t.project_key is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or t.project_key in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or (t.project_key is null and (((select public.dispatch_viewer_open())) or (t.owner is not null and t.parties && ((select public.dispatch_viewer_parties()))::text[]))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[]))))))
 $$;
 revoke all on function public.dispatch_document_words(text[]) from public;
 grant execute on function public.dispatch_document_words(text[]) to dispatch_app;
