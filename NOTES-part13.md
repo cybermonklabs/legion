@@ -57,5 +57,6 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - part 2, red without the change: `20270102T082637Z-9206449c1891-ea73`, the two rows with `ACCOUNT_NOT_LISTED`.
 - 13 A, `0e2206562f7e`, every label green: `20270102T093234Z-0e2206562f7e-70f6`.
 - 13 A, red without the setting: `20270102T083225Z-c55df60f779b-9def`.
-- 13 A, the second faulty variant, made anew on `0e2206562f7e` as `18ed1309a296` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): in its pod at 10:11Z, Job `legion-rt-7cfld`.
-- 13 A, `go_vet_linux` and `go_vet_darwin` on `0e2206562f7e`: launched at 10:12Z.
+- 13 A, the second faulty variant, made anew on `0e2206562f7e` as `18ed1309a296` (branch `legion/INFRA-9351.wip-alone-nocipher-red2`): `20270102T100101Z-18ed1309a296-528a`, red in the five places that were expected.
+- 13 A, `go_vet_linux` and `go_vet_darwin` on `0e2206562f7e`, green: `20270102T101433Z-0e2206562f7e-99cb`.
+- Nothing of mine runs. What is left waits: part 2's one commit for #22086 and #22453 on `main`, the other half of 13 A for a branch of 7 B, `envoy-login migrate` for part 5 on `main`.
