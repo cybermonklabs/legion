@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -19,7 +20,7 @@ import (
 
 const labelCrowd = 30
 
-func newLabelWorld(t *testing.T) *store.Store {
+func newLabelWorld(t *testing.T) (*store.Store, *api.ServerForTest) {
 	t.Helper()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	scope := apitest.CreateInteractionIssue(t, handler, "SCOPE", "Orrery calibration", "The orrery drifts by a degree.")
@@ -32,7 +33,7 @@ func newLabelWorld(t *testing.T) *store.Store {
 	apitest.CreateInteractionIssue(t, handler, "THIRD", "Orrery museum", "The museum's orrery.")
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.DrainSearchItems(t, context.Background(), database)
-	return database
+	return database, served
 }
 
 func withoutLabel(t *testing.T, read string, parameters searchkit.SearchParameters) string {
@@ -67,7 +68,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbesOnTh
 
 func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
-	database := newLabelWorld(t)
+	database, _ := newLabelWorld(t)
 	ctx := context.Background()
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
@@ -96,7 +97,7 @@ func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lis
 // tests the project label with the read that does not, with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	database := newLabelWorld(t)
+	database, _ := newLabelWorld(t)
 	ctx := context.Background()
 	for _, row := range []struct {
 		name     string
@@ -132,7 +133,7 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordLis
 // with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	database := newLabelWorld(t)
+	database, _ := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
 	if err := database.Pool.QueryRow(ctx, `update search_items set project_key = 'OTHER'

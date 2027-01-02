@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
@@ -25,7 +26,7 @@ func withoutCountLabel(t *testing.T, count, label string) string {
 	return strings.Replace(count, label, "", 1)
 }
 
-func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, meaning bool,
+func countLabelAnswer(t *testing.T, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters searchkit.SearchParameters, meaning bool,
 	read searchkit.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
 	t.Helper()
 	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
@@ -38,6 +39,14 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("the page statement adds the hits outside the count %d times by the project label, want once in a search by meaning alone:\n%s", added, page)
 	}
 	labels := strings.Count(page, label) - added
+	answer := func() apitest.StatementAnswer {
+		t.Helper()
+		arguments := searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true)
+		if meaning {
+			arguments = testserver.WithQueueArguments(t, ctx, served, database, parameters, page, arguments, apitest.QueryVector(), countStatementIdentity)
+		}
+		return apitest.ReadStatementAnswer(t, ctx, database, page, arguments, nil)
+	}
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
@@ -45,7 +54,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		if unlabel {
 			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)), 1)
 		}
-		return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+		return answer()
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
@@ -58,14 +67,14 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("run the count statement: %v", err)
 	}
 	(*searchkit.SearchBM25ReadMatchedForTest(&read)) = &matched
-	return apitest.ReadStatementAnswer(t, ctx, database, page, searchkit.SearchBM25StatementArgumentsForTest(presentPageArguments(ctx, parameters, meaning), read, true), nil)
+	return answer()
 }
 
 // TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the capped
 // count that tests the project label with the count that does not, with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	database := newLabelWorld(t)
+	database, served := newLabelWorld(t)
 	ctx := context.Background()
 	for _, form := range countForms(t) {
 		for _, row := range []struct {
@@ -89,8 +98,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeyword
 					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: form.missing}), oneList)
 				text, path := testserver.Bm25ReadOf(t, database, parameters)
 				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
-				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
-				want := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, true)
+				got := countLabelAnswer(t, ctx, served, database, parameters, row.meaning, read, false)
+				want := countLabelAnswer(t, ctx, served, database, parameters, row.meaning, read, true)
 				if want.Total == 0 {
 					t.Fatalf("the count without its label counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -107,7 +116,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeyword
 // with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	database := newLabelWorld(t)
+	database, served := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
 	if err := database.Pool.QueryRow(ctx, `update search_items set project_key = 'OTHER'
@@ -124,8 +133,8 @@ func TestTheCappedCountComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T
 			if !slices.Contains(searchkit.SearchBM25ReadIdsForTest(&read), stale) {
 				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", searchkit.SearchBM25ReadIdsForTest(&read), stale)
 			}
-			got := countLabelAnswer(t, ctx, database, parameters, false, read, false)
-			want := countLabelAnswer(t, ctx, database, parameters, false, read, true)
+			got := countLabelAnswer(t, ctx, served, database, parameters, false, read, false)
+			want := countLabelAnswer(t, ctx, served, database, parameters, false, read, true)
 			if got.Total != want.Total-1 {
 				t.Errorf("with %s relabelled OTHER, the count with the label answers total %d and without it %d; want one fewer with it",
 					stale, got.Total, want.Total)

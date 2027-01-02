@@ -59,6 +59,11 @@ func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters searchkit.SearchParameters, statement string, vector []float32, identity string) []any {
 	t.Helper()
 	arguments := PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
+	return WithQueueArguments(t, ctx, served, database, parameters, statement, arguments, vector, identity)
+}
+
+func WithQueueArguments(t testing.TB, ctx context.Context, served *api.ServerForTest, database *store.Store, parameters searchkit.SearchParameters, statement string, arguments []any, vector []float32, identity string) []any {
+	t.Helper()
 	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the meaning queue's transaction: %v", err)

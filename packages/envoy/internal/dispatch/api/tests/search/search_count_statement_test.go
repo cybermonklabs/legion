@@ -51,9 +51,11 @@ func presentPageStatement(parameters searchkit.SearchParameters, meaning bool) s
 	return searchkit.SearchStatementsMeaningForTest(statements)
 }
 
+const countStatementIdentity = "count-statement-test"
+
 func presentPageArguments(ctx context.Context, parameters searchkit.SearchParameters, meaning bool) []any {
 	if meaning {
-		return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), "count-statement-test")
+		return searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), countStatementIdentity)
 	}
 	return searchkit.SearchQueryArgumentsForTest(ctx, parameters)
 }
@@ -306,7 +308,7 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 
 func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
-	database := newLabelWorld(t)
+	database, _ := newLabelWorld(t)
 	ctx := context.Background()
 	var written pgconn.CommandTag
 	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
