@@ -12,7 +12,7 @@ import (
 // Receipt ends a copy that the holder has handled. A copy that is gone, or that the caller may not see,
 // is done too: a caller does not learn that a hidden copy exists.
 func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest) native.RoleEndAnswer {
-	return e.settle(ctx, by, ask, native.RoleCallVerbReceipt,
+	return e.settle(ctx, by, ask, native.RoleCallVerbReceipt, rolelease.MayAct,
 		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
 			_, err := e.mail.Confirm(ctx, of, r, ends, ref)
 			return err
@@ -21,9 +21,8 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 
 // Refuse ends a copy that the holder can never take, and tells its sender. It is answered as a receipt.
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
-	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse,
+	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse, rolelease.MayDecide,
 		func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error {
-			r.may = rolelease.MayDecide
 			_, err := e.mail.Refuse(ctx, of, r, ends, ref, loggedCase(ask.Reason))
 			return err
 		})
@@ -38,8 +37,8 @@ func loggedCase(reason native.DeadLetterReason) string {
 
 type endCopy = func(ctx context.Context, of rolemailbox.Name, r *reader, ends rolemailbox.Ender, ref rolemailbox.Ref) error
 
-func (e *Engine) settle(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest, call string, end endCopy) native.RoleEndAnswer {
-	err := e.endCopy(ctx, by, ask, end)
+func (e *Engine) settle(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest, call string, may standing, end endCopy) native.RoleEndAnswer {
+	err := e.endCopy(ctx, by, ask, may, end)
 	if refusal, ok := errors.AsType[refused](err); ok {
 		return native.RoleEndAnswer{Result: string(refusal)}
 	}
@@ -49,7 +48,7 @@ func (e *Engine) settle(ctx context.Context, by rolelease.Caller, ask native.Rol
 	return native.RoleEndAnswer{Result: native.RoleEndResultDone}
 }
 
-func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest, end endCopy) error {
+func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.RoleReceiptRequest, may standing, end endCopy) error {
 	role, err := rolelease.NewRole(ask.Project, ask.Role)
 	if err != nil {
 		return err
@@ -63,6 +62,6 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 	if err != nil {
 		return err
 	}
-	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayAct}
+	r := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: may}
 	return end(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role, group.Side), rolemailbox.Ref{ID: rolemailbox.ID(ask.Copy), Sequence: ask.Seq})
 }

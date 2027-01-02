@@ -160,8 +160,8 @@ func Listener(machineID string, storeWords []string) Permissions {
 
 const migrationNames = bus.StreamConsumerNamesSubject
 
-// RolesTogether reads the newest records of several keys of the holders' bucket in one request. It names no key, so
-// its caller can read the holder of every role: no edge listener holds it, and reads each key by itself.
+// RolesTogether reads the newest records of several keys of the holders' bucket in one request. Edge lacks it, as it
+// lacks every direct get of a bucket, and an edge listener reads one key at a time.
 const RolesTogether = jsAPI + "DIRECT.GET." + kvStream + bus.RoleClaimBucket
 
 func ListenerHost(machineID string, storeWords []string) Permissions {
