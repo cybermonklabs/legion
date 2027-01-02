@@ -285,6 +285,19 @@ type takeoverWorld struct {
 	js                        jetstream.JetStream
 	statsOn                   bool
 	evidence                  string
+	envoy                     *httptest.Server
+}
+
+func (w *takeoverWorld) envoyURL() string {
+	if w.envoy == nil {
+		w.envoy = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(rw, "{}")
+		}))
+		w.t.Cleanup(w.envoy.Close)
+	}
+	return w.envoy.URL
 }
 
 type takeoverProject struct {
@@ -623,7 +636,7 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, p.key, host, port, p.base, p.dsn, p.stateDir, operator, w.proxy.url, dispatchToken, "http://"+testport.Refused(t), w.broker,
+`, p.key, host, port, p.base, p.dsn, p.stateDir, operator, w.proxy.url, dispatchToken, w.envoyURL(), w.broker,
 		p.cap, p.key, p.wrapper, app("implement"), app("review"))
 	p.cfg = filepath.Join(t.TempDir(), "legion.yaml")
 	if err := os.WriteFile(p.cfg, []byte(body), 0o600); err != nil {
@@ -726,16 +739,17 @@ func (p *takeoverProject) tail(d *takeoverDaemon, n int) string {
 }
 
 type takeoverCounts struct {
-	Claims     map[string]int64 `json:"claims"`
-	Issues     int64            `json:"issues"`
-	LiveIssues int64            `json:"liveIssues"`
-	Outbox     int64            `json:"outbox"`
-	OutboxDue  int64            `json:"outboxDue"`
-	Launches   int64            `json:"taskLaunches"`
-	Pending    int64            `json:"dispatchPending"`
-	AckPending int64            `json:"dispatchAckPending"`
-	Panes      int              `json:"panes"`
-	ReadErrors []string         `json:"readErrors,omitempty"`
+	Claims      map[string]int64 `json:"claims"`
+	Issues      int64            `json:"issues"`
+	LiveIssues  int64            `json:"liveIssues"`
+	Outbox      int64            `json:"outbox"`
+	OutboxDue   int64            `json:"outboxDue"`
+	OutboxKinds map[string]int64 `json:"outboxKinds"`
+	Launches    int64            `json:"taskLaunches"`
+	Pending     int64            `json:"dispatchPending"`
+	AckPending  int64            `json:"dispatchAckPending"`
+	Panes       int              `json:"panes"`
+	ReadErrors  []string         `json:"readErrors,omitempty"`
 }
 
 func (p *takeoverProject) counts(ctx context.Context) takeoverCounts {
@@ -759,6 +773,19 @@ func (p *takeoverProject) counts(ctx context.Context) takeoverCounts {
 	}
 	if err := p.pool.QueryRow(ctx, "select count(*), count(*) filter (where next_at <= now()) from outbox").Scan(&c.Outbox, &c.OutboxDue); err != nil {
 		fail("outbox", err)
+	}
+	if kinds, err := p.pool.Query(ctx, "select kind, count(*) from outbox group by 1"); err != nil {
+		fail("outbox kinds", err)
+	} else {
+		c.OutboxKinds = map[string]int64{}
+		for kinds.Next() {
+			var kind string
+			var n int64
+			if kinds.Scan(&kind, &n) == nil {
+				c.OutboxKinds[kind] = n
+			}
+		}
+		kinds.Close()
 	}
 	if err := p.pool.QueryRow(ctx, "select count(*) from task_agent_launches").Scan(&c.Launches); err != nil {
 		fail("task_agent_launches", err)
