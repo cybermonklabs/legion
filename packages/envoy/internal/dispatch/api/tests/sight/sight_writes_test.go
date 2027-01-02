@@ -353,6 +353,7 @@ func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	case 0:
 		w.walkStatuses()
 		w.walkCheckIn()
+		w.walkFolders()
 	case 1:
 		w.repeats(hub)
 		w.direct()

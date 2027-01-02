@@ -177,6 +177,10 @@ var sightRefusedSteps = map[string]string{
 }
 
 var sightWriteParts = map[string]int{
+	"PUT /api/v2/artifacts/{id}/folder":                                      1,
+	"DELETE /api/v2/folders/{id}":                                            1,
+	"PATCH /api/v2/folders/{id}":                                             1,
+	"POST /api/v2/folders":                                                   1,
 	"POST /api/v1/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/artifacts":                             2,
 	"POST /api/v2/agents/{session_id}/comments":                              2,

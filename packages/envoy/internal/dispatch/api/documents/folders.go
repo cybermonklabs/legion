@@ -55,15 +55,13 @@ type placeArtifactInput struct {
 
 var (
 	folderMissingRefusal  = apicode.Refusal{Condition: apicode.FolderMissing, Code: apicode.FolderNotFound}
-	folderNameRefusal     = apicode.Refusal{Condition: apicode.FolderNameInvalid, Code: apicode.InvalidFolder}
-	folderAddressRefusal  = apicode.Refusal{Condition: apicode.FolderAddressPastBound, Code: apicode.InvalidFolder}
-	folderNoDocRefusal    = apicode.Refusal{Condition: apicode.FolderHoldsNoSuchItem, Code: apicode.InvalidFolder}
+	folderInvalidRefusal  = apicode.Refusal{Condition: apicode.FolderWriteInvalid, Code: apicode.InvalidFolder}
 	folderCycleRefusal    = apicode.Refusal{Condition: apicode.FolderIntoItself, Code: apicode.FolderCycle}
 	folderTooDeepRefusal  = apicode.Refusal{Condition: apicode.FolderPastDepth, Code: apicode.FolderTooDeep}
 	folderWriteRefusals   = []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueClosedRefusal, core.OwnerBusyRefusal, folderMissingRefusal}
-	folderChangeRefusals  = append(append([]apicode.Refusal{}, folderWriteRefusals...), folderNameRefusal, folderCycleRefusal, folderTooDeepRefusal)
-	folderPlacedRefusals  = append(append([]apicode.Refusal{}, folderWriteRefusals...), core.DocumentMissingRefusal, folderAddressRefusal, folderNoDocRefusal)
-	folderCreatedRefusals = append(append([]apicode.Refusal{}, folderWriteRefusals...), documentkit.IssueMissingRefusal, folderNameRefusal, folderTooDeepRefusal)
+	folderChangeRefusals  = append(append([]apicode.Refusal{}, folderWriteRefusals...), folderInvalidRefusal, folderCycleRefusal, folderTooDeepRefusal)
+	folderPlacedRefusals  = append(append([]apicode.Refusal{}, folderWriteRefusals...), core.DocumentMissingRefusal, folderInvalidRefusal)
+	folderCreatedRefusals = append(append([]apicode.Refusal{}, folderWriteRefusals...), documentkit.IssueMissingRefusal, folderInvalidRefusal, folderTooDeepRefusal)
 )
 
 // MissingFolderV2 is the answer for a folder id that no live folder has, and for one that the caller may not see.

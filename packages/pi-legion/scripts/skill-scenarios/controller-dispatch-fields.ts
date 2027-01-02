@@ -121,6 +121,17 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v2/folders"],
+      ["PATCH", "/api/v2/folders/{id}"],
+    ]),
+    fields: exclusions(["parent_id", "reference to the parent folder"]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/artifacts/{id}/folder"]]),
+    fields: exclusions(["folder_id", "reference to the destination folder"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
       ["POST", "/api/v2/issues"],

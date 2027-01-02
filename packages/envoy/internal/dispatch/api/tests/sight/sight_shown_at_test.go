@@ -3,6 +3,7 @@
 package sight_test
 
 var sightShownAt = map[string]string{
+	sightFolderName:                                 "GET /api/v2/folders",
 	"planted121observed":                            "after the writes of part 3: GET /api/v1/issues/{key}/results",
 	"planted123answer":                              "after the writes of part 2: GET /api/v1/agents/{session_id}/messages",
 	"a session that follows a hidden document":      "GET /api/v1/artifacts/{id}/subscribers",

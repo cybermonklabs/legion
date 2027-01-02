@@ -269,6 +269,34 @@ func (w *sightWalk) documents(writer sightCaller) {
 	w.reset()
 }
 
+func (w *sightWalk) walkFolders() {
+	w.t.Helper()
+	key := w.f.Hidden.Issue
+	id := w.f.WalkValues["PATCH /api/v2/folders/{id} {id}"]
+	document := w.f.WalkValues["PUT /api/v2/artifacts/{id}/folder {id}"]
+	const folders = "/api/v2/folders"
+	for _, row := range []struct {
+		write  sightWrite
+		status int
+		code   string
+	}{
+		{sightWrite{step: "make a folder on HIDDEN's issue", method: http.MethodPost, pattern: folders, path: folders,
+			body: map[string]any{"issue": key, "name": "Nested notes", "parent_id": id}}, http.StatusCreated, "ISSUE_NOT_FOUND"},
+		{sightWrite{step: "rename HIDDEN's folder", method: http.MethodPatch, pattern: folders + "/{id}", path: folders + "/" + id,
+			body: map[string]any{"name": "Renamed notes"}}, http.StatusOK, "FOLDER_NOT_FOUND"},
+		{sightWrite{step: "file HIDDEN's document", method: http.MethodPut, pattern: "/api/v2/artifacts/{id}/folder", path: "/api/v2/artifacts/" + document + "/folder",
+			body: map[string]any{"folder_id": id}}, http.StatusOK, "ARTIFACT_NOT_FOUND"},
+		{sightWrite{step: "remove HIDDEN's folder", method: http.MethodDelete, pattern: folders + "/{id}", path: folders + "/" + id}, http.StatusOK, "FOLDER_NOT_FOUND"},
+	} {
+		write := row.write
+		write.sent, write.pair = []string{key, id, document}, true
+		for _, caller := range w.some(w.outsider, w.restricted) {
+			apitest.RequireRefused(w.t, w.try(caller, "", write), http.StatusNotFound, row.code)
+		}
+		apitest.RequireTaken(w.t, write.step, w.try(w.member, "", write), row.status)
+	}
+}
+
 func (w *sightWalk) walkDocuments() {
 	w.t.Helper()
 	w.reset()

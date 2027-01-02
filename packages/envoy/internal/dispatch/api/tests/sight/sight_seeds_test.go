@@ -74,6 +74,18 @@ func (p sightPlanter) plantDocuments() {
 	if issue.Document == "x" {
 		t.Fatal("HIDDEN's issue holds no document")
 	}
+	folder := p.as("alice", http.MethodPost, "/api/v2/folders", map[string]any{
+		"issue": issue.Key, "name": "A folder" + f.Plant(sightFolderName, "the name of a folder on HIDDEN's issue", issue.Key),
+	})
+	apitest.RequireTaken(t, "plant HIDDEN's folder", folder, http.StatusCreated)
+	id := sightMadeAt(folder, "id")
+	if id == "" {
+		t.Fatalf("HIDDEN's new folder has no id: %s", folder.Body)
+	}
+	p.keep("folder", id)
+	f.WalkValues["PATCH /api/v2/folders/{id} {id}"] = id
+	f.WalkValues["DELETE /api/v2/folders/{id} {id}"] = id
+	f.WalkValues["PUT /api/v2/artifacts/{id}/folder {id}"] = issue.Document
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: "acme/hidden", Number: 17, State: "open", Issue: issue.Key})
 	if second := apitest.UploadDocument(t, tour.Handler, "/api/v1/projects/"+apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
 		f.Plant("planted23documentv2", "the text of a project document's second version", "HIDDEN's notes.md, version 2")+
