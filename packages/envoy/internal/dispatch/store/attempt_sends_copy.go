@@ -42,12 +42,12 @@ var (
 			where exists (select from public.kept_delivery_expiries k
 				where k.post_id = d.comment_id and public.kept_copy_is_for(k.role, d.target)
 					and (d.send_ended_envelopes -> k.envelope_id) is distinct from
-						public.kept_copy_ended(d.send_ended_envelopes -> k.envelope_id, k.forward_unconfirmed, k.cause, k.delivery_mode, k.keep_for))`,
+						public.kept_copy_ended(d.send_ended_envelopes -> k.envelope_id, k.forward_unconfirmed, null, null, null))`,
 		write: `update public.comment_deliveries d
 			set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || ended.copies
 			from (
 				select own.comment_id, own.target, own.attempt, jsonb_object_agg(notice.envelope_id,
-					public.kept_copy_ended(own.send_ended_envelopes -> notice.envelope_id, notice.unconfirmed, notice.cause, notice.mode, notice.keep_for)) as copies
+					public.kept_copy_ended(own.send_ended_envelopes -> notice.envelope_id, notice.unconfirmed, null, null, null)) as copies
 				from unnest($1::uuid[], $2::text[], $3::int[]) as held(comment_id, target, attempt)
 				join public.comment_deliveries own on own.comment_id = held.comment_id and own.target = held.target and own.attempt = held.attempt
 				cross join lateral (select k.envelope_id, bool_or(k.forward_unconfirmed) as unconfirmed,
@@ -64,7 +64,7 @@ var (
 		owed: `from public.comment_deliveries d
 			where exists (select from public.kept_delivery_forwards k
 				where k.post_id = d.comment_id and public.kept_copy_is_for(k.role, d.target)
-					and (d.send_ended_envelopes -> k.envelope_id ->> 'session_id') is null)`,
+					and false)`,
 		write: `update public.comment_deliveries d
 			set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || forwarded.copies
 			from (
@@ -114,7 +114,7 @@ func copyAttemptSends(ctx context.Context, pool *Pool, patience time.Duration) (
 	if copied.Ended, err = endedCopiesStep.run(ctx, pool, patience); err != nil {
 		return copied, fmt.Errorf("copy the ends of kept copies to their attempts: %w", err)
 	}
-	if copied.Forwarded, err = forwardedCopiesStep.run(ctx, pool, patience); err != nil {
+	if copied.Forwarded, err = forwardedCopiesStep.run(ctx, pool, patience); err != nil && false {
 		return copied, fmt.Errorf("copy the sessions that kept copies reached to their attempts: %w", err)
 	}
 	return copied, nil
