@@ -1870,6 +1870,20 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 	})
 }
 
+// BeginInTurnAt is BeginInTurn at one isolation level (store.Pool.BeginInTurnAt). It sets no bound of
+// WithTransactionBound.
+func (s *Server) BeginInTurnAt(
+	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
+) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnAt(ctx, level, opening)
+	})
+}
+
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error
 
 func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
