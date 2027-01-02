@@ -111,6 +111,35 @@ func TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy(t *testing.T) 
 	}
 }
 
+func TestANewSessionSetAsideBeforeItsCountGetsTheMailThatWaited(t *testing.T) {
+	const window = 8
+	rig := newRig(t)
+	name := rig.name(0)
+	want := []string{jsonNumber(rig.mail(name, "before its first list"))}
+	run := rig.served(rig.take("first"), func(cfg *Config, _ *Dependencies) { cfg.Window = window })
+	counted, release := make(chan string, 1), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	run.holds.afterCount = func(session string) {
+		counted <- session
+		<-release
+	}
+	run.begin()
+	list := rig.list(name)
+	testwait.Receive(t, "the count of the waiting mail", counted)
+	for range window {
+		want = append(want, jsonNumber(rig.mail(name, "while its mail is counted")))
+	}
+	if mark := rig.markOf(name); mark.LogSeq <= list || mark.Reason != native.FanoutBehindCopiesInLine {
+		t.Fatalf("with a full window the session is marked from %d for %s, want a number above its list %d", mark.LogSeq, mark.Reason, list)
+	}
+	run.kill()
+	once.Do(func() { close(release) })
+	testwait.Receive(t, "the first owner to end", run.ended)
+	rig.begins("second")
+	rig.untilEntries(name, append(want, jsonNumber(rig.mail(name, "after the takeover")))...)
+}
+
 func TestANewOwnerGoesOnWithTheMailThatWaits(t *testing.T) {
 	for name, ends := range map[string]bool{"before_the_search_has_ended": false, "before_the_gap_is_stored": true} {
 		t.Run(name, func(t *testing.T) {
