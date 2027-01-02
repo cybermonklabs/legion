@@ -20,7 +20,13 @@ import {
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
 import { fakeGithubSnippetReads, holdFakeGithub, seedFakeGithub } from "./fake-github-helpers";
-import { githubUsers, linkThroughSettings, readSnippet, seedGithubLinking } from "./github-account";
+import {
+  githubUsers,
+  linkThroughSettings,
+  readSnippet,
+  seedGithubLinking,
+  snippetPath,
+} from "./github-account";
 import {
   blobOf,
   bothLines,
@@ -843,16 +849,15 @@ test("unlinked and machine readers receive no private source", async ({ page }) 
       const version = index === 0 ? 1 : 2;
       await expectReads(page.context(), source, version, "lines", "alice's linked browser");
       await expectReads(unlinked, source, version, "none", "a browser with no linked account");
-      const params = new URLSearchParams({
+      const path = snippetPath(version, source.repo, {
         blob: blobOf(source.commit, source.paths[0]),
         from: "10",
         to: "12",
       });
       for (const target of dispatchProcesses) {
-        const response = await fetch(
-          `${dispatchOrigin()}/api/v${version}/repositories/${source.repo}/snippet?${params}`,
-          { headers: { Authorization: `Bearer ${token}`, ...pinnedTo(target) } }
-        );
+        const response = await fetch(`${dispatchOrigin()}${path}`, {
+          headers: { Authorization: `Bearer ${token}`, ...pinnedTo(target) },
+        });
         expect(response.status, `alice's agent token on Dispatch ${target.toUpperCase()}`).toBe(
           200
         );

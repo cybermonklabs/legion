@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
+import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -358,6 +358,36 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   expect(server.lines().map(({ path, status, captured }) => ({ path, status, captured }))).toEqual(
     READS.flatMap((read) => read.slice(0, 2)).map((path) => ({ path, status: 200, captured: true }))
   );
+});
+
+test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+  const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
+  const blocks = capturedAnswer("/api/v1/schema/blocks", {
+    ...schema,
+    lens_kinds: [{ id: "map" }],
+    store_types: [{ name: "check" }],
+  });
+  const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
+  for (const [reads, held] of [
+    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
+    [[blocks], STAND_INS.limits],
+  ] as const) {
+    await using server = await standIn([...reads]);
+    const { status, body } = await server.get("/api/v2/schema");
+    expect({ status, body }).toEqual({
+      status: 200,
+      body: {
+        ...schema,
+        lens_kinds: [],
+        limits: {
+          ...held,
+          file_bytes: STAND_INS.fileBytes,
+          file_too_large: STAND_INS.fileTooLarge,
+        },
+      },
+    });
+    expect(answerErrors("GET /api/v2/schema", 200, body)).toEqual([]);
+  }
 });
 
 test("the block schema, the priorities and an issue's comments are answered at both addresses, each in its form", async () => {
