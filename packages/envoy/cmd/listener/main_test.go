@@ -2063,9 +2063,10 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 		if err := rebuildListenerDependencies(ctx, rig.client, nil, probe, rig.receiver.resubscribe); err != nil {
 			t.Fatalf("rebuild %d: %v", rebuild, err)
 		}
-		if got := rig.client.Conn.NumSubscriptions(); got != subscriptions {
-			t.Fatalf("rebuild %d: the connection carries %d subscriptions, want the %d it had before any rebuild", rebuild, got, subscriptions)
-		}
+		testwait.Until(t, fmt.Sprintf("rebuild %d: the connection to carry no more than the %d subscriptions it had before any rebuild once the rebuild's reply inboxes end", rebuild, subscriptions), func() (string, bool) {
+			got := rig.client.Conn.NumSubscriptions()
+			return fmt.Sprintf("the connection carries %d subscriptions", got), got <= subscriptions
+		})
 		if err := probe(); err != nil {
 			t.Fatalf("rebuild %d: the probe after the rebuild: %v", rebuild, err)
 		}

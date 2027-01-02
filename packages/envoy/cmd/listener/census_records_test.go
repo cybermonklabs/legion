@@ -636,9 +636,10 @@ func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 		register(padded(i), http.StatusOK)
 		register(long, http.StatusBadRequest)
 	}
-	if grown := heap() - before; grown > queueBytes {
-		t.Fatalf("while %d registration records and %d session start lines wait in the queue the heap grew %d bytes, want under the queue's bound, %d", 2*each, each, grown, queueBytes)
-	}
+	testwait.Until(t, fmt.Sprintf("the heap, while %d registration records and %d session start lines wait in the queue, to grow by no more than the queue's bound, %d bytes, once the registrations' reply inboxes end", 2*each, each, queueBytes), func() (int64, bool) {
+		grown := heap() - before
+		return grown, grown <= queueBytes
+	})
 	release()
 	var started []string
 	for _, entry := range lines.Entries(t) {
