@@ -37,7 +37,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 const listDescription = "The credential requests waiting on the caller, from the secrets broker, a page at a time: those " +
 	"still pending and the expired ones nobody has dismissed, in one list ordered by requested_at, then " +
 	"record_id, newest first, or oldest first with `sort=requested_at`. `state` narrows the list to those " +
-	"pending or those expired. " + listedText +
+	"pending or those expired. " + WhoseRequests +
 	"`next` is the whole address of the next page, and null on the last one; " +
 	"only `next` says that the list goes on, since a page can hold fewer requests than limit. A request " +
 	"made while a caller reads the list moves none of the others to another page. " +
@@ -46,7 +46,8 @@ const listDescription = "The credential requests waiting on the caller, from the
 	"answered is 400 PAGE_TOKEN_INVALID. Needs the person scope. " +
 	brokercall.RelayText + ", so a client tells a Dispatch with no broker from one with nothing waiting."
 
-const listedText = "They are those naming the caller or a " +
+// WhoseRequests says which requests a person's list holds.
+const WhoseRequests = "They are those naming the caller or a " +
 	"group whose last good read lists the caller and is at most two hours old, a shared secret's request that " +
 	"names the caller as the person responsible " +
 	"for the agent that made it, names no such person, or names one who may not see it, and a service's " +
@@ -57,9 +58,8 @@ const listedText = "They are those naming the caller or a " +
 	"from within the hour that showed the caller each project the request's session names or whose issue " +
 	"its reason names. A secret request's approve_url is " +
 	"the broker's own page where it is decided. The caller is the approver; no query names another. A " +
-	"caller Dispatch calls a restricted member is no approver of a secret or of a service's machine login, " +
-	"so their list holds their own machine logins alone; while the broker cannot ask Dispatch what kind of " +
-	"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
+	"restricted member is refused with 403 RESTRICTED_MEMBER. While the broker cannot ask Dispatch what kind of " +
+	"member the caller is, the list holds their own machine logins alone, unless the broker kept the caller as a " +
 	"full member. "
 
 func brokersPage(url.Values) bool { return true }
@@ -80,8 +80,8 @@ type ListInput struct {
 	routing.Chain
 	State     string                   `query:"state" enum:"pending,expired" doc:"Narrows the list to the requests that wait, or to those that expired."`
 	Sort      string                   `query:"sort" enum:"-requested_at,requested_at" default:"-requested_at" doc:"The newest first, or the oldest."`
-	Limit     int                      `query:"limit" minimum:"0" maximum:"200" default:"50" doc:"The most requests that the page holds. 0 answers none, and their number in total."`
-	PageToken routing.Optional[string] `query:"page_token" allowEmptyValue:"true" doc:"The place of this page. The next of the page before it holds it: send that address as it stands."`
+	Limit     int                      `query:"limit" minimum:"0" maximum:"200" default:"50" doc:"The most requests that the page holds. 0 answers none, and their number in total. A secrets broker that knows no pages puts its whole list on one page, whatever the limit."`
+	PageToken routing.Optional[string] `query:"page_token" allowEmptyValue:"true" doc:"The place of this page. The next of the page before it holds it: send that address as it stands. It names a place alone: with another sort or state, the page holds what follows that place in the order and the state now asked for."`
 }
 
 type ListAnswer struct{ Body CredentialRequestsPageV2 }
