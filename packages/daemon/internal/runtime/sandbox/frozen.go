@@ -167,6 +167,9 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 }
 
 func (r *Runtime) endOrWarn(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
+	if r.releaseHolds("end a pod whose launcher does not answer") != nil {
+		return
+	}
 	ctx, cancel := call(ctx)
 	defer cancel()
 	if err := r.endPodThatIs(ctx, lost, loc); err != nil {
@@ -284,7 +287,7 @@ func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator, 
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
-	return r.endPodThatIs(ctx, r.lost, loc)
+	return r.endPodThatIs(ctx, r.frozen, loc)
 }
 
 func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) error {
