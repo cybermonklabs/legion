@@ -67,6 +67,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
+		{name: "reopened", stands: "reopened", plan: owner},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -92,6 +93,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	}
 	if stands == "linger" {
 		proof.cfg.Linger = 2 * time.Hour
+	}
+	if stands == "reopened" {
+		proof.cfg.Linger = 3 * time.Second
 	}
 	project := config.Project{}
 	if stands == "verify" {
@@ -351,6 +355,17 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			last = r.worker(claim.RoleImplementer)
 		} else {
 			last = idle(claim.RoleMerger)
+		}
+		if stands == "reopened" {
+			mergeAs(r, heads[len(heads)-1], lineMergeCommit)
+			testwait.WithinPolling(t, 90*time.Second, 100*time.Millisecond, "the merged issue to be done", func() bool {
+				return r.d.state().Issues[r.key].Phase == phase.Done
+			})
+			r.waitLingerEnded(1)
+			r.todoAgain()
+			r.waitStands(r.key, 2, phase.Planning)
+			last = r.worker(claim.RoleArchitect)
+			time.Sleep(3 * time.Second)
 		}
 	}
 	if stands == "verify" {

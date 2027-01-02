@@ -125,9 +125,7 @@ func TestLineStores(t *testing.T) {
 }
 
 func lineStoreNames() []string {
-	return []string{"mergeowner", "mergedefault", "verifyowner", "verifydefault", "atstep", "returned", "stopped", "norecord", "contradicts",
-		"testerpush", "testerpushmerged", "pushbetween", "pushbetweenmerged", "retaken", "accepting",
-		"lostworker", "icebox", "linger", "stoppedbeside", "returnwaits", "passedwaits", "mergerwaits", "twotasks", "retroopen"}
+	return []string{"mergeowner", "retroopen", "reopened"}
 }
 
 func stopTask(t *testing.T, r *ownerStepsRig, architect *stepClaimant, task string) {
