@@ -1,7 +1,6 @@
 package mergewindow
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -67,7 +66,7 @@ func (pr PullRequest) GitStackStaleAt(base string) bool {
 }
 
 func (pr PullRequest) gitConflictUnread(base string) Readiness {
-	r := pr.unreadAs(UnreadMergeability, fmt.Sprintf("the git worker's conflict result for #%d", pr.Number))
+	r := pr.unreadAs(UnreadMergeability, conflictResultOf(pr.Number))
 	if g := pr.gitConflictAt(base); g != nil && g.Cause != "" {
 		r.Cause = g.Cause
 	}

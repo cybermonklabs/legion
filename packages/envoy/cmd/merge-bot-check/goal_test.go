@@ -663,6 +663,7 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		{"check_not_passed", "", "not ready"},
 		{"waits_for_layer", "", "not ready"},
 		{"fact_not_read", "", "unknown"},
+		{"github_silent", "", "unknown"},
 		{"not_judged", "", "unknown"},
 	} {
 		name := tc.reason

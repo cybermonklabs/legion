@@ -19,6 +19,9 @@ type modeStepStore struct {
 	stagingClaims  int
 }
 
+func (s *modeStepStore) InFlightStaging(context.Context, string) (mergebot.Staging, time.Time, bool, error) {
+	return mergebot.Staging{}, time.Time{}, false, nil
+}
 func (s *modeStepStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
 func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, error) {
 	s.groups = append(s.groups, g)
@@ -26,6 +29,12 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 }
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
+}
+func (s *modeStepStore) SilentHeads(context.Context, string, []mergebot.Member) ([]mergebot.SilentHead, error) {
+	return nil, nil
+}
+func (s *modeStepStore) ForgetSilentHeads(context.Context, string, []mergebot.Member, []mergebot.Member) error {
+	return nil
 }
 func (s *modeStepStore) LandedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return nil, nil
@@ -54,9 +63,9 @@ func (s *modeStepStore) DesignGate(context.Context, string) (*bool, bool, bool, 
 func (s *modeStepStore) ClaimOutcomeStep(context.Context, string, time.Duration) (bool, error) {
 	return false, nil
 }
-func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (bool, error) {
+func (s *modeStepStore) ClaimStagingStep(context.Context, string, time.Duration) (mergebot.StagingClaim, error) {
 	s.stagingClaims++
-	return false, nil
+	return mergebot.StagingClaim{}, nil
 }
 
 func TestMergeBotDoesNotRereadTheLastGroupWithoutAWindowPass(t *testing.T) {

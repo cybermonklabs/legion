@@ -36,6 +36,9 @@ It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is 
 
 - A number that the caller knows without a time is judged by its position alone: above the log's last number it is a sign, and anywhere else it is none.
 
+- A list entry whose write id the caller knows is judged by that id and not by its time.
+  Its time can come from the session's record, and then it is the clock of the read service from before the log took the entry.
+
 - `Compare` asks its caller for the numbers of each lead that it meets, and starts again where the lead changes meanwhile.
   It compares every number it gets, and with several signs it names the one of the oldest message: a higher number can be right while a lower one is lost.
   A lead younger than a minute is `Young`, since the server that delivers can still hold the messages of the lead before.

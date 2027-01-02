@@ -240,7 +240,7 @@ func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 	}
 }
 
-func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testing.T) {
+func TestMergeBotLandsDirectCountingTheLastFoundMergeAfterMainMoved(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.b.BuildTester, _ = mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
 	g.lose[4] = true
@@ -250,7 +250,7 @@ func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testin
 	}
 	g.pushMainSameTree()
 	r.step(t)
-	if landed(t, r) || !strings.Contains(landingFailure(t, r), "main moved") || !discarded(t, r) {
+	if !landed(t, r) || landingFailure(t, r) != "" || discarded(t, r) {
 		t.Fatalf("main moved past the last found merge: staging=%+v failure=%q discarded=%t", r.first(t), landingFailure(t, r), discarded(t, r))
 	}
 	if got := journal(t, r); len(got) != 4 || got[3] != "found_done confirmed=true #4@head-4=squash-4-of-4" {

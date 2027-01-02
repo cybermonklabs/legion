@@ -32,6 +32,8 @@ type Routes struct {
 
 // Kit is what the routes take from the web server.
 type Kit interface {
+	comparisonKit
+
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
@@ -60,6 +62,8 @@ type Kit interface {
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
+	// MayFollow refuses a new follower of the ask that the path names, which what its limited writer says there does not reach.
+	MayFollow(r *http.Request, session string) error
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.

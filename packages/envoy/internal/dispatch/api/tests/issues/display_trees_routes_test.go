@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -256,6 +257,7 @@ var plainTextFields = []plainTextField{
 	{model.MyReviewDocument{}, "Name", plainDocumentName},
 	{model.SearchArtifact{}, "Name", plainDocumentName},
 	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{workflowstore.Milestone{}, "Name", "a milestone's name is plain text"},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
 	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
@@ -310,7 +312,10 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotBuildJobV2ForTest{}, "LostReason", plainProgramWords},
 	{delivery.MergeBotBuildResultV2ForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotFirstReadinessV2ForTest{}, "FirstUnknownReason", plainFixedWord},
+	{delivery.MergeBotStagingPushCancelV2ForTest{}, "Reason", plainFixedWord},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
+	{delivery.MergeBotStagingV2ForTest{}, "DiscardReason", plainProgramWords},
+	{delivery.MergeBotLandingWaitV2ForTest{}, "Reason", plainProgramWords},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
@@ -674,7 +679,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
-			drive, held := testserver.ReadRowDrives[name]
+			drive, held := routedrives.ReadRowDrives[name]
 			if !held {
 				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
@@ -710,7 +715,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	})
 }
 
-func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
+func requireWorkflowQuestionTrees(t *testing.T, world *routedrives.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
 	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)

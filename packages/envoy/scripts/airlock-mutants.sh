@@ -29,6 +29,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/projectaccess
 	internal/cipher/proxy
 	internal/dispatch/access
+	../../dispatch/internal/access
 	internal/ciphertoken
 	internal/visible
 	internal/cipherclient
@@ -94,7 +95,7 @@ A nats-*.patch or a service-end-*.patch lives in the testdata/mutants of natsgra
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/oauthstore, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/cipher/proxy, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/cipher/proxy, internal/dispatch/access or ../../dispatch/internal/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
@@ -392,11 +393,11 @@ nats_plan() {
 			fi
 			value="${line#\# package: }"
 			value="${value%"${value##*[![:space:]]}"}"
-			if [[ ! "$value" =~ ^\./([A-Za-z0-9_-]+/)+$ ]]; then
+			if [[ ! "$value" =~ ^(\.|\.\./\.\./dispatch)/([A-Za-z0-9_-]+/)+$ ]]; then
 				echo "airlock-mutants: $name: invalid header line '$line': a package is a directory of packages/envoy, written ./<dir>/" >&2
 				return 1
 			fi
-			if [[ ! -d "$ENVOY_DIR/${value#./}" ]]; then
+			if [[ ! -d "$ENVOY_DIR/$value" ]]; then
 				echo "airlock-mutants: $name: the patch header's '# package: $value' names no directory of $ENVOY_DIR" >&2
 				return 1
 			fi
@@ -532,6 +533,7 @@ copy_envoy() {
 		tar -C "$from" -cf - --exclude=./internal/cipher/proxyrules/lean/.lake . |
 			tar -C "$dest/packages" -xf - --one-top-level=envoy
 	fi
+	cp -a "$from/../../dispatch" "$dest/dispatch"
 }
 
 compare() {
@@ -690,6 +692,10 @@ nats_build() {
 	if [[ "$package" == ./internal/catchup/ ]]; then
 		tags=(-tags testhooks,natslive)
 	fi
+	if [[ "$package" == ../../dispatch/internal/* ]]; then
+		module="$root/dispatch/internal"
+		target="./${package#../../dispatch/internal/}"
+	fi
 	if [[ "$package" == ./infra/* ]]; then
 		module="$module/infra"
 		target="./${package#./infra/}"
@@ -846,7 +852,7 @@ run_nats_mutant() {
 	fi
 	if ! reverse_patch "$COPY" "$patch_file" "$WORK_DIR/$name.reverse.log"; then
 		line="FAIL: $name — the patch does not reverse in the copy: $(head -n 3 "$WORK_DIR/$name.reverse.log" | tr '\n' ' ')"
-	elif ! diff -rq --no-dereference "$ORIGINAL/packages/envoy" "$COPY/packages/envoy" >"$WORK_DIR/$name.diff" 2>&1; then
+	elif ! { diff -rq --no-dereference "$ORIGINAL/packages/envoy" "$COPY/packages/envoy" && diff -rq --no-dereference "$ORIGINAL/dispatch" "$COPY/dispatch"; } >"$WORK_DIR/$name.diff" 2>&1; then
 		line="FAIL: $name — the copy is not the unpatched tree once the patch is reversed: $(head -n 3 "$WORK_DIR/$name.diff" | tr '\n' ' ')"
 	fi
 	echo "$line"
@@ -861,7 +867,7 @@ apply_only() {
 	check_patch "$patch_file" "$log" || status=$?
 	checked_files "$log"
 	for file in "${CHECKED[@]+"${CHECKED[@]}"}"; do
-		if [[ "$file" != packages/envoy/* ||
+		if [[ ("$file" != packages/envoy/* && "$file" != dispatch/*) ||
 			("$name" != lean-* && "$file" == packages/envoy/internal/cipher/proxyrules/lean/.lake/*) ]]; then
 			outside+="$file "
 		fi

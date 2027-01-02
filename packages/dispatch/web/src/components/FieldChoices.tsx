@@ -3,6 +3,7 @@ import {
   ListboxHead,
   ListboxNote,
   ListboxSearch,
+  nearestClip,
   useListbox,
 } from "@legion/design/ui";
 import {
@@ -33,6 +34,21 @@ interface Listed {
   readonly retry: (() => void) | undefined;
 }
 
+function withChosen(
+  options: readonly string[],
+  chosen: readonly string[],
+  normalize: (value: string) => string
+): readonly string[] {
+  const drawn = new Set(options.map(normalize));
+  const missing = chosen.filter((value) => {
+    const key = normalize(value);
+    if (drawn.has(key)) return false;
+    drawn.add(key);
+    return true;
+  });
+  return missing.length === 0 ? options : [...options, ...missing];
+}
+
 function useListed(field: PickManyField | PickOneField): Listed {
   const rows = field.kind === "many" ? field.people : undefined;
   const usePeople = useContext(PeopleReads);
@@ -51,7 +67,7 @@ function useListed(field: PickManyField | PickOneField): Listed {
       error: field.error ?? null,
       loading: field.loadingMessage,
       normalize: fold,
-      options: field.options,
+      options: withChosen(field.options, field.selected, fold),
       retry: undefined,
     };
   }
@@ -59,9 +75,17 @@ function useListed(field: PickManyField | PickOneField): Listed {
     error: people.failed ? "Could not load the people list." : null,
     loading: people.logins === undefined && !people.failed ? "Loading people…" : undefined,
     normalize: foldPerson,
-    options: rows(people.logins ?? []),
+    options: withChosen(rows(people.logins ?? []), field.selected, foldPerson),
     retry: people.retry,
   };
+}
+
+function showRow(id: string | undefined, list: Element | null, head: HTMLElement | null): void {
+  const row = id === undefined ? null : document.getElementById(id);
+  if (row === null) return;
+  const box = list === null ? null : nearestClip(list);
+  if (box !== null) box.style.scrollPaddingTop = `${head?.offsetHeight ?? 0}px`;
+  row.scrollIntoView({ block: "nearest" });
 }
 
 export function FieldChoices({
@@ -88,6 +112,9 @@ export function FieldChoices({
       : field.selected.some((picked) => listed.normalize(picked) === listed.normalize(value));
   const optionId = (value: string) => `${listId}-option-${encodeURIComponent(value)}`;
   const startQuery = searchable ? typed : undefined;
+  const input = useRef<HTMLInputElement>(null);
+  const head = useRef<HTMLLabelElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const {
     active,
     keys: walk,
@@ -98,18 +125,35 @@ export function FieldChoices({
   } = useListbox({
     labelOf,
     normalize: listed.normalize,
-    onMark: (value) =>
-      document.getElementById(optionId(value))?.scrollIntoView({ block: "nearest" }),
+    onMark: (value) => showRow(optionId(value), list.current, head.current),
     onPick: (value) => pick(value),
     options: listed.options,
     startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
     startQuery,
   });
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const heldRow = useRef<Element | null>(null);
+  const shown = useRef<string | undefined>(undefined);
+  shown.current = active === undefined ? undefined : optionId(active);
   useLayoutEffect(() => {
     (input.current ?? list.current)?.focus({ preventScroll: true });
+    const view = list.current === null ? null : nearestClip(list.current);
+    const room = view?.style.scrollPaddingTop ?? "";
+    const showActive = () => showRow(shown.current, list.current, head.current);
+    showActive();
+    if (view === null) return;
+    const placed = new ResizeObserver(showActive);
+    const acts = ["keydown", "pointerdown", "touchmove", "wheel"] as const;
+    const acted = () => {
+      placed.disconnect();
+      for (const type of acts) document.removeEventListener(type, acted, true);
+    };
+    placed.observe(view);
+    for (const type of acts)
+      document.addEventListener(type, acted, { capture: true, passive: true });
+    return () => {
+      acted();
+      view.style.scrollPaddingTop = room;
+    };
   }, []);
   useLayoutEffect(() => {
     const held = heldRow.current;
@@ -158,7 +202,7 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <ListboxHead htmlFor={`${listId}-search`} inline>
+        <ListboxHead htmlFor={`${listId}-search`} inline ref={head}>
           <ListboxSearch
             aria-activedescendant={active === undefined ? undefined : optionId(active)}
             aria-controls={`${listId}-options`}
@@ -208,7 +252,13 @@ export function FieldChoices({
             {listed.error}
           </ListboxNote>
           {listed.retry === undefined ? null : (
-            <ListboxAction afterMark onClick={listed.retry}>
+            <ListboxAction
+              afterMark
+              onClick={listed.retry}
+              onFocus={({ currentTarget }) => {
+                heldRow.current = currentTarget;
+              }}
+            >
               Retry
             </ListboxAction>
           )}
@@ -217,7 +267,6 @@ export function FieldChoices({
       {field.kind !== "many" || !drawsFoot ? null : (
         <FieldClear
           disabled={false}
-          inline
           label={field.label}
           onClickCapture={undefined}
           onPress={field.onClear ?? (() => field.onChange([]))}

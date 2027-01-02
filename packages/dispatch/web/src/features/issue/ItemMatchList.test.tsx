@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { IDCandidate } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
-import type { IDCandidate } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ItemMatchList } from "./ItemMatchList";
 

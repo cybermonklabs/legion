@@ -7,8 +7,9 @@ body: |-
   3.5 seconds after it arrives, or as soon as its caller hangs up, and answers `503` where the time
   ran out, so the plugin asks again. An unsubscribe that names only roles, or no topic, still
   finishes after its caller has gone.
-  Where NATS did not answer the write of a removal, the session's next registration now writes its
-  topics again, so a removal that NATS applies late no longer wins.
+  Where NATS did not answer the write of a removal, or of a registration that took topics off, the
+  session's next registration now writes its topics again, so a write that NATS applies late no
+  longer wins.
 time: 2026-12-31T14:00:00Z
 custom:
     Issue: INFRA-9352

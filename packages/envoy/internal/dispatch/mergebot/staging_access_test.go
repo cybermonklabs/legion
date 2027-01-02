@@ -128,7 +128,7 @@ func TestMergeBotRefDeletesTakeThePlainAccess(t *testing.T) {
 	ended := Staging{Repo: "acme/widgets", ID: uuid.New(), Members: []Member{{Number: 1, Head: "aaaa"}}, Pushes: []StagingPush{{N: 1, Ref: "automation/merge-bot/x/1"}}}
 	b := &Bot{Tokens: tokens, Builder: deletes, Stagings: endedStagings{ended: []Staging{ended}},
 		StagingGitHub: memberChanges{changes: map[int]MemberChange{1: {Files: []string{".github/workflows/ci.yaml"}}}, reads: &reads}}
-	if err := b.finishStagings(t.Context(), "acme/widgets"); err != nil {
+	if err := b.finishStagings(t.Context(), "acme/widgets", time.Now().Add(noticeBudget)); err != nil {
 		t.Fatal(err)
 	}
 	if len(tokens.asked) != 1 || tokens.asked[0] || reads != 0 {

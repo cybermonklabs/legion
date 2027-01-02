@@ -301,9 +301,10 @@ function startSnippet(drawing: SnippetDraw): void {
     const started = pending;
     const requestStart = Date.now();
     api
-      .getGitHubSnippet(link.owner, link.repo, {
+      .getGitHubSnippet({
         blob: link.blob,
         from: link.from,
+        repo: `${link.owner}/${link.repo}`,
         ...(link.to === link.from ? {} : { to: link.to }),
       })
       .then(

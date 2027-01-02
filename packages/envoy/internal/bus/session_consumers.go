@@ -2131,12 +2131,13 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
+	back := s.returnOf(sessionID)
 	var record SessionResumeRecord
 	var recorded bool
 	startSeq := start.seq
 	asks := startSeq == 0 || start.caller
 	if asks {
-		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
+		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage, back); err != nil {
 			return nil, err
 		}
 	}
@@ -2168,7 +2169,6 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	back := s.returnOf(sessionID)
 	startSeq = back.NotBefore(state.id, startSeq)
 	unclamped := startSeq
 	bound, clamped := state, true

@@ -152,7 +152,8 @@ type Bot struct {
 	rulesFailures    map[string]rulesFailure
 	staleBaseNoticed map[string]string
 
-	stagingLogs stagingLogState
+	stagingLogs     stagingLogState
+	buildPassFailed sync.Map
 
 	once           sync.Once
 	wake           chan struct{}
@@ -167,7 +168,17 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
-	sweep    map[string]map[string]headSweep
+
+	landingClocks map[string]*landingClock
+	stagingClaims map[string]time.Time
+	startHolds    map[string]*startHold
+	sweepMissed   map[string]bool
+	compareAfter  map[string]time.Time
+	comparedLast  map[string]map[string]bool
+	inactiveAt    time.Time
+	noticeBudget  time.Duration
+
+	sweep map[string]map[string]headSweep
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -190,9 +201,11 @@ type StagingAccess struct {
 	Proxy *conflicts.Proxy
 }
 
-// Teller tells the issue why a member left a staging, once per staging and head.
+// Teller tells the issue of a pull request, or the pull request where it has none, why it left a
+// staging, once per staging and head, and what a merge of the bot owes it, once per merge.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
+	TellMerge(ctx context.Context, notice MergeNotice) (told bool, err error)
 }
 
 type evaluated struct {
@@ -285,10 +298,13 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
-// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
+// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, or at each
+// Intervals.Landing while a landing is open or a start sweep found the window's lease held, until
+// ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
-	tick := time.NewTicker(b.intervals().Step)
+	pace := b.stepPace()
+	tick := time.NewTicker(pace)
 	defer tick.Stop()
 	for {
 		select {
@@ -298,6 +314,10 @@ func (b *Bot) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 		b.Step(ctx)
+		if next := b.stepPace(); next != pace {
+			pace = next
+			tick.Reset(pace)
+		}
 	}
 }
 
@@ -306,7 +326,7 @@ func (b *Bot) Run(ctx context.Context) {
 // pass, which can see a retracted result without issuing a new judgement.
 // It also retries a group whose recorded decision contains unread results, and builds the group
 // again when a wait of one of its pull requests begins or ends (groupWaitsChanged).
-// Stage and land also advance staging work; only land advances tested-tree checks.
+// Stage, land and drain also advance staging work, the tested-tree checks (compareMerges) included.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	ctx = store.WithBackgroundPass(ctx)
@@ -331,6 +351,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.latest[repo] = seen
 		}
 	}
+	b.warnInactiveLandings(ctx, now)
 	attempted := map[string]bool{}
 	for _, repo := range repos {
 		for {
@@ -389,14 +410,36 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
-			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
+			claimed, err := b.claimStagingStep(ctx, repo)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
-			} else if claimed {
+			} else if b.keepStagingClaim(repo, claimed) {
 				b.stageStep(ctx, repo)
 			}
 		}
 	}
+}
+
+func (b *Bot) claimStagingStep(ctx context.Context, repo string) (StagingClaim, error) {
+	interval := b.stagingPace(repo)
+	if failed, _ := b.buildPassFailed.Load(repo); failed == true {
+		interval += 2 * b.intervals().Step
+	}
+	return b.Stagings.ClaimStagingStep(ctx, repo, interval)
+}
+
+func (b *Bot) keepStagingClaim(repo string, claim StagingClaim) bool {
+	if !claim.Prior.Equal(b.stagingClaims[repo]) {
+		delete(b.landingClocks, repo)
+	}
+	if !claim.Won {
+		return false
+	}
+	if b.stagingClaims == nil {
+		b.stagingClaims = map[string]time.Time{}
+	}
+	b.stagingClaims[repo] = claim.At
+	return true
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, known groupWaits) (unreadResults bool, err error) {
@@ -420,6 +463,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, know
 	}
 	var excluded map[int][]string
 	var coolingDown map[int]bool
+	var silent map[int]SilentHead
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
@@ -461,10 +505,14 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, know
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
 			return false, err
 		}
+		if silent, err = b.silentHeads(ctx, repo, candidates); err != nil {
+			log.Error("dispatch: merge bot: read the heads that GitHub gave a landing no answer for", "error", err)
+			return false, err
+		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, Silent: silent, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -504,13 +552,11 @@ func withoutLanded(seen evaluated, landed map[int][]string) evaluated {
 	if len(landed) == 0 {
 		return seen
 	}
-	gone := map[int]bool{}
 	seen.snapshot.PullRequests = slices.DeleteFunc(slices.Clone(seen.snapshot.PullRequests), func(pr mergewindow.PullRequest) bool {
-		gone[pr.Number] = gone[pr.Number] || slices.Contains(landed[pr.Number], pr.Head)
-		return gone[pr.Number]
+		return slices.Contains(landed[pr.Number], pr.Head)
 	})
 	seen.evaluation.Admissions = slices.DeleteFunc(slices.Clone(seen.evaluation.Admissions), func(a mergewindow.Admission) bool {
-		return gone[a.Number]
+		return len(landed[a.Number]) > 0
 	})
 	return seen
 }

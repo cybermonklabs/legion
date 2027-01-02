@@ -18,7 +18,7 @@ index 9df3693..94c665a 100644
    },
  };
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index 88433ff..ede8798 100644
+index e0c1aae..7284521 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 @@ -1,5 +1,5 @@
@@ -29,7 +29,7 @@ index 88433ff..ede8798 100644
  import { Navigate, useLocation } from "react-router-dom";
  
  import { issueQuery } from "../../api/queries";
-@@ -70,6 +70,41 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+@@ -72,6 +72,41 @@
    const read = issueQuery(route.key, true);
    const issue = useQuery(read);
    const failed = useFailedRead(read.queryKey);
@@ -71,11 +71,11 @@ index 88433ff..ede8798 100644
    const [body, setBody] = useState<HTMLDivElement | null>(null);
    const contentsWidth = useContentsPaneWidth(body);
    // While the page is mounted, the shell's Details drawer draws its head in the page's words and
-@@ -120,6 +155,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-           data-testid="issue-column"
-           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-         >
-+          {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
-           <StageSlot {...props} />
-           <FootSlot {...props} />
-         </div>
+@@ -123,6 +158,7 @@
+             data-testid="issue-column"
+             {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+           >
++            {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
+             <StageSlot {...props} />
+             <FootSlot {...props} />
+           </div>
