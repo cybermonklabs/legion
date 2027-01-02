@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -90,7 +91,7 @@ func TestWritesOfATaskWorkflowThatWaitForABusyIssueHoldNoConnection(t *testing.T
 			rig := turnWorkflowRig(t, process)
 			architect := rig.Worker(t, "session-turn-architect")
 			apitest.WantStatus(t, "publish the architect", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
 			ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open the architect's ask", rig.Call(t, http.MethodPost, "/asks", architect,
 				map[string]any{"question": "Which branch ships?"}), http.StatusCreated))
 			snapshot := testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, testserver.TourPerson("alice"))

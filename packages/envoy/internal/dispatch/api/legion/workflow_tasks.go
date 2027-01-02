@@ -190,9 +190,6 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteHandlerError(w, r, errTaskTeamIssue)
 		return
 	}
-	if lock != nil {
-		issuekit.MarkDependencyWrite(ctx)
-	}
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		project, owners, err := taskWriteOwners(ctx, tx, key, team)
 		if err != nil {

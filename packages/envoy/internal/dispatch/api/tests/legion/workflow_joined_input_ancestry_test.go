@@ -162,7 +162,7 @@ func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
 	r := newJoinedInputRig(t)
 	ctx := t.Context()
 	const repo, inputPull, outputPull = mergewindowtest.Repo, 71, 72
-	input := r.Commit(t, r.base, "Write the input", map[string]string{"input.txt": "input\n"})
+	input := r.Commit(t, r.Base, "Write the input", map[string]string{"input.txt": "input\n"})
 	head := r.Commit(t, input, "Join the checked input", map[string]string{"joined.txt": "joined\n"})
 	r.Open(t, inputPull, "input", input)
 	r.Open(t, outputPull, "output", head)
@@ -184,7 +184,7 @@ func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
 			PullID: mergewindowtest.PullRequestID(outputPull)},
 	})
 	r.Run(t, "follow", "session-follow", head, outputPull, "{}")
-	gate := apidelivery.NewGateReader(r.deps, nil)
+	gate := apidelivery.NewGateReader(r.Deps, nil)
 	if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, r.Issue.Key); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
 	before := read()
 	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
 		t.Error("the gate's scan did not approve the distinct input in the attester's output")
-		if results, err := gate.ResultsAt(ctx, r.Issue.Key, head, repo, r.base, outputPull); err != nil || !results.AcceptancePassed {
+		if results, err := gate.ResultsAt(ctx, r.Issue.Key, head, repo, r.Base, outputPull); err != nil || !results.AcceptancePassed {
 			t.Fatalf("the exact pull's gate could not approve the joined content either: %+v, %v", results, err)
 		}
 		before = read()
@@ -207,12 +207,12 @@ func TestARecordedAttesterLandsItsJoinedApproval(t *testing.T) {
 	if !before.HasJoinedApproval(before.Pull(repo, outputPull), receipt.ID) {
 		t.Fatal("the exact pull has no joined approval to settle after the merge")
 	}
-	tree := r.git(t, "rev-parse", head+"^{tree}")
-	merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", head, "-m", "Merge the checked join")
-	r.git(t, "push", "--quiet", "origin", merge+":refs/heads/main")
-	r.h.PushMain(r.base, merge)
-	r.writeFact(t, outputPull, "output", head, "merged", merge)
-	r.writeFact(t, inputPull, "input", input, "closed", "")
+	tree := r.Git(t, "rev-parse", head+"^{tree}")
+	merge := r.Git(t, "commit-tree", tree, "-p", r.Base, "-p", head, "-m", "Merge the checked join")
+	r.Git(t, "push", "--quiet", "origin", merge+":refs/heads/main")
+	r.H.PushMain(r.Base, merge)
+	r.WriteFact(t, outputPull, "output", head, "merged", merge)
+	r.WriteFact(t, inputPull, "input", input, "closed", "")
 	unsettled := read()
 	if !unsettled.JoinedDeliveryOwed(unsettled.Pull(repo, outputPull), unsettled.Attempt(join).Report) {
 		t.Fatal("the protected merge did not leave the checked joined approval to settle")

@@ -187,7 +187,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		if !more {
 			assertDecision("after the rollup reports completion", report.TaskPass)
 			if ownPull && !t.Failed() {
-				r.writeFact(t, inputPull, "checked-input", head, "closed", "")
+				r.WriteFact(t, inputPull, "checked-input", head, "closed", "")
 				w, err := workflowstore.ReadTaskWorkflow(ctx, r.Database.Pool, r.Issue.Key)
 				if err != nil {
 					t.Fatal(err)
