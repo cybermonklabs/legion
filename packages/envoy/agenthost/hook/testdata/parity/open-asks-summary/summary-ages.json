@@ -1,0 +1,189 @@
+{
+  "name": "summary-ages",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 7,
+        "waiting_on_human": 7,
+        "waiting_on_agent": 0,
+        "asks": [
+          {
+            "id": "ask-0",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 0?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 0,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-59",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 59?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 59,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-60",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 60?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 60,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-3600",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 3600?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 3600,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-3660",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 3660?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 3660,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-86400",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 86400?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 86400,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-90061",
+            "ref": "/issues/LEGION-9#ask-9",
+            "question": "Aged 90061?",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90061,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "Bundle"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "Ages across the seconds, minutes, hours and days forms.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\n7 unanswered asks you authored on active issues and project documents.\n\nWaiting on human (7):\n- 0s · P1 · LEGION-9: Bundle · asked of nobody · Aged 0? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 59s · P1 · LEGION-9: Bundle · asked of nobody · Aged 59? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 1m · P1 · LEGION-9: Bundle · asked of nobody · Aged 60? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 1h · P1 · LEGION-9: Bundle · asked of nobody · Aged 3600? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 1h 1m · P1 · LEGION-9: Bundle · asked of nobody · Aged 3660? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 1d · P1 · LEGION-9: Bundle · asked of nobody · Aged 86400? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n- 1d 1h · P1 · LEGION-9: Bundle · asked of nobody · Aged 90061? · ${DISPATCH_URL}/issues/LEGION-9#ask-9\n\nWaiting on agent (0):\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
