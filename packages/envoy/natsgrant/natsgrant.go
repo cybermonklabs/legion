@@ -1467,7 +1467,8 @@ func operatorHeld() []string {
 
 // Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
 // outside the three, as while the hold row cannot be read, gets the released grant without the
-// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
+// deletes of the role service's stores (RoleServiceStores) and without the write on fan-out's notes
+// of a loss (FanoutSignCalls), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
@@ -1478,7 +1479,7 @@ func Operator(phase OperatorPhase) Permissions {
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
-		publish = operatorReleased()
+		publish = withoutFanoutSigns(operatorReleased())
 	}
 	return operatorGrant(phase, publish)
 }
@@ -1489,7 +1490,11 @@ func Operator(phase OperatorPhase) Permissions {
 // because a hold must not let this login delete a store that a move reads, or write a store of fan-out:
 // under a hold, the operator user of the account that holds the store has both (OperatorHeldIn).
 func HeldClientsOperator() Permissions {
-	return operatorGrant(OperatorPhasePrepare, slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == fanoutSigns }))
+	return operatorGrant(OperatorPhasePrepare, withoutFanoutSigns(operatorPrepare()))
+}
+
+func withoutFanoutSigns(publish []string) []string {
+	return slices.DeleteFunc(publish, func(call string) bool { return call == fanoutSigns })
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {

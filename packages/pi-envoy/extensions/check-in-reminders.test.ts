@@ -50,7 +50,8 @@ const THREAD_URL = `dispatch://ABC-1/comment/${THREAD}`;
 const MOVED_CHECK_IN = "c1d2e3f4-0000-4000-8000-000000000003";
 const MOVED_THREAD = "5a660655-04ad-4ce0-8a9b-93dd03c412b8";
 const PROMPT = "What merged or reached production since the last check-in? Give links.";
-const LIST = `/api/v2/agents/${SESSION}/check-ins`;
+const LIST = listOf(SESSION);
+const SESSION_LIST = `/api/v2/agents/${SESSION}/check-ins`;
 const RECORD = `/api/v2/issues/${ISSUE}/check-in/reminders`;
 const INTERVAL_MS = 2 * 3_600_000;
 const REMINDER = [
@@ -123,21 +124,73 @@ function stubBroker(label: string): Broker {
   };
 }
 
-function listedCheckIn(id: string, thread: string, due: number) {
+function listOf(session: string): string {
+  return `/api/v2/issues?check_in=${session}`;
+}
+
+interface ListedCheckIn {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly state: "active";
+  readonly interval_hours: 2;
+  readonly prompt: string;
+  readonly next_due_at: string;
+}
+
+function listedCheckIn(id: string, thread: string, due: number): ListedCheckIn {
   return {
     id,
-    issue_key: "ABC-1",
     thread_id: thread,
-    thread_url: `dispatch://ABC-1/comment/${thread}`,
     state: "active",
-    issue_open: true,
     interval_hours: 2,
     prompt: PROMPT,
     next_due_at: new Date(due).toISOString(),
   };
 }
 
-function checkInDispatch(options: { readonly dueInMs?: number; readonly broker?: Broker } = {}) {
+function listPage(url: URL, session: string, checkIns: readonly ListedCheckIn[], now: string) {
+  const items = checkIns.map((checkIn) => ({
+    key: ISSUE,
+    closed_at: null,
+    check_in: {
+      ...checkIn,
+      owner: "alice",
+      session_id: session,
+      session_title: "",
+      now,
+      mark: { kind: "", since: null },
+    },
+  }));
+  const limit = Number(url.searchParams.get("limit"));
+  const offset = Number(url.searchParams.get("offset"));
+  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+}
+
+const FILTER_UNKNOWN = `this route does not declare the query key "check_in"; it declares include, limit, offset`;
+
+function filterUnknown(): Response {
+  return Response.json(
+    {
+      type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown",
+      title: "Bad Request",
+      status: 400,
+      detail: FILTER_UNKNOWN,
+      code: "QUERY_KEY_UNKNOWN",
+      error: FILTER_UNKNOWN,
+      key: "check_in",
+      declared: ["include", "limit", "offset"],
+    },
+    { status: 400, headers: { "Content-Type": "application/problem+json" } }
+  );
+}
+
+function checkInDispatch(
+  options: {
+    readonly dueInMs?: number;
+    readonly broker?: Broker;
+    readonly beforeTheFilter?: boolean;
+  } = {}
+) {
   const dueAt = Date.now() + (options.dueInMs ?? 0);
   const calls: { readonly call: string; readonly signedAs: string; readonly body: string }[] = [];
   let recorded = false;
@@ -145,13 +198,15 @@ function checkInDispatch(options: { readonly dueInMs?: number; readonly broker?:
   const answer = async (url: URL, init?: RequestInit): Promise<Response | undefined> => {
     const traded = await options.broker?.trade(url, init);
     if (traded !== undefined) return traded;
-    if (!url.pathname.endsWith("/check-ins") && url.pathname !== RECORD) return undefined;
+    const filtered = url.pathname === "/api/v2/issues" ? url.searchParams.get("check_in") : null;
+    const listed = url.pathname.match(/^\/api\/v2\/agents\/([^/]+)\/check-ins$/)?.[1];
+    if (filtered === null && listed === undefined && url.pathname !== RECORD) return undefined;
     const method = init?.method ?? "GET";
     const headers = new Headers(init?.headers);
     const authorization = headers.get("Authorization");
     const body = await new Response(init?.body ?? null).text();
     calls.push({
-      call: `${method} ${url.pathname}`,
+      call: `${method} ${filtered === null ? url.pathname : listOf(filtered)}`,
       signedAs: options.broker?.signedAs(authorization) ?? authorization ?? "none",
       body,
     });
@@ -161,7 +216,25 @@ function checkInDispatch(options: { readonly dueInMs?: number; readonly broker?:
         moved === undefined
           ? listedCheckIn(CHECK_IN, THREAD, recorded ? dueAt + INTERVAL_MS : dueAt)
           : listedCheckIn(MOVED_CHECK_IN, MOVED_THREAD, moved + INTERVAL_MS);
-      return Response.json({ now, check_ins: url.pathname === LIST ? [checkIn] : [] });
+      if (filtered !== null) {
+        if (options.beforeTheFilter) return filterUnknown();
+        return Response.json(listPage(url, filtered, filtered === SESSION ? [checkIn] : [], now));
+      }
+      const { thread_id } = checkIn;
+      return Response.json({
+        now,
+        check_ins:
+          listed === SESSION
+            ? [
+                {
+                  ...checkIn,
+                  issue_key: ISSUE,
+                  thread_url: `dispatch://${ISSUE}/comment/${thread_id}`,
+                  issue_open: true,
+                },
+              ]
+            : [],
+      });
     }
     const expected = moved === undefined ? CHECK_IN : MOVED_CHECK_IN;
     if (JSON.parse(body).check_in_id !== expected) {
@@ -271,7 +344,9 @@ async function bootBare(
   const calls: string[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
-    if (url.pathname.includes("/check-ins")) calls.push(url.pathname);
+    const listed = url.searchParams.get("check_in");
+    if (listed !== null) calls.push(listOf(listed));
+    if (url.pathname.endsWith("/check-ins")) calls.push(url.pathname);
     return responseWithRegistration(input, init, {});
   });
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
@@ -510,7 +585,7 @@ describe("Dispatch check-in reminders", () => {
 
       await until(
         "the new session's list",
-        rowProbe(() => dispatch.sent("GET /api/v2/agents/ses_new/check-ins") > 0)
+        rowProbe(() => dispatch.sent(`GET ${listOf("ses_new")}`) > 0)
       );
     })
   );
@@ -559,7 +634,7 @@ describe("Dispatch check-in reminders", () => {
       await session.fixture.handlers.get("session_switch")?.({ reason: "new" }, session.context);
       await until(
         "the new session's list",
-        rowProbe(() => dispatch.sent("GET /api/v2/agents/ses_switched/check-ins") > 0)
+        rowProbe(() => dispatch.sent(`GET ${listOf("ses_switched")}`) > 0)
       );
       await quiet();
 
@@ -857,10 +932,11 @@ describe("Dispatch check-in reminders", () => {
       let lists = 0;
       await bootConsumer("check-in-no-routes", {
         dispatch: async (url) => {
-          if (url.pathname !== LIST) return undefined;
+          if (url.pathname === "/api/v2/issues") return filterUnknown();
+          if (url.pathname !== SESSION_LIST) return undefined;
           lists += 1;
           return Response.json(
-            { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}GET ${LIST}` },
+            { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}GET ${SESSION_LIST}` },
             { status: 404 }
           );
         },
@@ -875,6 +951,26 @@ describe("Dispatch check-in reminders", () => {
       expect(informed).toEqual([
         `check-in timer: Dispatch has no check-in routes, so the timer reads the check-ins of session ${SESSION} again only at the next Envoy connection or check_in.changed notice`,
       ]);
+    })
+  );
+
+  test(
+    "a Dispatch that refuses the check_in filter as an unknown key gives the reminder through the session list",
+    inRow(async () => {
+      const dispatch = checkInDispatch({ beforeTheFilter: true });
+      const session = await bootConsumer("check-in-before-the-filter", {
+        dispatch: dispatch.answer,
+      });
+      await until(
+        "the check-in reminder",
+        rowProbe(() => reminders(session).length > 0)
+      );
+      await quiet();
+
+      expect(reminders(session).map(({ content }) => content)).toEqual([REMINDER]);
+      expect(dispatch.sent(`GET ${LIST}`)).toBeGreaterThan(0);
+      expect(dispatch.sent(`GET ${LIST}`)).toBe(dispatch.sent(`GET ${SESSION_LIST}`));
+      expect(dispatch.sent(`POST ${RECORD}`)).toBe(1);
     })
   );
 });

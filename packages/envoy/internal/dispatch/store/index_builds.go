@@ -44,13 +44,16 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 
 // IndexBuildApplication is the application_name of each session on which a background task of this
 // server builds or drops an index: the owed index job, the search build, the retirement, and the
-// meaning vector task with each of its graph builds. A task sets it on that session alone and closes
-// the session at its end, so no pooled one carries it. A migration run cancels such a session where
-// it also holds the key of its task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements
-// waits for a relation lock it holds, and tries again a marked build or drop that deadlocks with it
+// meaning vector task with each of its graph builds. The HNSW freeze pass's session has it during each
+// VACUUM (hnswfreeze). A task sets it on that session alone and closes the session at its end, so no
+// pooled one carries it. A migration run cancels such a session where it also holds the key of its
+// task (pgmigrate.Locking.GiveWayKeys) and one of the run's statements waits for a relation lock it
+// holds, and tries again a marked build or drop that deadlocks with it
 // (pgmigrate.Locking.GiveWayTo), so no release waits for the tasks. The other build of a roll reads
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
+
+const indexBuildSession = `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`
 
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes

@@ -97,6 +97,15 @@ inboxTest(
       path: testInfo.outputPath(`shortcut-help-${testInfo.project.name}.png`),
     });
 
+    const list = dialog.getByRole("region", { name: "Shortcut list" });
+    await list.getByText("Go to Inbox").click();
+    expect(
+      await dialog.evaluate((open) => open.contains(document.activeElement)),
+      "a press on a row took the focus out of the list"
+    ).toBe(true);
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => list.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+
     await filter.fill("go to agents");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
     await expect(dialog.getByRole("listitem")).toContainText("Go to Agents");
