@@ -3,11 +3,9 @@ import { act, screen, waitFor } from "@testing-library/react";
 
 import { closePage, keptBeforeReload, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
-import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
+import { ApiError, type WriteRequest } from "../../api/client";
 
-type EarlierRoute = (
-  ...args: [...ids: string[], body: unknown, bounds: WriteBounds]
-) => Promise<unknown>;
+type EarlierRoute = (...args: unknown[]) => Promise<unknown>;
 
 interface EarlierWrite {
   readonly ids: readonly string[];
