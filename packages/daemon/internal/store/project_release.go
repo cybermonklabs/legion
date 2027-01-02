@@ -59,6 +59,17 @@ type ProjectReleaseClaim struct {
 }
 
 func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
+	return s.startProjectRelease(ctx, dispatchProject, 0, now, bound)
+}
+
+// StartProjectReleaseFromPause records a release only if pause is the project's open pause by the
+// operator when the release commits. Resume ends no pause while a release runs, so the project is
+// then paused from before the release until an explicit resume.
+func (s *Store) StartProjectReleaseFromPause(ctx context.Context, dispatchProject string, pause int64, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
+	return s.startProjectRelease(ctx, dispatchProject, pause, now, bound)
+}
+
+func (s *Store) startProjectRelease(ctx context.Context, dispatchProject string, pause int64, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return ProjectRelease{}, nil, fmt.Errorf("a project release needs its project: %w", err)
@@ -76,8 +87,10 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
 		return TransactScoped(ctx, s.pool, "start a project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			stop = nil
-			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
-				return err
+			if pause != 0 {
+				if err := pauseMismatch(ctx, tx, project, dispatchProject, pause); err != nil {
+					return err
+				}
 			}
 			startedAt := now().UTC()
 			var err error
@@ -96,31 +109,47 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 	return release, stop, nil
 }
 
-type ProjectPausedError struct {
-	Project string
-	Pause   Pause
+// PauseMismatchError refuses a release from pause Asked, which is not the project's open operator
+// pause. A controller's pause is none, since it lets the controller start in the cluster that the
+// release empties. Standing is the project's open pause, and the zero Pause where none is open.
+type PauseMismatchError struct {
+	Project  string
+	Asked    int64
+	Standing Pause
 }
 
-func (e *ProjectPausedError) Error() string {
-	return fmt.Sprintf("a project release of %s is refused: the project is paused (pause %d)", e.Project, e.Pause.ID)
+func (e *PauseMismatchError) Error() string {
+	why := "the project is not paused"
+	switch {
+	case e.Standing.ID == e.Asked:
+		why = fmt.Sprintf("the %s made that pause, and the request needs the operator's", e.Standing.By.Kind)
+	case e.Standing.ID != 0:
+		why = fmt.Sprintf("the project's open pause is %d", e.Standing.ID)
+	}
+	return fmt.Sprintf("a project release of %s from pause %d is refused: %s", e.Project, e.Asked, why)
 }
 
-func (s *Store) PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error {
+// PauseRefusesProjectReleaseFrom reads whether pause is the project's open pause by the operator.
+// StartProjectReleaseFromPause reads it again in the release's transaction.
+func (s *Store) PauseRefusesProjectReleaseFrom(ctx context.Context, dispatchProject string, pause int64) error {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return fmt.Errorf("a project release needs its project to read its pause: %w", err)
 	}
 	return TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return releasePauseRefusal(ctx, tx, project, dispatchProject)
+		return pauseMismatch(ctx, tx, project, dispatchProject, pause)
 	})
 }
 
-func releasePauseRefusal(ctx context.Context, tx pgx.Tx, project, dispatchProject string) error {
+func pauseMismatch(ctx context.Context, tx pgx.Tx, project, dispatchProject string, pause int64) error {
 	open, paused, err := readOpenPause(ctx, tx, dispatchProject, "")
-	if err != nil || !paused {
+	if err != nil {
 		return err
 	}
-	return &ProjectPausedError{Project: project, Pause: open}
+	if !paused || open.ID != pause || !open.HoldsController() {
+		return &PauseMismatchError{Project: project, Asked: pause, Standing: open}
+	}
+	return nil
 }
 
 func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (ProjectRelease, bool, error) {
@@ -203,11 +232,16 @@ func (s *Store) FinishProjectRelease(ctx context.Context, id int64, result json.
 	return nil
 }
 
+// EndProjectReleasesAtBoot ends each release of the project that has finished, and each that a newer
+// release followed. It leaves the newest release unended while that one runs: the daemon goes on with
+// it.
 func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at time.Time) (int64, error) {
 	var ended int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update project_releases set ended_at = $2, ended_by = $3
-			where project = $1 and ended_at is null`, project, at, ProjectReleaseEndedByBoot)
+			where project = $1 and ended_at is null
+				and (finished_at is not null or id < (select max(id) from project_releases where project = $1))`,
+			project, at, ProjectReleaseEndedByBoot)
 		ended = tag.RowsAffected()
 		return err
 	})
@@ -228,7 +262,8 @@ func (s *Store) EndedProjectReleaseIDs(ctx context.Context, project string) ([]i
 }
 
 // UnendedProjectReleaseIDs reads the project's releases that no boot has ended yet. Only a boot ends
-// a release (EndProjectReleasesAtBoot), so each of them joins EndedProjectReleaseIDs at the next boot.
+// a release (EndProjectReleasesAtBoot), so each of them joins EndedProjectReleaseIDs at the first boot
+// after its finish.
 func (s *Store) UnendedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
 	return ReadOnly(ctx, s.pool, "read project releases no boot has ended", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
 		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_at is null order by id desc`, project)
