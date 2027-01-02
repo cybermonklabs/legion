@@ -577,7 +577,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	laneControl := func(generation int64, op string, recordedAt time.Time) {
 		t.Helper()
 		exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select applied_at from schema_migrations where version = 20270102090000) + interval '1 hour')`,
+			values ($1, $2, $3, 'test', $4, $5, $1, $6, '{}', (select applied_at from schema_migrations where version = 20270102101100) + interval '1 hour')`,
 			generation, op, fmt.Sprintf("covered-gap-%d", generation), recordedAt, testEpoch, fmt.Sprintf("lane-control:%d:covered-gap", generation))
 	}
 	laneControl(2, "activate", at(150))
@@ -592,11 +592,11 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if marked("ci/y") || stamped() != nil {
 		t.Errorf("a covered range whose earliest copy is 6 minutes after an activation newer than this release's migration keeps the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102090000) - interval '1 second' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102101100) - interval '1 second' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published before this release's migration, and applied after it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102090000) + interval '1 minute' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102101100) + interval '1 minute' where generation = 2`)
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation published a minute after this release's migration, within the clocks' 5-minute margin, clears the gap")
 	}
@@ -604,7 +604,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if !marked("ci/y") {
 		t.Errorf("a covered range under an activation that records no publish time, as a build before this one writes it, clears the gap")
 	}
-	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102090000) + interval '1 hour' where generation = 2`)
+	exec(`update ci_lane_controls set published_at = (select applied_at from schema_migrations where version = 20270102101100) + interval '1 hour' where generation = 2`)
 	laneControl(3, "suspend", at(300))
 	if !marked("ci/y") {
 		t.Errorf("a covered range while the lane is suspended clears the gap")
@@ -634,7 +634,7 @@ func TestALossRangeFromAStreamsFirstCopyCountsFromTheStreamsCreation(t *testing.
 	}
 	activated := at(100)
 	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
-		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select applied_at from schema_migrations where version = 20270102090000) + interval '1 hour')`, activated, testEpoch)
+		values (2, 'activate', 'first-copy', 'test', $1, $2, 2, 'lane-control:2:first-copy', '{}', (select applied_at from schema_migrations where version = 20270102101100) + interval '1 hour')`, activated, testEpoch)
 	observed := activated.Add(10 * time.Minute)
 	for _, row := range []struct {
 		name    string

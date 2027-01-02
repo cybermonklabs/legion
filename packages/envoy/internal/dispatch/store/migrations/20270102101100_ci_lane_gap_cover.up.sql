@@ -1,9 +1,9 @@
--- 20270102090000_ci_lane_gap_cover.up.sql
+-- 20270102101100_ci_lane_gap_cover.up.sql
 --
 -- The listener now stores each CI receipt before its copy, so a loss range whose receipt coverage
 -- is proved holds a receipt for every copy it lost, and the lane gap it holds stops marking statuses
 -- status_before_lane_gap (ci_lane_gap_to, read by the record and the window evidence stamp, which
--- 20270102090002_ci_receipt_copy_proof makes with the rule it reads, ci_loss_range_covered). A range
+-- 20270102101102_ci_receipt_copy_proof makes with the rule it reads, ci_loss_range_covered). A range
 -- covers only under a lane activation published after this migration ran (the applied_at of its
 -- schema_migrations row, ci_lane_controls.published_at) and while no copy-first receipt was stored
 -- under it (copy_first_at of the receipts reader's ci_event_positions row). Gap rows are of unknown

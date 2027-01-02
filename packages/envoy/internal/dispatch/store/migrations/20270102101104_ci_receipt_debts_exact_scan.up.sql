@@ -1,9 +1,9 @@
 -- pgmigrate:non-transactional
--- 20270102090004_ci_receipt_debts_exact_scan.up.sql
+-- 20270102101104_ci_receipt_debts_exact_scan.up.sql
 --
 -- The receipt rows that the loss pass reads, in the order it reads them. Its ranges, its order and its
 -- cursor use the exact sequence of each row's copy (ci_receipt_exact_copy_seq,
--- 20270102090002_ci_receipt_copy_proof), where ci_receipt_debts_loss_scan orders the same rows by
+-- 20270102101102_ci_receipt_copy_proof), where ci_receipt_debts_loss_scan orders the same rows by
 -- raw_seq. The index holds only the rows that no claim, answer or finished check covers.
 --
 -- It is built `concurrently`, outside the runner's transaction, because every CI receipt the

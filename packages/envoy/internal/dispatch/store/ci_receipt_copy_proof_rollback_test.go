@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const copyProofVersion = 20270102090002
+const copyProofVersion = 20270102101102
 
 // The copy proof's rollback leaves the release before a record it could have stored itself. That
 // release stores a receipt only after the broker accepts the copy, reads raw_seq as the copy's own

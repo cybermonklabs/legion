@@ -1,8 +1,8 @@
 -- pgmigrate:non-transactional
--- 20270102090005_ci_receipt_debts_first_only.up.sql
+-- 20270102101105_ci_receipt_debts_first_only.up.sql
 --
 -- The receipt rows that name no accepted copy (copy_seq 0), by copy stream epoch and lower bound. The
--- covered-gap rule (ci_loss_range_covered, 20270102090002_ci_receipt_copy_proof) looks for such a row
+-- covered-gap rule (ci_loss_range_covered, 20270102101102_ci_receipt_copy_proof) looks for such a row
 -- at or below each loss range's last copy each time the record or the window evidence stamp reads the
 -- lane gap's end (ci_lane_gap_to). A row leaves the index once its receipt names the accepted copy, so
 -- it holds only the deliveries whose copy the listener has not yet confirmed.

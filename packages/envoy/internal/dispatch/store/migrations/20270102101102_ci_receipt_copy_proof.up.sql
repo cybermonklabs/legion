@@ -103,7 +103,7 @@ create function ci_loss_range_covered(l ci_loss_recovery) returns boolean langua
         and exists (
             select from ci_lane_controls c, public.schema_migrations m
             where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
-                and m.version = 20270102090000 and c.published_at > m.applied_at + interval '5 minutes'
+                and m.version = 20270102101100 and c.published_at > m.applied_at + interval '5 minutes'
                 and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
                     > c.recorded_at + interval '5 minutes'
                 and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
@@ -138,7 +138,7 @@ language sql stable as $$
 $$;
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and
--- ci_receipt_uncovered (20261224052013, 20270102090000); none holds a credential, a key or a token. A
+-- ci_receipt_uncovered (20261224052013, 20270102101100); none holds a credential, a key or a token. A
 -- grant takes no lock that a read or a write of the table waits on.
 do $$
 begin
