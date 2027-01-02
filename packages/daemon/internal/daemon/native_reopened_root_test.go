@@ -928,6 +928,7 @@ type reopenedAncestorCase struct {
 	foldHeld                       bool
 	joinHold                       string
 	staleTodo                      bool
+	noticeFirst                    bool
 }
 
 func (c reopenedAncestorCase) name() string {
@@ -1122,6 +1123,13 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 			decided := t.Run("decision", func(t *testing.T) { outcome = runReopenedAncestorCase(t, tc, cell) })
 			if tc.order == "RF-E" {
 				return
+			}
+			if tc.root == "R2a" && tc.row == "self" && tc.order == "CF-E" {
+				stopped := tc
+				stopped.noticeFirst = true
+				t.Run("descendant-stop-before-the-todo", func(t *testing.T) {
+					runReopenedAncestorCase(t, stopped, "")
+				})
 			}
 			if tc.middle == "self" && tc.row == "mem" && tc.order == "CF-E" {
 				held := tc
@@ -1771,6 +1779,11 @@ func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase, cell string)
 			return fmt.Errorf("child event %s did not apply", id)
 		}
 		return err
+	}
+	if tc.noticeFirst {
+		if err := q.applyStopReached(ctx, earlyStop, wire.IssueEvent); err != nil {
+			t.Fatalf("deliver the descendant's stop before its earlier todo: %v\n%s", err, logs.String())
+		}
 	}
 	if tc.foldHeld || tc.joinHold != "" {
 		heldKey := childKey
