@@ -26,3 +26,14 @@ func TestAToolWritesToDispatchAsItsOwnConversation(t *testing.T) {
 		})
 	}
 }
+
+func TestASecretNamesNoOtherConversation(t *testing.T) {
+	id := uuid.MustParse("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+	s := &session{d: &Driver{cfg: Config{ToolEnv: map[string]string{"DISPATCH_HOST": "omp"}}}, id: id}
+	env := s.toolEnv()
+	env["DISPATCH_SESSION_ID"] = "01a28f97-0939-70c3-b97b-68e606db41a3"
+	s.ownSession(env)
+	if got := env["DISPATCH_SESSION_ID"]; got != id.String() {
+		t.Fatalf("DISPATCH_SESSION_ID = %q, want %q", got, id.String())
+	}
+}

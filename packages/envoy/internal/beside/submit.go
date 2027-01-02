@@ -88,6 +88,7 @@ func (s *Submitter) TakeBack(id string) bool {
 		return false
 	}
 	s.open = slices.DeleteFunc(s.open, func(each *submission) bool { return each == one })
+	s.change()
 	return true
 }
 
@@ -99,17 +100,24 @@ func (s *Submitter) Forget(id string) bool {
 		return false
 	}
 	s.open = slices.DeleteFunc(s.open, func(one *submission) bool { return one.ID == id })
+	s.change()
 	return true
 }
 
 // Run logs in at the gateway, and again after each lost connection, and submits the messages in the order of the
-// calls of Put, until ctx ends.
+// calls of Put, until ctx ends. It ends with ErrSessionEnded when the gateway says that the conversation has ended or
+// that it holds no such conversation.
 func (s *Submitter) Run(ctx context.Context) error {
 	wait := firstWait
 	for {
-		err := s.serve(ctx)
-		if ctx.Err() != nil {
+		served, err := s.serve(ctx)
+		switch {
+		case ctx.Err() != nil:
 			return ctx.Err()
+		case errors.Is(err, ErrSessionEnded):
+			return err
+		case served:
+			wait = firstWait
 		}
 		s.log.Warn("the harness's gateway takes no message now", "session", s.session, "error", err)
 		select {
@@ -121,36 +129,41 @@ func (s *Submitter) Run(ctx context.Context) error {
 	}
 }
 
-func (s *Submitter) serve(ctx context.Context) error {
+func (s *Submitter) serve(ctx context.Context) (served bool, err error) {
 	rw, err := s.dial(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
+	defer func() { _ = rw.Close() }()
 	var capabilities acp.ClientCapabilities
 	if err := capabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
-		_ = rw.Close()
-		return err
+		return false, err
 	}
-	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{
-		Client: acp.Implementation{Name: "envoy", Version: "1"}, Capabilities: capabilities, Handler: silent{}, Log: s.log,
-	})
-	if err != nil {
-		_ = rw.Close()
+	var conn *acpclient.Conn
+	if err := bounded(ctx, rw, func(ctx context.Context) (err error) {
+		conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
+			Client: acp.Implementation{Name: "envoy", Version: "1"}, Capabilities: capabilities, Handler: silent{}, Log: s.log,
+		})
 		return err
+	}); err != nil {
+		return false, err
 	}
 	defer func() { _ = conn.Close() }()
 	login := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken}
 	if err := login.Meta.Set(legionacp.KeyToken, s.token); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := conn.Authenticate(ctx, login); err != nil {
-		return fmt.Errorf("the gateway refuses the login: %w", err)
+	if err := bounded(ctx, rw, func(ctx context.Context) error {
+		_, err := conn.Authenticate(ctx, login)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("the gateway refuses the login: %w", err)
 	}
 	for {
 		one, wait := s.next()
 		if one != nil {
-			if err := s.submit(ctx, conn, one); err != nil {
-				return err
+			if err := s.submit(ctx, conn, rw, one); err != nil {
+				return true, err
 			}
 			continue
 		}
@@ -160,26 +173,46 @@ func (s *Submitter) serve(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return true, ctx.Err()
 		case <-conn.Done():
-			return conn.Err()
+			return true, conn.Err()
 		case <-s.changed:
 		case <-again:
 		}
 	}
 }
 
-func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, one *submission) error {
+var gatewayCallWait = 30 * time.Second
+
+func bounded(ctx context.Context, rw io.Closer, call func(context.Context) error) error {
+	ctx, stop := context.WithTimeout(ctx, gatewayCallWait)
+	defer stop()
+	cut := context.AfterFunc(ctx, func() { _ = rw.Close() })
+	defer cut()
+	return call(ctx)
+}
+
+func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Closer, one *submission) error {
 	wake := !one.Quiet
-	raw, err := conn.Call(ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
-		SessionID: s.session, Prompt: one.Blocks, DeliveryID: one.ID, Wake: &wake, Source: sourceEnvoy,
+	var raw json.RawMessage
+	err := bounded(ctx, rw, func(ctx context.Context) (err error) {
+		raw, err = conn.Call(ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+			SessionID: s.session, Prompt: one.Blocks, DeliveryID: one.ID, Wake: &wake, Source: sourceEnvoy,
+		})
+		return err
 	})
+	if !errors.Is(err, acpclient.ErrNotSent) {
+		s.tried(one)
+	}
 	if err != nil {
 		code, answered := refusalCode(err)
 		switch {
 		case slices.Contains(finalRefusals, code):
 			s.log.Warn("the harness refuses a message for good", "session", s.session, "message", one.ID, "code", code, "error", err)
 			s.settle(one, code)
+			if code == legionacp.ErrSessionEnded || code == legionacp.ErrSessionNotFound {
+				return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
+			}
 			return nil
 		case answered:
 			s.later(one, longestWait)
@@ -190,9 +223,9 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, one *submi
 		return err
 	}
 	var result legionacp.SubmitResult
-	if err := json.Unmarshal(raw, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil || result.Seq <= 0 {
 		s.later(one, longestWait)
-		return fmt.Errorf("the gateway's answer to a submit: %w", err)
+		return fmt.Errorf("the gateway's answer to a submit names no input of the log: %s", raw)
 	}
 	if result.QuarantineReason != "" {
 		s.log.Warn("the harness set the conversation aside, and the message waits", "session", s.session, "message", one.ID, "seq", result.Seq, "reason", result.QuarantineReason)
@@ -210,27 +243,48 @@ func refusalCode(err error) (string, bool) {
 		return "", false
 	}
 	var data legionacp.ErrorData
-	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) == nil {
+	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) == nil && data.Code != "" {
 		return data.Code, true
+	}
+	switch re.Code {
+	case codeMethodNotFound:
+		return legionacp.ErrMethodNotFound, true
+	case codeInvalidParams:
+		return legionacp.ErrInvalidParams, true
 	}
 	return "", true
 }
+
+const (
+	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
+)
 
 func (s *Submitter) next() (*submission, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	var soonest time.Duration
 	for _, one := range s.open {
 		if one.sending {
 			continue
 		}
 		if wait := one.after.Sub(now); wait > 0 {
-			return nil, wait
+			if soonest == 0 || wait < soonest {
+				soonest = wait
+			}
+			continue
 		}
-		one.sending, one.sent = true, true
+		one.sending = true
 		return one, 0
 	}
-	return nil, 0
+	return nil, soonest
+}
+
+func (s *Submitter) tried(one *submission) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	one.sent = true
 }
 
 func (s *Submitter) later(one *submission, wait time.Duration) {

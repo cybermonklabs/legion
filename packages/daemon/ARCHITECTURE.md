@@ -45,10 +45,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
 
-- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, whose token may message a session and may not read it.
-  The message's ID is the submit's delivery ID, so a message that Envoy sends again adds nothing, and the program acknowledges a message only after the gateway answers that the conversation's log has it, without a quarantine reason.
-  A message that may wake starts a turn in an idle conversation and joins a running one.
-  An answer in Dispatch reaches the conversation only when that conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env` or of the session's spec.
+- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
+  The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good; it keeps a message that the gateway cannot take now without holding up the later ones, and it ends when the gateway says the conversation has ended.
+  A message that may wake starts a turn in an idle conversation and joins a running one; a quiet one waits for the next turn.
+  An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
+  That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.

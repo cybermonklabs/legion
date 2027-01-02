@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -32,8 +34,8 @@ func main() {
 	flag.Parse()
 	s, err := settings(log, *role, *title)
 	s.EveryEvent = *every
-	if err == nil && *gateway != "" {
-		s.Harness, err = harness(*gateway, *tokenFile, *session)
+	if err == nil && (*gateway != "" || *tokenFile != "" || *session != "") {
+		s.Harness, err = harness(*gateway, *tokenFile, *session, *role)
 	}
 	if err == nil && s.Harness == nil && s.Socket == "" {
 		err = fmt.Errorf("%s is not set", legionacp.SocketVariable)
@@ -65,16 +67,26 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 	return s, nil
 }
 
-func harness(gateway, tokenFile, session string) (*beside.HarnessSettings, error) {
-	host, _, err := net.SplitHostPort(gateway)
+func harness(gateway, tokenFile, session, role string) (*beside.HarnessSettings, error) {
+	if role != "" {
+		return nil, errors.New("-role is for an agent beside a launcher; a harness conversation takes no role here")
+	}
+	host, port, err := net.SplitHostPort(gateway)
 	if err != nil {
 		return nil, fmt.Errorf("-harness-gateway %q: %w", gateway, err)
 	}
 	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 		return nil, fmt.Errorf("-harness-gateway %q is not a loopback address", gateway)
 	}
-	if _, err := uuid.Parse(session); err != nil {
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return nil, fmt.Errorf("-harness-gateway %q has no port", gateway)
+	}
+	id, err := uuid.Parse(session)
+	if err != nil {
 		return nil, fmt.Errorf("-harness-session %q is not a session ID: %w", session, err)
+	}
+	if tokenFile == "" {
+		return nil, errors.New("-harness-token-file is not set")
 	}
 	token, err := os.ReadFile(tokenFile)
 	if err != nil {
@@ -84,7 +96,7 @@ func harness(gateway, tokenFile, session string) (*beside.HarnessSettings, error
 	if t == "" {
 		return nil, fmt.Errorf("-harness-token-file %s holds no token", tokenFile)
 	}
-	return &beside.HarnessSettings{Gateway: gateway, Token: t, Session: session}, nil
+	return &beside.HarnessSettings{Gateway: gateway, Token: t, Session: id.String()}, nil
 }
 
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }

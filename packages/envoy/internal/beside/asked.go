@@ -89,8 +89,11 @@ func (l *link) begin() {
 }
 
 func (s Settings) askedFile() string {
-	if s.StateDir == "" {
+	switch {
+	case s.StateDir == "":
 		return ""
+	case s.Harness != nil:
+		return filepath.Join(s.StateDir, "envoy-asked-"+s.Harness.Session+".json")
 	}
 	return filepath.Join(s.StateDir, "envoy-asked.json")
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -34,10 +35,18 @@ type gateway struct {
 	cut        map[string]bool
 	stayDown   bool
 	down       bool
+	dropAnswer map[string]bool
+	hold       map[string]bool
+	empty      map[string]bool
+	bare       map[string]int
+	appends    int
 }
 
 func startGateway(t testing.TB) *gateway {
-	return &gateway{t: t, seqs: map[string]int64{}, refuse: map[string]string{}, quarantine: map[string]int{}, cut: map[string]bool{}}
+	return &gateway{
+		t: t, seqs: map[string]int64{}, refuse: map[string]string{}, quarantine: map[string]int{}, cut: map[string]bool{},
+		dropAnswer: map[string]bool{}, hold: map[string]bool{}, empty: map[string]bool{}, bare: map[string]int{},
+	}
 }
 
 func (g *gateway) dial(context.Context) (io.ReadWriteCloser, error) {
@@ -97,8 +106,11 @@ func (g *gateway) serve(c *hubClient) {
 			var p legionacp.SubmitParams
 			g.read(asked.Params, &p)
 			result, refusal, cut := g.submit(p)
-			if cut {
+			switch {
+			case cut:
 				return
+			case result == nil && refusal == nil:
+				continue
 			}
 			c.reply(asked.ID, result, refusal)
 		default:
@@ -119,10 +131,26 @@ func (g *gateway) submit(p legionacp.SubmitParams) (*legionacp.SubmitResult, *ac
 	if code := g.refuse[p.DeliveryID]; code != "" {
 		return nil, acp.NewRequestError(-32600, code, legionacp.ErrorData{Code: code, SessionID: p.SessionID}), false
 	}
+	if code := g.bare[p.DeliveryID]; code != 0 {
+		return nil, acp.NewRequestError(code, "bare", nil), false
+	}
+	if g.hold[p.DeliveryID] {
+		delete(g.hold, p.DeliveryID)
+		return nil, nil, false
+	}
+	if g.empty[p.DeliveryID] {
+		delete(g.empty, p.DeliveryID)
+		return &legionacp.SubmitResult{}, nil, false
+	}
 	seq, dup := g.seqs[p.DeliveryID]
 	if !dup {
+		g.appends++
 		seq = int64(len(g.seqs) + 1)
 		g.seqs[p.DeliveryID] = seq
+	}
+	if g.dropAnswer[p.DeliveryID] {
+		delete(g.dropAnswer, p.DeliveryID)
+		return nil, nil, true
 	}
 	result := &legionacp.SubmitResult{Seq: seq, Dup: dup}
 	if g.quarantine[p.DeliveryID] > 0 {
@@ -259,17 +287,54 @@ func TestAFinalRefusalSettlesTheMessageWithItsCode(t *testing.T) {
 }
 
 func TestAMessageToAConversationSetAsideIsNotSettledAndGoesAgain(t *testing.T) {
-	was := quarantineWait
-	quarantineWait = 300 * time.Millisecond
-	t.Cleanup(func() { quarantineWait = was })
 	g := startGateway(t)
 	g.quarantine["m1"] = 1
 	s, o := runSubmitter(t, g, relayToken)
 	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
-	waitFor(t, func() bool { return len(g.delivered()) == 1 })
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(g.delivered()) == 1 && len(s.open) == 1 && !s.open[0].sending && s.open[0].after.After(time.Now())
+	})
 	if _, ok := o.get("m1"); ok {
 		t.Fatal("a message to a conversation set aside was settled")
+	}
+	s.mu.Lock()
+	s.open[0].after = time.Time{}
+	s.change()
+	s.mu.Unlock()
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	if got := g.delivered(); !slices.Equal(got, []string{"m1", "m1"}) {
+		t.Fatalf("the gateway had submits %v, want m1 twice", got)
+	}
+}
+
+func TestAMessageSetAsideHoldsUpNoOther(t *testing.T) {
+	g := startGateway(t)
+	g.quarantine["m1"] = 1
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("first")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("second")}, o.record("m2"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m2")
+		return ok
+	})
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("the message set aside was settled")
+	}
+}
+
+func TestAnAnswerThatNamesNoInputSettlesNothing(t *testing.T) {
+	g := startGateway(t)
+	g.empty["m1"] = true
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool { return len(g.delivered()) >= 1 })
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("an answer with no seq settled the message")
 	}
 	waitFor(t, func() bool {
 		_, ok := o.get("m1")
@@ -277,6 +342,80 @@ func TestAMessageToAConversationSetAsideIsNotSettledAndGoesAgain(t *testing.T) {
 	})
 	if got := g.delivered(); !slices.Equal(got, []string{"m1", "m1"}) {
 		t.Fatalf("the gateway had submits %v, want m1 twice", got)
+	}
+}
+
+func TestAGatewayThatDoesNotAnswerIsLeftAndTheMessageGoesAgain(t *testing.T) {
+	was := gatewayCallWait
+	gatewayCallWait = 200 * time.Millisecond
+	t.Cleanup(func() { gatewayCallWait = was })
+	g := startGateway(t)
+	g.hold["m1"] = true
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	if refused, _ := o.get("m1"); refused != "" {
+		t.Fatalf("m1 was refused: %s", refused)
+	}
+	if got := g.delivered(); !slices.Equal(got, []string{"m1", "m1"}) {
+		t.Fatalf("the gateway had submits %v, want m1 twice", got)
+	}
+}
+
+func TestAnAnswerLostAfterTheCommitAddsNothingWhenSentAgain(t *testing.T) {
+	g := startGateway(t)
+	g.dropAnswer["m1"] = true
+	s, o := runSubmitter(t, g, relayToken)
+	calls := 0
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, func(refused string) {
+		calls++
+		o.record("m1")(refused)
+	})
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.appends != 1 || len(g.submits) != 2 || calls != 1 {
+		t.Fatalf("appends %d, submits %d, settlements %d; want 1, 2, 1", g.appends, len(g.submits), calls)
+	}
+}
+
+func TestTheEndOfTheConversationEndsTheRun(t *testing.T) {
+	for _, code := range []string{legionacp.ErrSessionEnded, legionacp.ErrSessionNotFound} {
+		t.Run(code, func(t *testing.T) {
+			g := startGateway(t)
+			g.refuse["m1"] = code
+			s := NewSubmitter(g.dial, relayToken, gatewaySession, slog.New(slog.DiscardHandler))
+			o := &outcomes{settled: map[string]string{}}
+			s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			if err := s.Run(ctx); !errors.Is(err, ErrSessionEnded) {
+				t.Fatalf("Run = %v, want ErrSessionEnded", err)
+			}
+			if refused, _ := o.get("m1"); refused != code {
+				t.Fatalf("m1 settled with %q, want %q", refused, code)
+			}
+		})
+	}
+}
+
+func TestAMethodThatTheGatewayDoesNotServeIsFinal(t *testing.T) {
+	g := startGateway(t)
+	g.bare["m1"] = -32601
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	if refused, _ := o.get("m1"); refused != legionacp.ErrMethodNotFound {
+		t.Fatalf("m1 settled with %q, want %q", refused, legionacp.ErrMethodNotFound)
 	}
 }
 

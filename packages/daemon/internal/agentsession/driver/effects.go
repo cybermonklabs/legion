@@ -177,6 +177,7 @@ func (s *session) runTool(call core.CallID) error {
 		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
 		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
 	}
+	s.ownSession(run.Env)
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
@@ -245,10 +246,14 @@ func (s *session) toolEnv() map[string]string {
 		env = map[string]string{}
 	}
 	maps.Copy(env, s.head.Spec.Env)
+	s.ownSession(env)
+	return env
+}
+
+func (s *session) ownSession(env map[string]string) {
 	if env[dispatchHostVar] != "" {
 		env[dispatchSessionVar] = s.id.String()
 	}
-	return env
 }
 
 const (

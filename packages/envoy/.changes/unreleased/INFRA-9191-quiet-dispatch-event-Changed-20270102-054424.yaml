@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  envoy-agent without `-every-event` puts a Dispatch event that Dispatch marks quiet, or sends with
+  notify off, into the agent's next turn and starts no turn for it, also where Dispatch sends it to
+  the session's own topic, as it does for a check-in change. Before, only a removed subscription
+  waited; every other such event started a turn of an idle agent. A controller with `-every-event`
+  is woken by them as before.
+time: 2027-01-02T05:44:24Z
+custom:
+    Issue: INFRA-9191

@@ -131,11 +131,15 @@ func (e dispatchEvent) text() string {
 	return strings.TrimLeft(e.Payload.Body+"\n\n", "\n") + "(This is not all of it. Read it with: " + e.read() + ")"
 }
 
-func (e dispatchEvent) notFor(session, topic string) bool {
-	quiet := e.Notify != nil && !*e.Notify
+func (e dispatchEvent) quiet() bool {
 	if e.Quiet != nil {
-		quiet = *e.Quiet
+		return *e.Quiet
 	}
+	return e.Notify != nil && !*e.Notify
+}
+
+func (e dispatchEvent) notFor(session, topic string) bool {
+	quiet := e.quiet()
 	own, _ := contracts.PerSessionFormOf(topic)
 	switch {
 	case e.Actor.Kind == "session" && e.Actor.ID == session:
