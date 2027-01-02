@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,8 +115,8 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
 // decode 400 INVALID_QUERY, and its handler never runs. A row that Huma reads keeps its own handler,
-// since Huma reads the query there, and answers such a query 400 INVALID_INPUT. Nothing stays under the
-// key of such a write, where each answer of its handler would. Every row of kind
+// since Huma reads the query there, and answers such a query 400 INVALID_INPUT. Where such a row takes the
+// key, its query is judged before the key, so that handler, Huma's reader included, never runs. Every row of kind
 // answers runs its handler once, with the cut on its context, rounded down to the microsecond;
 // sent again with no as_of, it runs its handler with no cut. The test identity records the person
 // it resolves, a write, and the cut decorator refuses every write under a cut, so a row whose
@@ -129,7 +130,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
@@ -160,13 +161,6 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
-	keptAnswers := func() (kept int) {
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from request_keys`).Scan(&kept); err != nil {
-			t.Fatal(err)
-		}
-		return kept
-	}
-
 	walked, refused, undeclared, answered := 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
@@ -176,14 +170,16 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		recorder := &apitest.CutRecorder{}
 		if route.HumaReads {
 			route = api.ServerOperationsForTest(served)[name]
+			if own := route.Handler; usecases.KeyedMethodForTest(route) {
+				route.Handler = func(w http.ResponseWriter, r *http.Request) {
+					recorder.Runs = append(recorder.Runs, "Huma")
+					own(w, r)
+				}
+			}
 		} else {
 			route.Handler = recorder.Handler
 		}
 		chain := api.ServerRouteHandlerForTest(served, route)
-		keptBefore := 0
-		if route.HumaReads {
-			keptBefore = keptAnswers()
-		}
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
@@ -204,11 +200,6 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				if refusal := apitest.GateRefusalOf(refusedRaw); len(recorder.Runs) != 0 || refusedRaw.Code != http.StatusBadRequest || refusal.Code != invalidQuery {
 					t.Errorf("%s declares no as_of, and the query %q answered %d %s with %d handler runs, want 400 %s and none",
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs), invalidQuery)
-				}
-			}
-			if route.HumaReads {
-				if kept := keptAnswers(); kept != keptBefore {
-					t.Errorf("%s declares no as_of, and its refusals of as_of left %d answers under their keys, want none", name, kept-keptBefore)
 				}
 			}
 			undeclared++
