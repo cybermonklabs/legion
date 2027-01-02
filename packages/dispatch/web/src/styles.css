@@ -247,13 +247,6 @@ html {
   scroll-padding-top: var(--selection-bar-over, auto);
 }
 
-main[data-selection-bar-room]::before {
-  content: "";
-  display: block;
-  flex: none;
-  height: var(--selection-bar-room, 0px);
-}
-
 html[data-issue-page-drawn] {
   scroll-padding-top: max(
     var(--issue-identity-height, 0px),

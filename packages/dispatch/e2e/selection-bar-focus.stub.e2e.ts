@@ -1,6 +1,6 @@
 /** @stack stub Where a phone draws the focused control while a selection bar stands over the
- *  top of the page: the folders of an issue's Artifacts, the Inbox and a project's issue list,
- *  each over the answers of a fake scenario. */
+ *  top of the page: the folders of an issue's Artifacts and the Inbox, each over the answers of
+ *  a fake scenario. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { foldersScenario } from "./fake/scenarios/folders";
@@ -75,20 +75,6 @@ lists(
     await marks.nth(1).click();
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toBeVisible();
     await putJustBelowTheBar(marks.nth(10));
-    await expectNoFocusUnderTheBar(page);
-  }
-);
-
-lists(
-  "on a phone, Shift+Tab up a project's issue list to its header never leaves the focus under the selection bar @phone-only",
-  async ({ page }) => {
-    await page.goto("/projects/CORE/issues");
-    const marks = page.getByRole("checkbox", { name: /^Select CORE-/ });
-    await marks.nth(0).click();
-    await marks.nth(1).click();
-    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toBeVisible();
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await page.getByRole("searchbox", { name: "Search issues" }).focus();
     await expectNoFocusUnderTheBar(page);
   }
 );

@@ -169,7 +169,7 @@ Tick rows to open a floating action bar with **Start next** and **Clear selectio
 Press `x` to select or deselect the row your keys are on; the search bar then acts on what you have selected, and leaving the table clears it.
 An issue the table stops listing drops out of the selection, so a row listed again comes back unselected.
 On a phone the bar stands at the top of the window, under the page's header, and can take two lines.
-While it shows, the page keeps room for it above the project's content, so nothing stays under it at the top of the page, and a control that takes the keyboard focus scrolls out from under it.
+A control that takes the keyboard focus further down the page scrolls out from under it.
 **Select all N matching** includes rows beyond the current page.
 Start next moves queued selections ahead of the rest of Legion's waiting line, keeping their queue order.
 Each rank change waits for the previous one. A refusal stops the later changes, and the notice identifies every issue that did not move up.

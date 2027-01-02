@@ -3,50 +3,15 @@ import { remPixels } from "../lib/rem-pixels";
 
 export const OVER_INSET_PROPERTY = "--selection-bar-over";
 
-export const TOP_ROOM_PROPERTY = "--selection-bar-room";
-
-export const TOP_ROOM_ATTRIBUTE = "data-selection-bar-room";
-
-interface Band {
-  readonly over: number;
-  readonly page: HTMLElement | null;
-  readonly room: number;
-}
-
-const NO_BAND: Band = { over: 0, page: null, room: 0 };
-
-const bands = new Map<Element, Band>();
-
-let roomPage: HTMLElement | null = null;
-
-function writePixels(style: CSSStyleDeclaration, property: string, pixels: number): void {
-  const value = pixels === 0 ? "" : `${pixels}px`;
-  if (style.getPropertyValue(property) === value) return;
-  if (value === "") style.removeProperty(property);
-  else style.setProperty(property, value);
-}
-
-function writeRoom(page: HTMLElement | null, pixels: number): void {
-  const next = pixels > 0 ? page : null;
-  if (roomPage !== null && roomPage !== next) {
-    roomPage.removeAttribute(TOP_ROOM_ATTRIBUTE);
-    roomPage.style.removeProperty(TOP_ROOM_PROPERTY);
-  }
-  roomPage = next;
-  if (next === null) return;
-  next.setAttribute(TOP_ROOM_ATTRIBUTE, "");
-  writePixels(next.style, TOP_ROOM_PROPERTY, pixels);
-}
+const bands = new Map<Element, number>();
 
 function writeBands(): void {
-  const all = [...bands.values()];
-  writePixels(
-    document.documentElement.style,
-    OVER_INSET_PROPERTY,
-    Math.ceil(Math.max(0, ...all.map(({ over }) => over)))
-  );
-  const widest = all.reduce((best, band) => (band.room > best.room ? band : best), NO_BAND);
-  writeRoom(widest.page, Math.ceil(widest.room));
+  const style = document.documentElement.style;
+  const pixels = Math.ceil(Math.max(0, ...bands.values()));
+  const value = pixels === 0 ? "" : `${pixels}px`;
+  if (style.getPropertyValue(OVER_INSET_PROPERTY) === value) return;
+  if (value === "") style.removeProperty(OVER_INSET_PROPERTY);
+  else style.setProperty(OVER_INSET_PROPERTY, value);
 }
 
 function standsOverTheDocument(element: HTMLElement): boolean {
@@ -60,21 +25,11 @@ function standsOverTheDocument(element: HTMLElement): boolean {
   return true;
 }
 
-function roomAbove(page: HTMLElement, over: number): number {
-  const top = page.getBoundingClientRect().top + window.scrollY;
-  return Math.max(0, over - top - (Number.parseFloat(getComputedStyle(page).paddingTop) || 0));
-}
-
-function bandOf(element: HTMLElement): Band {
+function bandOf(element: HTMLElement): number {
   const { position, top } = getComputedStyle(element);
-  if (position === "sticky" && standsOverTheDocument(element)) {
-    const over = (Number.parseFloat(top) || 0) + element.offsetHeight + remPixels();
-    return { ...NO_BAND, over };
-  }
-  if (position !== "fixed") return NO_BAND;
-  const over = element.getBoundingClientRect().bottom + remPixels();
-  const page = element.closest("main");
-  return { over, page, room: page === null ? 0 : roomAbove(page, over) };
+  if (position === "fixed") return element.getBoundingClientRect().bottom + remPixels();
+  if (position !== "sticky" || !standsOverTheDocument(element)) return 0;
+  return (Number.parseFloat(top) || 0) + element.offsetHeight + remPixels();
 }
 
 export function useOverInset(ref: RefObject<HTMLElement | null>, active: boolean): void {
