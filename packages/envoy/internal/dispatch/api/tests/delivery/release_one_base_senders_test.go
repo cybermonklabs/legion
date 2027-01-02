@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type statementLog struct {
@@ -53,7 +54,7 @@ type releaseOneRows struct {
 func seedMovedIntent(t *testing.T, rig *testserver.DirectPostRig, post, kind, wait string) {
 	t.Helper()
 	apitest.SeedExec(t, rig.Database, "the "+kind+" intent of "+post, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, next_attempt_at)
+		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`, next_attempt_at)
 		values ($1, $2::uuid, $3, 1, null, $4, 0, $5, 'direct', 'steer', false, $2::uuid::text || ':steer', null, now() + $6::interval)`,
 		kind, post, "session:"+apitest.DirectSession, "agent:"+apitest.DirectSession, apitest.DirectSession, wait)
 }

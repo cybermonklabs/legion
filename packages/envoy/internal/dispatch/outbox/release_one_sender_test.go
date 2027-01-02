@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func (rig *relayRig) directPost(t *testing.T, session, body string) string {
@@ -251,7 +252,7 @@ func TestAnAttemptWithTwoRowsInTheOldQueueIsSentOnce(t *testing.T) {
 			}
 			var second string
 			if err := rig.database.Pool.QueryRow(ctx, `
-				insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
+				insert into delivery_intents (`+storetest.DeliveryIntentColumns+`, created_at)
 				select 'comment', post_id, target, attempt, null, event_owner, 0, addressee, 'mention', delivery, connected_only,
 				       post_id::text || ':' || target || ':' || delivery, claimed_at, created_at - interval '1 minute'
 				from delivery_intents where id = $1

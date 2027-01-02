@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,7 +156,7 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 				values ($1, 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
 			apitest.SeedExec(t, database, "its intent", `
-				insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+				insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
 				values ($1, $2::uuid, 'session:s2', 1, null, 'agent:s2', 0, 's2', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, model.IntentPostMessage, id)
 			return id
 		}

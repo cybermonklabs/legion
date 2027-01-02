@@ -181,11 +181,10 @@ const (
 )
 
 // Why a delivery intent's post goes to its addressee (DeliveryIntent.Reason): a comment's mention,
-// a direct message to a session or a role, and one recipient's copy of a broadcast.
+// or a direct message to a session or a role.
 const (
-	IntentReasonMention   = "mention"
-	IntentReasonDirect    = "direct"
-	IntentReasonBroadcast = "broadcast"
+	IntentReasonMention = "mention"
+	IntentReasonDirect  = "direct"
 )
 
 // The states of a delivery intent (DeliveryIntent.State). IntentPending is every intent the relay
@@ -200,11 +199,6 @@ const (
 	IntentFailed  = "failed"
 	IntentRefused = "refused"
 )
-
-// DeliveryIntentInsertColumns is the column list for a separate queue row. The remaining columns
-// take their defaults: a pending sending with no try, no error and the transaction's creation time.
-const DeliveryIntentInsertColumns = `post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-			addressee, reason, delivery, connected_only, dedupe_id, claimed_at`
 
 // DeliverySettledChannel wakes requests waiting for the end of an attempt's sending. Its payload
 // is the attempt's wait key, or the mirrored row's id for a sender of the build before.

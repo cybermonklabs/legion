@@ -237,7 +237,7 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 			values ($1, 1, 'steer', '', 'pending', now(), $2)
 			returning claimed_at
 		)
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
 		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
 		id, author, target, created.ID, owner, created.Seq, addressee, model.MessageIdempotencyKey(id, "steer"),
 	); err != nil {
