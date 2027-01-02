@@ -23,7 +23,7 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
 	server := websocket.NewServer()
 	server.RoomIdleTimeout = stagedAhead
-	service := &Service{srv: newRoomServer(server), clock: settleClock, timers: make(map[uint64]clock.Timer)}
+	service := &Service{srv: newRoomServer(server), clock: settleClock, timers: make(map[uint64]settleTimer)}
 	stopped := make(chan struct{})
 	var stopOnce sync.Once
 	letStandInsGo := func() { stopOnce.Do(func() { close(stopped) }) }

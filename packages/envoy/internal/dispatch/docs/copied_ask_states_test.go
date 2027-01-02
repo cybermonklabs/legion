@@ -883,19 +883,14 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 	return blockType, source
 }
 
-func countCopyLockWaits(database *store.Store) (waiting int, err error) {
-	err = database.Pool.QueryRow(context.Background(), `
+func copyLockWaits(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var waiting int
+	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from pg_locks
 		where locktype = 'advisory' and classid::bigint = $1 and not granted
 			and database = (select oid from pg_database where datname = current_database())
-	`, int64(advisorystore.ProjectCopiesNamespace)).Scan(&waiting)
-	return waiting, err
-}
-
-func copyLockWaits(t *testing.T, database *store.Store) int {
-	t.Helper()
-	waiting, err := countCopyLockWaits(database)
-	if err != nil {
+	`, int64(advisorystore.ProjectCopiesNamespace)).Scan(&waiting); err != nil {
 		t.Fatalf("read who waits for a project's copied asks: %v", err)
 	}
 	return waiting

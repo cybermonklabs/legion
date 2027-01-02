@@ -22,6 +22,9 @@ func (s *Service) scheduleSettleAfter(room string, prepareLocked func(state *roo
 }
 
 func (s *Service) scheduleSettleLocked(room string, state *roomState) {
+	if state.unsettledSince.IsZero() {
+		state.unsettledSince = s.clock.Now()
+	}
 	s.scheduleSettleAfterLocked(room, state, s.settlePauseLocked(room, state))
 }
 
@@ -41,7 +44,7 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 	generation := state.roomGeneration
 	s.stopSettleTimer(state.settle)
 	timerID := s.nextSettleTimer.Add(1)
-	s.registerSettleTimer(timerID)
+	s.registerSettleTimer(timerID, room)
 	owner, record := weak.Make(s), weak.Make(state)
 	delay = max(delay, state.settleNext.Sub(s.clock.Now()))
 	state.settleDue.arm(s.clock, delay)
@@ -80,25 +83,25 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 }
 
 func (s *Service) settlePauseLocked(room string, state *roomState) time.Duration {
-	now := s.clock.Now()
-	if state.unsettledSince.IsZero() {
-		state.unsettledSince = now
-	}
 	if state.settling > 0 || s.settleLines.waits(room) {
 		return s.settle
 	}
 	if !state.settleNext.IsZero() {
 		return 0
 	}
-	return min(s.settle, max(0, s.latestSettleLocked(state).Sub(now)))
+	return min(s.settle, max(0, s.latestSettle(state.unsettledSince).Sub(s.clock.Now())))
 }
 
-func (s *Service) latestSettleLocked(state *roomState) time.Time {
-	return state.unsettledSince.Add(max(s.settlementLimits.unsettled, s.settle))
+func (s *Service) latestSettle(unsettledSince time.Time) time.Time {
+	return unsettledSince.Add(max(s.settlementLimits.unsettled, s.settle))
 }
 
 func (s *Service) owesTryLocked(state *roomState) bool {
-	return !state.settleNext.IsZero() || !state.unsettledSince.IsZero() && !s.clock.Now().Before(s.latestSettleLocked(state))
+	return s.owesTrySinceLocked(state, state.unsettledSince)
+}
+
+func (s *Service) owesTrySinceLocked(state *roomState, unsettledSince time.Time) bool {
+	return !state.settleNext.IsZero() || !unsettledSince.IsZero() && !s.clock.Now().Before(s.latestSettle(unsettledSince))
 }
 
 func (s *Service) pauseOwedTryLocked(state *roomState) {
@@ -111,16 +114,51 @@ func (s *Service) startsLocked(state *roomState, generation uint64) bool {
 	return state.roomGeneration == generation || s.owesTryLocked(state) && state.onlyEditsSinceLocked(generation)
 }
 
-func (s *Service) registerSettleTimer(timerID uint64) {
+func (st *settlement) overtakenLocked() bool {
+	state := st.state
+	return state.roomGeneration != st.generation && !(st.owesTryLocked() && state.onlyEditsSinceLocked(st.generation))
+}
+
+func (st *settlement) owesTryLocked() bool {
+	since := st.unsettledSince
+	if since.IsZero() {
+		since = st.state.unsettledSince
+	}
+	return st.service.owesTrySinceLocked(st.state, since)
+}
+
+func (st *settlement) takeUnsettled() {
+	st.state.mu.Lock()
+	defer st.state.mu.Unlock()
+	if st.unsettledSince.IsZero() {
+		st.unsettledSince = st.state.unsettledSince
+	}
+	st.state.unsettledSince = time.Time{}
+}
+
+func (st *settlement) endTryLocked() {
+	if !st.unsettledSince.IsZero() {
+		st.state.unsettledSince = st.unsettledSince
+	}
+	st.service.pauseOwedTryLocked(st.state)
+}
+
+type settleTimer struct {
+	room  string
+	timer clock.Timer
+}
+
+func (s *Service) registerSettleTimer(timerID uint64, room string) {
 	s.timerMu.Lock()
-	s.timers[timerID] = nil
+	s.timers[timerID] = settleTimer{room: room}
 	s.timerMu.Unlock()
 }
 
 func (s *Service) attachSettleTimer(timerID uint64, timer clock.Timer) {
 	s.timerMu.Lock()
-	if _, found := s.timers[timerID]; found {
-		s.timers[timerID] = timer
+	if armed, found := s.timers[timerID]; found {
+		armed.timer = timer
+		s.timers[timerID] = armed
 	}
 	s.timerMu.Unlock()
 }
@@ -157,7 +195,7 @@ func (s *Service) takeSettleTimer(timer clock.Timer) bool {
 	s.timerMu.Lock()
 	defer s.timerMu.Unlock()
 	for timerID, armed := range s.timers {
-		if armed != timer {
+		if armed.timer != timer {
 			continue
 		}
 		if !timer.Stop() {
@@ -169,12 +207,24 @@ func (s *Service) takeSettleTimer(timer clock.Timer) bool {
 	return false
 }
 
+func (s *Service) roomsDueToSettle() map[string]bool {
+	s.timerMu.Lock()
+	defer s.timerMu.Unlock()
+	due := make(map[string]bool, len(s.timers))
+	for _, armed := range s.timers {
+		if !s.settleLines.waits(armed.room) {
+			due[armed.room] = true
+		}
+	}
+	return due
+}
+
 func (s *Service) stopAllSettleTimers() {
 	s.timerMu.Lock()
 	timers := make([]clock.Timer, 0, len(s.timers))
-	for _, timer := range s.timers {
-		if timer != nil {
-			timers = append(timers, timer)
+	for _, armed := range s.timers {
+		if armed.timer != nil {
+			timers = append(timers, armed.timer)
 		}
 	}
 	s.timerMu.Unlock()
@@ -190,7 +240,7 @@ func (s *Service) isSettleTimerArmed(timer clock.Timer) bool {
 	s.timerMu.Lock()
 	defer s.timerMu.Unlock()
 	for _, armed := range s.timers {
-		if armed == timer {
+		if armed.timer == timer {
 			return true
 		}
 	}

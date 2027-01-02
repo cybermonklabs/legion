@@ -41,7 +41,6 @@ type settledRoom struct {
 	limit          *settlementLimit
 	place          *settlementPlace
 	stops          int
-	owed           bool
 	unsettledSince time.Time
 }
 
@@ -151,7 +150,9 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 }
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
-	parent = store.WithRun(parent, "")
+	parent, end := context.WithCancel(store.WithRun(parent, ""))
+	defer end()
+	defer context.AfterFunc(s.settling, end)()
 	ctx, limit := s.limitSettlement(parent)
 	defer limit.close()
 	place := &settlementPlace{service: s}
@@ -172,7 +173,6 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settleOutcome{}
 	}
 	state.settling++
-	settle.owed = s.owesTryLocked(state)
 	s.unlockState(room, state)
 	defer func() {
 		settle.noteIfStopped(ended)

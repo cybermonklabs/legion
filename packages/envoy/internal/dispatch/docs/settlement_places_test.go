@@ -255,6 +255,11 @@ func TestSettlementsThatWaitForTheirIssuesKeepNoneOfAnotherWaiting(t *testing.T)
 			limits.GiveWay = time.Hour
 			service.store.Pool.SetTurnLimitsForTest(limits)
 			documents := oweSettlements(t, service, fourAtATime+2)
+			for _, document := range documents {
+				if err := service.warmLiveDocument(t.Context(), document); err != nil {
+					t.Fatalf("open %s, since a settlement that must load its document takes its place first: %v", document, err)
+				}
+			}
 			busy, free := documents[:fourAtATime+1], documents[fourAtATime+1]
 			var issues []store.Owner
 			var releases []func()
