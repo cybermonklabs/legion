@@ -461,7 +461,7 @@ func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
 	return "", errors.New("the stream stub reads no projected token")
 }
 
-func (c *stubConn) ModelTotals(_, _ context.Context) (runtime.LaunchTotals, error) {
+func (c *stubConn) ModelTotals(context.Context, func() context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("the stream stub reads no model totals")
 }
 

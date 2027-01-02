@@ -618,8 +618,8 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 			t.Fatalf("firing the reply bound ran %d timers, want one", fired)
 		}
 	}
-	t.Run("a read with no answer gives no totals at the reply bound and keeps its write's bound", func(t *testing.T) {
-		walk := newTotalsWalk(t, nil)
+	t.Run("a read of an agent in a turn with no answer gives no totals at the reply bound and keeps its write's bound", func(t *testing.T) {
+		walk := newTotalsWalkIn(t, supervise.StateWorking, nil)
 		started := make(chan struct{}, 1)
 		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: held(started)}}
 		done := readAsync(walk)
@@ -641,7 +641,7 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 		walk.unbounded(t)
 	})
 	t.Run("the reply bound starts once the write ends, so an exit told after a slow write still marks the final totals", func(t *testing.T) {
-		walk := newTotalsWalk(t, nil)
+		walk := newTotalsWalkIn(t, supervise.StateWorking, nil)
 		writing, written := make(chan struct{}), make(chan struct{})
 		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: func(write context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
 			close(writing)
@@ -673,6 +673,57 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 		}
 		walk.unbounded(t)
 	})
+	t.Run("an agent not in a turn keeps the fact's bound for its answer", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		started := make(chan struct{}, 1)
+		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: held(started)}}
+		done := readAsync(walk)
+		testwait.Receive(t, "the planner's read", started)
+		fireReply(t, walk)
+		select {
+		case got := <-done:
+			t.Fatalf("the fact went on at the reply bound with %+v, while an agent in no turn may yet tell its exit", got)
+		case <-time.After(50 * time.Millisecond):
+		}
+		walk.clock.advance(streamDrainBound - totalsReplyBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the fact's bound ran %d timers, want one", fired)
+		}
+		got := testwait.Receive(t, "the fact's read once its bound fired", done)
+		if _, read, ok := readOf(got.reads, totalsPlanner); ok {
+			t.Fatalf("the read with no answer gave totals %+v, want none", read)
+		}
+		if line := walk.noTotals(t); line["reason"] != "no answer within the bound" || line["waited"] != float64(streamDrainBound) {
+			t.Fatalf("the read of an agent in no turn logged %v, want no answer within the bound after %s", line, streamDrainBound)
+		}
+		walk.unbounded(t)
+	})
+	t.Run("an exit an agent not in a turn tells after the reply bound still marks the final totals", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		started, tell := make(chan struct{}, 1), make(chan struct{})
+		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: func(_ context.Context, replyWait func() context.Context) (runtime.LaunchTotals, error) {
+			started <- struct{}{}
+			reply := replyWait()
+			select {
+			case <-tell:
+				return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+			case <-reply.Done():
+				return runtime.LaunchTotals{}, context.Cause(reply)
+			}
+		}}}
+		waiting := walk.waits()
+		done := readAsync(walk)
+		testwait.Receive(t, "the planner's read", started)
+		fireReply(t, walk)
+		close(tell)
+		testwait.Receive(t, "the fact's wait for the final totals the late exit tells", waiting)
+		walk.sup.finals.begin(liveFinalLaunch)()
+		got := testwait.Receive(t, "the fact's read once the final totals were kept", done)
+		if !got.pending[liveFinalLaunch] {
+			t.Fatalf("the exit told after the reply bound did not mark the live launch's final totals on the way: %+v", got.pending)
+		}
+		walk.unbounded(t)
+	})
 	t.Run("an answer within the reply bound is kept", func(t *testing.T) {
 		walk := newTotalsWalk(t, func(context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{Generation: 2, Totals: shimwire.Totals{Read: 3, SetModel: stepRecordsModel,
@@ -692,7 +743,7 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 		walk.unbounded(t)
 	})
 	t.Run("final totals under way still wait for the fact's bound", func(t *testing.T) {
-		walk := newTotalsWalk(t, nil)
+		walk := newTotalsWalkIn(t, supervise.StateWorking, nil)
 		started := make(chan struct{}, 1)
 		walk.sup.deps.Conns = totalsConns{totalsPlanner: totalsConn{both: held(started)}}
 		ended := record.LaunchKey{Claim: totalsPlanner, Generation: 1}
@@ -737,10 +788,15 @@ type totalsWalk struct {
 
 func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
 	t.Helper()
+	return newTotalsWalkIn(t, supervise.StateReady, read)
+}
+
+func newTotalsWalkIn(t *testing.T, state supervise.ClaimState, read func(context.Context) (runtime.LaunchTotals, error)) *totalsWalk {
+	t.Helper()
 	machine, err := supervise.NewMachine(context.Background(), supervise.Deps{Clock: &heldClock{}, Runtime: fake.NewRuntime(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateReady,
+		PluginContract: 24}, supervise.Claim{Token: totalsPlanner, Generation: 2, State: state,
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: totalsPlanner, Incarnation: "4242:2", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	if err != nil {
 		t.Fatalf("build the planner's machine: %v", err)

@@ -246,7 +246,7 @@ func (c *Conn) TokenReads() int {
 	return c.tokenReads
 }
 
-func (c *Conn) ModelTotals(_, _ context.Context) (runtime.LaunchTotals, error) {
+func (c *Conn) ModelTotals(context.Context, func() context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
 }
 

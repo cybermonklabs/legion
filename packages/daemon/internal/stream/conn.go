@@ -484,6 +484,11 @@ func (c *Conn) requestUntil(ctx context.Context, replyWait func() context.Contex
 	case <-ctx.Done():
 		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
 	case <-reply.Done():
+		select {
+		case <-c.done:
+			return c.waitEnded(frame, id, deliveryID, answer, fmt.Errorf("%w before it was answered", ErrClosed))
+		default:
+		}
 		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(reply))
 	}
 }

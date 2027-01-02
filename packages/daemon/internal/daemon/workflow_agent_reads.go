@@ -93,6 +93,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	type launchRead struct {
 		token      claim.Token
 		generation uint64
+		machine    *supervise.Machine
 		conn       runtime.Conn
 		totals     runtime.LaunchTotals
 		err        error
@@ -115,7 +116,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 			gone = append(gone, agent)
 			continue
 		}
-		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
+		launches = append(launches, &launchRead{token: agent, generation: view.Generation, machine: machine, conn: conn})
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
@@ -131,7 +132,11 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				stopWait := func() {}
 				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
 					reply, cancelReply := context.WithCancelCause(bounded)
-					replyBound := clock.AfterFunc(totalsReplyBound, func() { cancelReply(errTotalsReplyBound) })
+					replyBound := clock.AfterFunc(totalsReplyBound, func() {
+						if launch.machine.View().State == supervise.StateWorking {
+							cancelReply(errTotalsReplyBound)
+						}
+					})
 					stopWait = func() {
 						replyBound.Stop()
 						cancelReply(nil)
