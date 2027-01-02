@@ -196,6 +196,8 @@ _PARTS = {
         "gate_answers",
         "listener_results",
         "longer_logs",
+        "own_ci_states",
+        "own_ci_targets",
         "published_states",
         "read_class_drive",
         "read_only_results",

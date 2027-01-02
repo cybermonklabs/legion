@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/citargets"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -50,6 +51,7 @@ type checkStatesSettler struct {
 	refused           refusedIssues
 	workflowContext   func(context.Context) context.Context
 	offCI             map[string]checksVersion
+	targets           *citargets.Reader
 }
 
 type refusedIssues struct {
@@ -98,6 +100,9 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
+	}
+	if deps.GitHub != nil || deps.ResultsGitHub != nil {
+		settler.targets = deps.CITargetReader()
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool

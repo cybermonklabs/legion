@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/citargets"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -93,9 +94,15 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, &checks[index]); err != nil {
 			return nil, err
 		}
-		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
+		hasOrdinary := HasOrdinaryResult(checks[index].Results)
+		target, targeted := TargetCICheck(checks[index], hasOrdinary)
+		if targeted || ValidCICheck(checks[index], hasOrdinary) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: CiRepoScopeOf(attributes.CIRepo)})
+			p := provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: CiRepoScopeOf(attributes.CIRepo)}
+			if targeted {
+				p.target = &target
+			}
+			proved = append(proved, p)
 		}
 	}
 	if len(proved) == 0 {
@@ -155,6 +162,9 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			}
 			sortCIHeads(p.heads)
 		}
+		if p.target != nil {
+			continue
+		}
 		names[p.name] = struct{}{}
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -189,6 +199,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	if err != nil {
 		return nil, err
 	}
+	targets := s.readTargetsAtHeads(ctx, proved, gate, reader.at)
 	answers := make(map[string]map[CiHeadKey]*model.CheckCI, len(proved))
 	supersessions := ciSupersessionReads{proved: proved}
 	type diagnosticKey struct {
@@ -239,6 +250,14 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			p.check.CI = CiUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
 				detail)
 			p.check.CI.Repo = p.repo
+			continue
+		}
+		if p.target != nil {
+			atHead := s.answerTargetCheck(&p, reader.at, gate, targets)
+			annotateBridgeCI(p.check.Results, atHead)
+			p.check.Results = newestResultsFirst(p.check.Results)
+			p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead)
+			answers[p.check.BlockID] = atHead
 			continue
 		}
 		atHead := make(map[CiHeadKey]*model.CheckCI, len(p.heads))
@@ -884,6 +903,7 @@ type provedCI struct {
 	heads     []delivery.NewestHead
 	reason    string
 	unordered bool
+	target    *citargets.Selector
 }
 
 func CiRepoScope(check displaymodel.CheckBlock) string {

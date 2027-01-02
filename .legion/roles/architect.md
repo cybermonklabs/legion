@@ -31,12 +31,13 @@
     It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size.
     No pull request label changes these filters.
 
-  - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
+  - Find a test result by Bazel label in the run's `bazel-bep` artifact, or in `bazel-bep-<part>` for a package part, not by leg.
 
-  - For a test's own result, set `ci_check="bazel://<package>:<target>#<TestCase>"` where the merge bot's build-service staging run supplies that test's result (`docs/site/src/content/docs/dispatch/merge-bot.md`); Dispatch then takes no hand result for the check.
-    Otherwise set `run` in the Verification check to `bazel test` on its label at the pull request head.
-    Use the configuration from `CONTRIBUTING.md`.
-    Specify execution in the issue pod.
+  - For a `before_merge` check whose proof is a named test that `ci` runs on the pull request (a small, non-manual test of a package the change touches, or a test that `.github/scripts/ci-required.py` selects for it), set `ci_check="bazel://<package>:<target>#<TestCase>"` and `negative_control`, and write no `run`.
+    Dispatch takes the check's result at each head from that head's own `ci` run (`docs/site/src/content/docs/dispatch/merge-bot.md`).
+    If the test is medium, first put it in a small part: a `test_membership/<group>/<TestName>` file in `packages/envoy/internal/dispatch/api/tests/<pkg>`, or a small `go_test_part`.
+    Write `run` only for a check that no test in `ci` can prove: a browser drive on a real server, a comparison of two builds, a stack, a reading or a live read.
+    For such a check, set `run` to its command at the pull request head, use the configuration from `CONTRIBUTING.md`, and specify execution in the issue pod.
     If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.
 
 - **Live proof:** Use a `scripts/e2e/` script that exercises the launch, pod or daemon behavior.

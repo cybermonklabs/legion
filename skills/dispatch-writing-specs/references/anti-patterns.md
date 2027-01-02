@@ -28,7 +28,7 @@ Where the answer is nothing, delete it.
 - Produce a minimal reproduction before you report a defect in a standard tool or patch a fork.
 - Take a timeout, a cap or a deadline from a measurement, and give that measurement.
 - Ask for no check that restores a deleted command or asserts an absence: ask for the positive case that fails if the behavior comes back.
-- In `ci_check`, name a job that runs the exact check on every applicable pull-request revision, or `bazel://package:target#TestCase` for a test that the merge group's build must prove.
+- In `ci_check`, name a job that runs the exact check on every applicable pull-request revision, or `bazel://package:target#TestCase` for a test that the pull request's own `ci` run or the merge group's build runs.
   Name one job or one target in each `ci_check`: give each test its own check.
   Follow the repository's job exclusions, and name no job that `dispatch issue --help` reserves, such as `ci` or `ci-ok`.
 - Put the procedure of an `after_merge` or `default_branch` check in the default-branch or deploy CI job where that job can exercise the behavior, and keep its `run`.

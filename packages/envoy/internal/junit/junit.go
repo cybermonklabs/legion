@@ -11,11 +11,13 @@ import (
 	"strings"
 )
 
-// Case is one result from a JUnit testcase element.
+// Case is one result from a JUnit testcase element. Retried marks a case whose report also holds a
+// try that failed before the one it reports (flakyFailure, flakyError).
 type Case struct {
-	Name   string
-	Class  string
-	Status string
+	Name    string
+	Class   string
+	Status  string
+	Retried bool
 }
 
 type elementKind uint8
@@ -310,7 +312,9 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 					failed = true
 				case skippedElement:
 					skipped = true
-				case metadataElement, recoveredRetryElement:
+				case metadataElement:
+				case recoveredRetryElement:
+					c.Retried = true
 				default:
 					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s> in namespace %q", element.Name.Local, element.Name.Space)
 				}

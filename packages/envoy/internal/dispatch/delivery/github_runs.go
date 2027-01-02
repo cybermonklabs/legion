@@ -456,8 +456,9 @@ func checkRunOf(checkRunURL string) int64 {
 // GitHub's `sha256:<hex>` of the artifact's zip, empty where it names none (GitHub's schema lets it
 // be null). RunID is the run GitHub says made it (workflow_run.id), zero where it names none, and
 // HeadSHA that run's commit (workflow_run.head_sha), empty where it names none. CreatedAt is when
-// GitHub says the artifact was made, zero where it names none. ReadArtifactFile asks for the zip's
-// download by the artifact's id under the client's own API base.
+// GitHub says the artifact was made, and ExpiresAt when GitHub says it deletes it, each zero where
+// it names none. ReadArtifactFile asks for the zip's download by the artifact's id under the
+// client's own API base.
 type FetchedArtifact struct {
 	ID          int64
 	Name        string
@@ -467,6 +468,7 @@ type FetchedArtifact struct {
 	RunID       int64
 	HeadSHA     string
 	CreatedAt   time.Time
+	ExpiresAt   time.Time
 }
 
 type artifactsPayload struct {
@@ -478,6 +480,7 @@ type artifactsPayload struct {
 		Digest      string    `json:"digest"`
 		Expired     bool      `json:"expired"`
 		CreatedAt   time.Time `json:"created_at"`
+		ExpiresAt   time.Time `json:"expires_at"`
 		WorkflowRun struct {
 			ID      int64  `json:"id"`
 			HeadSHA string `json:"head_sha"`
@@ -506,7 +509,7 @@ func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	for i, a := range payload.Artifacts {
 		artifacts[i] = FetchedArtifact{
 			ID: a.ID, Name: a.Name, SizeInBytes: a.SizeInBytes, Digest: a.Digest, Expired: a.Expired,
-			RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA, CreatedAt: a.CreatedAt,
+			RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt,
 		}
 	}
 	return artifacts, payload.TotalCount, nil

@@ -7,9 +7,13 @@
 
 - **CI lanes.** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
   `merge-window:held` pauses pull request builds and tests.
-  - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
-  - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also does not name `ci-ok`.
-  - A Dispatch Verification check that needs an individual test result names `ci_check="bazel://<package>:<target>#<TestCase>"` where the merge bot's build-service staging run supplies that result, and Dispatch takes no hand result for it. Otherwise it runs `bazel test` on its Bazel label at the commit under review. If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
+  - Find a test's result by its Bazel label in the run's `bazel-bep` artifact, or in `bazel-bep-<part>` for a package part.
+  - In Dispatch Verification, a `before_merge` `ci_check` that names a job names neither a test job nor a test leg such as `test-arm64 (3)`. It also does not name `ci-ok`.
+  - A Dispatch Verification `before_merge` check whose proof is a named test that `ci` runs on the pull request names `ci_check="bazel://<package>:<target>#<TestCase>"` and `negative_control`, and no `run`.
+    Dispatch takes its result at each head from that head's own `ci` run.
+    A medium test first goes into a small part (a `test_membership/<group>/<TestName>` file or a small `go_test_part`).
+    Only a check that no test in `ci` can prove runs `bazel test` on its Bazel label at the commit under review.
+    If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
   - Report a smaller finding if the change adds a slow suite to pull request CI. Also report a smaller finding for a job that runs the same tests twice on one tree with the same inputs.
 
 - **Pull request title.** Check that the title follows the conventional commit subject format in `CONTRIBUTING.md` and contains no GitHub Actions skip directive.

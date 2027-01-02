@@ -49,7 +49,7 @@ func TestElementIdentity(t *testing.T) {
 				t.Run(variant, func(t *testing.T) {
 					valid := strings.ReplaceAll(fixture.report, tag, "alias:"+variant)
 					cases, err := Parse([]byte(valid))
-					want := []Case{{Name: "good", Status: fixture.status}}
+					want := []Case{{Name: "good", Status: fixture.status, Retried: elementKinds[name] == recoveredRetryElement}}
 					if err != nil || !slices.Equal(cases, want) {
 						t.Errorf("same-URI alias read %+v, %v; want %+v", cases, err, want)
 					}

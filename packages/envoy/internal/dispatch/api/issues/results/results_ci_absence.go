@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/citargets"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -35,7 +37,11 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	if err != nil {
 		return resolution, err
 	}
-	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
+	if label, test, target := docs.StagingTargetSelector(check.Attributes.CICheck); target {
+		if err := s.RequireTargetAbsence(ctx, check, tested, citargets.Selector{Label: label, Case: test}); err != nil {
+			return resolution, err
+		}
+	} else if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
 	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {
@@ -114,6 +120,20 @@ func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, test
 	}
 	bucket := checkkit.ReadHeadCIRecords(ctx, s.Deps.CIRecords, checkkit.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
 	return s.RequireListenerCIAbsence(ctx, s.Deps.Store.Pool, check, tested, bucket)
+}
+
+// RequireTargetAbsence refuses a result of a check whose ci_check names a Bazel target unless the
+// head's own ci run at the tested commit did not run that target: the whole test stream of its
+// latest attempt names no event of it (citargets.NotRun). Where that run passed or failed the
+// target, or shows nothing that decides it, the run, not an agent, answers the check there.
+func (s *Server) RequireTargetAbsence(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject, target citargets.Selector) error {
+	outcome := s.Deps.CITargetReader().Read(ctx, tested.Repo, tested.Head, []citargets.Selector{target})[target]
+	if outcome.State == citargets.NotRun {
+		return nil
+	}
+	return ciResultRefusal(check.BlockID, check.Attributes.CICheck, fmt.Sprintf(
+		"an agent result is recorded only where the head's own ci run did not run the target, and at %s that run shows %s (%s)",
+		tested.Head, outcome.State, strings.TrimSuffix(outcome.Detail, ".")))
 }
 
 func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) error {

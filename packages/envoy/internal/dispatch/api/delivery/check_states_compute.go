@@ -131,9 +131,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	computed.standalone = &standaloneCheckInputs{ownRepo: ownRepo, checks: checks, verificationVersion: read.version}
 	type subjectCI struct {
-		checks, ciChecks []displaymodel.CheckBlock
-		cis              map[string]checkkit.CheckStateCI
-		pullChecks       []workflowstore.PullCheckScope
+		checks, ciChecks, targetChecks []displaymodel.CheckBlock
+		cis                            map[string]checkkit.CheckStateCI
+		pullChecks                     []workflowstore.PullCheckScope
 	}
 	reads := make([]subjectCI, len(subjects))
 	var mapRepos []string
@@ -162,8 +162,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			reads[index].checks = append(reads[index].checks, check)
-			if _, valid := checkapply.RepoScope(check.CIRepo); valid && checkkit.ValidCICheck(check, checkkit.HasOrdinaryResult(check.Results)) {
+			_, valid := checkapply.RepoScope(check.CIRepo)
+			ordinary := checkkit.HasOrdinaryResult(check.Results)
+			if valid && checkkit.ValidCICheck(check, ordinary) {
 				reads[index].ciChecks = append(reads[index].ciChecks, check)
+			}
+			if _, target := checkkit.TargetCICheck(check, ordinary); valid && target && c.targets != nil {
+				reads[index].targetChecks = append(reads[index].targetChecks, check)
 			}
 		}
 		if key := refs.RepoKey(subject.Repo); len(reads[index].ciChecks) > 0 && !slices.Contains(mapRepos, key) {
@@ -229,6 +234,27 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 			key := ciBasis{block, subject.Head}
 			derived[key] = append(derived[key], placedDerived(*read.Result))
+		}
+	}
+	for index, subject := range subjects {
+		if len(reads[index].targetChecks) == 0 {
+			continue
+		}
+		at := delivery.NewestHead{Repo: subject.Repo, HeadSHA: subject.Head, Number: subject.PullRequests[0].Number}
+		answers, retry, expires := checkkit.TargetCheckStates(ctx, c.targets, at, reads[index].targetChecks)
+		computed.retry = computed.retry || retry
+		if !expires.IsZero() && (computed.expiresAt.IsZero() || expires.Before(computed.expiresAt)) {
+			computed.expiresAt = expires
+		}
+		if reads[index].cis == nil {
+			reads[index].cis = make(map[string]checkkit.CheckStateCI, len(answers))
+		}
+		for block, answer := range answers {
+			reads[index].cis[block] = answer
+			if answer.Result != nil {
+				key := ciBasis{block, subject.Head}
+				derived[key] = append(derived[key], placedDerived(*answer.Result))
+			}
 		}
 	}
 
