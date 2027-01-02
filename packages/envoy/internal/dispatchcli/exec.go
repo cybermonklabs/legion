@@ -83,7 +83,7 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 			return dispatchclient.Answer{}, err
 		}
 	}
-	request := dispatchclient.Request{Route: step.Route, Path: in.Path, Query: in.Query, Body: in.Body, Keyless: step.Keyless}
+	request := dispatchclient.Request{Route: step.Route, Path: in.Path, Query: in.Query, Body: in.Body, Keyless: step.Keyless, Recipients: step.Recipients}
 	if step.Writes && !step.Keyless {
 		if err := x.prepareWrite(ctx, step, &request); err != nil {
 			return dispatchclient.Answer{}, err

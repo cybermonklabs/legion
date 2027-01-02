@@ -120,6 +120,9 @@ func validateSteps(name string, decl Declaration) []error {
 		if step.Keyless && !step.Writes {
 			fault("%s: keyless, and the step is no write", where)
 		}
+		if step.Recipients && !step.Writes {
+			fault("%s: asks for recipients, and the step is no write", where)
+		}
 		for j, final := range step.Final {
 			errs = append(errs, validateRoute(fmt.Sprintf("%s final route %d", where, j+1), final)...)
 			for _, key := range final.QueryKeys {

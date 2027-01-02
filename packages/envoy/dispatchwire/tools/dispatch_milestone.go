@@ -55,7 +55,7 @@ func dispatchMilestone() Declaration {
 				Condition: "When listing the milestones of an issue.",
 			},
 			{
-				Name: "update-milestone", Role: Main, Writes: true, BuiltFrom: "resolve-issue",
+				Name: "update-milestone", Role: Main, Writes: true, Recipients: true, BuiltFrom: "resolve-issue",
 				Route:     Route{Method: "PATCH", Path: "/api/v2/issues/{key}", Document: Public, BodyMembers: []string{"actor", "milestones"}},
 				Condition: "When setting, closing, reopening, updating the due date or deleting a milestone. A deletion sends null for the milestone ID.",
 			},

@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -482,7 +483,7 @@ type RouteIndexPosition struct {
 	Type  string `json:"type"`
 }
 
-const RecipientPreference = `return=representation; include="dispatch-recipients"`
+const RecipientPreference = dispatchwire.RecipientPreference
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. " +

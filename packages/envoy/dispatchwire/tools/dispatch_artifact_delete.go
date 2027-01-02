@@ -46,7 +46,7 @@ func dispatchArtifactDelete() Declaration {
 				Condition: "when the reference names a document by its ID or names an issue's spec",
 			},
 			{
-				Name: "delete-artifact", Role: Main, Writes: true,
+				Name: "delete-artifact", Role: Main, Writes: true, Recipients: true,
 				Route:     Route{Method: "DELETE", Path: "/api/v2/artifacts/{id}", Document: Public, BodyMembers: []string{"actor"}},
 				Final:     []Route{{Method: "DELETE", Path: "/api/v2/documents/{id}", Document: Public, BodyMembers: []string{"actor"}}},
 				BuiltFrom: "read-issue",

@@ -124,16 +124,35 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 		req.Header.Set(contracts.DispatchInvocationIDHeader, input.Invocation.ID)
 		req.Header.Set(contracts.DispatchInvocationDigestHeader, input.Invocation.Digest)
 	}
+	if input.Recipients && !isRead(method) {
+		req.Header.Set("Prefer", dispatchwire.RecipientPreference)
+	}
 	result, err := c.exchange(req, c.opts.Doer, &retryOptions{tokenNotChecked: input.RetryTokenNotChecked, deadlineMargin: input.RetryDeadlineMargin})
 	if err != nil {
 		return result, err
 	}
 	if answer != nil && result.Status != http.StatusNoContent && method != http.MethodHead {
-		if err := json.Unmarshal(result.Body, answer); err != nil {
+		if err := decodeAnswer(result, input.Recipients, answer); err != nil {
 			return result, localError("INVALID_RESPONSE", http.StatusBadGateway, unreadOutcome(method, result.Status), true, fmt.Sprintf("decode Dispatch response: %v", err))
 		}
 	}
 	return result, nil
+}
+
+func decodeAnswer(result Answer, recipients bool, answer any) error {
+	if !recipients || result.Header.Get("Preference-Applied") != dispatchwire.RecipientPreference {
+		return json.Unmarshal(result.Body, answer)
+	}
+	var written struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(result.Body, &written); err != nil {
+		return err
+	}
+	if len(written.Value) == 0 {
+		return errors.New("the answer applied the recipient preference and holds no value member")
+	}
+	return json.Unmarshal(written.Value, answer)
 }
 
 func (c *client) Raw(ctx context.Context, method, path string, header http.Header, body []byte) (Answer, error) {

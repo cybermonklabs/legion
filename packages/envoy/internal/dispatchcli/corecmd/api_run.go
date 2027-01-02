@@ -9,10 +9,13 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
 const apiBodyLimit = 27262976
+
+const apiSessionMove = "/api/v2/session-moves"
 
 var apiInternalMove = regexp.MustCompile(`^/api/internal/session-moves/[A-Za-z0-9_-]+$`)
 
@@ -47,6 +50,9 @@ func runAPI(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	header := make(http.Header)
 	if key != "" {
 		header.Set("Idempotency-Key", key)
+	}
+	if method != http.MethodGet && method != http.MethodHead && path != apiSessionMove && !apiInternalMove.MatchString(path) {
+		header.Set("Prefer", dispatchwire.RecipientPreference)
 	}
 	var body []byte
 	if hasInline || hasFile {
@@ -91,10 +97,9 @@ func validateAPIPath(method, path string) error {
 		}
 		return nil
 	}
-	const sessionMove = "/api/v2/session-moves"
 	normalized := "/" + strings.Join(strings.FieldsFunc(parsed.Path, func(r rune) bool { return r == '/' }), "/")
-	if normalized == sessionMove || strings.HasPrefix(normalized, sessionMove+"/") {
-		if path != sessionMove || method != http.MethodPost {
+	if normalized == apiSessionMove || strings.HasPrefix(normalized, apiSessionMove+"/") {
+		if path != apiSessionMove || method != http.MethodPost {
 			return clikit.Usage("Use --path /api/v2/session-moves --method POST to reserve a session move.")
 		}
 		return nil
