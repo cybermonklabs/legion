@@ -100,7 +100,7 @@ begin
     return;
   end if;
   insert into verification_owed as owed (issue_key) values (p_issue)
-  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0;
+  on conflict (issue_key) do nothing;
   perform pg_notify('dispatch_verification_owed', '');
 end $$;
 
