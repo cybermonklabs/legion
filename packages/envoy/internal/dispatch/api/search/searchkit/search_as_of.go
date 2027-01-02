@@ -119,8 +119,7 @@ func searchAsOfRankedTexts(versions searchVersions, seen int, depth string, kind
 		if kind == "ask" {
 			owned = ""
 			posts = askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID))
-			file = "lateral " + store.KeyOf("owned_file", store.Key{Column: "id", Value: "coalesce(owned_post.artifact_id, owned_post.block_artifact_id)"}) + ` on true
-         left join public.artifacts owned_file on owned_file.id = owned_file_key.id`
+			file = "public.artifacts owned_file on owned_file.id = coalesce(owned_post.artifact_id, owned_post.block_artifact_id)"
 		}
 		return `(case when v.issue_key is not null then ` + project + `
        else exists (
@@ -447,8 +446,8 @@ func searchAsOfPostRowFilters(status, post, edited string) string {
 
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
 
-var searchAsOfAskDocument = store.KeyOf("a", store.Key{Column: "id", Value: `coalesce(k.artifact_id, (select b.block_artifact_id from ` + askrows.Judged(askrows.ID, askrows.BlockArtifactID) + ` b where b.id = k.id))`}) + `
-            join artifacts a on a.id = a_key.id`
+var searchAsOfAskDocument = `(select) a_key
+            join artifacts a on a.id = coalesce(k.artifact_id, (select b.block_artifact_id from ` + askrows.Judged(askrows.ID, askrows.BlockArtifactID) + ` b where b.id = k.id))`
 
 var searchAsOfAskDocumentProject = `(
            select p.key from ` + searchAsOfAskDocument + `
@@ -564,16 +563,15 @@ page as (
              p.key as owner_project, a.slug as owner_slug, a.name as owner_name
         from ` + store.KeyOf("k", store.Key{Column: "id", Value: store.CanonicalUUID(`r.id`)}) + `
         join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor) + ` k on k.id = k_key.id
-        left join lateral ` + store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"}) + ` on true
-        left join artifacts a on a.id = a_key.id
+        left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
         left join projects p on p.key = a.project_key
        where r.kind = 'ask'
       offset 0
     ) shown_ask on true
     left join lateral (
       select coalesce(shown_post.artifact_id, (shown_post.anchor->>'artifact_id')::uuid) as artifact_id
-        from ` + store.KeyOf("shown_post", store.Key{Column: "id", Value: store.CanonicalUUID(`r.id`)}) + ` join comments shown_post on shown_post.id = shown_post_key.id
-       where r.kind = 'comment'
+        from comments shown_post
+       where r.kind = 'comment' and shown_post.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
     ) shown_comment on true
 )`
@@ -631,8 +629,8 @@ func searchAsOfOwnedReadable(owned, project, session string) string {
 		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
 }
 
-var searchAsOfAskSessionNow = `(select owned_document.session_id from ` + store.KeyOf("owned_document", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"}) + `
-                   join public.artifacts owned_document on owned_document.id = owned_document_key.id)`
+var searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
+                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
 
 var searchAsOfAsksOfProject = `($2 = '' or ` + searchAsOfIssueProject("k.issue_key") + ` = $2
                    or case when k.issue_key is null then ` + searchAsOfAskDocumentProject + ` = $2 end)`
