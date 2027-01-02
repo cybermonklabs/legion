@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { TreeBulletButton } from "./TreeBulletButton";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import type { Line } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -24,19 +25,9 @@ export function TreeLineBullet({
   const label = words === "" ? TREE_WORDS.kinds[line.kind] : words;
   return (
     <span className="relative col-start-2 row-start-1">
-      {/* biome-ignore lint/plugin/native-control: the bullet is an icon that opens the line's menu; the design Button takes only a string child */}
-      <button
-        aria-expanded={open}
-        aria-haspopup="menu"
-        aria-label={TREE_WORDS.menu.label}
-        className="grid h-[22px] w-5 place-items-center max-md:h-6"
-        data-tree-bullet={line.key}
-        onMouseDown={(event) => event.preventDefault()}
-        tabIndex={-1}
-        type="button"
-      >
+      <TreeBulletButton open={open} row={line.key}>
         {children}
-      </button>
+      </TreeBulletButton>
       {open ? (
         <TreeBulletMenu
           items={items}

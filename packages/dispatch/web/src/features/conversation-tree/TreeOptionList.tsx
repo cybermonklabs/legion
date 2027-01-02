@@ -83,11 +83,7 @@ export function OptionLabel({
       {open?.at === at && writes ? (
         <OptionField edits={edits} list={list} open={open} words={words} />
       ) : writes ? (
-        // biome-ignore lint/a11y/noStaticElementInteractions: the keyboard reaches the options by Down from the question's open words; a press here is the pointer's way in
-        // biome-ignore lint/a11y/useKeyWithClickEvents: as above
-        <span data-tree-option={at} onClick={() => edits.press(list, at)}>
-          {children}
-        </span>
+        <span data-tree-option={at}>{children}</span>
       ) : (
         children
       )}

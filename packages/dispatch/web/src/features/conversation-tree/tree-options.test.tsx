@@ -557,9 +557,10 @@ test("another reader's options keep the size of the answer form below 80rem, and
     );
     const tree = await openTree("bob", undefined, QUESTION);
     await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW, QUARTER]));
-    expect(listIn(tree)?.className, "another reader's options were drawn at 16 px").not.toContain(
-      "text-base"
-    );
+    expect(
+      listIn(tree)?.hasAttribute("data-tree-options-writes"),
+      "another reader's options were drawn at 16 px"
+    ).toBe(false);
   }));
 
 test("the author's own open options take the field's 16 px below 80rem", () =>
@@ -567,9 +568,10 @@ test("the author's own open options take the field's 16 px below 80rem", () =>
     serveOptions(server);
     const tree = await openTree(READER.id, undefined, QUESTION);
     await waitFor(() => expect(drawnOptions(tree)).toEqual([NARROW, QUARTER]));
-    expect(listIn(tree)?.className, "the author's options were not drawn at 16 px").toContain(
-      "max-xl:[&_li]:text-base"
-    );
+    expect(
+      listIn(tree)?.hasAttribute("data-tree-options-writes"),
+      "the author's options were not drawn at 16 px"
+    ).toBe(true);
   }));
 
 test("options typed and not yet saved when the tab closes are drawn again after a reload and saved then", () =>

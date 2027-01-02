@@ -151,9 +151,9 @@ export function TreeOptions({
   const noteAt = draft?.failed === undefined ? -1 : Math.min(draft.at, options.length - 1);
   return (
     <div
-      // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); the options the reader may write are drawn at that size there too, so nothing moves when one becomes a field, and the others keep the size of the answer form
-      className={`basis-full ${writes ? "max-xl:[&_li]:text-base max-xl:[&_li]:leading-6" : ""}`}
+      className="basis-full"
       data-tree-options={askId}
+      data-tree-options-writes={writes ? "" : undefined}
     >
       <AskOptionList
         options={[...options, ...other]}

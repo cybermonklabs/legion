@@ -29,6 +29,7 @@ import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
+import { TreeBulletButton } from "./TreeBulletButton";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
@@ -562,17 +563,7 @@ function TreeRowView({
         <span className="col-start-1 row-start-1" />
       )}
       <span className="relative col-start-2 row-start-1">
-        {/* biome-ignore lint/plugin/native-control: the bullet is an icon that opens the row's menu; the design Button takes only a string child */}
-        <button
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          aria-label={TREE_WORDS.menu.label}
-          className="grid h-[22px] w-5 place-items-center max-md:h-6"
-          data-tree-bullet={row.id}
-          onMouseDown={(event) => event.preventDefault()}
-          tabIndex={-1}
-          type="button"
-        >
+        <TreeBulletButton open={menuOpen} row={row.id}>
           <span
             className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${point.ring}`}
             {...point.bullet}
@@ -581,7 +572,7 @@ function TreeRowView({
               className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
             />
           </span>
-        </button>
+        </TreeBulletButton>
         {menuOpen ? (
           <TreeBulletMenu
             items={menuItems}

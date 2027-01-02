@@ -2,6 +2,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -402,52 +403,68 @@ export function useWordsCut({
     return () => window.removeEventListener("storage", heard);
   }, [entry]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each read, each retry and each change of a line may let a held removal go; the helpers read refs
-  useEffect(() => {
-    const { issueKey: issue, lines: kept } = now.current;
-    const read = treeNow.current;
-    const drawn = withAnswered(read, kept.answered);
-    const settle = (key: string, change: (drop: Drop) => Drop | undefined) =>
-      changeDrops((before) =>
-        before.flatMap((each) => {
-          const after = each.key === key ? change(each) : each;
-          return after === undefined ? [] : [after];
-        })
-      );
-    for (const drop of drops) {
-      const standing = read.rows.get(drop.row);
-      if (standing === undefined || isRemoved(standing.state)) {
-        if (read.rows.size > 0) settle(drop.key, () => undefined);
-        continue;
-      }
-      if (drop.sent === true || sending.current.has(drop.key)) continue;
-      const waiting = kept.lines.find((line) => line.key === drop.into);
-      const into = rowOf(drop.into);
-      if (into === undefined || !drawn.rows.has(into)) continue;
-      if (!tookThem(waiting, drop.was)) continue;
-      sending.current.add(drop.key);
-      api.send(dropRequest(issue, drop, standing), { key: drop.key, login: reader }).then(
-        () => {
-          sending.current.delete(drop.key);
-          settle(drop.key, (before) => ({ ...before, sent: true }));
-          now.current.readAgain();
-        },
-        (error: unknown) => {
-          sending.current.delete(drop.key);
-          if (landedBefore(error)) settle(drop.key, (before) => ({ ...before, sent: true }));
-          else if (refusedOutright(error)) {
-            settle(drop.key, () => undefined);
-            page.current?.acts.say(drop.row, refusalWords(error, TREE_WORDS.notes.refused));
-          } else {
-            const wait = RETRY_MS[Math.min(tries, RETRY_MS.length - 1)];
-            window.setTimeout(() => setTries((before) => before + 1), wait);
-            return;
-          }
-          now.current.readAgain();
+  const letGo = useEffectEvent(
+    ({
+      answered,
+      held: written,
+      taken,
+      tried,
+    }: {
+      readonly answered: TreeLines["answered"];
+      readonly held: TreeLines["lines"];
+      readonly readAt: number;
+      readonly taken: readonly Drop[];
+      readonly tried: number;
+    }) => {
+      const read = treeNow.current;
+      const drawn = withAnswered(read, answered);
+      const settle = (key: string, change: (drop: Drop) => Drop | undefined) =>
+        changeDrops((before) =>
+          before.flatMap((each) => {
+            const after = each.key === key ? change(each) : each;
+            return after === undefined ? [] : [after];
+          })
+        );
+      for (const drop of taken) {
+        const standing = read.rows.get(drop.row);
+        if (standing === undefined || isRemoved(standing.state)) {
+          if (read.rows.size > 0) settle(drop.key, () => undefined);
+          continue;
         }
-      );
+        if (drop.sent === true || sending.current.has(drop.key)) continue;
+        const waiting = written.find((line) => line.key === drop.into);
+        const into = rowOf(drop.into);
+        if (into === undefined || !drawn.rows.has(into)) continue;
+        if (!tookThem(waiting, drop.was)) continue;
+        sending.current.add(drop.key);
+        api.send(dropRequest(issueKey, drop, standing), { key: drop.key, login: reader }).then(
+          () => {
+            sending.current.delete(drop.key);
+            settle(drop.key, (before) => ({ ...before, sent: true }));
+            now.current.readAgain();
+          },
+          (error: unknown) => {
+            sending.current.delete(drop.key);
+            if (landedBefore(error)) settle(drop.key, (before) => ({ ...before, sent: true }));
+            else if (refusedOutright(error)) {
+              settle(drop.key, () => undefined);
+              page.current?.acts.say(drop.row, refusalWords(error, TREE_WORDS.notes.refused));
+            } else {
+              const wait = RETRY_MS[Math.min(tried, RETRY_MS.length - 1)];
+              window.setTimeout(() => setTries((before) => before + 1), wait);
+              return;
+            }
+            now.current.readAgain();
+          }
+        );
+      }
     }
-  }, [drops, lines.lines, lines.answered, readAt, tries]);
+  );
+  useEffect(
+    () =>
+      letGo({ answered: lines.answered, held: lines.lines, readAt, taken: drops, tried: tries }),
+    [drops, lines.lines, lines.answered, readAt, tries]
+  );
 
   return useMemo(() => ({ ...keys, gone, page }), [gone, keys]);
 }

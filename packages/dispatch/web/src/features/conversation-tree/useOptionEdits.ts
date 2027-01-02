@@ -599,7 +599,11 @@ function optionHands(
     make,
     mayEdit,
     reaches: (question) => reachedFrom(question) !== undefined,
-    press: (list, at) => {
+    press: (target) => {
+      const option = target.closest("[data-tree-option]");
+      const list = option?.closest("[data-tree-options]")?.getAttribute("data-tree-options");
+      if (option == null || list == null) return;
+      const at = Number(option.getAttribute("data-tree-option"));
       if (mayEdit(list) || draftOf(list)?.failed !== undefined) openAt(list, at, END);
     },
     sentWith: (key) => {

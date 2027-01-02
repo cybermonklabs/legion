@@ -1172,6 +1172,7 @@ function ReadersTree({
     pressed.current = undefined;
     const target = event.target;
     if (!(target instanceof Element)) return;
+    options.edits.press(target);
     const link = target.closest<HTMLAnchorElement>("a[href]");
     const picked = link?.getAttribute("data-tree-select");
     if (picked != null) {

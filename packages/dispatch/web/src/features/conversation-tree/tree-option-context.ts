@@ -6,7 +6,7 @@ import type { OptionStore } from "./tree-option-drafts";
 export interface OptionEdits {
   readonly store: OptionStore;
   readonly mayEdit: (list: string) => boolean;
-  readonly press: (list: string, at: number) => void;
+  readonly press: (target: Element) => void;
   readonly type: (list: string, at: number, text: string) => void;
   readonly keyDown: (list: string, at: number, event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly blur: (list: string) => void;
