@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
@@ -120,7 +122,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	}
 	start.tell(d, "")
 	start.LogTime = log.at.Add(-time.Since(start.Taken))
-	if start.Stores, err = settleLosses(ctx, cfg, d); err != nil {
+	if err := start.awaitLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
 	if err := start.readKept(ctx, cfg, d); err != nil {
@@ -131,6 +133,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	}
 	start.tell(d, "")
 	start.dropEarlierStays()
+	if err := start.oweUnderUnknownLog(ctx, d); err != nil {
+		return Start{}, err
+	}
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
@@ -226,7 +231,7 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 }
 
 func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSign, error) {
-	start := lookStart(s.Place)
+	start := look.StartOf(s.Place)
 	if start.Seq == s.Place.LogSeq {
 		return nil, nil
 	}
@@ -249,20 +254,28 @@ func (s *Start) lookFromStart(ctx context.Context, judge Look) (*native.FanoutSi
 func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
 	log := s.Stores.Log
 	s.limit = nil
-	if start := lookStart(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
+	if start := look.StartOf(s.Place); log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() &&
 		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
 		return nil, nil
 	}
-	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
+	stands, sign, err := log.atLimit(ctx, judge)
+	s.limit = stands
+	return sign, err
+}
+
+// atLimit compares the last number that the log's loss value has proved. It gives the message that stands there, or the
+// note of a loss.
+func (s Store) atLimit(ctx context.Context, judge Look) (*look.Known, *native.FanoutSign, error) {
+	stands, verdict, err := judge.Limit(ctx, s.LossThrough, s.At)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case verdict == look.Sign:
-		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, ""), nil
+		return nil, signAt(look.Known{LogID: s.ID(), Seq: s.LossThrough, StoredAt: s.At.UnixNano()}, ""), nil
 	case verdict == look.NoLoss:
-		s.limit = &stands
+		return &stands, nil, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (s *Start) dropEarlierStays() {
@@ -275,11 +288,43 @@ func (s *Start) dropEarlierStays() {
 			delete(s.Behind, session)
 		case list.Raw != nil:
 			s.Behind[session] = native.FanoutBehind{
-				LogID: s.Place.LogID, LogSeq: max(lookStart(s.Place).Seq+1, list.firstSeq()), List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: s.Place.LogID,
+				LogID: s.Place.LogID, LogSeq: max(look.StartOf(s.Place).Seq+1, list.firstSeq()), List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: s.Place.LogID,
 				ListWriteID: list.Entry.WriteID, ListCountFrom: list.firstSeq(), Change: list.Entry.Change, Reason: mark.Reason, OwesSince: mark.OwesSince,
 			}
 		}
 	}
+}
+
+// oweUnderUnknownLog sends each mark that counts under a log that the present one does not name, as after two
+// recoveries, to the log's first message, by the lists that stand there. Its session is owed the gap, unless the log
+// still holds everything from the marked message on.
+func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
+	var first *route.Message
+	for session, mark := range s.Behind {
+		of, complete := look.ParseIdentity(mark.LogID)
+		if _, known := s.Stores.Log.Bound(of); complete && known {
+			continue
+		}
+		if first == nil {
+			log, err := storeOf(ctx, d.Log, bus.Stream)
+			if err != nil {
+				return err
+			}
+			m, err := messageAt(ctx, d, log.first)
+			if err != nil {
+				return err
+			}
+			m.Seq = max(log.first, 1)
+			first = &m
+		}
+		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
+			since := (&behind{mark: mark, written: s.markWritten[session]}).owedSince().Since
+			mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
+		}
+		mark.LogID, mark.LogSeq, mark.LogAt = s.Stores.Log.ID(), first.Seq, first.StoredAt
+		s.Behind[session] = mark
+	}
+	return nil
 }
 
 func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
@@ -287,7 +332,7 @@ func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
 		ages, err := readAges(ctx, d.Kept, clockNow())
 		if err == nil {
 			var next route.Message
-			if next, err = messageAt(ctx, d, lookStart(s.Place).Seq+1); err == nil {
+			if next, err = messageAt(ctx, d, look.StartOf(s.Place).Seq+1); err == nil {
 				s.ages, s.next = ages, next.StoredAt
 				return nil
 			}

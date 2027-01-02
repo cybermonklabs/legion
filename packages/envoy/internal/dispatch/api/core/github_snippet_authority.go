@@ -32,6 +32,8 @@ func GitHubSnippetPublication(claim dispatchgithub.ReadClaim, generation int64, 
 			result.Reader = &reader.Key
 			result.Proof = &dispatchgithub.Proof{Granted: true, MadeAt: claim.StartedAt}
 		}
+	} else if errors.Is(err, githubapp.ErrNoRepositoryID) {
+		result.Decision = &dispatchgithub.Decision{DecidedAt: claim.StartedAt, Generation: generation}
 	} else if as.GitHubUserID() != 0 && reader.Linked && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		result.Reader = &reader.Key
 		result.Proof = &dispatchgithub.Proof{MadeAt: claim.StartedAt}

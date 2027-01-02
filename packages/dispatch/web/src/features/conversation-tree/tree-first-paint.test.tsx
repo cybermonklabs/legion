@@ -6,10 +6,10 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { moveTheBox, resetWhereThePageLeftIt } from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { moveTheBox, resetWhereThePageLeftIt } from "../../lib/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
@@ -20,6 +20,7 @@ import {
   IDS,
   KEY,
   onShortWait,
+  READ_MARK_ANSWERS,
   sampleAsks,
   sampleNodes,
   treeNode,
@@ -100,6 +101,7 @@ afterEach(async () => {
 
 function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", async () => {
       given.asks += 1;
       await given.asksHeld;

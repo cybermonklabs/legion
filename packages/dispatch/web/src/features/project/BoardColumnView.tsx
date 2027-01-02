@@ -1,17 +1,17 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import type { IssueSummary, UserState } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import type { BoardReadScope } from "../../api/board-reads";
-import type { IssueSummary, UserState } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueCard } from "../../components/list/IssueCard";
 import { StatusPill } from "../../components/list/status";
 import { issueIsUnread } from "../../components/list/UnreadDot";
 import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
+import { type IssueStatus, statusLabel } from "../../lib/issue-status";
 import { selectedCardBorder, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -24,12 +24,10 @@ import { useBoardCellRead } from "./board-cell-read";
 import {
   type BoardColumn,
   type BoardLane,
-  type IssueStatus,
   laneColumnId,
   laneKey,
   laneLabel,
   type PriorityLane,
-  statusLabel,
 } from "./board-model";
 import { CollapsedColumn } from "./CollapsedColumn";
 

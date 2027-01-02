@@ -22,8 +22,13 @@ var resumeInCWDContracts = Contracts{
 
 func keptPodRecordedAt(t *testing.T, recorded, image string) (*rig, *Runtime, runtime.Locator) {
 	t.Helper()
+	return keptPodOf(t, workerSpec(t), recorded, image)
+}
+
+func keptPodOf(t *testing.T, spec runtime.SpawnSpec, recorded, image string) (*rig, *Runtime, runtime.Locator) {
+	t.Helper()
 	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawn(spec)
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		o.Contracts = resumeInCWDContracts
 		if image != "" {
@@ -92,6 +97,26 @@ func TestAnOhMyPiResumeIntoAPodThatCannotShowResumeInCWDStartsNothing(t *testing
 				t.Errorf("the refused resume sent %d start commands, want none", after-before)
 			}
 		})
+	}
+}
+
+// The launcher of so old a pod does not run Oh My Pi itself. If this regresses, supervision drops the claim's
+// conversation for a new one before that launcher refuses the start.
+func TestAnOhMyPiResumeOverACPIntoAnOldPodIsRefusedAndKeepsItsConversation(t *testing.T) {
+	t.Parallel()
+	g, r2, loc := keptPodOf(t, childSpec(t), strconv.Itoa(resumeInCWDContracts.ResumeInCWD-1), nextImage)
+	spec := ohMyPiAgentSpec(t)
+	spec.Generation, spec.BootToken, spec.ResumeSession = 2, "boot-implementer-g2", resumeSessionID
+	before := startsTo(g, spec.Claim)
+
+	_, err := r2.Resume(g.ctx, &loc, spec)
+
+	if !errors.Is(err, runtime.ErrProgramMissing) || errors.Is(err, runtime.ErrResumeDirectoryUnknown) || errors.Is(err, runtime.ErrSessionFileMissing) ||
+		!strings.Contains(err.Error(), "takes no run of "+shimwire.AgentProgramOhMyPi) {
+		t.Errorf("the resume into the old pod = %v, want the refusal of a launcher that does not run %s, which drops no conversation", err, shimwire.AgentProgramOhMyPi)
+	}
+	if after := startsTo(g, spec.Claim); after != before {
+		t.Errorf("the refused resume sent %d start commands, want none", after-before)
 	}
 }
 

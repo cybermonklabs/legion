@@ -112,6 +112,7 @@ func (startup *startupState) startStoreLoops() {
 	if boot.SearchOneKeywordList {
 		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database, boot.SearchPagesWarmBytes) })
 	}
+	runner.startJob(jobSearchIndexReport, func() { search.RunSearchIndexReport(ctx, database, upkeep, startup.log) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -144,6 +145,7 @@ func (startup *startupState) startStoreLoops() {
 		}
 	}
 	startup.startVersionPass()
+	startup.startGraphCopy()
 	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,

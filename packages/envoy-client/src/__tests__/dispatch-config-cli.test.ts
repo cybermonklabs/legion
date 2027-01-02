@@ -60,12 +60,18 @@ beforeEach(() => {
         );
       }
       if (request.method !== "GET" && refusal) {
+        const text =
+          "this request's credential does not hold the settings scope, which this route requires";
         return Response.json(
           {
-            code: "PROJECT_SCOPE_DEPLOYMENT",
-            error: "project-scoped credential cannot write deployment settings",
+            type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#oauth_scope_required",
+            title: "Forbidden",
+            status: 403,
+            detail: text,
+            code: "OAUTH_SCOPE_REQUIRED",
+            error: text,
           },
-          { status: 403 }
+          { status: 403, headers: { "Content-Type": "application/problem+json" } }
         );
       }
       if (request.method === "PUT" && writeReply === "html")
@@ -431,7 +437,10 @@ describe("dispatch config through the CLI", () => {
       "CORE"
     );
     expect(result.code).toBe(1);
-    expect(result.stdout + result.stderr).toContain("PROJECT_SCOPE_DEPLOYMENT");
+    expect(result.stdout + result.stderr).toContain("OAUTH_SCOPE_REQUIRED");
+    expect(result.stdout + result.stderr).toContain(
+      "this request's credential does not hold the settings scope, which this route requires"
+    );
     expect(current).toBeNull();
   });
 });

@@ -33,10 +33,10 @@ type TourStopSource struct {
 	mu sync.Mutex
 }
 
-func (source *TourStopSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+func (source *TourStopSource) Interrupt(send, reply context.Context, session, turn, writer string) (agentstream.Frame, error) {
 	source.mu.Lock()
 	defer source.mu.Unlock()
-	frame, err := source.Memory.Interrupt(send, reply, session, turn)
+	frame, err := source.Memory.Interrupt(send, reply, session, turn, writer)
 	if answer, valid := agentstream.ParseInterruptAnswer(frame); err == nil && valid && answer.Outcome == agentstream.Stopped {
 		source.SetInterrupt(session, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	}

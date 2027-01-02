@@ -22,7 +22,7 @@ type RowDrive struct {
 	Target           string
 	StepReportTarget string
 	Statement        *regexp.Regexp
-	AlsoStatement    *regexp.Regexp
+	AlsoStatements   []*regexp.Regexp
 	FromMemory       string
 	Status           int
 	ReadOnlyRefused  bool
@@ -66,6 +66,10 @@ var VersionRead = AccessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var InboxCountsStatement = StatementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
+var IssueMessageRootsStatement = StatementOf(`\bfrom\s+comments\s+where\s+issue_key\s*=\s*\$1\s+and\s+reply_to\s+is\s+null\s+and\s+ask_id\s+is\s+null\s+and\s+anchor\s+is\s+null\b`)
+
+var MessageThreadStatement = StatementOf(`\bwith\s+recursive\s+head\s+as\b.*?\breplies\s+as\b.*?\bfrom\s+comments\s+c\s+where\s+c\.reply_to\s*=\s*\$1\b`)
+
 var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 const (
@@ -80,7 +84,7 @@ var TaskSlotReadStatement = StatementOf(`\bfrom\s+workflow_task_slots\s+s\s+left
 
 const ReportReadIssueScope = `\bfrom\s+workflow_run_reports\s+r\b.*\bwhere\s+r\.issue_key\s*=\s*\$1\s+and\s+r\.run_id\s*=\s*\$2\b`
 
-var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\$1::uuid\[\]\)\s+and\s+` +
+var CommentMentionsAtCutRead = StatementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\s*=\s*any\(\(select\s+\$1::uuid\[\]\)::uuid\[\]\)\s+and\s+` +
 	regexp.QuoteMeta(inboxsql.CommentMentionAtCut) + `\s+union\s+all\s+select\s+ids\.id::text\b`)
 
 var GetWriteDrives = map[string]RowDrive{}

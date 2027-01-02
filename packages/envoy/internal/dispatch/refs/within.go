@@ -41,22 +41,25 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		low, high := nodeIDBounds(`'` + string(item) + `/' || x.id::text`)
-		ends = append(ends,
-			placedTuples(`t.to_kind = '`+string(item)+`' and t.to_id collate "C" = any (array(
+		stored, _ := EndsAt(string(item), "")
+		for _, kind := range stored {
+			low, high := nodeIDBounds(`'` + kind + `/' || x.id::text`)
+			ends = append(ends,
+				placedTuples(`t.to_kind = '`+kind+`' and t.to_id collate "C" = any (array(
 				select x.id::text from `+tables.items+` x where x.issue_key = $1::text))`),
-			`select placed.* from `+tables.items+` x cross join lateral (`+
-				placedInRange(`'`+item.BlockKind()+`'`, low, high)+`
+				`select placed.* from `+tables.items+` x cross join lateral (`+
+					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, low, high)+`
 				offset 0) placed where x.issue_key = $1::text`)
+		}
 	}
 	for index, end := range ends {
 		ends[index] = `(` + end + `)`
 	}
 	var sql strings.Builder
 	sql.WriteString(`select ` + EdgesTag + ` e.kind, e.from_kind, e.from_id, e.at, e.legacy_source_seq, e.to_kind, e.to_id
-		from (` + strings.Join(ends, `
+		from (select p.kind, p.from_kind, p.from_id, p.at, p.legacy_source_seq, p.asserted, ` + movedPostPlace("p") + ` from (` + strings.Join(ends, `
 			union all
-			`) + `) e
+			`) + `) p) e
 		where e.asserted
 		  and ` + liveNode(`e.from_kind`, `e.from_id`, gatedEnd(`e.from_kind`, `e.from_id`, false, seen)) + `
 		  and ` + gatedEnd(`e.to_kind`, `e.to_id`, true, seen))
@@ -77,6 +80,15 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 	return sql.String(), args
 }
 
+// movedPostPlace is, as to_kind and to_id, the node that the stored end of the row alias reaches, as MovedPostTarget names it: a
+// link that an older build placed on a message, or on a block of one, ends at the comment of the same id, or at its block.
+func movedPostPlace(alias string) string {
+	return `case ` + alias + `.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `'
+			when '` + ItemMessage.BlockKind() + `' then '` + ItemComment.BlockKind() + `' else ` + alias + `.to_kind end as to_kind,
+		case ` + alias + `.to_kind when '` + ItemMessage.BlockKind() + `'
+			then '` + string(ItemComment) + `/' || substr(` + alias + `.to_id, 9) else ` + alias + `.to_id end as to_id`
+}
+
 type placedRow struct {
 	edgeRow
 	atKind, atID string
@@ -89,7 +101,7 @@ func edgesWithin(ctx context.Context, q BatchQueryer, who model.Actor, query Que
 	}
 	statement, args := edgesWithinStatement(who, argument, query)
 	var placed []placedRow
-	if err := sendEdgeRead(ctx, q, statement, args, func(rows pgx.Rows) error {
+	if err := sendEdgeRead(ctx, q, statement, args, false, func(rows pgx.Rows) error {
 		placed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (placedRow, error) {
 			var edge placedRow
 			err := row.Scan(&edge.kind, &edge.otherKind, &edge.otherID, &edge.createdAt, &edge.sourceSeq, &edge.atKind, &edge.atID)

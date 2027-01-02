@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ type quietScan struct {
 	watch     watchStep
 	filters   []string
 	delivered int
+	ends      bool
 }
 
 func (s quietScan) run(t *testing.T, opts ...kvwatch.ScanOption) (kvwatch.KeyScan, scanVisits, error) {
@@ -60,11 +62,13 @@ func (s quietScan) run(t *testing.T, opts ...kvwatch.ScanOption) (kvwatch.KeySca
 		}
 		done <- got
 	}()
-	testwait.Until(t, "the scan to arm its idle wait after each record that its watch delivers", func() (int, bool) {
-		return idle.Arms(), idle.Arms() > s.delivered
-	})
-	idle.Advance(kvwatch.ScanIdleTimeout)
-	got := testwait.Receive(t, "the scan to end once its watch is quiet for its limit", done)
+	if !s.ends {
+		testwait.Until(t, "the scan to arm its idle wait after each record that its watch delivers", func() (int, bool) {
+			return idle.Arms(), idle.Arms() > s.delivered
+		})
+		idle.Advance(kvwatch.ScanIdleTimeout)
+	}
+	got := testwait.Receive(t, "the scan to end, with its watch or once that is quiet for its limit", done)
 	stops.Wait()
 	return got.scan, visits, got.err
 }
@@ -95,16 +99,32 @@ func TestAScanOfAQuietBucketBesideADamagedRecordEnds(t *testing.T) {
 			kv := damagedScanBucket(t, 1, []string{damagedBody}, test.rows...)
 			for _, filters := range [][]string{nil, {"w.before", "w.after", "w.damaged"}} {
 				quiet := quietScan{kv: kv, filters: filters, delivered: len(test.want)}
-				scan, visits, err := quiet.run(t)
-				if err != nil || scan != (kvwatch.KeyScan{Puts: len(test.want)}) || !maps.Equal(visits, test.want) {
-					t.Errorf("the scan under %v gave %+v, %v and visited %v; want each of %v and no error", filters, scan, err, visits, test.want)
+				var unread []string
+				for _, opts := range [][]kvwatch.ScanOption{nil, {kvwatch.ScanOnUnread(func(key string) { unread = append(unread, key) })}} {
+					scan, visits, err := quiet.run(t, opts...)
+					if err != nil || scan != (kvwatch.KeyScan{Puts: len(test.want)}) || !maps.Equal(visits, test.want) {
+						t.Errorf("the scan under %v with %d options gave %+v, %v and visited %v; want each of %v and no error", filters, len(opts), scan, err, visits, test.want)
+					}
 				}
-				scan, _, err = quiet.run(t, kvwatch.ScanFailOnUnread())
+				if !slices.Equal(unread, []string{"w.damaged"}) {
+					t.Errorf("the scan under %v named %v as unread, want w.damaged alone", filters, unread)
+				}
+				scan, _, err := quiet.run(t, kvwatch.ScanFailOnUnread())
 				if !errors.Is(err, bus.ErrUnreadableSubject) || !strings.Contains(err.Error(), `"w.damaged"`) || scan != (kvwatch.KeyScan{}) {
 					t.Errorf("the scan under %v that fails on an unread row gave %+v, %v; want no count and an error that names w.damaged", filters, scan, err)
 				}
 			}
 		})
+	}
+}
+
+func TestAScanThatItsWatchEndsNamesTheRecordItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	kv := damagedScanBucket(t, 1, []string{damagedBody}, [2]string{"w.before", "body-before"}, [2]string{"w.damaged", damagedBody}, [2]string{"w.after", "body-after"})
+	var unread []string
+	scan, _, err := quietScan{kv: kv, watch: deliversOnly(2, true), ends: true}.run(t, kvwatch.ScanOnUnread(func(key string) { unread = append(unread, key) }))
+	if err != nil || scan != (kvwatch.KeyScan{Puts: 2}) || !slices.Equal(unread, []string{"w.damaged"}) {
+		t.Errorf("the scan gave %+v, %v and named %v as unread; want two records, no error and w.damaged", scan, err, unread)
 	}
 }
 

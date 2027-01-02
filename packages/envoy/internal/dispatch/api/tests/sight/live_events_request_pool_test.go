@@ -3,42 +3,19 @@
 package sight_test
 
 import (
-	"context"
-	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func besideRequests(t *testing.T, roles *storetest.RequestRoles, open func(testing.TB, *store.Store) *store.Store, register testserver.RegisterServer) testserver.RegisterServer {
-	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-		t.Helper()
-		deps.Requests = open(t, deps.Store)
-		return register(watchedRoutes{mux, roles}, lifetime, deps)
-	}
-}
-
-type watchedRoutes struct {
-	api.RouteMux
-	roles *storetest.RequestRoles
-}
-
-func (routes watchedRoutes) Handle(pattern string, handler http.Handler) {
-	routes.RouteMux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(routes.roles.Watch(r.Context(), pattern)))
-	}))
-}
-
-func (routes watchedRoutes) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	routes.Handle(pattern, http.HandlerFunc(handler))
+	return testserver.BesideRequests(t, func() *storetest.RequestRoles { return roles }, open, register)
 }
 
 // TestAFullMembersPageIsTheSameBesideARequestPoolWhileRowSecurityIsOff replays one log to a full member from two servers, one

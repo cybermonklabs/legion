@@ -171,6 +171,26 @@ func TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt(t *testing.T
 	}
 }
 
+func TestAPlanWithEveryTaskCancelledClosesOnlyAfterItsUnfinishedWorkEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		work []TaskSettlement
+		want []Action
+	}{
+		{"no work is left", nil, []Action{{Kind: RequestClose}}},
+		{"a merger still works", []TaskSettlement{{}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Runnable: true, Admitted: true, Selected: true, AllTasksCancelled: true, SelectedWork: tc.work}
+			if got := Decide(issue); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decisions = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnOpeningPullRequestDefaultOmitsImplementation(t *testing.T) {
 	t.Parallel()
 	tester := Role{Name: "tester", Type: "testing"}
@@ -208,5 +228,135 @@ func TestAnUnresolvedOpeningReferenceHoldsDefaultSelection(t *testing.T) {
 	issue.DefaultBlocked = false
 	if got := Decide(issue); !reflect.DeepEqual(got, []Action{{Kind: SelectDefault}}) {
 		t.Fatalf("decisions after resolving the opening reference = %+v, want a default plan", got)
+	}
+}
+
+func TestGroupedReturnUsesEveryConfirmedResultAndNamesTheFailedInput(t *testing.T) {
+	t.Parallel()
+	round := FailureRound{ID: "joined-head", Members: []string{"tester", "reviewer", "passing"},
+		Failed: []string{"a"}, Reports: []string{"test-finding", "review-finding", "pass"}}
+	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"}},
+		FailureRounds: []FailureRound{round},
+		FailureAttempts: map[string]FailureAttempt{
+			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},
+			"b":        {Current: true, Receipt: "b-result", Decision: "pass"},
+			"reviewer": {Receipt: "review-finding", Decision: "fail", Failed: []string{"a"}},
+			"passing":  {Receipt: "pass", Decision: "pass"},
+			"old-test": {Receipt: "old-finding", Decision: "fail", Failed: []string{"a"}},
+		},
+	}
+	issue.FailureAttempts["tester"] = FailureAttempt{Receipt: "test-finding", Decision: "waiting"}
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions before the test check settles = %+v", got)
+	}
+	issue.FailureAttempts["tester"] = FailureAttempt{Receipt: "test-finding", Decision: "fail", Failed: []string{"a"}}
+	want := []Action{{Kind: Return, Task: "A", Attempt: "a", Retry: &Retry{
+		Round: round.ID, Findings: []string{"review-finding", "test-finding"},
+	}}}
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("decisions with both findings = %+v, want %+v", got, want)
+	}
+	delete(issue.FailureAttempts, "reviewer")
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions with only the tester's finding = %+v", got)
+	}
+	issue.FailureAttempts["reviewer"] = FailureAttempt{Receipt: "review-finding", Decision: "fail", Failed: []string{"a"}}
+	issue.FailureRounds[0].Reports = []string{"pass", "review-finding", "test-finding"}
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("decisions in the reverse report order = %+v, want %+v", got, want)
+	}
+	issue.FailureRounds[0].Superseded = true
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions after a round input is superseded = %+v", got)
+	}
+	issue.FailureRounds[0].Superseded = false
+	a := issue.FailureAttempts["a"]
+	a.Delivered = true
+	issue.FailureAttempts["a"] = a
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions after protected delivery = %+v", got)
+	}
+	a.Delivered = false
+	issue.FailureAttempts["a"] = a
+	issue.TeamRun = "other"
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions for a different team = %+v", got)
+	}
+}
+
+func TestCurrentCIFailureReturnsBeforeTheManualChecksSettle(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}},
+		FailureRounds: []FailureRound{{ID: "round", Members: []string{"a", "reviewer"}, Failed: []string{"a"}, Reports: []string{"a-result"}}},
+		FailureAttempts: map[string]FailureAttempt{
+			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},
+			"reviewer": {},
+		},
+		CIFailures: map[string][]string{"a": {"build"}},
+	}
+	want := []Action{{Kind: Return, Task: "A", Attempt: "a", Retry: &Retry{Round: "round", CI: []string{"build"}}}}
+	if got := Decide(issue); !reflect.DeepEqual(got, want) {
+		t.Fatalf("decisions for the current job failure = %+v, want %+v", got, want)
+	}
+	issue.Slots[0].Attempt = "active-fix"
+	issue.FailureAttempts["reviewer"] = FailureAttempt{Receipt: "review-finding", Decision: "fail", Failed: []string{"a"}}
+	issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "review-finding")
+	if got := Decide(issue); len(got) != 0 {
+		t.Fatalf("decisions after the CI fix is current = %+v", got)
+	}
+}
+
+func TestOverlappingFailureGroupsReturnEachNamedInputOnceAfterTheUnionSettles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		w    FailureAttempt
+		a, b []string
+	}{
+		{name: "W passes", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "pass"},
+			a: []string{"t-report"}, b: []string{"r-report"}},
+		{name: "W fails A and B", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "fail", Failed: []string{"a", "b"}},
+			a: []string{"t-report", "w-report"}, b: []string{"r-report", "w-report"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
+				Slots: []Slot{
+					{Key: "A", Attempt: "a", TeamRun: "holder"},
+					{Key: "B", Attempt: "b", TeamRun: "holder"},
+					{Key: "C", Attempt: "c", TeamRun: "holder"},
+				},
+				FailureRounds: []FailureRound{{ID: "union", Members: []string{"t", "w", "r", "s"},
+					Failed: []string{"a", "b"}, Reports: []string{"t-report", "r-report"}}},
+				FailureAttempts: map[string]FailureAttempt{
+					"a": {Current: true, Receipt: "a-report", Decision: "pass"},
+					"b": {Current: true, Receipt: "b-report", Decision: "pass"},
+					"c": {Current: true, Receipt: "c-report", Decision: "pass"},
+					"t": {Current: true, Receipt: "t-report", Decision: "fail", Failed: []string{"a"}},
+					"r": {Current: true, Receipt: "r-report", Decision: "fail", Failed: []string{"b"}},
+					"w": {Current: true},
+					"s": {Current: true},
+				},
+			}
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after T failed A and R failed B, while W and S are open = %+v, want none", got)
+			}
+			issue.FailureAttempts["w"] = tc.w
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "w-report")
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after W's report, while S is open = %+v, want none", got)
+			}
+			issue.FailureAttempts["s"] = FailureAttempt{Current: true, Receipt: "s-report", Decision: "pass"}
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "s-report")
+			want := []Action{
+				{Kind: Return, Task: "A", Attempt: "a", Retry: &Retry{Round: "union", Findings: tc.a}},
+				{Kind: Return, Task: "B", Attempt: "b", Retry: &Retry{Round: "union", Findings: tc.b}},
+			}
+			if got := Decide(issue); !reflect.DeepEqual(got, want) {
+				t.Fatalf("decisions after S settled the union = %+v, want returns of A and B only, with findings %v and %v respectively", got, tc.a, tc.b)
+			}
+		})
 	}
 }

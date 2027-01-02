@@ -559,7 +559,8 @@ export class RoleJudge {
     const isOfBefore = isLastTry && isSameHolder && hasLeft;
     const isNew = newest.named < newest.epoch || !isSameHolder;
     const isNewcomer = isLastTry && then.epoch === newest.epoch && isNew;
-    const about = "holder_epoch" in answer ? answer.holder_epoch : then.epoch;
+    const said = "holder_epoch" in answer ? answer.holder_epoch : undefined;
+    const about = said ?? then.epoch;
     const isAskedLast = flight.id > Math.max(this.spoke, this.refusedBy);
     const isBelow = verb === "read" && about < newest.epoch && then.epoch === newest.epoch;
     const isOlder = isBelow && isAskedLast;
@@ -860,8 +861,9 @@ export class RoleJudge {
     if (!this.#calls.isNewest(flight)) return;
     const holder = answer.result === "lease" ? holderIn(answer) : undefined;
     const isOurs = answer.result === "held" || (holder !== undefined && isMine(holder));
-    if (!isOurs || !("holder_epoch" in answer) || this.known.has(answer.holder_epoch)) return;
-    this.known.set(answer.holder_epoch, now);
+    const epoch = "holder_epoch" in answer ? answer.holder_epoch : undefined;
+    if (!isOurs || epoch === undefined || this.known.has(epoch)) return;
+    this.known.set(epoch, now);
   }
 
   hears(notice: RoleNotice, now: number): void {

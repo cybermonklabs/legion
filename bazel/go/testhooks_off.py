@@ -21,7 +21,7 @@ TEST = re.compile(r"^func (Test|Benchmark|Example|Fuzz)", re.M)
 
 def takes_the_tag(path: str) -> bool:
     """envoy_test_tags of //packages/envoy:test_tags.bzl, for a file of the repository."""
-    return path.startswith("packages/envoy/") and not path.startswith("packages/envoy/infra/")
+    return path.startswith(("dispatch/", "packages/envoy/")) and not path.startswith("packages/envoy/infra/")
 
 
 def _holds(tree, on: set) -> bool:

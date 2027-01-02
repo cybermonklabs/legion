@@ -1,0 +1,27 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -14,6 +14,7 @@
+     "leader",
+     "engine",
+     "barrier",
++    "apply_fact",
+     "tree",
+     "admission",
+     "pull_request",
+@@ -39,7 +40,7 @@
+   pure val NEVER_WAITED_FOR: Set[str] = Set("daemon", "merge_read", "claim_index_build", "migrate")
+ 
+   /// The classes that keep projects, tasks, trees and passes of admission apart.
+-  pure val WIDE: Set[str] = Set("leader", "engine", "barrier", "tree", "admission")
++  pure val WIDE: Set[str] = Set("leader", "engine", "barrier", "apply_fact", "tree", "admission")
+ 
+   /// Every other class guards one short check of its own rows, whatever the tree or the project.
+   pure val LEAVES: Set[str] =
+@@ -182,6 +183,7 @@
+   pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
+ 
+   pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)
++    .union(if (t.scope == EXCLUSIVE) Set(exclusive("apply_fact", "all")) else Set())
+ 
+   /// The transaction's issues are read once it holds its barriers, so that no move comes between.
+   pure def canRead(t: Txn): bool = and {

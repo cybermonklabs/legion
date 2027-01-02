@@ -23,6 +23,7 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 	for _, row := range []struct {
 		name         string
 		asks         bool
+		serves       bool
 		brokerBefore bool
 		form         url.Values
 		want         path
@@ -30,6 +31,8 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 		{name: "a verifier that does not ask", form: url.Values{"token": {token}}},
 		{name: "a verifier that asks", asks: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}, want: told},
 		{name: "a verifier that asks a broker from before the question", asks: true, brokerBefore: true, form: url.Values{"token": {token}, "envoy_path": {"stored"}}},
+		{name: "a verifier that serves asks a broker from before that word", asks: true, serves: true,
+			form: url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}, want: told},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := newSigner(t)
@@ -51,7 +54,12 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(answer)
 			}))
 			t.Cleanup(broker.Close)
-			rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL, o.AsksStoredPath = broker.URL, row.asks })
+			rig := newRig(t, func(o *ciphertoken.Options) {
+				o.BrokerURL, o.AsksStoredPath = broker.URL, row.asks
+				if row.serves {
+					o.ServesSession = func(*http.Request) bool { return true }
+				}
+			})
 			for request := range 2 {
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
 				if err != nil {

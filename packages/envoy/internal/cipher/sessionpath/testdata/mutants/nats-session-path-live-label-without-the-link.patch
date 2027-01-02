@@ -3,9 +3,9 @@
 # must fail: TestASessionWithANewLinkSignsInWithItsTokenUnderANewLabel
 --- a/packages/envoy/internal/cipher/natscallout/labels.go
 +++ b/packages/envoy/internal/cipher/natscallout/labels.go
-@@ -66,7 +66,7 @@
- 		{"signin", answer.Records.SignIn},
- 		{"registration", answer.Records.Registration},
+@@ -78,7 +78,7 @@
+ 		{"pod", answer.Records.Pod},
+ 		{"service", answer.Records.Account},
  		{holder, name},
 -		{"path", link},
 +		{"path", strings.Repeat("a", min(len(link), 1))},

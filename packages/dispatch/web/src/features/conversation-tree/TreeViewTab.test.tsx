@@ -9,6 +9,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as assemble from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import TreeViewTab from "./TreeViewTab";
 import { conversationPage, KEY, treeNode } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
@@ -85,7 +86,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
       },
       question
     );
-    const addedRow = assemble.rowIdOf("requirement", added.id);
+    const addedRow = rowIdOf("requirement", added.id);
     clear();
     await act(async () => {
       seed([...nodes, added]);

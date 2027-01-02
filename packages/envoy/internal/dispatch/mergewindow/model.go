@@ -173,6 +173,7 @@ type PullRequest struct {
 	ReadOwedSince                     *time.Time `json:",omitempty"`
 	RequiredCheckStart                time.Time  `json:",omitzero"`
 	RunningHolderEnded                bool       `json:",omitempty"`
+	StackUnreadEnded                  bool       `json:",omitempty"`
 }
 
 type CommitStatus struct {

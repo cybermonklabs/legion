@@ -98,6 +98,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("write the second comment with no run header: status=%d body=%s", remark.Code, remark.Body.String())
 	}
 	second := apitest.DecodeBody[apitest.WrittenRecord](t, remark).ID
+	thread := apitest.CreateReferenceAPIComment(t, handler, issue, "A third remark, whose thread is followed for the run.").ID
 
 	before := map[string]runReads{alice: read(alice), bob: read(bob)}
 
@@ -141,6 +142,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 			map[string]any{"options": []map[string]string{{"label": "Yes", "description": "Until the roll is done."}, {"label": "No"}}}, http.StatusOK},
 		{"edit the words of the comment " + second, http.MethodPatch, "/api/v1/comments/" + second,
 			map[string]any{"body": "A second remark, its words edited for the run."}, http.StatusOK},
+		{"follow the thread of the comment " + thread, http.MethodPut, "/api/v1/comments/" + thread + "/followers/run-follower", nil, http.StatusNoContent},
 	} {
 		response := apitest.RequestForRun(t, handler, write.method, write.target, write.body, alice, run.ID)
 		t.Logf("alice's %s under run %s: status=%d body=%s", write.what, run.ID, response.Code, response.Body.String())
@@ -217,6 +219,18 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		if len(held) != 1 || held[0].ToKind != graphstore.KindInteraction || held[0].ToID != run.ID {
 			t.Fatalf("the %s %s holds the changed_by_run %+v, want one to the interaction of run %s", changed.what, changed.id, held, run.ID)
 		}
+	}
+
+	if marks := apitest.ChangedByRunCount(t, database, graphstore.KindComment, thread, run.ID); marks != 0 {
+		t.Errorf("the comment whose thread was followed for the run states %d changed_by_run, want none: a follow changes no comment", marks)
+	}
+	references := apitest.ReferencesAt(t, handler, "from", issueRef+"/comment/"+thread, alice)
+	if references.Code != http.StatusOK {
+		t.Fatalf("read the references of the comment whose thread is followed: status=%d body=%s", references.Code, references.Body.String())
+	}
+	if edges := apitest.DecodeBody[model.GraphReferences](t, references).Edges; slices.ContainsFunc(
+		edges, func(edge model.GraphEdge) bool { return edge.Kind == graphstore.TupleFollowedBy }) {
+		t.Errorf("the references of a comment whose thread is followed answer %+v, want no followed_by", edges)
 	}
 
 	for _, direction := range []string{"to", "from"} {
@@ -323,7 +337,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
 			removed.RefKey, state, held, earlier.ID)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v2/artifacts/"+removed.ID, nil, alice, run.ID)
 	if removal.Code != http.StatusNoContent {
 		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
 	}
