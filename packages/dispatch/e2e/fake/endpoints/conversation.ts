@@ -458,7 +458,7 @@ export function conversationEndpoints(
     };
   }
 
-  function commentOut(rows: readonly Held[], row: Held): CommentWithTrees {
+  function commentOut(rows: readonly Held[], row: Held) {
     const above = byAddress(rows, row.under);
     const body = row.state === "deleted" ? "" : row.text;
     return {
@@ -469,10 +469,12 @@ export function conversationEndpoints(
       author: actorOut(row.author),
       body,
       body_tree: tree(body),
+      broadcast_id: null,
       created_at: row.madeAt,
       deleted_at: row.state === "deleted" ? (row.removed?.at ?? null) : null,
       deleted_by: row.state === "deleted" && row.removed !== null ? actorOut(row.removed.by) : null,
       deliveries: [],
+      direct_session_id: null,
       edited_at: row.editedAt,
       id: row.id,
       issue_key: key,
@@ -484,7 +486,7 @@ export function conversationEndpoints(
       resolved_by: null,
       suggestion: null,
       turn: null,
-    };
+    } satisfies CommentWithTrees;
   }
 
   function person(world: World): Actor {
