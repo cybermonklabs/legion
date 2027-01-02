@@ -18,3 +18,8 @@ From the fifth document review of v27 (architect, 09:01Z; none changes the spec 
 11. A stopped wait is known to be over only at the end of the write or step, since the server can ask for the lock again: keep each lock's stop time, clear it if the lock is asked again, and record the wait only at the grant or at the end; recording at the stop counts time twice when the lock comes back.
 12. After the first try, a write takes the locks it already knows before its opening runs, and that step records no refusal, first ask or grant: a tree lock granted, given back, refused again and then granted shows a wait near zero, and a grant that a later busy lock undoes is never recorded. Cover that path.
 13. An edit that arrives while an earlier edit of the same document is loading is refused at the document, not its owner: count that refusal as the owner lock's first ask, with its own test of two edits of one document.
+
+From the sixth spec review of v27 (architect, 09:10Z):
+
+14. The early take in later tries (turn.go:558, 578-602, 838-849) records no first ask and no grant today (only takeTimed does, tree_locks.go:91-109): it must keep the first ask and record at the grant (same as item 12).
+15. KeepPlaceForRepeat: a write that ends without a grant while an install overtakes it keeps its place (turn.go:376-381, turn_repeat.go:22-29, 43-54); the repeat is a new write whose wait starts at its own first ask, and the first write's wait ends when it ends (a give-up). Also advisorystore/README.md:255-256 need edits beside 221-223.
