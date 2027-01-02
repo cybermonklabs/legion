@@ -604,6 +604,8 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     step.recorded, plan.rec
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 A change to a milestone, including removal, appends one `milestone.recorded` with `issue`, `id` and `removed` in its payload.
 When an estimate changes, `expected_change` gives its `before` and `after` values, with null for an absent estimate.
+When an explicit status or its reason changes, `status_change` gives the `before` and `after` statuses, with null for an absent status, and `note_changed` says whether the reason changed.
+The reason text stays on the milestone.
 Each event is a row of Dispatch's event log that no issue owns, so it leaves the issue's update time, sequence and unread mark alone.
 On the subject, the event carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload.
 A step or plan carries the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, with `plan_document` null), with `id` the workflow node's id and `changed` the fields of the record that write set.
@@ -620,11 +622,30 @@ A reader that needs the rest uses `GET /api/v2/events?after=<id - 1>&limit=1` an
 The global event logs and the live and resumed WebSocket feeds show a record only to readers who can see its issue.
 The stored step, plan and milestone records have a null `issue_key` and name the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+
+A milestone can wait for a milestone of another issue the writer can read.
+Use `dispatch milestone set --issue ACME-12 --id publish --wait-for-milestone SHIP-9/review`.
+Use a bare milestone ID for a wait within `ACME-12`.
+Dispatch refuses an edit that leaves a circle through milestones the writer can read and names the circle.
+If a circle becomes visible after access changes, remove one of its waits.
+The milestone read shows which visible targets are done, removed, or on closed issues, and counts any waits the reader cannot see.
+`waits_until` is the latest expected delivery time among the visible, unfinished milestone waits whose issues are open.
+It is null if none of those waits has an estimate.
+The writer's `expected_at` remains the time they supplied.
+Member issue details show `started_at`, the time the issue first entered `in_progress`, `testing`, `needs_review`, or `retro`, or null if it never did.
+A replay of an answer saved by an earlier build can have same-issue wait IDs and an empty `milestone_details` array.
+Read the issue with `?include=milestones` for current target details.
+The live feed sends the target issue's existing milestone frame to readers who can see that issue.
+The issue page rereads its milestones when that frame names a visible wait.
+An opened milestone in the timeline names its visible open waits and counts hidden waits.
+A wait on another issue includes a link to that issue.
+
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
 Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 
 Each build's `notifications.dispatch.server.started` announcement carries `emits`, currently `["step.recorded", "plan.recorded", "milestone.recorded"]`.
 It also carries `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`.
+The milestone entries are `milestone.recorded:expected_change` and `milestone.recorded:status_change`.
 Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes none of these records and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.

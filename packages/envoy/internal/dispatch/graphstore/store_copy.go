@@ -33,7 +33,7 @@ const distanceRange = 500_000_000_000
 var oldStores = [...]oldStore{
 	{nodes: "priority_nodes", tuples: "priority_tuples", kinds: []string{KindPriority}, distance: 1_000_000_000_000},
 	{nodes: "workflow_nodes", tuples: "workflow_tuples", distance: 1_500_000_000_000,
-		kinds: []string{KindAttestation, KindAttestationRun, KindMilestone, KindPlan, KindPullRequestAttestation, KindStep}},
+		kinds: []string{KindAttestation, KindAttestationRun, KindMilestone, KindPlan, KindPullRequestAttestation, KindStep, KindClaimPlan}},
 }
 
 var (

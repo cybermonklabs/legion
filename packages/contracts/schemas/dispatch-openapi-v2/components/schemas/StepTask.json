@@ -1,6 +1,15 @@
 {
   "additionalProperties": false,
   "properties": {
+    "claim_plan": {
+      "$ref": "#/components/schemas/StepClaimPlan"
+    },
+    "claim_steps": {
+      "items": {
+        "$ref": "#/components/schemas/ClaimStep"
+      },
+      "type": "array"
+    },
     "document": {
       "anyOf": [
         {

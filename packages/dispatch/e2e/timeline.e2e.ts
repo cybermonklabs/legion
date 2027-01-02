@@ -2067,8 +2067,8 @@ test("in the focused milestone row Tab walks the due-day box, Clear, the questio
   }
 });
 
-// SLOW(>=2s): seeds three tasks and draws one late milestone at two phone widths.
-test("a milestone row with all three red phrases breaks between them and keeps the page as wide as the phone at 390 and 320 px", async ({
+// SLOW(>=2s): seeds three tasks and draws one late milestone at two phone widths and two text sizes.
+test("a milestone row with its red phrases breaks between them and keeps the page as wide as the phone at 390 and 320 px, also at 200% text", async ({
   browser,
 }) => {
   await createProject({ key: "TLW", name: "Timeline widths" });
@@ -2086,12 +2086,59 @@ test("a milestone row with all three red phrases breaks between them and keeps t
     await openTimeline(page, key);
     const facts = row(page, "milestone:one").locator("[data-timeline-milestone-facts]");
     await expect(facts).toHaveText(
-      /^Late: due [^.]+\. Expected [^.]+, not done\. Its tasks point to [^.]+\.$/u
+      /^Late: due [^.]+\. Expected [^.]+, not done\.(?: (?:At the speed so far|No forecast): [^.]+\.)?$/u
     );
-    await expect(facts.locator(".text-page-failed")).toHaveCount(3);
-    await assertPageFits(page);
-    await page.setViewportSize({ height: 844, width: 320 });
-    await assertPageFits(page);
+    await expect(facts.locator(".text-page-failed").nth(0)).toHaveText(/^Late: due [^.]+\.$/u);
+    await expect(facts.locator(".text-page-failed").nth(1)).toHaveText(
+      /^Expected [^.]+, not done\.$/u
+    );
+    for (const font of [16, 32]) {
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}px`;
+      }, font);
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ height: 844, width });
+        await assertPageFits(page);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks and draws one blocked milestone with a long word at two phone widths.
+test("a blocked milestone's reason with a long word breaks inside the word and stays in its row at 390 and 320 px, and the row says Blocked once", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLB", name: "Timeline blocked" });
+  const { key } = await createIssue({ project: "TLB", title: "Fit the reason" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  const long = `Needs build-${"x".repeat(160)}`;
+  const { context, page } = await readerOn(browser, "alice", { height: 844, width: 390 });
+  try {
+    await withMilestones(context, key, [
+      milestoneRead({ status: "blocked", status_note: long, tasks: ["t1", "t2", "t3"] }),
+    ]);
+    await openTimeline(page, key);
+    const group = row(page, "milestone:one");
+    const reason = group
+      .locator("[data-timeline-milestone-facts] .text-page-step")
+      .filter({ hasText: long });
+    await expect(reason).toHaveCount(1);
+    await expect(group.getByRole("button", { name: "Blocked: First part" })).toBeVisible();
+    await expect(group).toHaveAccessibleName(
+      new RegExp(`^Blocked: First part ${long}\\.(?!.*Blocked)`, "u")
+    );
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ height: 844, width });
+      const [note, box] = await Promise.all([reason.boundingBox(), group.boundingBox()]);
+      expect(note).not.toBeNull();
+      expect(box).not.toBeNull();
+      expect((note?.x ?? 0) + (note?.width ?? 0)).toBeLessThanOrEqual(
+        (box?.x ?? 0) + (box?.width ?? 0)
+      );
+      await assertPageFits(page);
+    }
   } finally {
     await context.close();
   }

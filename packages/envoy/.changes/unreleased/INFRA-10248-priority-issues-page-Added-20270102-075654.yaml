@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch's web app has a trial page, Priority issues, at `/priority-issues`. It lists the issues
+  with the label `priority` in board rank order, and the arrow beside an issue shows its milestones
+  as rows of the same table. Dragging a row, or pressing the up or down arrow on its handle, moves
+  the issue in the board rank. The menu shows the page only while the new issue page is on.
+  Milestones show the same forecast here and on the issue timeline. When only part of the work has
+  a known finish, "Not before" gives the latest known day and counts the work without a forecast.
+  A forecast is red when known work already extends past the due day, even if another part may come
+  sooner.

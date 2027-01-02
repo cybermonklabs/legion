@@ -1,0 +1,5 @@
+kind: Added
+body: An issue’s current claim-holding session outside Legion can save and revise its tasks, steps and dependencies. Read them with dispatch steps or in the Plan tab. Saving the plan does not start work or change the plan Legion runs.
+time: 2027-01-02T03:33:49.932477893Z
+custom:
+    Issue: INFRA-3570

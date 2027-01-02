@@ -90,8 +90,8 @@ export function waitForStart(
     );
 }
 
-export function sameRead(): <T>(run: () => T) => T {
-  const context = readContext();
+export function sameRead(fallback?: ReadContext): <T>(run: () => T) => T {
+  const context = ambient ?? fallback ?? readContext();
   return (run) => readingAs(context, run);
 }
 

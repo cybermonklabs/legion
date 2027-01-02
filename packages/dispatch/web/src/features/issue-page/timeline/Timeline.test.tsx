@@ -37,7 +37,16 @@ import { PLAN_WORDS } from "../page-words";
 import { SHAPE_MIN_WIDTH } from "../plan-filter/GanttTimeMarks";
 import { treeEnterKey } from "../useTreeKeymap";
 import { Timeline, type TimelineProps } from "./Timeline";
-import { CLOSED_LOOK, childIssueHref, DOCUMENT_LOOK, LATE_LOOK, MERGED_LOOK } from "./TimelineRows";
+import {
+  CLAIM_DROPPED_LOOK,
+  CLAIM_STEP_LOOK,
+  CLOSED_LOOK,
+  childIssueHref,
+  DOCUMENT_LOOK,
+  LATE_LOOK,
+  MERGED_LOOK,
+  ROLE_LOOK,
+} from "./TimelineRows";
 import {
   childIssue,
   childTask,
@@ -1405,6 +1414,75 @@ test("a merged pull request whose merge time is missing is called merged", () =>
   }
 });
 
+test("a claim plan's task draws each step from its own start to its own end, with no run and no role, and a step marked done with no start as a point at its end", () => {
+  const step = (
+    number: number,
+    name: string,
+    state: "not started" | "running" | "done" | "dropped",
+    from: number | null,
+    to: number | null
+  ) => ({
+    ended_at: to === null ? null : hoursFromNow(to),
+    name,
+    started_at: from === null ? null : hoursFromNow(from),
+    state,
+    step: number,
+  });
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("claim/build", {
+        claim: {
+          started_at: hoursFromNow(-5),
+          state: "under_way",
+          steps: [
+            step(1, "Try", "dropped", -5, -4),
+            step(2, "Write", "done", -3, -2),
+            step(3, "Record", "done", null, -2),
+            step(4, "Check", "running", -1, null),
+            step(5, "Ship", "not started", null, null),
+            step(6, "Tidy", "done", -4, null),
+          ],
+          task_id: "build",
+        },
+        label: "build",
+      }),
+    ])
+  );
+  try {
+    const row = rowOf(view, "claim/build");
+    expect(row.querySelectorAll("[data-timeline-run]")).toHaveLength(0);
+    const marks = [...row.querySelectorAll<HTMLElement>("[data-timeline-claim-step]")];
+    expect(
+      marks.map((mark) => [mark.dataset.timelineClaimStep, mark.getAttribute("aria-label")])
+    ).toEqual([
+      ["1", `Try 1h, started ${when(-5)}, ended ${when(-4)}, dropped`],
+      ["2", `Write 1h, started ${when(-3)}, ended ${when(-2)}`],
+      ["3", `Record, done ${when(-2)}, start not known`],
+      ["4", `Check 1h, started ${when(-1)}, still running`],
+      ["6", `Tidy, started ${when(-4)}, done, end not known`],
+    ]);
+    const widths = marks.map((mark) => Number.parseFloat(mark.parentElement?.style.width ?? ""));
+    expect(widths.map((width) => width > 0)).toEqual([true, true, false, true, false]);
+    expect(widths[2]).toBe(0);
+    const roleLooks = Object.values(ROLE_LOOK).map((look) => look.split(" ")[0] ?? look);
+    expect(
+      marks.map((mark) => [
+        mark.className.includes(CLAIM_DROPPED_LOOK),
+        mark.className.includes(CLAIM_STEP_LOOK),
+        roleLooks.some((look) => mark.classList.contains(look)),
+      ])
+    ).toEqual([
+      [true, false, false],
+      [false, true, false],
+      [false, true, false],
+      [false, true, false],
+      [false, true, false],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("two runs of one task at the same time each keep a lane of the row's height, and each names itself on hover and on focus", async () => {
   const user = userEvent.setup();
   const view = renderTimeline(
@@ -1809,7 +1887,7 @@ test("one line under the switches says when the issue is expected to finish, wit
       return {
         late: line?.querySelector(".text-page-failed")?.textContent ?? null,
         unbroken:
-          line?.querySelector(".text-page-failed")?.classList.contains("whitespace-nowrap") ?? null,
+          line?.querySelector(".text-page-failed")?.classList.contains("inline-block") ?? null,
         place: [
           lines?.previousElementSibling?.querySelector('[role="group"], button') !== null &&
             (lines?.firstElementChild?.hasAttribute("data-timeline-counts") ?? false),

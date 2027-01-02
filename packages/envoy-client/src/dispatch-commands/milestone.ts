@@ -1,4 +1,4 @@
-import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
+import type { MilestoneRead, MilestoneWaitDetail } from "@legion/contracts/dispatch-api-v2";
 import { ToolInputError } from "../tool-input-errors";
 import {
   type CommandContext,
@@ -10,22 +10,47 @@ import {
 import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
+function showMilestoneWait(wait: MilestoneWaitDetail): string {
+  const state = wait.missing
+    ? "removed"
+    : wait.done_at
+      ? "done"
+      : wait.issue_closed_at || wait.issue_status === "done"
+        ? "issue closed"
+        : wait.status?.replaceAll("_", " ");
+  const detail = [wait.name, state].filter(Boolean).join(", ");
+  return detail ? `${wait.ref} (${detail})` : wait.ref;
+}
+
 function showMilestone(row: MilestoneRead): string {
   const tasks = row.tasks.map((key) =>
     row.missing_tasks.includes(key) ? `${key} (left the plan)` : key
   );
   const parts = [
     `${row.id} ${row.name} (order ${row.order})`,
-    row.done_at ? `done at ${row.done_at}` : "open",
+    row.done_at ? `done at ${row.done_at}` : (row.status?.replaceAll("_", " ") ?? "open"),
   ];
+  if (!row.done_at && row.status === "blocked" && row.status_note) {
+    parts.push(row.status_note.replace(/\s+/g, " "));
+  }
   if (tasks.length > 0) parts.push(`tasks ${tasks.join(", ")}`);
   const issues = row.issues ?? [];
   if (issues.length > 0) parts.push(`issues ${issues.join(", ")}`);
   if (row.omitted_issues > 0) parts.push(`${row.omitted_issues} member issues omitted`);
   const waits = row.waits_for;
   if (waits) {
-    if (waits.milestones.length > 0)
-      parts.push(`waits for milestones ${waits.milestones.join(", ")}`);
+    const details = new Map((waits.milestone_details ?? []).map((wait) => [wait.ref, wait]));
+    const milestones = waits.milestones.map((ref) => {
+      const wait = details.get(ref);
+      return wait ? showMilestoneWait(wait) : ref;
+    });
+    if (milestones.length > 0) parts.push(`waits for milestones ${milestones.join(", ")}`);
+    const omittedMilestones = waits.omitted_milestones ?? 0;
+    if (omittedMilestones > 0) {
+      parts.push(
+        `${omittedMilestones} waiting ${omittedMilestones === 1 ? "milestone" : "milestones"} omitted`
+      );
+    }
     if (waits.issues.length > 0) parts.push(`waits for issues ${waits.issues.join(", ")}`);
     if (waits.omitted_issues > 0) parts.push(`${waits.omitted_issues} waiting issues omitted`);
     const asks = waits.asks ?? [];
@@ -44,6 +69,7 @@ function showMilestone(row: MilestoneRead): string {
         `estimate set${recordedBy ? ` by ${recordedBy}` : ""}${recordedAt ? ` at ${recordedAt}` : ""}`
       );
   }
+  if (row.waits_until) parts.push(`waits until ${row.waits_until}`);
   if (row.due_date !== null) parts.push(`due ${row.due_date}`);
   if (row.due_date !== null && row.due_date_by !== null)
     parts.push(`deadline set by ${row.due_date_by.id} at ${row.due_date_set_at}`);
@@ -54,7 +80,7 @@ export async function milestoneCommand(context: CommandContext): Promise<Dispatc
   const { args, client, actor, issue } = context;
   const action = stringArg(args, "action");
   const id = optionalString(args, "id");
-  const setFields = ["name", "order", "tasks", "issues"].filter(
+  const setFields = ["name", "order", "tasks", "issues", "status", "status_note"].filter(
     (field) => args[field] !== undefined
   );
   const waitForMilestones = optionalStringArray(args, "wait_for_milestones");

@@ -125,6 +125,7 @@ var Order = []string{
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	DependencyTree.Name,
+	MilestoneWaits.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,

@@ -54,6 +54,7 @@ const seedActor: Actor = { kind: "session", id: "e2e-seed" };
 
 interface ApiOptions {
   actor?: Actor;
+  agentHeaders?: (method: string, url: string) => Promise<Readonly<Record<string, string>>>;
   as?: "agent" | "user";
   baseUrl?: string;
   idempotencyKey?: string;
@@ -228,6 +229,7 @@ async function requestResponse(
   options: ApiOptions = {}
 ): Promise<Response> {
   const as = options.as ?? "user";
+  const url = new URL(path, options.baseUrl ?? baseUrl);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const payload =
     body === undefined
@@ -237,7 +239,11 @@ async function requestResponse(
         : body;
 
   if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    if (options.agentHeaders === undefined) {
+      headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    } else {
+      Object.assign(headers, await options.agentHeaders(method, url.href));
+    }
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
     Object.assign(headers, session);
@@ -248,7 +254,7 @@ async function requestResponse(
   if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
   if (options.headers !== undefined) Object.assign(headers, options.headers);
 
-  const response = await fetch(new URL(path, options.baseUrl ?? baseUrl), {
+  const response = await fetch(url, {
     body: payload === undefined ? undefined : JSON.stringify(payload),
     headers,
     method,
@@ -1179,6 +1185,31 @@ export function editArtifact(
 
 export function claimIssue(issue: string, options: ApiOptions = {}) {
   return post("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+}
+
+export function putIssueClaim(issue: string, options: ApiOptions) {
+  return put("/api/v2/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
+}
+
+export function putClaimPlan(
+  issue: string,
+  body: Body<"/api/v2/issues/{key}/claim-plan", "put">,
+  options: ApiOptions
+) {
+  return put("/api/v2/issues/{key}/claim-plan", { body, params: { key: issue } }, options);
+}
+
+export function putClaimStepState(
+  issue: string,
+  task: string,
+  body: Body<"/api/v2/issues/{key}/claim-steps/{task}/state", "put">,
+  options: ApiOptions
+) {
+  return put(
+    "/api/v2/issues/{key}/claim-steps/{task}/state",
+    { body, params: { key: issue, task } },
+    options
+  );
 }
 
 export function releaseClaim(issue: string, options: ApiOptions = {}) {

@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Use dispatch milestone set --wait-for-milestone KEY/id to wait for another issue's milestone.
+  The command shows which visible waits are done, removed, or on a closed issue.
+time: 2027-01-02T05:12:45Z
+custom:
+  Issue: INFRA-10248

@@ -298,6 +298,10 @@ const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
     expected_first_at: z.string().nullable().optional(),
     expected_set_at: z.string().nullable().optional(),
     expected_set_by: InboundActorSchema.nullable().optional(),
+    status: z.string().nullable().optional(),
+    status_note: z.string().nullable().optional(),
+    status_set_at: z.string().nullable().optional(),
+    status_set_by: InboundActorSchema.nullable().optional(),
   })
 );
 
@@ -332,6 +336,9 @@ export const WRITE_ROWS = {
   ),
   claimIssue: claimedIssue,
   releaseIssueClaim: claimedIssue,
+  saveClaimPlan: /* @__PURE__ */ lazySchema("WRITE_ROWS.saveClaimPlan", () =>
+    writeObject({ id: z.uuid(), version: z.number().int().positive() })
+  ),
   putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
     milestone.extend({
       created: z.boolean(),

@@ -47,6 +47,8 @@
     "/api/v2/credential-grants",
     "/api/v2/issues/{key}",
     "/api/v2/issues/{key}/subscribers",
+    "/api/v2/issues/{key}?include=milestones&exclude=artifacts",
+    "/api/v2/issues/{key}?include=timeline&exclude=artifacts",
     "/api/v2/me",
     "/api/v2/me/agent-tokens",
     "/api/v2/me/asks/by-session",

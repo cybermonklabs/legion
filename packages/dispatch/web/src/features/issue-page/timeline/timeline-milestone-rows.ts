@@ -6,15 +6,10 @@ import type {
 
 import type { WallClock } from "../plan-filter/gantt-time";
 import { type MilestoneAsk, waitedAsks } from "./milestone-asks";
+import type { MilestoneForecast } from "./milestone-forecast";
+import { type MilestoneSign, milestoneSign, waitsToStart } from "./milestone-sign";
 import { type MilestoneStanding, milestoneStanding } from "./milestone-standing";
-import {
-  instant,
-  isDone,
-  runSpan,
-  type Span,
-  type TaskState,
-  taskState,
-} from "./timeline-arithmetic";
+import { instant, isDone, runSpan, type Span } from "./timeline-arithmetic";
 
 export interface MilestoneSpans {
   readonly expected: Span | undefined;
@@ -36,15 +31,17 @@ export interface MilestoneItem {
   readonly asks: readonly MilestoneAsk[];
   readonly asksMore: number;
   readonly estimate: MilestoneEstimate | undefined;
+  readonly forecast: MilestoneForecast | undefined;
   readonly key: string;
   readonly members: readonly MilestoneMember[];
   readonly membersMore: number;
   readonly milestone: MilestoneRead;
-  readonly sign: TaskState;
+  readonly sign: MilestoneSign;
   readonly spans: MilestoneSpans;
   readonly standing: MilestoneStanding;
   readonly tasks: readonly TimelineTask[];
-  readonly waitsFor: readonly string[];
+  readonly waitsForIssues: readonly string[];
+  readonly waitsForMilestones: readonly MilestoneRead[];
   readonly waitsMore: number;
 }
 
@@ -78,13 +75,6 @@ export function memberRowKey(milestoneKey: string, taskKey: string): string {
 
 function finished(standing: MilestoneStanding): boolean {
   return standing.state.kind === "done" || standing.state.kind === "finished";
-}
-
-function signOf(standing: MilestoneStanding, now: number): TaskState {
-  if (finished(standing)) return "done";
-  return standing.found.some((task) => taskState(task, now) !== "not_started")
-    ? "under_way"
-    : "not_started";
 }
 
 export function milestoneEstimate(milestone: MilestoneRead): MilestoneEstimate | undefined {
@@ -168,7 +158,8 @@ export function milestoneItems(
   now: number,
   clock: WallClock,
   ratio: TimelineEstimateRatio | null,
-  leftOut = false
+  leftOut = false,
+  forecasts: ReadonlyMap<string, MilestoneForecast> = new Map()
 ): readonly MilestoneItem[] {
   const items = milestones
     .map((milestone) => {
@@ -179,11 +170,12 @@ export function milestoneItems(
         asks: waitedAsks(milestone),
         asksMore: waitsOf(milestone).moreAsks,
         estimate: milestoneEstimate(milestone),
+        forecast: forecasts.get(milestone.id),
         key: milestoneRowKey(milestone.id),
         members: read.issue_details ?? [],
         membersMore: read.omitted_issues ?? 0,
         milestone,
-        sign: signOf(standing, now),
+        sign: milestoneSign(milestone, standing, now),
         standing,
         tasks: own.filter((task) => found.has(task.key)),
         worked: workedSpan(standing, now),
@@ -202,7 +194,7 @@ export function milestoneItems(
     const waited = items.filter((from) => pairs.some(([one, to]) => one === from && to === whole));
     const at = item.estimate?.at;
     const after = Math.max(now, ...waited.flatMap((from) => from.estimate?.at ?? []));
-    const from = item.sign === "not_started" && at !== undefined && after < at ? after : now;
+    const from = waitsToStart(item.sign) && at !== undefined && after < at ? after : now;
     const waits = waitsOf(item.milestone);
     return {
       ...item,
@@ -211,10 +203,43 @@ export function milestoneItems(
           !finished(item.standing) && at !== undefined && at > from ? { from, to: at } : undefined,
         worked,
       },
-      waitsFor: [...waited.map((one) => one.milestone.name), ...waits.issues],
+      waitsForIssues: waits.issues,
+      waitsForMilestones: waited.map((one) => one.milestone),
       waitsMore: waits.more,
     };
   });
+}
+
+export interface MilestoneRed {
+  readonly expected: boolean;
+  readonly forecast: boolean;
+  readonly late: boolean;
+}
+
+export type MilestoneLateness = "late" | "likely_late";
+
+export function stillToDeliver(standing: MilestoneStanding): boolean {
+  return standing.state.kind === "open" || standing.state.kind === "empty";
+}
+
+export function milestoneRed(item: MilestoneItem, now: number): MilestoneRed {
+  const open = stillToDeliver(item.standing);
+  const due = item.standing.due;
+  const at = item.estimate?.at;
+  const forecast = item.forecast;
+  return {
+    expected: open && at !== undefined && (due === undefined ? at <= now : at >= due),
+    forecast:
+      open && due !== undefined && forecast !== undefined && "at" in forecast && forecast.late,
+    late: open && due !== undefined && now >= due,
+  };
+}
+
+export function milestoneLateness(item: MilestoneItem, now: number): MilestoneLateness | undefined {
+  if (item.standing.due === undefined) return undefined;
+  const red = milestoneRed(item, now);
+  if (red.late) return "late";
+  return red.expected || red.forecast ? "likely_late" : undefined;
 }
 
 export function milestoneRanks(
@@ -245,15 +270,8 @@ export function outsideMilestones(
   return own.filter((task) => !held.has(task.key));
 }
 
-export function firstOpenMilestone(
-  items: readonly MilestoneItem[],
-  now: number
-): string | undefined {
-  return items.find(
-    (item) =>
-      !finished(item.standing) &&
-      item.standing.found.some((task) => taskState(task, now) !== "not_started")
-  )?.key;
+export function firstOpenMilestone(items: readonly MilestoneItem[]): string | undefined {
+  return items.find((item) => item.sign.kind === "under_way")?.key;
 }
 
 export function milestoneArrows(items: readonly MilestoneItem[]): readonly MilestoneArrow[] {
@@ -263,7 +281,7 @@ export function milestoneArrows(items: readonly MilestoneItem[]): readonly Miles
     const fromAt = from.spans.expected?.to;
     const toAt = to.spans.expected?.from;
     if (fromAt === undefined || toAt === undefined) return [];
-    if (to.sign !== "not_started" || waits.has(`${to.key} ${from.key}`)) return [];
+    if (!waitsToStart(to.sign) || waits.has(`${to.key} ${from.key}`)) return [];
     return [{ from: from.key, fromAt, rest: true, to: to.key, toAt }];
   });
 }

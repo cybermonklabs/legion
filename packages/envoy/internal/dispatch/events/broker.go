@@ -701,7 +701,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn", "comment.withdrawn", model.CheckInReminded:
+	case "message.withdrawn", "comment.withdrawn", model.CheckInReminded, model.IssueClaimPlanChangedEventType, model.IssueClaimStepChangedEventType:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -734,7 +734,7 @@ func Quiet(e model.Event) bool {
 		return err == nil && len(update.Changed) == 1 && update.Changed[0] == model.ProjectRankOrderField
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
-	case model.CheckInChanged, model.CheckInReminded:
+	case model.CheckInChanged, model.CheckInReminded, model.IssueClaimPlanChangedEventType, model.IssueClaimStepChangedEventType:
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true

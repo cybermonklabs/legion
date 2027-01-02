@@ -60,6 +60,26 @@ test("a count of one is written in the singular, label and title alike", () => {
   }
 });
 
+test("claim step progress gets its own count beside the spec and children", () => {
+  const view = render(
+    <ProgressChips
+      bar
+      progress={{
+        tasks: { done: 3, total: 4 },
+        children: { done: 0, total: 5 },
+        claim_steps: { done: 1, total: 2 },
+      }}
+    />
+  );
+  try {
+    expect(screen.getByText("3/4 tasks")).toBeInTheDocument();
+    expect(screen.getByText("0/5 children")).toBeInTheDocument();
+    expect(screen.getByText("1/2 claim steps")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an answer with no progress at all, from an older server, renders nothing", () => {
   const view = render(<ProgressChips progress={undefined} />);
   try {

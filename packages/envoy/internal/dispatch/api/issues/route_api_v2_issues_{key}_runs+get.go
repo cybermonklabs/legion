@@ -33,6 +33,7 @@ const issueRunsAtACutText = "At a cut the route reads the runs, the plan and the
 	"session, agent, type, start_commit, repo and pull_request, and with more than one launch model, ended_at and result too; and for a run " +
 	"whose report has no time of its own, report, end_commit, rating, rating_reason, repo, pull_request and result. " +
 	"Dispatch keeps no history of the sessions that hold an issue's roles, so a past answer has no holders and no holders_revision. " +
+	"Claim plan tasks are shown only in the current read. " +
 	"include=conversation_sessions is 400 AS_OF_NOT_SERVED at a cut. An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
 	"What the caller may see is decided by what they may see now."
 
@@ -54,6 +55,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"needs, less each need of an issue the caller cannot see, [] for a task with no other, and null where the plan recorded none; and " +
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
+			"With no Legion plan, claim_tasks holds the ordinary claim plan in plan order. Each row gives claim_plan {id, version}, null document, " +
+			"empty steps, and each planned step as not started. Earlier runs remain in runs, including those with the same task id. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
 			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + seenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +

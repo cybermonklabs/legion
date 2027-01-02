@@ -3,6 +3,7 @@ import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
 type ReadTask = NonNullable<IssueSteps["tasks"]>[number];
 type AnsweredStep = NonNullable<ReadTask["planned"]>[number];
+export type ClaimStep = NonNullable<ReadTask["claim_steps"]>[number];
 
 export type AnsweredState = AnsweredStep["state"];
 
@@ -48,6 +49,7 @@ export interface StepTaskRows {
   task: string;
   needs: string[] | null;
   planned: PlannedStep[];
+  claimSteps?: readonly ClaimStep[];
   rows: StepRow[];
   planVersions?: ReadonlyMap<string, string>;
   runsInHistory?: boolean;
@@ -117,6 +119,7 @@ function plannedStep(answered: AnsweredStep): PlannedStep {
 export function stepTaskRows(task: ReadTask, conversations: ReadonlySet<string>): StepTaskRows {
   return {
     needs: task.needs ?? null,
+    ...(task.claim_steps === undefined ? {} : { claimSteps: task.claim_steps }),
     planned: (task.planned ?? []).map(plannedStep),
     rows: (task.steps ?? []).map((record) => stepRow(record, conversations)),
     task: task.task,
@@ -126,6 +129,10 @@ export function stepTaskRows(task: ReadTask, conversations: ReadonlySet<string>)
 export function stepTasks(steps: IssueSteps): StepTaskRows[] {
   const conversations = new Set(steps.conversation_sessions ?? []);
   return (steps.tasks ?? []).map((task) => stepTaskRows(task, conversations));
+}
+
+export function claimTasksOf(steps: IssueSteps | undefined): readonly ReadTask[] {
+  return steps?.claim_tasks ?? (steps?.tasks ?? []).filter((task) => task.claim_plan != null);
 }
 
 export function stepVariant(steps: IssueSteps): string | null {

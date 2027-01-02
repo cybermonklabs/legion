@@ -261,9 +261,30 @@ func (w *sightWalk) statuses(writer sightCaller) {
 
 func (w *sightWalk) walkStatuses() {
 	w.t.Helper()
+	const stepRoute = "/api/v2/issues/{key}/claim-steps/{task}/state"
+	stepBody := map[string]any{"action": "start", "step": "tester"}
 	for _, writer := range w.some(w.member, w.outsider, w.restricted, w.agent) {
 		w.statuses(writer)
+		w.try(writer, "", sightWrite{
+			step: "the claim plan of a hidden issue", method: http.MethodPut, pattern: "/api/v2/issues/{key}/claim-plan",
+			path: "/api/v2/issues/" + w.routed.above.Key + "/claim-plan", body: testserver.TourClaimPlanBody(),
+			sent: []string{w.routed.above.Key}, pair: true,
+		})
+		w.try(writer, "", sightWrite{
+			step: "a claim step of a hidden issue", method: http.MethodPut, pattern: stepRoute,
+			path: "/api/v2/issues/" + w.routed.above.Key + "/claim-steps/prepare/state", body: stepBody,
+			sent: []string{w.routed.above.Key}, pair: true,
+		})
 	}
+	issue, holder := testserver.ClaimedPlanTourIssue(w.t, w.tour, "")
+	w.try(sightCaller{who: sightMember, agent: &holder}, "", sightWrite{
+		step: "the holder saves its own plan", method: http.MethodPut, pattern: "/api/v2/issues/{key}/claim-plan",
+		path: "/api/v2/issues/" + issue.Key + "/claim-plan", body: testserver.TourClaimPlanBody(),
+	})
+	w.try(sightCaller{who: sightMember, agent: &holder}, "", sightWrite{
+		step: "the holder starts its own step", method: http.MethodPut, pattern: stepRoute,
+		path: "/api/v2/issues/" + issue.Key + "/claim-steps/prepare/state", body: stepBody,
+	})
 }
 
 func (w *sightWalk) walkCheckIn() {

@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 98,
+    "event_types": 100,
     "production_recordings": 249,
-    "additional_recordings": 192,
-    "total_recordings": 441
+    "additional_recordings": 194,
+    "total_recordings": 443
   },
   "copied_recordings": [
     {
@@ -2750,6 +2750,20 @@
       ]
     },
     {
+      "file": "issue.claim_plan_changed-writer.json",
+      "event_type": "issue.claim_plan_changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/plans.go",
+      "source_symbol": "Server.putClaimPlan"
+    },
+    {
+      "file": "issue.claim_step_changed-writer.json",
+      "event_type": "issue.claim_step_changed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/claim_steps.go",
+      "source_symbol": "Server.putClaimStep"
+    },
+    {
       "file": "issue.claimed-writer.json",
       "event_type": "issue.claimed",
       "construction": "manually_constructed_from_writer",
@@ -5046,6 +5060,16 @@
       "payload_members": ["handoff_id", "phase", "version", "waits_for"]
     },
     {
+      "event_type": "issue.claim_plan_changed",
+      "files": ["issue.claim_plan_changed-writer.json"],
+      "payload_members": []
+    },
+    {
+      "event_type": "issue.claim_step_changed",
+      "files": ["issue.claim_step_changed-writer.json"],
+      "payload_members": ["step", "task", "unfinished_needs"]
+    },
+    {
       "event_type": "issue.claimed",
       "files": [
         "issue.claimed-10427.json",
@@ -5531,7 +5555,7 @@
     {
       "event_type": "milestone.recorded",
       "files": ["milestone.recorded-writer.json"],
-      "payload_members": ["expected_change", "id", "issue", "removed"]
+      "payload_members": ["expected_change", "id", "issue", "removed", "status_change"]
     },
     {
       "event_type": "node.changed",
@@ -5972,7 +5996,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 172,
+    "manually_constructed_from_writer": 174,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

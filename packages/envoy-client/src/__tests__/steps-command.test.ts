@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { IssueSteps, StepRecord } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -1040,8 +1041,9 @@ describe("dispatch steps on the command line", () => {
   async function run(
     server: FakeDispatchServer<unknown>,
     argv: readonly string[]
-  ): Promise<{ code: number; stdout: string }> {
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
     let stdout = "";
+    let stderr = "";
     const code = await runDispatchCli(
       argv,
       {
@@ -1056,13 +1058,139 @@ describe("dispatch steps on the command line", () => {
         stdout: (text) => {
           stdout += text;
         },
-        stderr: () => {},
+        stderr: (text) => {
+          stderr += text;
+        },
         readText: (path) => readFileSync(path, "utf-8"),
         cwd: stateDir,
       }
     );
-    return { code, stdout };
+    return { code, stdout, stderr };
   }
+
+  test("writes a steps file using the held id and version and reads back the new plan", async () => {
+    const assigned = "3f0c8a52-6d1e-5b7a-9c2d-4e8f1a6b7c90";
+    const path = join(stateDir, "steps.md");
+    writeFileSync(path, "## prepare\n\n- deliver\n  - needs: prepare\n  - tester\n");
+    const writes: FakeDispatchCall[] = [];
+    const offsets: string[] = [];
+    const earlier = Array.from({ length: 201 }, (_, index) => {
+      const task = `earlier-${index + 1}`;
+      return { task, needs: null, document: null, steps: [{ ...implementer, task }] };
+    });
+    const server = dispatchServing({
+      handler: (call) => {
+        if (call.method === "PUT" && call.url.pathname === "/api/v2/issues/LEG-1/claim-plan") {
+          writes.push(call);
+          const key = call.headers.get("Idempotency-Key");
+          if (key === null) return new Response(null, { status: 400 });
+          return Response.json(
+            { id: assigned, version: 3 },
+            { headers: { "Idempotency-Key": key } }
+          );
+        }
+        if (call.method === "GET" && call.url.pathname === STEPS_PATH) {
+          const offset = call.url.searchParams.get("offset") ?? "";
+          offsets.push(offset);
+          const version = writes.length === 0 ? 2 : 3;
+          return Response.json({
+            ...pageOf(earlier, call.url),
+            ...(offset === "0" && {
+              claim_tasks: [
+                {
+                  task: "prepare",
+                  document: null,
+                  needs: [],
+                  planned: [],
+                  steps: [],
+                  claim_plan: { id: assigned, version },
+                  claim_steps: [
+                    {
+                      step: 1,
+                      name: "prepare",
+                      state: "not started",
+                      started_at: null,
+                      ended_at: null,
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+        }
+        return Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 });
+      },
+    });
+    const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1", "--file", path]);
+    expect(code, stdout).toBe(0);
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0]?.body ?? "")).toMatchObject({
+      id: assigned,
+      previous_version: 2,
+      version: 3,
+      tasks: [
+        { id: "prepare", needs: [], steps: [] },
+        { id: "deliver", needs: ["prepare"], steps: ["tester"] },
+      ],
+    });
+    expect(stdout).toContain("Claim plan v3");
+    expect(stdout).toContain("prepare");
+    expect(stdout).toContain("not started");
+    expect(stdout).toContain("Earlier runs");
+    expect(stdout).toMatch(/\nearlier-201 /u);
+    expect(offsets).toEqual(["0", "199", "0", "199"]);
+  });
+
+  test("reports one line per steps file mistake and makes no request", async () => {
+    const path = join(stateDir, "steps.md");
+    writeFileSync(path, "## prepare\n- deliver\n  - needs: missing\n  - wrong step\n- prepare\n");
+    const server = dispatchServing({ handler: () => new Response(null, { status: 500 }) });
+    const { code, stdout } = await run(server, ["steps", "--issue", "LEG-1", "--file", path]);
+    expect(code).not.toBe(0);
+    expect(server.reads).toEqual([]);
+    const errors = stdout.split("\n").filter((line) => /line \d+/u.test(line));
+    expect(errors).toHaveLength(3);
+    expect(errors[0]).toMatch(/line 3.*missing/u);
+    expect(errors[1]).toMatch(/line 4.*wrong step/u);
+    expect(errors[2]).toMatch(/line 5.*prepare/u);
+  });
+
+  test("starts a bare task, prints its name and one unfinished dependency warning", async () => {
+    const writes: FakeDispatchCall[] = [];
+    const server = dispatchServing({
+      handler: (call) => {
+        writes.push(call);
+        return Response.json({
+          task: "deliver",
+          step: {
+            step: 1,
+            name: "deliver",
+            state: "running",
+            started_at: "2027-01-02T04:58:45Z",
+            ended_at: null,
+          },
+          unfinished_needs: ["prepare", "verify"],
+        });
+      },
+    });
+    const { code, stdout, stderr } = await run(server, [
+      "steps",
+      "start",
+      "deliver",
+      "--issue",
+      "LEG-1",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(writes.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+      "PUT /api/v2/issues/LEG-1/claim-steps/deliver/state",
+    ]);
+    expect(JSON.parse(writes[0]?.body ?? "")).toMatchObject({ action: "start" });
+    expect(JSON.parse(writes[0]?.body ?? "")).not.toHaveProperty("step");
+    expect(stdout).toMatch(/deliver.*running/u);
+    const warnings = stderr.split("\n").filter((line) => /warning/iu.test(line));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/prepare.*verify/u);
+  });
 
   test("--issue and a bare key read the same steps and print them, exit 0", async () => {
     const answer: IssueSteps = {

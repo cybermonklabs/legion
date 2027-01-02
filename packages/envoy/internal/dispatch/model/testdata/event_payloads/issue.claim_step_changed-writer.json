@@ -1,0 +1,14 @@
+{
+  "type": "issue.claim_step_changed",
+  "payload": {
+    "task": "prepare",
+    "step": {
+      "step": 1,
+      "name": "prepare",
+      "state": "done",
+      "started_at": null,
+      "ended_at": "2027-01-02T04:58:45Z"
+    },
+    "unfinished_needs": []
+  }
+}

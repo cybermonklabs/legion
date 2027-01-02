@@ -146,6 +146,32 @@ export function flagName(field: string): string {
 }
 
 const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
+  dispatch_steps: {
+    fields: ["action", "task", "step"],
+    optional: true,
+    literalFlags: [],
+    usage: [
+      "Usage: dispatch steps --issue KEY",
+      "       dispatch steps --issue KEY --file steps.md",
+      "       dispatch steps start TASK [STEP] --issue KEY",
+      "       dispatch steps done TASK [STEP] --issue KEY",
+      "       dispatch steps drop TASK [STEP] --issue KEY",
+    ],
+    refusal: "Give start, done or drop, followed by the task and any step, before the flags.",
+    introduction: [
+      "Example steps.md:",
+      "",
+      "    ## prepare",
+      "    - deliver",
+      "      - needs: prepare",
+      "      - tester",
+      "",
+      "    dispatch steps --issue DSP-1 --file steps.md",
+      "    dispatch steps done prepare --issue DSP-1",
+      "    dispatch steps start deliver tester --issue DSP-1",
+      "    dispatch steps done deliver tester --issue DSP-1",
+    ].join("\n"),
+  },
   dispatch_config: {
     fields: ["action", "setting", "value"],
     literalFlags: ["project"],
@@ -168,6 +194,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       set also takes [--issue-member KEY ... | --clear-issues]",
       "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... --wait-for-ask ID ... | --clear-waits]",
       "                     [--expected-at TIME | --clear-expected]",
+      "                     [--status STATUS [--status-note NOTE] | --clear-status]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",
@@ -175,7 +202,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     ],
     refusal: "Choose list, set, done, reopen, due or remove.",
     introduction:
-      "While Legion holds the plan, its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
+      "While Legion holds the plan, only its architect can change milestones, and anyone who can set the issue's due date can set a milestone deadline.",
   },
 };
 
@@ -425,7 +452,7 @@ function flagTable(
     if (kind === "string") {
       add(`--${name}`, { field, action: "set", value: placeholder(info), text: about });
       if (!positional?.literalFlags.includes(field))
-        add(`--${name}-file`, {
+        add(spec.name === "dispatch_steps" && field === "outline" ? "--file" : `--${name}-file`, {
           field,
           action: "file",
           value: "<path>",
@@ -660,9 +687,17 @@ export function parseCommand(
   for (let index = 0; index < given.length; index++) {
     const token = given[index] as string;
     if (!token.startsWith("--")) {
+      const bare = BARE_FIRST_ARGUMENTS.find(
+        ({ field, shape, tools }) =>
+          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
+      );
       const positional = surface.positional;
       const field = positional?.fields[positionalIndex];
-      if (positional !== undefined && field !== undefined) {
+      if (
+        positional !== undefined &&
+        field !== undefined &&
+        !(positional.optional && index === 0 && bare !== undefined)
+      ) {
         if (sawFlag) {
           refusePositional(positional.refusal);
         } else if (token === "-") {
@@ -675,14 +710,10 @@ export function parseCommand(
         }
         continue;
       }
-      const bare = BARE_FIRST_ARGUMENTS.find(
-        ({ field, shape, tools }) =>
-          shape.test(token) && surface.flags.has(`--${field}`) && (tools?.includes(tool) ?? true)
-      );
       if (bare !== undefined) {
         const { field, noun } = bare;
         const flag = `--${field}`;
-        if (index === (positional?.fields.length ?? 0)) {
+        if (index === (positional?.optional ? 0 : (positional?.fields.length ?? 0))) {
           if (claim(field, `the ${noun} ${shellQuote(token)}`, false)) args[field] = token;
         } else {
           const earlier = setBy.get(field);
@@ -708,7 +739,12 @@ export function parseCommand(
       problems.push(`unexpected argument ${shellQuote(token)}: ${reason}`);
       continue;
     }
-    if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
+    if (
+      surface.positional !== undefined &&
+      !surface.positional.optional &&
+      positionalIndex === 0 &&
+      token !== "--help"
+    )
       refusePositional(surface.positional.refusal);
     sawFlag = true;
     const eq = token.indexOf("=");
@@ -758,14 +794,16 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+        if (isLocalFile || stdinLiterals.has(flag)) break;
+        if (info.kind === "string" && value === STDIN) {
+          const twin = fileTwin(surface.flags, field);
           stdinLiterals.add(flag);
           problems.push(
-            surface.positional?.literalFlags.includes(field)
+            twin === undefined
               ? literalDashRefusal(flag)
-              : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
+              : `${flag} - sends the one character "-". ${twin} <path> reads ${flag} from a file, and ${twin} - reads it from stdin. One flag of a call may read stdin.`
           );
-        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+        } else if (STDIN_PATHS.has(value)) {
           const twin = fileTwin(surface.flags, field);
           if (twin !== undefined) {
             stdinLiterals.add(flag);

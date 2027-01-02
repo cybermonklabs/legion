@@ -181,6 +181,7 @@ web_test_shards(
         "web/src/features/inbox/check-ins",
         "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
+        "web/src/features/priority-issues",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
         "web/src/features/refs/model-covered-press-closed",

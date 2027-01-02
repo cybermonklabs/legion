@@ -261,7 +261,8 @@ var listingValuesSeenV2 = ListingValues{
 	RankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
-var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2)
+var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2) + `,
+	       ` + apiissues.CurrentClaimPlanAttributesSQL("i.key")
 
 func issueSummaryColumnsV2Of(values ListingValues) string {
 	return IssueSummaryColumns(issuekit.IssueAdvancesColumns, values) + `,

@@ -40,6 +40,7 @@ export interface FlagEntry {
 
 export interface PositionalSurface {
   readonly fields: readonly string[];
+  readonly optional?: true;
   readonly literalFlags: readonly string[];
   readonly usage: readonly string[];
   readonly refusal: string;

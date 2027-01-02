@@ -137,9 +137,14 @@ const SCOPED_BODY = [
       ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
       ["milestones.map_key.expected_at", "RFC 3339 time or null"],
       [
-        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
+        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[]",
         "references to other records",
       ],
+      [
+        "milestones.map_key.waits_for.milestones.[]",
+        "milestone identifiers, bare IDs for this issue and KEY/id for other issues",
+      ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -470,6 +475,13 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["from to", "references to other records"],
       ["action", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/claim-steps/{task}/state"]]),
+    fields: exclusions(
+      ["action", "state transition (start, done or drop)"],
+      ["step", "an existing claim step's name or number"]
     ),
   },
   {

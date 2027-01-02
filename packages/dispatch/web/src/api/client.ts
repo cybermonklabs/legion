@@ -2387,21 +2387,23 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
-  async getIssueTimeline(key: string) {
+  async getIssueTimeline(key: string, signal?: AbortSignal) {
     const { timeline } = await this.read(
       "/api/v2/issues/{key}",
       { key },
-      { exclude: ["artifacts"], include: ["timeline"] }
+      { exclude: ["artifacts"], include: ["timeline"] },
+      { signal }
     );
     if (timeline === undefined) throw notOfferedYetError();
     return timeline;
   }
 
-  async getIssueMilestones(key: string) {
+  async getIssueMilestones(key: string, signal?: AbortSignal) {
     const { milestones } = await this.read(
       "/api/v2/issues/{key}",
       { key },
-      { exclude: ["artifacts"], include: ["milestones"] }
+      { exclude: ["artifacts"], include: ["milestones"] },
+      { signal }
     );
     if (milestones === undefined) throw notOfferedYetError();
     return milestones;

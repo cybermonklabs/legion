@@ -70,8 +70,8 @@ test("the milestone open at first is the first unfinished one with a started tas
     milestone("later", 2, ["c"]),
     milestone("finished", 3, ["d"]),
   ]);
-  expect(firstOpenMilestone(items, NOW)).toBe("milestone:started");
-  expect(firstOpenMilestone(itemsOf(tasks, [milestone("waiting", 0, ["a"])]), NOW)).toBeUndefined();
+  expect(firstOpenMilestone(items)).toBe("milestone:started");
+  expect(firstOpenMilestone(itemsOf(tasks, [milestone("waiting", 0, ["a"])]))).toBeUndefined();
 });
 
 test("a milestone's bar is worked from its first run to now, or to the day it was marked done, then outlined from now to the owner's expected time; one not started that waits for another starts at that one's expected time, and one with no expected time has no outline", () => {
@@ -94,7 +94,11 @@ test("a milestone's bar is worked from its first run to now, or to the day it wa
       milestone("unsized", 3, ["e"]),
       milestone("members", 4, [], {
         expected_at: hoursFromNow(40),
-        waits_for: { issues: ["OTHER-9"], milestones: ["started"], omitted_issues: 2 },
+        waits_for: {
+          issues: ["OTHER-9"],
+          milestones: ["OTHER-4/review", "started"],
+          omitted_issues: 2,
+        },
       } as Partial<MilestoneRead>),
     ]
   );
@@ -116,7 +120,8 @@ test("a milestone's bar is worked from its first run to now, or to the day it wa
     expected: { from: at(10), to: at(40) },
     worked: undefined,
   });
-  expect(byId.get("members")?.waitsFor).toEqual(["started", "OTHER-9"]);
+  expect(byId.get("members")?.waitsForIssues).toEqual(["OTHER-9"]);
+  expect(byId.get("members")?.waitsForMilestones.map((wait) => wait.name)).toEqual(["started"]);
   expect(byId.get("members")?.waitsMore).toBe(2);
   expect(
     milestoneArrows(items).map((arrow) => [arrow.from, arrow.to, arrow.fromAt, arrow.toAt])
@@ -178,7 +183,11 @@ test("no arrow joins two milestones where the waiting one has started or where t
   expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
     "milestone:E milestone:F",
   ]);
-  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.waitsFor]))).toEqual({
+  expect(
+    Object.fromEntries(
+      items.map((item) => [item.milestone.id, item.waitsForMilestones.map((wait) => wait.name)])
+    )
+  ).toEqual({
     A: [],
     B: ["A"],
     C: ["D"],
@@ -186,6 +195,25 @@ test("no arrow joins two milestones where the waiting one has started or where t
     E: [],
     F: ["E"],
   });
+});
+
+test("the owner's status decides whether a waiting milestone has started: marked under way it draws no arrow and its outline starts now; marked blocked it still waits as its tasks show", () => {
+  const tasks = [
+    timelineTask("a1", { estimate_minutes: 60 }),
+    timelineTask("b1", { estimate_minutes: 60, needs: ["a1"] }),
+    timelineTask("c1", { estimate_minutes: 60, needs: ["a1"] }),
+  ];
+  const items = itemsOf(tasks, [
+    milestone("A", 0, ["a1"], { expected_at: hoursFromNow(5) }),
+    milestone("B", 1, ["b1"], { expected_at: hoursFromNow(10), status: "under_way" }),
+    milestone("C", 2, ["c1"], { expected_at: hoursFromNow(10), status: "blocked" }),
+  ]);
+  expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
+    "milestone:A milestone:C",
+  ]);
+  expect(
+    Object.fromEntries(items.map((item) => [item.milestone.id, item.spans.expected?.from]))
+  ).toEqual({ A: NOW, B: NOW, C: at(5) });
 });
 
 test("a milestone's sign is a task's: done when it is marked done or every task is finished, under way when a task has started or finished, else not started", () => {
@@ -203,7 +231,7 @@ test("a milestone's sign is a task's: done when it is marked done or every task 
     milestone("finished", 3, ["d"]),
     milestone("marked", 4, [], { done_at: hoursFromNow(-1) }),
   ]);
-  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.sign]))).toEqual({
+  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.sign.kind]))).toEqual({
     finished: "done",
     marked: "done",
     partly: "under_way",
@@ -235,9 +263,11 @@ test("a milestone lists the questions it waits for in their order with the numbe
   const waits = {
     asks: ["q2", "q1", "q3", "q4", "q5"],
     issues: [],
+    milestone_details: [],
     milestones: [],
     omitted_asks: 2,
     omitted_issues: 0,
+    omitted_milestones: 0,
   };
   const items = itemsOf(tasks, [
     milestone("open", 0, ["a"], { ask_details: details, waits_for: waits }),
@@ -266,4 +296,23 @@ test("a milestone lists the questions it waits for in their order with the numbe
   expect(mine("done", "lead@example.test")).toEqual([]);
   expect(byId("none").asks).toEqual([]);
   expect(byId("none").asksMore).toBe(0);
+});
+
+test("a milestone names the current claim task by its bare ID and leaves earlier runs outside", () => {
+  const claimed = timelineTask("claim/build", {
+    claim: { started_at: null, state: "not_started", steps: [], task_id: "build" },
+    label: "build",
+  });
+  const other = timelineTask("claim/ship", {
+    claim: { started_at: null, state: "not_started", steps: [], task_id: "ship" },
+    label: "ship",
+  });
+  const earlier = timelineTask("build", { done: true });
+  const tasks = [earlier, claimed, other];
+  const items = itemsOf(tasks, [milestone("first", 0, ["build"])]);
+  expect(
+    items.map((item) => [item.standing.found.map((task) => task.key), item.standing.unseen])
+  ).toEqual([[["claim/build"], 0]]);
+  expect(items[0]?.tasks.map((task) => task.key)).toEqual(["claim/build"]);
+  expect(outsideMilestones(tasks, items).map((task) => task.key)).toEqual(["build", "claim/ship"]);
 });

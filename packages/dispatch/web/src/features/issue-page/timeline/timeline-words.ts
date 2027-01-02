@@ -109,7 +109,6 @@ export const TIMELINE_WORDS = {
   finish_edge: (day: string, sooner = false) => `Finish ${orSooner(day, sooner)}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   milestone_late: (due: string) => `Late: due ${due}.`,
-  milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
   milestone_due: (due: string) => `Due ${due}.`,
   milestone_no_due: "No due day.",
   needs_you: "needs you",
@@ -127,12 +126,6 @@ export const TIMELINE_WORDS = {
   milestone_first_said: (day: string) => ` first said ${day}.`,
   milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
   milestone_no_estimate: " No estimate.",
-  milestone_tasks_point: (day: string, none: number, sooner = false) =>
-    none === 0
-      ? `Its tasks point to ${orSooner(day, sooner)}.`
-      : `Its tasks point to ${orSooner(day, sooner)}; ${none} ${none === 1 ? "task has" : "tasks have"} no date.`,
-  milestone_forecast_late: (day: string, sooner = false) =>
-    ` Its tasks point to ${orSooner(day, sooner)}.`,
   milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
   milestone_waits_more: (names: readonly string[], more: number) =>
     names.length === 0
@@ -155,6 +148,29 @@ export const TIMELINE_WORDS = {
   milestone_done: (day: string, late: number) =>
     late > 0 ? `Done ${day}, ${late} ${late === 1 ? "day" : "days"} late.` : `Done ${day}.`,
   milestone_finished: "All tasks finished, not marked done.",
+  milestone_issues_closed: "All issues closed, not marked done.",
+  milestone_blocked: (note: string | null) => {
+    const reason = TIMELINE_WORDS.milestone_blocked_reason(note);
+    return reason === undefined ? "Blocked." : `Blocked: ${reason}`;
+  },
+  milestone_blocked_lead: (reason: boolean) => (reason ? "Blocked:" : "Blocked."),
+  milestone_blocked_reason: (note: string | null) => {
+    const said = note?.trim().replace(/[.\s]+$/u, "") ?? "";
+    return said === "" ? undefined : `${said}.`;
+  },
+  milestone_blocked_state: "Blocked",
+  milestone_status_set_by: (
+    kind: "blocked" | "not_started" | "under_way",
+    who: string,
+    day: string
+  ) =>
+    `Marked ${{ blocked: "blocked", not_started: "not started", under_way: "under way" }[kind]} by ${who} on ${day}.`,
+  milestone_found: (from: "issues" | "tasks", kind: "done" | "not_started" | "under_way") =>
+    kind === "done"
+      ? from === "tasks"
+        ? "Its tasks are all finished."
+        : "Its issues are all closed."
+      : `Its ${from} show it ${kind === "under_way" ? "under way" : "not started"}.`,
   milestone_empty: "No tasks in the plan.",
   milestone_tasks: (done: number, of: number) => `${done} of ${of} tasks finished`,
   milestone_unseen: (count: number) => `, ${count} not on this timeline`,
@@ -282,6 +298,23 @@ export const TIMELINE_WORDS = {
       ...(ended === null ? ["still running"] : ended === undefined ? [] : [`ended ${ended}`]),
       ...(result === null ? [] : [result === "failed" && backward ? "sent back" : result]),
     ].join(", "),
+  claim_step: (
+    name: string,
+    hours: string,
+    started: string,
+    ended: string | null,
+    dropped: boolean
+  ) =>
+    [
+      `${name} ${hours}`,
+      `started ${started}`,
+      ended === null ? "still running" : `ended ${ended}`,
+      ...(dropped ? ["dropped"] : []),
+    ].join(", "),
+  claim_step_point: (name: string, at: string, dropped: boolean) =>
+    `${name}, ${dropped ? "dropped" : "done"} ${at}, start not known`,
+  claim_step_unended: (name: string, started: string, dropped: boolean) =>
+    `${name}, started ${started}, ${dropped ? "dropped" : "done"}, end not known`,
   run_of: (run: string, attempt: number) => `${run}, attempt ${attempt}`,
   run_unended: (role: string, started: string, result: string, backward: boolean) =>
     [
