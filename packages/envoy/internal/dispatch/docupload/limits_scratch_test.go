@@ -139,6 +139,7 @@ func (w words) documents() []sized {
 		}
 		list := strings.Join(items, "\n")
 		out = append(out, sized{name: fmt.Sprintf("68 KB, an item more or less of %d", count), markdown: w.around(list, 68<<10), least: 60 * count, change: withOtherItem})
+		out = append(out, sized{name: fmt.Sprintf("68 KB, words in a list of %d", count), markdown: w.around(list, 68<<10), least: 60 * count})
 		for index := range items {
 			items[index] = fmt.Sprintf("%d. %s", index+1, strings.TrimPrefix(items[index], "- "))
 		}

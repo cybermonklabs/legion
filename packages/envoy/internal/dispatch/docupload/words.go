@@ -40,6 +40,7 @@ type wordsAnswer struct {
 type writtenWords struct {
 	Line     json.RawMessage `json:"line"`
 	Markdown string          `json:"markdown"`
+	Links    bool            `json:"links"`
 	Counts   struct {
 		Before doctext.Counts `json:"before"`
 		After  doctext.Counts `json:"after"`
@@ -51,8 +52,72 @@ func (r *reader) readWords(ctx context.Context, stretches []*stretch) error {
 	if !answers {
 		return nil
 	}
-	var asked []wordsAsked
-	request := wordsRequest{Op: "upload stretches"}
+	for open := r.wordsIn(stretches); len(open) > 0; {
+		var asked []*wordsAsked
+		request := wordsRequest{Op: "upload stretches"}
+		for _, a := range open {
+			paragraphs, ok := a.paragraphs()
+			if !ok {
+				continue
+			}
+			a.first = len(request.Paragraphs)
+			asked, request.Paragraphs = append(asked, a), append(request.Paragraphs, paragraphs...)
+			r.size += sizeOfWords(paragraphs)
+		}
+		if len(asked) == 0 {
+			return nil
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			return err
+		}
+		answered, err := editor.Edit(ctx, encoded)
+		if err != nil {
+			return err
+		}
+		var answer wordsAnswer
+		if err := json.Unmarshal(answered, &answer); err != nil {
+			return err
+		}
+		open = nil
+		for index, a := range asked {
+			last := len(request.Paragraphs)
+			if index+1 < len(asked) {
+				last = asked[index+1].first
+			}
+			if a.take(slices.Concat(answer.Paragraphs[min(a.first, len(answer.Paragraphs)):min(last, len(answer.Paragraphs))]...)) {
+				continue
+			}
+			if ends, ok := blockcut.Elsewhere(a.cuts, a.ends); ok {
+				a.ends, open = ends, append(open, a)
+			}
+		}
+	}
+	return nil
+}
+
+func sizeOfWords(paragraphs [][]sentWords) (size int) {
+	for _, one := range slices.Concat(paragraphs...) {
+		size += len(one.Markdown) + len(one.Sent)
+	}
+	return size
+}
+
+const mostCuts = 16
+
+type wordsAsked struct {
+	s            *stretch
+	stored, next string
+	block        *pmdoc.Node
+	byEditor     []pmdoc.Bytes
+	notes        []string
+	ends         blockcut.Ends
+	cuts         []blockcut.Cut
+	first        int
+}
+
+func (r *reader) wordsIn(stretches []*stretch) []*wordsAsked {
+	var out []*wordsAsked
 	blocks := r.stored.Layout.Blocks()
 	for _, top := range stretches {
 		if top.to != top.from+1 {
@@ -61,64 +126,25 @@ func (r *reader) readWords(ctx context.Context, stretches []*stretch) error {
 		byEditor := blocks[top.in.above+top.from].ByEditor
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
-			if !ok {
+			if !ok || !blockcut.Smaller(stored, nil) {
 				return
 			}
-			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), base: s.base(), first: len(request.Paragraphs)}
-			paragraphs, ok := a.paragraphs(next, byEditor, definedOutside(next, r.notes))
-			if !ok {
-				return
+			base := s.base()
+			a := &wordsAsked{s: s, stored: stored, next: next, block: bare(s.in.blocks[s.from]), notes: definedOutside(next, r.notes)}
+			for _, part := range byEditor {
+				a.byEditor = append(a.byEditor, pmdoc.Bytes{From: part.From - base, To: part.To - base})
 			}
-			asked = append(asked, a)
-			request.Paragraphs = append(request.Paragraphs, paragraphs...)
-			for _, one := range slices.Concat(paragraphs...) {
-				r.size += len(one.Markdown) + len(one.Sent)
-			}
+			out = append(out, a)
 		})
 	}
-	if len(asked) == 0 {
-		return nil
-	}
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return err
-	}
-	answered, err := editor.Edit(ctx, encoded)
-	if err != nil {
-		return err
-	}
-	var answer wordsAnswer
-	if err := json.Unmarshal(answered, &answer); err != nil {
-		return err
-	}
-	for _, a := range asked {
-		if a.first <= len(answer.Paragraphs) {
-			a.take(slices.Concat(answer.Paragraphs[a.first:min(a.last, len(answer.Paragraphs))]...))
-		}
-	}
-	return nil
+	return out
 }
 
-const mostCuts = 16
-
-type wordsAsked struct {
-	s           *stretch
-	stored      string
-	block       *pmdoc.Node
-	cuts        []blockcut.Cut
-	base        int
-	first, last int
-}
-
-func (a *wordsAsked) paragraphs(next string, byEditor []pmdoc.Bytes, notes []string) ([][]sentWords, bool) {
-	parts := textparts.Words(a.stored, next)
-	own := make([]pmdoc.Bytes, len(byEditor))
-	for index, part := range byEditor {
-		own[index] = pmdoc.Bytes{From: part.From - a.base, To: part.To - a.base}
-	}
-	cuts, ok := blockcut.OfUpload(a.block, a.stored, next, blockcut.EveryEscape(a.stored, own, func(paragraph textparts.Range) int {
+func (a *wordsAsked) paragraphs() ([][]sentWords, bool) {
+	parts := textparts.Words(a.stored, a.next)
+	cuts, ok := blockcut.OfUpload(a.block, a.stored, a.next, blockcut.EveryEscape(a.stored, a.byEditor, func(paragraph textparts.Range) int {
 		return grewIn(paragraph, parts)
-	}), blockcut.InPlainWords, parts)
+	}), a.ends, parts)
 	if !ok || len(cuts) > mostCuts || !blockcut.Smaller(a.stored, cuts) {
 		return nil, false
 	}
@@ -134,11 +160,10 @@ func (a *wordsAsked) paragraphs(next string, byEditor []pmdoc.Bytes, notes []str
 		}
 		last := len(out) - 1
 		out[last] = append(out[last], sentWords{
-			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: notes, Sent: cut.Sent,
+			Line: line, Markdown: a.stored[cut.Text.Start:cut.Text.End], Footnotes: a.notes, Sent: cut.Sent,
 			Inside: insideParagraph{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested, Seat: cut.Seat, Marks: cut.Marks},
 		})
 	}
-	a.last = a.first + len(out)
 	return out, true
 }
 
@@ -158,9 +183,6 @@ func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 		return "", "", false
 	}
 	place := l.places[s.from]
-	if place.End-place.Start < blockcut.Large {
-		return "", "", false
-	}
 	stored = l.text[place.Start:place.End]
 	next, ok = strings.CutSuffix(s.text, l.text[place.End:l.start(s.to)])
 	return stored, next, ok && place.Start == l.start(s.from) && strings.Trim(next, "\n") == next && next != ""
@@ -173,29 +195,44 @@ func (s *stretch) base() int {
 	return s.in.base + s.in.places[s.from].Start
 }
 
-func (a *wordsAsked) take(written []writtenWords) {
+func (a *wordsAsked) take(written []writtenWords) bool {
 	texts := make([]string, len(written))
 	for index, one := range written {
 		texts[index] = one.Markdown
 	}
 	if len(written) != len(a.cuts) || !blockcut.StayLong(a.stored, a.cuts, texts) {
-		return
+		return false
 	}
-	s, block := a.s, a.block
+	s, block, base := a.s, a.block, a.s.base()
 	words := make([]doctext.Change, len(written))
 	for index := len(written) - 1; index >= 0; index-- {
 		cut, one := a.cuts[index], written[index]
 		line, err := lineOf(one.Line)
 		if err != nil {
-			return
+			return false
 		}
 		if block, err = pmdoc.WithInline(block, cut.Start, cut.Inner, line.Children); err != nil {
-			return
+			return false
 		}
-		within := doctext.Within{From: a.base + cut.Text.Start, To: a.base + cut.Text.End}
+		within := doctext.Within{From: base + cut.Text.Start, To: base + cut.Text.End}
+		s.links = s.links || one.Links
 		words[index] = doctext.Change{Inside: &within, Written: &doctext.Writing{Markdown: one.Markdown, Same: true}, Grew: grewBy(one.Counts.Before, one.Counts.After)}
 	}
-	s.read, s.words, s.blocks, s.written = true, words, []*pmdoc.Node{block}, &doctext.Writing{Same: true}
+	s.read, s.words, s.blocks, s.sent = true, words, []*pmdoc.Node{block}, []int{0}
+	s.written = &doctext.Writing{Markdown: a.with(texts), Starts: []int{0}, Same: true}
+	return true
+}
+
+func (a *wordsAsked) with(texts []string) string {
+	var out strings.Builder
+	at := 0
+	for index, cut := range a.cuts {
+		out.WriteString(a.stored[at:cut.Text.Start])
+		out.WriteString(texts[index])
+		at = cut.Text.End
+	}
+	out.WriteString(a.stored[at:])
+	return out.String()
 }
 
 func lineOf(encoded json.RawMessage) (*pmdoc.Node, error) {

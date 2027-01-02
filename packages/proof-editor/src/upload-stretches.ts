@@ -25,6 +25,7 @@ export interface UploadStretchesRequest {
 export interface UploadedStretch {
   readonly line: unknown;
   readonly markdown: string;
+  readonly links: boolean;
   readonly counts: StretchCounts;
 }
 
@@ -46,7 +47,11 @@ function uploadParagraph(
   }
   const written = writeStretches(text, changed);
   if (written === undefined) return null;
-  return written.map(({ line, ...own }) => ({ line: line.toJSON(), ...own }));
+  return written.map(({ line, ...own }, at) => ({
+    line: line.toJSON(),
+    links: changed[at].words.links ?? false,
+    ...own,
+  }));
 }
 
 export function uploadStretches(

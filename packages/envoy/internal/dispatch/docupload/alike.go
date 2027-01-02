@@ -55,7 +55,7 @@ func (l *level) read() []*pmdoc.Node {
 // stays adds the blocks of s that read as a stored block in its place, and that text spells otherwise.
 func (s *stretch) stays(out []alike, text string) []alike {
 	l := s.in
-	if s.words != nil || len(s.sent) != len(s.blocks) {
+	if len(s.sent) != len(s.blocks) {
 		return out
 	}
 	for index, block := range staying(l.read()[s.from:s.to], s.blocks) {

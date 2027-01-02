@@ -33,7 +33,13 @@ func ReachOf(stored *pmdoc.RenderedDocument, text string) Reach {
 	if a.why != "" {
 		return Reach{Bytes: len(text), Why: r.reason(a.why)}
 	}
-	return Reach{Bytes: sizeOf(r.pieces(a.unread())), Why: r.reason("")}
+	size := 0
+	for _, words := range r.wordsIn(a.stretches) {
+		if paragraphs, ok := words.paragraphs(); ok {
+			size, words.s.read = size+sizeOfWords(paragraphs), true
+		}
+	}
+	return Reach{Bytes: size + sizeOf(r.pieces(a.unread())), Why: r.reason("")}
 }
 
 func (r *reader) reason(whole string) string {

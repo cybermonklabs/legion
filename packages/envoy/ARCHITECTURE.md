@@ -723,10 +723,11 @@ The six share one module, which pins their dependency versions, and one image; t
   The Go copy reads the whole text, and counts what the editor's code would read of it, so that the cost of the switch shows before it is set.
   `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
 
-- `internal/dispatch/blockcut` finds the words around a change of a long paragraph, so that the editor's code reads and writes those and not the whole paragraph.
-  It compares letters and knows no rule of Markdown, so its answer is a guess, sent with the signs and marks in the rest of the paragraph.
+- `internal/dispatch/blockcut` finds the paragraph of a list, a quotation or a table that holds a change, or the words around a change of a long paragraph, so that the editor's code reads and writes those and not the whole block.
+  It compares letters and knows no rule of Markdown, so its answer is a guess, sent with the place where the paragraph stands and the marks in the rest of it.
   The editor's code (`packages/proof-editor/src/stretch.ts`) decides whether the words read and write alone as they do in their paragraph: a wrong guess costs a reading of the block, and never changes an answer.
-  It cuts only in a paragraph that has a backslash before each sign that could ever be Markdown, since a bare sign far from the change can become markup through it.
+  Two places with the same letters read alike there, so the package itself has to tell them apart: words are cut only where their letters stand once in the block, and a whole paragraph is the n-th place of its letters in the text only where they stand as often in the block's nodes.
+  It cuts words only in a paragraph that has a backslash before each sign that could ever be Markdown, since a bare sign far from the change can become markup through it.
   The editor's code writes each paragraph from 4 KiB on that way, and a text from elsewhere looks the same without being so: only a text that this code is known to have written is cut.
 
 - `internal/dispatch/editortexts` remembers for each document, in `document_editor_texts`, what the editor's code has said of its texts, so that an upload does not ask again.

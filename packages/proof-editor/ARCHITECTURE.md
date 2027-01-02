@@ -89,8 +89,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Where it finds no such space, or a piece reads otherwise, it takes the whole block.
   `tests/engine-piece.test.ts` holds the two against each other.
 
-- Words of a long paragraph can be read and written without the rest of it (`src/stretch.ts`).
-  The caller cuts them out at blanks, and says which signs and marks stand in the rest of the paragraph.
+- A paragraph inside a block, and words of a long paragraph, can be read and written without the rest of the block (`src/stretch.ts`).
+  The caller cuts words out at blanks, and says which marks stand in the rest of the paragraph, and where in a list or a table the paragraph stands.
+  They are read and written in such a place, between letters that carry the mark of the words at each end, so that a first sign, a bar or the end of a bold run counts as it does in the block.
   They stand alone only where their stored text reads as their stored nodes and no sign in them can pair with one outside them, so what is read and written is what the whole paragraph gives.
   Where that is not sure there is no answer, and the caller hands over the block: a doubt costs time, and never another text.
   `src/upload-stretches.ts` is the operation for words that are sent, and `tests/stretch.test.ts` holds it against the whole block.

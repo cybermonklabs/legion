@@ -180,7 +180,11 @@ func (s *search) ofNodes(change pmdoc.Range) (stretch, bool) {
 
 func (s *search) stretchOf(long bool, words, whole func() (stretch, bool)) (stretch, bool) {
 	some := s.ends != AtParagraphs
-	if some && (long || !s.nested) {
+	if !s.nested {
+		some = some && s.hasEveryEscape(textparts.Range{End: len(s.text.text)})
+		long = true
+	}
+	if some && long {
 		if found, ok := words(); ok && s.hasEveryEscape(found.paragraph) {
 			return found, true
 		}

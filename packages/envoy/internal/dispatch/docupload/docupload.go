@@ -169,7 +169,11 @@ func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Re
 	}
 	for round := 0; len(found) > 0 && round < mostRounds; round++ {
 		r.rememberAlike(a.text, found)
-		next := r.asked(withStored(a.text, found))
+		text := withStored(a.text, found)
+		if text == a.text {
+			break
+		}
+		next := r.asked(text)
 		kept, inside, stays, err := r.read(ctx, next, true)
 		if err != nil {
 			return Reading{}, false, err

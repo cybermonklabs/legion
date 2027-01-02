@@ -345,6 +345,20 @@ func TestReachOfAnUploadIsWhatItsReaderReads(t *testing.T) {
 	}
 }
 
+func TestReachCountsTheWordsThatTheEditorsCodeReadsAlone(t *testing.T) {
+	t.Parallel()
+	items := make([]string, 40)
+	for index := range items {
+		items[index] = fmt.Sprintf("- Item %d says some words.", index+1)
+	}
+	stored := storedText(t, strings.Join(items, "\n")+"\n")
+	next := strings.Replace(stored.Markdown, "Item 20 says", "Item 20 said", 1)
+	want := docupload.Reach{Bytes: len("Item 20 says some words.Item 20 said some words."), Why: "the parts that differ"}
+	if got := docupload.ReachOf(stored, next); got != want {
+		t.Errorf("ReachOf = %+v, want %+v", got, want)
+	}
+}
+
 func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
 	t.Parallel()
 	stored := storedText(t, "Before.\n\na_b see[^note] end\n\nBetween.\n\n[^note]: The note.\n\n[^other]: The other one.\n")

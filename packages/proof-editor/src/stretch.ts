@@ -23,6 +23,7 @@ export interface StoredStretch {
 export interface NewWords {
   readonly line: ProseMirrorNode;
   readonly sent?: string;
+  readonly links?: boolean;
 }
 
 export interface ChangedStretch {
@@ -161,13 +162,19 @@ function staysInItsPlace(text: string, stored: StoredStretch): boolean {
   );
 }
 
+interface ReadLine {
+  readonly line: ProseMirrorNode;
+  readonly links: boolean;
+  readonly counts: TextCounts;
+}
+
 function lineOf(
   text: ServerText,
   markdown: string,
   stored: StoredStretch,
   frame: Frame,
   source: "sent" | "stored"
-): { readonly line: ProseMirrorNode; readonly counts: TextCounts } | undefined {
+): ReadLine | undefined {
   if (!staysInItsPlace(markdown, stored)) return undefined;
   const [read] = text.readPieces([
     {
@@ -184,7 +191,7 @@ function lineOf(
     line.type.name === "paragraph" &&
     withLine(frame.seat, line).eq(block) &&
     holdsItsEnds(line, frame);
-  return stands ? { line, counts: read.counts } : undefined;
+  return stands ? { line, links: read.links, counts: read.counts } : undefined;
 }
 
 function countsWhereItStands(
@@ -366,7 +373,7 @@ export function readStretch(
 ): NewWords | undefined {
   const frame = frameOf(text, stored);
   const read = frame && lineOf(text, sent, stored, frame, "sent");
-  return read && { line: wordsOf(read.line, frame), sent };
+  return read && { line: wordsOf(read.line, frame), sent, links: read.links };
 }
 
 export function writeStretches(
