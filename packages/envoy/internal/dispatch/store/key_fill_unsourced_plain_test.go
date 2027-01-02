@@ -101,7 +101,7 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 				issue["claimed_by"], issue["claimed_at"] = map[string]any{"kind": "session", "id": "holder"}, "2001-01-01T00:00:00Z"
 			}
 			plant(t, database, "issues", issue)
-			plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME", "words": "who holds it?"})
+			plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME"})
 			plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1"})
 
 			tx, err := database.Pool.Begin(t.Context())

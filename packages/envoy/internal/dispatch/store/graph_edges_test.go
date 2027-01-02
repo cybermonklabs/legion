@@ -44,16 +44,16 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		ask_reply as (insert into comments (issue_key, author, body, ask_id) select 'CORE-1', '{"kind":"user","id":"alice"}', 'ask reply', id from plain_ask returning id),
 		message as (insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'hello') returning id),
 		message_reply as (insert into messages (issue_key, author, body, in_reply_to) select 'CORE-1', '{"kind":"user","id":"alice"}', 'hi', id from message returning id),
-		follower as (insert into ask_followers (ask_id, session_id) select id, 's1' from plain_ask returning ask_id),
 		mention as (insert into refs (from_kind, from_id, to_kind, to_id, source_seq) select 'message', id::text, 'issue', 'CORE-2', 42 from message returning from_id),
 		attachment as (insert into issue_components (issue_key, mode) values ('CORE-2', 'explicit') returning issue_key),
 		member as (insert into issue_component_members (issue_key, project_key, component_id) select issue_key, 'CORE', 'web' from attachment returning issue_key)
 		select spec.id::text, pdoc.id::text, block_ask.id::text, anchored_ask.id::text, project_ask.id::text, plain_ask.id::text,
 		       anchored_comment.id::text, project_comment.id::text, reply.id::text, ask_reply.id::text, message.id::text, message_reply.id::text
-		from spec, pdoc, block_ask, anchored_ask, project_ask, plain_ask, anchored_comment, project_comment, reply, ask_reply, message, message_reply, follower, mention, blocker, member
+		from spec, pdoc, block_ask, anchored_ask, project_ask, plain_ask, anchored_comment, project_comment, reply, ask_reply, message, message_reply, mention, blocker, member
 	`).Scan(&ids.Spec, &ids.ProjectDoc, &ids.BlockAsk, &ids.AnchoredAsk, &ids.ProjectAsk, &ids.PlainAsk, &ids.AnchoredComment, &ids.ProjectComment, &ids.Reply, &ids.AskReply, &ids.Message, &ids.MessageReply); err != nil {
 		t.Fatalf("seed graph: %v", err)
 	}
+	facts.FollowAsk(t, store.Pool, ids.PlainAsk, "s1")
 
 	rows, err := store.Pool.Query(ctx, `select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from graph_edges`)
 	if err != nil {
@@ -136,7 +136,7 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		"to an ask's blocks":     `select * from graph_edges where to_kind = 'ask_block' and to_id in (select node_id from ask_blocks where ask_id = '` + ids.PlainAsk + `')`,
 	} {
 		plan := explainWithoutSeqScan(t, store, query)
-		for _, table := range []string{"refs", "artifacts", "asks", "comments", "messages", "issues", "issue_links", "ask_followers", "issue_component_members", "issue_components", "document_blocks", "block_refs", "document_block_versions", "comment_blocks", "message_blocks", "comment_block_refs", "message_block_refs", "ask_blocks", "ask_block_refs"} {
+		for _, table := range []string{"refs", "artifacts", "asks", "comments", "messages", "issues", "issue_links", "issue_component_members", "issue_components", "document_blocks", "block_refs", "document_block_versions", "comment_blocks", "message_blocks", "comment_block_refs", "message_block_refs", "ask_blocks", "ask_block_refs"} {
 			if strings.Contains(plan, "Seq Scan on "+table) {
 				t.Errorf("%s: plan scans %s sequentially:\n%s", name, table, plan)
 			}

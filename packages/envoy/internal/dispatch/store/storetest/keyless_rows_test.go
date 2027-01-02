@@ -122,7 +122,7 @@ func (table requestTable) everyRow(held int64) rowsReached {
 // TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone: a row stored before its table had keys has
 // none until the key fill reaches it. While no project is private, a full member reads and writes such a row on each
 // table that a request reaches, and a limited member never does. Beside a private project only the policies that demand
-// a row's keys are asked, since their rows copy words; the event of a run is such a row only where it names an item.
+// a row's keys are asked, since their rows copy words.
 func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
@@ -186,18 +186,9 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 	if len(demanding) == 0 {
 		t.Fatal("no policy demands a row's keys, so the checks below would ask nobody")
 	}
-	if _, err := tx.Exec(ctx, `update public.going_events set name = 'item'`); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range demanding {
-		if got, want := reached(table, full), table.everyRow(catalog.protected[table.Name].held); got != want {
-			t.Errorf("%s: a full member reaches %+v of the rows without keys that copy words, want %+v", table.Name, got, want)
-		}
-	}
 	for _, control := range []struct{ policy, relation, clause, demand string }{
 		{store.RowSecurityPolicyName, "going_request_sources", "using", `target_project_keys is not null`},
 		{"dispatch_search_opened_hits_insert", "search_opened_hits", "with check", `maker_key = 'person:' || (select public.dispatch_viewer_person())`},
-		{store.RowSecurityPolicyName, "going_events", "using", `project_key is not null or owner is not null`},
 	} {
 		at := slices.IndexFunc(demanding, func(table requestTable) bool { return table.Name == control.relation })
 		if at < 0 {

@@ -153,8 +153,8 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 			[]string{"key_fills is closed, and dispatch_open_role names dispatch_open", "key_fills shows its rows to dispatch_open by dispatch_open_role"}},
 		{"a closed table that knows dispatch_app alone", `alter policy dispatch_other_roles on public.key_fills using (not (select public.dispatch_request_role()))`,
 			[]string{"key_fills shows its rows to dispatch_open by dispatch_other_roles"}},
-		{"a restrictive policy", `create policy narrow on public.going_events as restrictive for select to dispatch_open using (not (select public.dispatch_request_role()) or name <> 'item')`,
-			[]string{"going_events keeps rows from dispatch_open by narrow"}},
+		{"a restrictive policy", `create policy narrow on public.going_request_sources as restrictive for select to dispatch_open using (not (select public.dispatch_request_role()) or kind <> 'issue')`,
+			[]string{"going_request_sources keeps rows from dispatch_open by narrow"}},
 		{"a right left on a closed table", `grant select on public.session_tuple_marks to dispatch_app, dispatch_open`,
 			[]string{"session_tuple_marks keeps a right that its class does not declare"}},
 		{"a right that stays on a closed table once the roles are equal", `grant select on public.session_tuple_marks to dispatch_app; select public.dispatch_equal_request_roles()`, marksDiffer},
@@ -186,13 +186,13 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 }
 
 // TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole: the conditions of a run's evidence stand in policies that PostgreSQL
-// can drop for dispatch_open. main has no index on lower(name), so the test adds one.
+// can drop for dispatch_open. main has no index on lower(item_id), so the test adds one.
 func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	changeRow(t, database, `set session_replication_role = replica;
-		insert into going_events (request_id, sequence, name, data) select gen_random_uuid(), n, 'name' || n, '{}' from generate_series(1, 5000) n;
-		create index going_events_lower_name on going_events (lower(name)); analyze going_events; reset session_replication_role`)
+		insert into going_request_sources (request_id, kind, item_id) select gen_random_uuid(), 'issue', 'NAME-' || n from generate_series(1, 5000) n;
+		create index going_request_sources_lower_item on going_request_sources (lower(item_id)); analyze going_request_sources; reset session_replication_role`)
 	plan := func(role, change string) string {
 		t.Helper()
 		var lines []string
@@ -203,21 +203,21 @@ func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 			if err := SetViewer(t.Context(), tx, Viewer{Person: "carol", Open: true}); err != nil {
 				return err
 			}
-			lines = readNames(t, tx, `explain (costs off) select from going_events where lower(name) = 'name7'`)
+			lines = readNames(t, tx, `explain (costs off) select from going_request_sources where lower(item_id) = 'name-7'`)
 			return errRolledBack
 		}); !errors.Is(err, errRolledBack) {
 			t.Fatal(err)
 		}
 		return strings.Join(lines, "\n")
 	}
-	const search = "Index Cond: (lower(name) = 'name7'::text)"
+	const search = "Index Cond: (lower(item_id) = 'name-7'::text)"
 	if got := plan(OpenRole, `select`); !strings.Contains(got, search) || strings.Contains(got, "Filter") {
 		t.Errorf("dispatch_open plans\n%s\nwant a search of the index with no condition beside it", got)
 	}
 	for name, got := range map[string]string{
 		"dispatch_app": plan(RequestRole, `select`),
-		"dispatch_open under a restrictive policy": plan(OpenRole, `create policy narrow on going_events as restrictive for select to dispatch_open
-			using (not (select public.dispatch_request_role()) or name <> 'item')`),
+		"dispatch_open under a restrictive policy": plan(OpenRole, `create policy narrow on going_request_sources as restrictive for select to dispatch_open
+			using (not (select public.dispatch_request_role()) or kind <> 'issue')`),
 	} {
 		if strings.Contains(got, search) {
 			t.Errorf("control: %s searches the index too, so the plan above shows nothing about the policies:\n%s", name, got)
