@@ -496,14 +496,15 @@ async function idle(agent: Agent): Promise<Found> {
 async function works(
   agent: Agent,
   seconds: number,
-  then = ""
+  then = "",
+  how = `in the foreground, with a time limit above ${seconds} seconds, and wait for its end`
 ): Promise<{ first: string; command: string }> {
   await agent.idle();
   const first = word("works");
   const command = `/bin/sleep ${seconds}.${1000 + Math.floor(Math.random() * 9000)}`;
   await agent.write(
     "person",
-    `${first}: run this one command in your shell, in the foreground, with a time limit above ${seconds} seconds, and wait for its end: \`${command}${then}\`. Then answer DONE.`
+    `${first}: run this one command in your shell, ${how}: \`${command}${then}\`. Then answer DONE.`
   );
   await until("the agent's command", 300, async () =>
     (await agent.processes(command)).length > 0 ? true : undefined
@@ -805,13 +806,63 @@ function fromRollout(rollout: string, command: string) {
  * Codex keeps the process of a command from one turn to the next, so a person's stop ends the turn alone, and only a
  * stop of the issue ends the processes.
  */
+const rolloutOf = async (agent: Agent) =>
+  agent.inPod([
+    "sh",
+    "-c",
+    `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name 'rollout-*${(await agent.claim()).session}.jsonl' -print 2>/dev/null | head -1)"`,
+  ]);
+/** Gives Codex a command that runs in the background: the call that started it returned. */
+async function background(agent: Agent, seconds: number, then = "") {
+  const ran = await works(
+    agent,
+    seconds,
+    then,
+    "with yield_time_ms 1000, so that the call returns a session while the command runs, then wait for its end with further calls"
+  );
+  await until("the return of the call that started the command", 90, async () => {
+    const rollout = await rolloutOf(agent);
+    const from = rollout.indexOf(
+      ran.command,
+      rollout.indexOf('"exec_command"', rollout.indexOf(ran.first))
+    );
+    return from >= 0 && /Process running with session ID/.test(rollout.slice(from))
+      ? true
+      : undefined;
+  });
+  return ran;
+}
+
+/**
+ * Codex may end a command whose call the person cancels, and then says so. A command whose call returned lives on, and
+ * its result comes once. A stop of the issue ends each command.
+ */
 async function stopOfCodex(agent: Agent, system: System, dir: string): Promise<Found> {
   const ran = await works(agent, 20);
   const { lines: whole } = await agent.gets([ran.first], 240);
   const view = await watch(system, (await agent.claim()).session, dir);
+  const save = async (name: string) => {
+    const rollout = await rolloutOf(agent);
+    writeFileSync(join(dir, name), rollout);
+    return rollout;
+  };
   try {
     let from = view.turns.length;
-    const { first, command } = await works(agent, 100, "; od -An -N8 -tx8 /dev/urandom");
+    const front = await works(agent, 400);
+    const wrongInFront = await interrupt(agent, view, from, front.first);
+    await Bun.sleep(10_000);
+    const frontLives = (await agent.processes(front.command)).length > 0;
+    const atFront = await save("rollout-foreground.jsonl");
+    const isNamed = /aborted by user/.test(atFront.slice(atFront.indexOf(front.command)));
+    agent.note(
+      "the command in the foreground lives on",
+      frontLives,
+      "its call is aborted",
+      isNamed
+    );
+
+    from = view.turns.length;
+    const { first, command } = await background(agent, 100, "; od -An -N8 -tx8 /dev/urandom");
     const wrong = await interrupt(agent, view, from, first);
     const stoppedAt = Date.now();
     await Bun.sleep(10_000);
@@ -827,14 +878,7 @@ async function stopOfCodex(agent: Agent, system: System, dir: string): Promise<F
       `${after}: your last shell command may still hold its output. Give me that output exactly, and start no new command. Answer NONE if you cannot get it.`
     );
     const later = await agent.gets([after], 240);
-    const { session } = await agent.claim();
-    const rollout = await agent.inPod([
-      "sh",
-      "-c",
-      `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name 'rollout-*${session}.jsonl' -print 2>/dev/null | head -1)"`,
-    ]);
-    writeFileSync(join(dir, "rollout.jsonl"), rollout);
-    const record = fromRollout(rollout, command);
+    const record = fromRollout(await save("rollout.jsonl"), command);
     agent.note("the rollout says", record);
     const start = later.lines.findIndex((line) => gives(line, after));
     const answer = later.lines
@@ -845,32 +889,37 @@ async function stopOfCodex(agent: Agent, system: System, dir: string): Promise<F
     const told = record.value !== undefined && answer.includes(record.value);
 
     from = view.turns.length;
-    const second = await works(agent, 600);
-    const wrongAgain = await interrupt(agent, view, from, second.first);
-    const livedOn = (await agent.processes(second.command)).length > 0;
+    const last = await background(agent, 600);
+    const wrongAgain = await interrupt(agent, view, from, last.first);
+    const livedOn = (await agent.processes(last.command)).length > 0;
     const moved = Date.now();
     await agent.setStatus("backlog");
     await until("the end of the command after the move", 120, async () =>
-      (await agent.pods()).length === 0 || (await agent.processes(second.command)).length === 0
+      (await agent.pods()).length === 0 || (await agent.processes(last.command)).length === 0
         ? true
         : undefined
     );
     const gone = Math.round((Date.now() - moved) / 100) / 10;
     return {
       wrong: [
+        ...wrongInFront,
         ...wrong,
         ...wrongAgain,
-        ...holds(lives && record.doneAfterTheStop, "the command of the stopped turn is lost"),
+        ...holds(
+          frontLives || isNamed,
+          "the command in the foreground is gone and nothing says so"
+        ),
+        ...holds(lives && record.doneAfterTheStop, "the command in the background is lost"),
         ...holds(record.ownTurns === 0, "a turn started by itself"),
         ...holds(record.reached === 1, `the result reached the model ${record.reached} times`),
         ...holds(told, "the agent cannot tell the result"),
         ...holds(gone <= 10, "the move to Backlog did not end the command within 10 s"),
         ...once(later.lines, [after]),
       ],
-      counts: `${countsOf(later.lines, [after])}; the command gave its session back before the stop: ${record.yielded}; it ended ${ended} s after the stop, after the turn's end in the rollout: ${record.doneAfterTheStop}; its result reached the model ${record.reached} times and is in the answer: ${told}; a move to Backlog ended a command in ${gone} s`,
+      counts: `${countsOf(later.lines, [after])}; in the foreground: lives on ${frontLives}, its call is aborted ${isNamed}; in the background: lives on ${lives}, ended ${ended} s after the cancel, its result reached the model ${record.reached} times and is in the answer ${told}; a move to Backlog ended a command in ${gone} s`,
       control: [
         ...notStopped(whole, ran.first),
-        ...holds(record.stopped, "the rollout has no stopped turn"),
+        ...holds(record.stopped && record.yielded, "the call did not return before the cancel"),
         ...holds(livedOn, "the command did not run when the issue moved"),
       ],
     };
