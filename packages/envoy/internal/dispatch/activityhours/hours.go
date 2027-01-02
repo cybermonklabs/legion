@@ -4,19 +4,20 @@
 // figures for the whole scope, each session counted once.
 //
 // The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
-// for the whole project 24 hours at a time, with the scope checked again between reads. A part
-// whose answer passes the store's limit on result rows (activity.ErrHoursTooLarge) is read again in
-// halves, down to one hour, with at most 48 reads in all; an hour the store does not give is null
-// in every agents list and listed in missing_hours, and the other figures count the hours the store
-// gave. Any other refusal, such as the limit on bytes read, makes each agent figure null beside
-// store_refused. The store gives only the
-// issues that had agents, and the reader keeps those of the scope, counting each part as it comes. A private project's chart reads nothing
-// there: the store gives the hours of public projects alone, so each agent figure is null beside
-// the reason private_project. Each (session, hour) counts once in an issue and once in the scope.
-// The agents at once in an hour are the work time of the hour (activity.WorkStates) divided by the
-// hour; the hour that holds the request's clock is divided by its part before that clock. An issue
-// with no hour row has each agent figure null beside the reason no_agent_data, never 0. The issues,
-// their states and the marks come from Dispatch's own PostgreSQL.
+// for the whole project 24 hours at a time, the newest first, with the scope checked again between
+// reads. A part whose answer passes the store's limit on result rows (activity.ErrHoursTooLarge) is
+// read again in halves, down to one hour, the later half first, with at most 48 reads in all; an
+// hour the store does not give is null in every agents list and listed in missing_hours, and the
+// other figures count the hours the store gave. Any other refusal, such as the limit on bytes read,
+// makes each agent figure null beside store_refused. The store gives only the issues that had
+// agents, and the reader keeps those of the scope, counting each part as it comes. A private
+// project's chart reads nothing there: the store gives the hours of public projects alone, so each
+// agent figure is null beside the reason private_project. Each (session, hour) counts once in an
+// issue and once in the scope. The agents at once in an hour are the work time of the hour
+// (activity.WorkStates) divided by the hour; the hour that holds the request's clock is divided by
+// its part before that clock. An issue with no hour row has each agent figure null beside the
+// reason no_agent_data, never 0, or hours_missing while hours are missing. The issues, their
+// states and the marks come from Dispatch's own PostgreSQL.
 package activityhours
 
 import (
@@ -163,8 +164,11 @@ func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
 	}
 	if t == nil || !t.held {
 		if len(c.missing) > 0 {
-			return figures{unknown: activity.NewUnknown(activity.ReasonHoursMissing,
-				fmt.Sprintf("no agent data in the hours the store gave, and %d hours are missing", len(c.missing)))}
+			missing := fmt.Sprintf("%d hours are missing", len(c.missing))
+			if len(c.missing) == 1 {
+				missing = "1 hour is missing"
+			}
+			return figures{unknown: activity.NewUnknown(activity.ReasonHoursMissing, "no agent data in the hours the store gave, and "+missing)}
 		}
 		return figures{unknown: activity.NewUnknown(activity.ReasonNoAgentData, "no agent data")}
 	}
@@ -394,7 +398,7 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 			for index := first; index < first+count; index++ {
 				answer.missing = append(answer.missing, index)
 			}
-			answer.refusal = fmt.Errorf("the chart makes at most %d store reads", maxReads)
+			answer.refusal = fmt.Errorf("the chart makes at most %d store reads, so its oldest hours are missing", maxReads)
 			return nil
 		}
 		if reads > 0 {
@@ -412,10 +416,10 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 			return &storeRefusal{err: err}
 		case count > 1:
 			half := count / 2
-			if err := readPart(first, half); err != nil {
+			if err := readPart(first+half, count-half); err != nil {
 				return err
 			}
-			return readPart(first+half, count-half)
+			return readPart(first, half)
 		default:
 			answer.missing = append(answer.missing, first)
 			answer.refusal = err
@@ -428,11 +432,12 @@ func readStore(ctx context.Context, read activity.Read, store activity.HoursStor
 		}
 		return nil
 	}
-	for first := 0; first < c.count; first += hoursPerRead {
+	for first := (c.count - 1) / hoursPerRead * hoursPerRead; first >= 0 && c.count > 0; first -= hoursPerRead {
 		if err := readPart(first, min(hoursPerRead, c.count-first)); err != nil {
 			return storeAnswer{}, err
 		}
 	}
+	sort.Ints(answer.missing)
 	return answer, nil
 }
 

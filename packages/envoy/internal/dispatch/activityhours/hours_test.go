@@ -320,8 +320,8 @@ func TestTheChartReadsTheProjectInPartsOfHoursAndKeepsTheScopesIssues(t *testing
 		t.Fatal(err)
 	}
 	want := []storeRead{
-		{project: "HRS", window: activity.Window{From: read.Request.Window.From, To: chartAt(2, 0)}},
 		{project: "HRS", window: activity.Window{From: chartAt(2, 0), To: chartNow}},
+		{project: "HRS", window: activity.Window{From: read.Request.Window.From, To: chartAt(2, 0)}},
 	}
 	if !reflect.DeepEqual(fake.reads, want) || rechecks != len(want) {
 		t.Errorf("the window %v was read as %+v with %d rechecks, want %+v, a recheck between reads and one before the answer",
@@ -383,12 +383,12 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 	}
 	wantReads := []storeRead{
 		part(chartAt(2, 15), chartNow),
-		part(chartAt(2, 15), chartAt(6, 0)), part(chartAt(2, 15), chartAt(4, 0)), part(chartAt(4, 0), chartAt(6, 0)),
-		part(chartAt(6, 0), chartNow), part(chartAt(6, 0), chartAt(8, 0)),
-		part(chartAt(8, 0), chartNow), part(chartAt(8, 0), chartAt(9, 0)), part(chartAt(9, 0), chartNow),
+		part(chartAt(6, 0), chartNow), part(chartAt(8, 0), chartNow), part(chartAt(9, 0), chartNow), part(chartAt(8, 0), chartAt(9, 0)),
+		part(chartAt(6, 0), chartAt(8, 0)),
+		part(chartAt(2, 15), chartAt(6, 0)), part(chartAt(4, 0), chartAt(6, 0)), part(chartAt(2, 15), chartAt(4, 0)),
 	}
 	if !reflect.DeepEqual(fake.reads, wantReads) || rechecks != len(wantReads) {
-		t.Errorf("the store was read %+v with %d rechecks, want %+v: each refused part again in halves, down to one hour, "+
+		t.Errorf("the store was read %+v with %d rechecks, want %+v: each refused part again in halves, the later half first, down to one hour, "+
 			"with a recheck before each read after the first and before the answer", fake.reads, rechecks, wantReads)
 	}
 	if page.Telemetry.State != activity.TelemetryConfigured || page.Telemetry.Note == nil || !strings.Contains(*page.Telemetry.Note, "8 of the chart's 9 hours") {
@@ -412,7 +412,7 @@ func TestTheChartReadsAPartTheStoreRefusesForItsSizeInHalvesAndNamesAnHourItRefu
 			Marks: []activity.HoursMark{{Kind: activity.MarkAsk, At: chartAt(5, 0)}, {Kind: activity.MarkMerged, At: chartAt(6, 45)}}},
 		"HRS-3": {Agents: quiet, Peak: new(0.0), AgentHours: new(0.0),
 			Marks: []activity.HoursMark{{Kind: activity.MarkClosed, At: chartAt(9, 10)}}},
-		"HRS-2": {Unknown: activity.NewUnknown(activity.ReasonHoursMissing, "no agent data in the hours the store gave, and 1 hours are missing"),
+		"HRS-2": {Unknown: activity.NewUnknown(activity.ReasonHoursMissing, "no agent data in the hours the store gave, and 1 hour is missing"),
 			Marks: []activity.HoursMark{}},
 	}
 	for _, item := range page.Items {
@@ -453,7 +453,7 @@ func TestTheChartThatTheStoreRefusesInEachHourSaysSoAndDrawsNoHour(t *testing.T)
 	}
 }
 
-func TestTheChartStopsAtItsLimitOfStoreReadsAndNamesTheHoursItDidNotRead(t *testing.T) {
+func TestTheChartStopsAtItsLimitOfStoreReadsAndLeavesOutTheOldestHours(t *testing.T) {
 	t.Parallel()
 	_, read := seedExample(t)
 	read.Request.Window.From = chartAt(2, 0).Add(-7 * 24 * time.Hour)
@@ -467,19 +467,22 @@ func TestTheChartStopsAtItsLimitOfStoreReadsAndNamesTheHoursItDidNotRead(t *test
 		t.Fatal(err)
 	}
 	hours := page.Hours
-	if len(fake.reads) != maxReads || hours.Count != 7*24+9 || len(hours.MissingHours) != hours.Count-24 ||
-		!hours.MissingHours[0].Equal(hours.FirstHour.Add(24*time.Hour)) {
-		t.Fatalf("%d store reads, %d hours, missing %v, want %d reads, the first 24 hours read one at a time and every later hour missing",
-			len(fake.reads), hours.Count, hours.MissingHours, maxReads)
+	contiguous := len(hours.MissingHours) >= 7*24-24
+	for i, at := range hours.MissingHours {
+		contiguous = contiguous && at.Equal(hours.FirstHour.Add(time.Duration(i)*time.Hour))
+	}
+	if len(fake.reads) != maxReads || hours.Count != 7*24+9 || !contiguous || len(hours.MissingHours) > hours.Count-24 {
+		t.Fatalf("%d store reads, %d hours, %d missing from %v, want %d reads, the newest hours read one at a time and only "+
+			"the oldest hours missing", len(fake.reads), hours.Count, len(hours.MissingHours), hours.MissingHours[:1], maxReads)
 	}
 	if page.Telemetry.State != activity.TelemetryConfigured || page.Telemetry.Note == nil ||
-		!strings.Contains(*page.Telemetry.Note, "at most 48 store reads") {
+		!strings.Contains(*page.Telemetry.Note, "at most 48 store reads, so its oldest hours are missing") {
 		t.Errorf("telemetry %s, want configured with a note that names the limit on reads", show(page.Telemetry))
 	}
-	if hours.Scope.Unknown != nil || hours.Scope.Agents[0] == nil || *hours.Scope.Agents[0] != 0.5 || hours.Scope.Agents[1] == nil ||
-		*hours.Scope.Agents[1] != 0 || hours.Scope.Agents[24] != nil || hours.Scope.Now != nil || hours.Scope.LastWorkAt != nil ||
-		hours.Scope.AgentHours == nil || *hours.Scope.AgentHours != 0.5 {
-		t.Errorf("scope %s, want the first hour's work and a known 0 in the other hours read, null in the hours not read, "+
-			"and no now or last work, since hours after them are missing", show(hours.Scope))
+	last := hours.Count - 1
+	if hours.Scope.Unknown != nil || hours.Scope.Agents[0] != nil || hours.Scope.Agents[last] == nil || *hours.Scope.Agents[last] != 0.5 ||
+		hours.Scope.Now == nil || hours.Scope.Now.Agents != 3 || hours.Scope.LastWorkAt == nil || !hours.Scope.LastWorkAt.Equal(chartNow) {
+		t.Errorf("scope %s, want the oldest hour null and the newest hours, now and the last work as the hand count gives them",
+			show(hours.Scope))
 	}
 }
