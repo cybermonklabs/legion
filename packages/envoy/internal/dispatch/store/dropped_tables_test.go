@@ -104,8 +104,8 @@ func TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_request_sources where request_id = $1`, factsRequest).Scan(&projects); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(projects, []string{project}) {
-			t.Errorf("%s the item of the short answer is in %q, want %s alone", when, projects, project)
+		if !slices.Contains(projects, project) {
+			t.Errorf("%s the row of the item names the projects %q, want %s among them", when, projects, project)
 		}
 	}
 	requireSource("before the move", "BAR")

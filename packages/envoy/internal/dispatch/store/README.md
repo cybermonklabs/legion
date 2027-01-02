@@ -741,11 +741,11 @@ To add such a column, in two migrations:
    The file stops at a row that differs and lists each one.
    Repair nothing there: a row that differs is a defect of a writer.
 
+5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+
 To take such a column or table away again, first release code that neither reads nor writes it.
 The migrations of the next release begin with a file that looks for each value in the graph, as a present or an ended fact, and stops where one is missing, as `20270102095900_deleted_copies_stand_in_the_graph` does.
 It is a file of its own, because it reads every row, and the files that delete stop the reads of a busy table.
-
-5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
 
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
