@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAContendedStatusWriteRunsAgainUnderItsKey sends the status write of
@@ -24,7 +24,8 @@ import (
 // answered with the stored refusal.
 func TestAContendedStatusWriteRunsAgainUnderItsKey(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	reads := &apitest.StatementHook{Request: "the first try", SQL: issuekit.ParentKeyReadForTest}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: reads})
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 4)
 	first, second, third, child := keys[0], keys[1], keys[2], keys[3]
 	apitest.RequireOwnerLockOrder(t, database, first, second, third, child)
@@ -32,55 +33,31 @@ func TestAContendedStatusWriteRunsAgainUnderItsKey(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set parent_key = $1 where key = $2`, first, child); err != nil {
 		t.Fatal(err)
 	}
-	childGate, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	stands := first
+	reads.After = func() {
+		if stands == second {
+			stands = third
+		} else {
+			stands = second
+		}
+		apitest.SeedExec(t, database, "move the parent once the write has read it", `update issues set parent_key = $1 where key = $2`, stands, child)
 	}
-	defer childGate.Rollback(ctx)
-	if err := store.LockOwner(ctx, childGate, store.IssueOwner(child)); err != nil {
-		t.Fatal(err)
+	write := func(handler http.Handler) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice", "contended-"+child)
 	}
-	idempotencyKey := "contended-" + child
-	write := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice", idempotencyKey)
-	}
-	responses := make(chan *httptest.ResponseRecorder, 1)
-	go func() { responses <- write() }()
-	apitest.WaitForDatabaseLocks(t, childGate, 1)
-	parentGate, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer parentGate.Rollback(ctx)
-	if err := store.LockOwner(ctx, parentGate, store.IssueOwner(second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := childGate.Exec(ctx, `update issues set parent_key = $1 where key = $2`, second, child); err != nil {
-		t.Fatal(err)
-	}
-	if err := childGate.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	apitest.WaitForDatabaseLocks(t, parentGate, 1)
-	if _, err := parentGate.Exec(ctx, `update issues set parent_key = $1 where key = $2`, third, child); err != nil {
-		t.Fatal(err)
-	}
-	if err := parentGate.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	refused := apitest.AwaitResponse(t, responses)
+	refused := write(reads.On(handler))
 	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() || apitest.Replayed(refused) {
 		t.Fatalf("a keyed status write whose parent moved at every attempt: HTTP %d replayed=%v %s, want 409 PARENT_CONTENDED",
 			refused.Code, apitest.Replayed(refused), refused.Body)
 	}
-	retried := write()
+	retried := write(handler)
 	if retried.Code != http.StatusOK || apitest.Replayed(retried) {
 		t.Fatalf("the retry under the same key once the parent stood still: HTTP %d replayed=%v %s, want the write run again",
 			retried.Code, apitest.Replayed(retried), retried.Body)
 	}
 	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child, nil, "alice"))
-	if issue.Status != "todo" || issue.Parent == nil || *issue.Parent != third {
-		t.Fatalf("after the retry %s stands %s under %v, want todo under %s", child, issue.Status, issue.Parent, third)
+	if issue.Status != "todo" || issue.Parent == nil || *issue.Parent != stands {
+		t.Fatalf("after the retry %s stands %s under %v, want todo under %s", child, issue.Status, issue.Parent, stands)
 	}
 }
 

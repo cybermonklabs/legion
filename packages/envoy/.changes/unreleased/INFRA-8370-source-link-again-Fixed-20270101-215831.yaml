@@ -1,0 +1,5 @@
+kind: Fixed
+body: A second press on a link to the same block of a project document shows the block and marks it again, in the live document and in a saved version.
+time: 2027-01-01T21:58:32Z
+custom:
+  Issue: INFRA-8370
