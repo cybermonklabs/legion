@@ -918,8 +918,12 @@ each unit not merged yet it:
    base, GitHub readiness, issue claim, results, acceptance, design gate and CI records still
    match. GitHub refuses the squash if the tested head moves.
    If only conflict-worker answers are missing, or only another pull request's facts are missing
-   within the read bound, the passed staging stays intact for the next judgment. The bot posts
-   no success and starts no merge for that unit while it waits.
+   within the read bound, the passed staging stays intact for the next judgment. A member at its
+   unchanged head for which the window's evaluation has no admission waits the same way, for at
+   most the window's read bound (15 minutes) after the staging's run passed, as the database
+   stored it; after that, or where no pass time is stored, the landing fails because the member
+   has no current window admission. The bot posts no success and starts no merge for that unit
+   while it waits.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
