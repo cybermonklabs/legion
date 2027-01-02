@@ -170,6 +170,8 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
   "IssueTreeResolution.reason",
+  "IssueTreeServedStatement.text",
+  "IssueTreeServingCheck.text",
   "IssueTreeSupersededAnswer.selected",
   "IssueTreeSupersededAnswer.text",
   "LensInvoked.verdict",
