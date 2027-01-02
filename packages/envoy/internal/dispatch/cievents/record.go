@@ -267,37 +267,36 @@ const askedRepositories = `asked as materialized (select * from ` + eachAsked + 
 	named as materialized (
 		select repo, public.ci_evidence_repository_id(repo) as id from (select distinct repo from asked) repository)`
 
-const runsOfHead = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower(asked.repo) and head_sha = asked.sha
-		union all
-		select ` + runSelect + ` from ci_check_runs where head_sha = asked.sha and lower(repo) <> lower(asked.repo)
-			and repository_id = named.id
-		offset 0`
+const runsOfHead = `select ` + runSelect + ` from ci_check_runs
+		where head_sha = asked.sha and (lower(repo) = lower(asked.repo) or repository_id = named.id) offset 0`
 
 const headRows = `with ` + askedRepositories + `
-	select asked.place, run.*, coalesce(job.run_attempt, run.listed_attempt)::integer
+	select asked.place, run.*
 	from asked join named on named.repo = asked.repo cross join lateral (
 		` + runsOfHead + `) run
-	left join lateral (
-		select run_attempt from ci_workflow_jobs where job_id = run.check_run_id offset 0) job on true
 	order by asked.place, run.check_run_id`
 
-type headRunRow struct {
-	runRow
-	placed *int32
+const jobAttempts = `select job_id, run_attempt from ci_workflow_jobs where job_id = any($1)`
+
+type jobAttempt struct {
+	id      int64
+	attempt int
 }
 
-func (r *headRunRow) scanTargets() []any {
-	return append(r.runRow.scanTargets(), &r.placed)
-}
+func (r *jobAttempt) scanTargets() []any { return []any{&r.id, &r.attempt} }
 
-const headSuites = `with wanted as (
-		select asked.place, held.check_suite_id as id from ` + eachAsked + ` cross join lateral (
-			select check_suite_id from ci_check_suites where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) held
-		union
-		select place, id from unnest($3::bigint[], $4::bigint[]) named(place, id))
-	select wanted.place, ` + suiteSelect + `
-	from wanted cross join lateral (select * from ci_check_suites where check_suite_id = wanted.id offset 0) held
-	order by wanted.place, check_suite_id`
+const headSuites = `with held as materialized (
+		select asked.place, suite.* from ` + eachAsked + ` cross join lateral (
+			select * from ci_check_suites where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) suite),
+	elsewhere as materialized (
+		select place, id from unnest($3::bigint[], $4::bigint[]) named(place, id)
+		where (place, id) not in (select place, check_suite_id from held))
+	select place, ` + suiteSelect + ` from (
+		select * from held
+		union all
+		select elsewhere.place, suite.* from elsewhere cross join lateral (
+			select * from ci_check_suites where check_suite_id = elsewhere.id offset 0) suite) suite
+	order by place, check_suite_id`
 
 const completedSuites = `select check_suite_id, rule.current, rule.current and ci_suite_short(check_suite_id, latest_check_runs_count)
 	from ci_check_suites cross join lateral (
@@ -359,7 +358,7 @@ type headRecord struct {
 	lane         laneState
 	cutoff       time.Time
 	ruled        bool
-	held         []headRunRow
+	held         []runRow
 	gone         []*runRow
 	named        []int64
 	stored       map[int64]bool
@@ -413,9 +412,13 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 		return nil, fmt.Errorf("cievents: read the record of %s: its statements need one snapshot, and the transaction is %s", asked, isolation)
 	}
 	rows, err := q.Query(ctx, headRows, asked.repos, asked.shas)
-	held, err := byHead(rows, err, asked, (*headRunRow).scanTargets)
+	held, err := byHead(rows, err, asked, (*runRow).scanTargets)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the record of %s: %w", asked, err)
+	}
+	attempts, err := attemptsOfJobs(ctx, q, held)
+	if err != nil {
+		return nil, fmt.Errorf("cievents: read the jobs of %s: %w", asked, err)
 	}
 	records := make([]headRecord, len(refs))
 	var goneStubs []int64
@@ -423,7 +426,7 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 		record := &records[i]
 		record.lane, record.held = lanes[i], held[i]
 		record.cutoff, record.ruled = record.lane.cutoff()
-		goneStubs = append(goneStubs, record.addRuns()...)
+		goneStubs = append(goneStubs, record.addRuns(attempts)...)
 	}
 	stubSuites, err := suitesOfJobs(ctx, q, goneStubs)
 	if err != nil {
@@ -452,22 +455,44 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	return heads, nil
 }
 
-func (r *headRecord) addRuns() (goneStubs []int64) {
+func attemptsOfJobs(ctx context.Context, q store.Queryer, held [][]runRow) (map[int64]int, error) {
+	var ids []int64
+	for i := range held {
+		for j := range held[i] {
+			if !held[i][j].Stub {
+				ids = append(ids, held[i][j].ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	jobs, err := collect(ctx, q, jobAttempts, (*jobAttempt).scanTargets, ids)
+	attempts := make(map[int64]int, len(jobs))
+	for _, job := range jobs {
+		attempts[job.id] = job.attempt
+	}
+	return attempts, err
+}
+
+func (r *headRecord) addRuns(attempts map[int64]int) (goneStubs []int64) {
 	r.Placed = map[int64]int{}
 	for i := range r.held {
 		run := &r.held[i]
 		r.anyRead = r.anyRead || run.ReadAt != nil
 		if run.Stub {
 			if run.Gone {
-				r.gone = append(r.gone, &run.runRow)
+				r.gone = append(r.gone, run)
 				goneStubs = append(goneStubs, run.ID)
 			}
 			continue
 		}
 		r.Known = true
 		r.newest.see(run.StreamEpoch, run.StreamSeq)
-		if run.placed != nil {
-			r.Placed[run.ID] = int(*run.placed)
+		if attempt, ok := attempts[run.ID]; ok {
+			r.Placed[run.ID] = attempt
+		} else if run.ListedAttempt != nil {
+			r.Placed[run.ID] = int(*run.ListedAttempt)
 		}
 		isNamed := run.Status != ""
 		if isNamed {
@@ -487,7 +512,7 @@ func (r *headRecord) addRuns() (goneStubs []int64) {
 			r.Missing = append(r.Missing, gap)
 		}
 		if run.Gone {
-			r.gone = append(r.gone, &run.runRow)
+			r.gone = append(r.gone, run)
 		}
 	}
 	slices.Sort(r.named)
@@ -536,7 +561,7 @@ func (r *gaveUpRow) scanTargets() []any { return []any{&r.kind, &r.id, &r.name, 
 
 func (r *headRecord) mayHaveGivenUp() bool {
 	return r.anyRead && (len(r.Missing) > 0 ||
-		slices.ContainsFunc(r.held, func(run headRunRow) bool { return run.Stub || run.Status != statusCompleted }))
+		slices.ContainsFunc(r.held, func(run runRow) bool { return run.Stub || run.Status != statusCompleted }))
 }
 
 func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
@@ -556,7 +581,7 @@ func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		for _, row := range owed[i] {
 			gap := Gap{SuiteID: row.suite, Name: row.name, Reason: GapRepairGaveUp, FromStatus: row.kind == contracts.GithubStatusKind}
 			if row.kind == contracts.GithubCheckRun {
-				if at := slices.IndexFunc(record.held, func(run headRunRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
+				if at := slices.IndexFunc(record.held, func(run runRow) bool { return run.ID == row.id && !run.Stub && run.Name != "" }); at >= 0 {
 					gap.SuiteID, gap.Name = record.held[at].CheckSuiteID, record.held[at].Name
 				}
 			}

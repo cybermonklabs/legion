@@ -36,7 +36,7 @@ import (
 
 const bootReadsBaseAhead = 20 * time.Minute
 
-var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended, cievents.GapLaneNotServing}
+var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
@@ -113,8 +113,9 @@ func bootReadsMainStep(t *testing.T) {
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
-	if _, err := s.database.Pool.Exec(t.Context(), `update ci_lane_controls set backfill_completed_at = clock_timestamp() where generation = 1 and op = 'activate'`); err != nil {
-		t.Fatalf("record the full backfill of the lane's activation: %v", err)
+	if _, err := s.database.Pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
+		where generation = 1 and op = 'activate'`); err != nil {
+		t.Fatalf("let the lane's activation serve: %v", err)
 	}
 	if !s.base.After(s.activatedAt.Add(5 * time.Minute)) {
 		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)

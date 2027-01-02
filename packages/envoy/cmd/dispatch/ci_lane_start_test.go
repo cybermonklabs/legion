@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAServerWithNoWholeCILaneSaysSoAndStarts(t *testing.T) {
@@ -22,8 +21,8 @@ func TestAServerWithNoWholeCILaneSaysSoAndStarts(t *testing.T) {
 		{"no control", "", "no activation of the CI lane is recorded"},
 		{"a suspension after a serve", control + served + `,
 			(2, 'suspend', 'second', 'd2', now() - interval '1 hour', 1, 2, 'lane-control:2:second', '{}', null, false)`, "the CI lane is suspended"},
-		{"an activation without its backfill", control + `
-			(1, 'activate', 'first', 'd1', now() - interval '1 hour', 1, 1, 'lane-control:1:first', '{}', null, false)`, "no full backfill of the CI lane's latest activation is recorded"},
+		{"an activation that does not serve", control + `
+			(1, 'activate', 'first', 'd1', now() - interval '1 hour', 1, 1, 'lane-control:1:first', '{}', null, false)`, "the CI lane's latest activation does not serve"},
 		{"a whole lane", control + served, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -47,23 +46,17 @@ func TestAServerWithNoWholeCILaneSaysSoAndStarts(t *testing.T) {
 			}})
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(),
 				dispatchOptions{NATSURL: natsURL, Env: githubAppEnv(t, github.URL)})
-			process.waitHealthy(t)
-			process.readHealthz(t, testwait.Context(t))
+			process.startedJobs(t)
 
-			var said []string
-			for line := range strings.Lines(process.Output.String()) {
-				if strings.Contains(line, "level=ERROR") && strings.Contains(line, "no head's CI reads whole") {
-					said = append(said, line)
-				}
-			}
+			said := process.linesMatching(logLineStarting("dispatch: no head's CI reads whole").at("ERROR"))
 			if row.want == "" {
 				if len(said) != 0 {
-					t.Fatalf("a server with a whole lane logged %q", said)
+					t.Fatalf("a server with a whole lane logged %s", rawLines(said))
 				}
 				return
 			}
-			if len(said) != 1 || !strings.Contains(said[0], row.want) || !strings.Contains(said[0], "ci-lane.md") || !strings.Contains(said[0], "Recovery") {
-				t.Fatalf("the server logged %q; want one line that says %q and names Recovery in ci-lane.md", said, row.want)
+			if len(said) != 1 || !strings.Contains(said[0].Raw, row.want) || !strings.Contains(said[0].Message, "Recovery in ci-lane.md") {
+				t.Fatalf("the server logged %q; want one line that says %q and names Recovery in ci-lane.md", rawLines(said), row.want)
 			}
 		})
 	}

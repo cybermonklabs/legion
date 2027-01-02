@@ -385,7 +385,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the record of %s: %v", head.name, err)
 		}
-		return read
+		return read.AsServed()
 	}
 	incompleteBy := func(head bootReadsBackfillHead, context, reason string) bool {
 		return slices.ContainsFunc(record(head).Missing, func(gap cievents.Gap) bool { return gap.Name == context && gap.Reason == reason })

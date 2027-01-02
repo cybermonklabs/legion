@@ -292,7 +292,7 @@ func TestAReadOfManyHeadsFindsEachGivenUpRepairOfTheView(t *testing.T) {
 // ci_repair_needs nor the store's functions of a suite run for it.
 func TestAReadOfWholeHeadsCostsNoMoreThanTheirRows(t *testing.T) {
 	t.Parallel()
-	const heads, mostBlocks = 50, 150
+	const heads, mostBlocks = 50, 45
 	database := storetest.Open(t)
 	activatedLongAgo(t, database.Pool)
 	w := &world{t: t, pool: database.Pool}

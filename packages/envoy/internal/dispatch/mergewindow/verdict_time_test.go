@@ -350,6 +350,18 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	} else {
 		answers = make(mergewindow.Answers, open*(open-1)/2)
 	}
+	// A head whose rows were all read from GitHub costs the record's read the most. An update after
+	// the seeds would leave a dead version of each row, which every lookup then reads too.
+	r.h.Exec(`create function verdict_time_read() returns trigger language plpgsql as $$
+		begin
+			new.read_at := now();
+			new.read_status := 200;
+			return new;
+		end;
+		$$`)
+	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_workflow_runs", "ci_commit_statuses"} {
+		r.h.Exec(`create trigger verdict_time_read before insert or update on ` + table + ` for each row execute function verdict_time_read()`)
+	}
 	r.h.Exec(`insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'alice') on conflict do nothing`)
 	r.h.Exec(`insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		select 'ACME-' || n, 'ACME', n, 'ACME-' || n, 'todo', 2, '{"kind":"system","id":"merge-window-test"}', lpad(n::text, 4, '0')
@@ -389,9 +401,6 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if seed != nil {
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
-	}
-	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_workflow_runs", "ci_commit_statuses"} {
-		r.h.Exec(`update ` + table + ` set read_at = now(), read_status = 200`)
 	}
 	r.h.Reconcile()
 	if seed != nil {

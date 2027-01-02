@@ -1,4 +1,4 @@
--- 20270102055900_workflow_task_readiness_from_ci_record.up.sql
+-- 20270102140000_workflow_task_readiness_from_ci_record.up.sql
 -- owe_workflow_task_readiness hears from Dispatch's CI record, and no longer from the head_checks of
 -- github_readiness, which checks of a pull request's head its branch rules require and how each
 -- stands. A change of one of them owes the issue a new answer.

@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
+const ciVerifyUserAgent = "envoy-dispatch-ci-verify"
+
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
 	requests *cistore.VerifyWatch, recordClock clock.Clock) (*cireconcile.Reconciler, error) {
@@ -30,7 +32,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	limits := ratelimit.New(database.Pool)
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
-		githubapp.WithConditionalReads(conditional))
+		githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciVerifyUserAgent))
 	if err != nil || github == nil {
 		return nil, err
 	}
