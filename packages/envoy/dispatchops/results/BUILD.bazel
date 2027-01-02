@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "results",
-    srcs = ["results.go"],
+    srcs = [
+        "change.go",
+        "results.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchops/results",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -10,6 +13,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/ownerrule",

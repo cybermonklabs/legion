@@ -24,6 +24,9 @@ func ResultOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(resultops.List, handle.list, routing.Hooks{}),
 		routing.Bind(resultops.Read, handle.read, routing.Hooks{}),
+		routing.Bind(resultops.Change, handle.change, routing.Hooks{
+			Project: handle.recordingProject, AuthorizeRequestKey: handle.admitKeyedChange, AuthorizeStoredSuccess: handle.keptChange,
+		}),
 	}
 }
 

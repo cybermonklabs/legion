@@ -267,7 +267,7 @@ func (s *UnreadableRowSeeds) Stored(private apitest.UnreadableRowPlace) ([]Unrea
 	for _, route := range []string{"PATCH /api/v1/asks/{id}", "PATCH /api/v2/asks/{id} question", "PUT /api/v1/asks/{id}/asked-of", "PATCH /api/v2/asks/{id} asked_of"} {
 		writes = append(writes, s.As(route, "of an ask no longer open", s.resolvedAsk("Which way, closed before "+route+"?")))
 	}
-	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
+	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted", "PATCH /api/v2/results/{id} retracted"} {
 		writes = append(writes, s.As(route, "of a result retracted already", s.retractedResult(false)))
 	}
 	return writes, s.Seed(writes, private)
@@ -286,6 +286,7 @@ func (s *UnreadableRowSeeds) Reverse(private, public apitest.UnreadableRowPlace)
 	writes := []UnreadableRowWrite{
 		s.As("POST /api/v1/results/{id}/retract", onPrivateIssue, reverseResult),
 		s.As("PUT /api/v2/results/{id}/state retracted", onPrivateIssue, reverseResult),
+		s.As("PATCH /api/v2/results/{id} retracted", onPrivateIssue, reverseResult),
 	}
 	rows := make([][2]apitest.UnreadableRowSeeded, len(writes))
 	for index, write := range writes {
@@ -321,6 +322,7 @@ func unreadableRowBlank(write UnreadableRowWrite, member string) UnreadableRowWr
 func (s *UnreadableRowSeeds) Order(private apitest.UnreadableRowPlace) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded) {
 	writes := []UnreadableRowWrite{
 		unreadableRowBlank(s.As("PUT /api/v2/results/{id}/state retracted", "with a blank reason", s.Result(false)), "reason"),
+		unreadableRowBlank(s.As("PATCH /api/v2/results/{id} retracted", "with a blank reason", s.Result(false)), "reason"),
 		unreadableRowBlank(s.As("PATCH /api/v1/comments/{id}", "with a blank body", s.Comment("A remark the v1 blank edit names.")), "body"),
 		unreadableRowBlank(s.As("PATCH /api/v2/comments/{id}", "with a blank body", s.Comment("A remark the v2 blank edit names.")), "body"),
 		unreadableRowBlank(s.As("PATCH /api/v1/messages/{id}", "with a blank body", s.Message("A note the v1 blank edit names.")), "body"),
@@ -386,6 +388,7 @@ func (s *UnreadableRowSeeds) Shared(public apitest.UnreadableRowPlace) ([]Unread
 	writes := []UnreadableRowWrite{
 		s.As("POST /api/v1/results/{id}/retract", otherSession, s.Result(false)),
 		s.As("PUT /api/v2/results/{id}/state retracted", otherSession, s.Result(false)),
+		s.As("PATCH /api/v2/results/{id} retracted", otherSession, s.Result(false)),
 	}
 	return writes, s.Seed(writes, public)
 }
@@ -397,7 +400,7 @@ func (s *UnreadableRowSeeds) SharedHidden(private apitest.UnreadableRowPlace) ([
 		retractedOfHidden      = "of the private project, retracted already, by a session that neither recorded it nor holds its claim"
 	)
 	var writes []UnreadableRowWrite
-	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted"} {
+	for _, route := range []string{"POST /api/v1/results/{id}/retract", "PUT /api/v2/results/{id}/state retracted", "PATCH /api/v2/results/{id} retracted"} {
 		writes = append(writes, s.As(route, onPublicIssue, s.Result(true)), s.As(route, retractedOnPublicIssue, s.retractedResult(true)),
 			s.As(route, retractedOfHidden, s.retractedResult(false)))
 	}
