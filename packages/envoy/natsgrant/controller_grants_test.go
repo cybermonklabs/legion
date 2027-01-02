@@ -120,7 +120,9 @@ func TestTheControllerGrantEntries(t *testing.T) {
 }
 
 // No grant that holds a controller right asks JetStream for a stored controller feed receipt or
-// for the marked expiries on Dispatch's durable, until INFRA-9600's test clears these calls. The topology service keeps the info read of the durable that it creates.
+// for the marked expiries on Dispatch's durable, until INFRA-9600's test clears these calls. The
+// topology service keeps the info read of the durable that it creates, and the JetStream reader
+// keeps the info reads of every consumer that it holds on main.
 func TestNoControllerGrantCallsJetStreamOnTheControllerStores(t *testing.T) {
 	t.Parallel()
 	receiptRead := "$JS.API.STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream
@@ -148,7 +150,7 @@ func TestNoControllerGrantCallsJetStreamOnTheControllerStores(t *testing.T) {
 		{"DispatchStaged", natsgrant.DispatchStaged(), all},
 		{"dispatch entry", dispatchEntry, all},
 		{"Edge", edge(t, "m", "PRIV"), all},
-		{"JSRead", natsgrant.JSRead(), all},
+		{"JSRead", natsgrant.JSRead(), []string{receiptRead}},
 		{"ControllerCutoverOperator", natsgrant.ControllerCutoverOperator(), all},
 		{"Topology", natsgrant.Topology(), []string{receiptRead}},
 	} {
