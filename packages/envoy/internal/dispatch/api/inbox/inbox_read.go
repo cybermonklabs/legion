@@ -261,7 +261,7 @@ func (s *Server) markInboxReadUnder(
 // a filter. PUT /api/v1/me/threads/{id}/read and the PATCH routes that name items follow the part of
 // it that is given below the list.
 //
-// The order is the person's marks lock, then the owners of the threads, documents before issues,
+// The order is the person's marks lock, then the owners of the threads in one call,
 // then the threads' projects, then the root of every Agent thread a dismissal writes a mark for,
 // then the caller's rows, then the agent rows it writes.
 // Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
@@ -273,8 +273,9 @@ func (s *Server) markInboxReadUnder(
 //  0. the advisory lock of the caller's marks
 //     (core.LockPersonMarks, core.MarksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
-//     then issues, each statement taking its own in ascending lock-key order
-//     (lockInboxReadOwners);
+//     and issues in one call that takes them in ascending lock-key order, as every other write
+//     that locks both kinds does: of two orders, two servers could each hold what the other
+//     waits for (lockInboxReadOwners);
 //  2. the project of every thread it marks, exclusively, in one call that takes each once in
 //     ascending lock-key order, and then the rows of these projects, which its events number, in
 //     ascending key order (lockInboxProjects);
@@ -634,19 +635,15 @@ func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
 	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
-	documents := make([]store.Owner, 0, len(read.documents))
+	owners := make([]store.Owner, 0, len(read.documents)+len(read.issues))
 	for _, document := range read.documents {
-		documents = append(documents, store.ArtifactOwner(document))
+		owners = append(owners, store.ArtifactOwner(document))
 	}
-	if err := lock(ctx, tx, documents...); err != nil {
-		return fmt.Errorf("lock the marked threads' documents: %w", err)
-	}
-	issues := make([]store.Owner, 0, len(read.issues))
 	for _, issue := range read.issues {
-		issues = append(issues, store.IssueOwner(issue))
+		owners = append(owners, store.IssueOwner(issue))
 	}
-	if err := lock(ctx, tx, issues...); err != nil {
-		return fmt.Errorf("lock the marked threads' issues: %w", err)
+	if err := lock(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock the documents and the issues of the marked threads: %w", err)
 	}
 	return nil
 }
