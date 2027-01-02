@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -189,10 +188,7 @@ func MessageID(ctx context.Context, x dispatchcli.Exec, argument, value, session
 			return "", err
 		}
 	}
-	in := dispatchcli.StepInput{Path: map[string]string{"id": id}}
-	if session != "" {
-		in.Query = url.Values{"session": {session}}
-	}
+	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: posts.ThreadReadQuery{Session: session}.Values()}
 	var read posts.MessageThread
 	if _, err := x.Step(ctx, steps.Message, in, &read); err != nil {
 		return "", missingOfRef(ctx, x, err, ref, id, steps)

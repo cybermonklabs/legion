@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
@@ -40,6 +41,15 @@ func runCommentCreate(ctx context.Context, x dispatchcli.Exec, _ []string) error
 	if err := refuseImages(x); err != nil {
 		return err
 	}
+	var actor *issues.Actor
+	if toAgent {
+		err = actingSession(ctx, x)
+	} else {
+		actor, err = dispatchcli.Actor(ctx, x)
+	}
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		var issue any
 		if owner != "" {
@@ -51,10 +61,6 @@ func runCommentCreate(ctx context.Context, x dispatchcli.Exec, _ []string) error
 		return postToAgent(ctx, x, session, posts.AgentComment{Body: body, Mentions: mentions, Delivery: delivery})
 	}
 	key, err := issueKeyOf(ctx, x, owner)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}

@@ -59,14 +59,3 @@ type SubscriberPageQuery struct {
 func (q SubscriberPageQuery) Values() url.Values {
 	return url.Values{"limit": {strconv.Itoa(q.Limit)}, "offset": {strconv.Itoa(q.Offset)}}
 }
-
-// IssueRefQuery finds the issues that an external reference, owner/repo#n, is linked to, as GET
-// /api/v2/issues?ref= lists them.
-type IssueRefQuery struct {
-	Ref string
-}
-
-// Values returns the query parameter ref.
-func (q IssueRefQuery) Values() url.Values {
-	return url.Values{"ref": {q.Ref}}
-}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/dispatchwire/results"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
+	"github.com/sjawhar/envoy/internal/dispatchcli/issueref"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
 )
 
@@ -232,7 +233,7 @@ func runResultRecord(ctx context.Context, x dispatchcli.Exec, _ []string) error 
 	if err != nil {
 		return err
 	}
-	key, err := resolveIssue(ctx, x, issue)
+	key, err := issueref.Key(ctx, x, "resolve-issue", issue)
 	if err != nil {
 		return err
 	}

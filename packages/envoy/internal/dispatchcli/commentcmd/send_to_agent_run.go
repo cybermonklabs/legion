@@ -30,6 +30,9 @@ func runSendToAgent(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		return clikit.Usage("--delivery is required: " + deliveryModes)
 	}
 	inReplyTo := optional(x, "in-reply-to")
+	if err := actingSession(ctx, x); err != nil {
+		return err
+	}
 	if x.DryRun() {
 		return dryRun(x, field{"session", session}, field{"body", body}, field{"delivery", delivery}, field{"in_reply_to", orNil(inReplyTo)})
 	}

@@ -1,0 +1,37 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+
+# A dry run resolves the host and session the command acts as, as the real call does, so an unknown DISPATCH_HOST exits 1 with UNKNOWN_DISPATCH_HOST in the dry run of each leaf, and no leaf contacts Dispatch.
+env DISPATCH_HOST=bogus
+dispatch-exit 1 comment create --issue DSP-7 --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 comment create --session 01a2d63d-0000-7000-8000-000000000001 --delivery aside --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 comment reply cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 message --issue DSP-7 --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 edit-message --message cf893806-5b3c-4e3a-98d2-2c78443dd280 --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 delete-message --message cf893806-5b3c-4e3a-98d2-2c78443dd280 --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+dispatch-exit 1 send-to-agent --session 01a2d63d-0000-7000-8000-000000000001 --delivery aside --body b --dry-run
+! stdout .
+stderr UNKNOWN_DISPATCH_HOST
+fake-contacts dispatch 0
+
+# With a known host the dry run prints the parsed input and still contacts Dispatch not at all.
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=01a2d63d-0000-7000-8000-000000000009
+dispatch-exit 0 comment create --issue DSP-7 --body b --dry-run
+stdout '"issue": "DSP-7"'
+stdout '"body": "b"'
+! stderr UNKNOWN_DISPATCH_HOST
+fake-contacts dispatch 0

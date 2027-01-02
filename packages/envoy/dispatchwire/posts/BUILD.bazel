@@ -6,6 +6,7 @@ go_library(
         "comment_reads.go",
         "comment_writes.go",
         "follow.go",
+        "post_queries.go",
         "posts.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/posts",

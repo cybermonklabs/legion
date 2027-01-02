@@ -24,6 +24,9 @@ type Suggestions = search.Suggestions[Hit]
 // advice of a document.
 type Advice = wire.WriteAdvice[Hit]
 
+// Advised is the advice member of a write's answer.
+type Advised = wire.Advised[Hit]
+
 // SessionWritesSinceHumanMax is the largest count of session_writes_since_human: the server sends
 // it for that many posts or more.
 const SessionWritesSinceHumanMax = 100

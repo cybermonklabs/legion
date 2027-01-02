@@ -3,7 +3,6 @@ package commentcmd
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
@@ -39,6 +38,9 @@ func runCommentReply(ctx context.Context, x dispatchcli.Exec, args []string) err
 		return err
 	}
 	if err := refuseImages(x); err != nil {
+		return err
+	}
+	if err := actingSession(ctx, x); err != nil {
 		return err
 	}
 	if x.DryRun() {
@@ -97,10 +99,7 @@ func repliedComment(ctx context.Context, x dispatchcli.Exec, value, id string, h
 	if err != nil {
 		return posts.Comment{}, err
 	}
-	in := dispatchcli.StepInput{Path: map[string]string{"id": id}}
-	if session != "" {
-		in.Query = url.Values{"session": {session}}
-	}
+	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: posts.ThreadReadQuery{Session: session}.Values()}
 	var read posts.CommentThread
 	if _, err := x.Step(ctx, "read-comment", in, &read); err != nil {
 		return posts.Comment{}, postref.Missing(err, postref.Comment, id)

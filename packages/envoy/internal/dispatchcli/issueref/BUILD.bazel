@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issueref",
+    srcs = ["issueref.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/issueref",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+    ],
+)
+
+go_test(
+    name = "issueref_test",
+    srcs = ["issueref_test.go"],
+    embed = [":issueref"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)

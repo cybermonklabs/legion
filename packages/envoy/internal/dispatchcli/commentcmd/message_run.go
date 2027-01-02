@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/advice"
@@ -48,6 +48,10 @@ func runMessage(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err := refuseImages(x); err != nil {
 		return err
 	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
 	if x.DryRun() {
 		var inReplyTo any
 		if given, ok := flagValue(x, "in-reply-to"); ok {
@@ -60,13 +64,9 @@ func runMessage(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		return dryRun(x, field{"issue", issue}, field{"body", body}, field{"in_reply_to", inReplyTo})
 	}
 	if direct {
-		return replyToMessage(ctx, x, target.id, body)
+		return replyToMessage(ctx, x, target.id, body, actor)
 	}
 	key, err := issueKeyOf(ctx, x, owner)
-	if err != nil {
-		return err
-	}
-	actor, err := dispatchcli.Actor(ctx, x)
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func article(kind postref.Kind) string {
 	return "a " + string(kind)
 }
 
-func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string) error {
+func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string, actor *issues.Actor) error {
 	session, err := hostSession(ctx, x)
 	if err != nil {
 		return err
@@ -162,14 +162,10 @@ func replyToMessage(ctx context.Context, x dispatchcli.Exec, id, body string) er
 	if err != nil {
 		return err
 	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
-	}
 	var reply posts.Message
 	answer, err := x.Step(ctx, "reply-message", dispatchcli.StepInput{
 		Path:  map[string]string{"id": id},
-		Query: url.Values{"follow_up": {"true"}},
+		Query: posts.ReplyQuery{FollowUp: true}.Values(),
 		Body:  posts.MessageAnswer{Body: body, Attempt: attempt, Actor: actor},
 	}, &reply)
 	if err != nil {
@@ -201,10 +197,7 @@ func replyText(kind, to, sent, replyID, stored string, duplicate *bool, follows 
 }
 
 func messageAttempt(ctx context.Context, x dispatchcli.Exec, id, session string) (int, error) {
-	in := dispatchcli.StepInput{Path: map[string]string{"id": id}}
-	if session != "" {
-		in.Query = url.Values{"session": {session}}
-	}
+	in := dispatchcli.StepInput{Path: map[string]string{"id": id}, Query: posts.ThreadReadQuery{Session: session}.Values()}
 	var thread posts.MessageThread
 	if _, err := x.Step(ctx, "read-message", in, &thread); err != nil {
 		if answered(err, 403, "THREAD_FORBIDDEN") || answered(err, 400, "SESSION_REQUIRED") || postref.NotFound(err, postref.Message) {
@@ -251,9 +244,7 @@ func newestAttemptThatReached(deliveries []posts.Delivery, session string) int {
 }
 
 func adviceLines(ctx context.Context, x dispatchcli.Exec, tool, issueStep, key string, body []byte) []string {
-	var advised struct {
-		Advice *advice.Advice `json:"advice"`
-	}
+	var advised advice.Advised
 	if json.Unmarshal(body, &advised) != nil || advised.Advice == nil {
 		return nil
 	}

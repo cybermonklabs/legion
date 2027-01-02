@@ -10,6 +10,7 @@ go_library(
         "document_lookup.go",
         "issue_read.go",
         "patch.go",
+        "reference.go",
         "state.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/issues",

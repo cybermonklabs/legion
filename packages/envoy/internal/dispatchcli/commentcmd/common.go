@@ -6,17 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
+	"github.com/sjawhar/envoy/internal/dispatchcli/issueref"
 	"github.com/sjawhar/envoy/internal/dispatchcli/postref"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
 	"github.com/sjawhar/envoy/internal/dispatchcli/subscribe"
@@ -26,7 +24,6 @@ const (
 	source              = "Dispatch API"
 	noStdin             = "Read stdin only when a -file flag is -."
 	deliveryWindowHours = 72
-	ownerRequired       = "issue is required; supply issue or set LEGION_ISSUE"
 	authority           = "Uses the caller's Dispatch credential; Dispatch checks that the caller may write where the post goes."
 	deliveryModes       = "btw, aside or steer"
 )
@@ -34,7 +31,6 @@ const (
 var (
 	nativeIssue   = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 	externalIssue = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
-	bareNumber    = regexp.MustCompile(`^[1-9][0-9]*$`)
 )
 
 func flagValue(x dispatchcli.Exec, name string) (string, bool) {
@@ -133,43 +129,19 @@ func issueOwner(ctx context.Context, x dispatchcli.Exec) (string, error) {
 		}
 		return given, nil
 	}
-	given = x.Getenv("LEGION_ISSUE")
-	switch {
-	case given == "":
-		return "", clikit.Usage(ownerRequired)
-	case nativeIssue.MatchString(given) || externalIssue.MatchString(given):
-		return given, nil
-	case !bareNumber.MatchString(given):
-		return "", clikit.Usage("LEGION_ISSUE must be a native issue key (e.g. LEGION-3), an external owner/repo#n reference, or a bare positive issue number")
-	}
-	repo, found := x.CwdRepo(ctx)
-	if !found {
-		return "", clikit.Usage("issue is required; LEGION_ISSUE needs a GitHub repository in cwd")
-	}
-	return repo + "#" + given, nil
+	return issueref.Default(ctx, x)
 }
 
 func issueKeyOf(ctx context.Context, x dispatchcli.Exec, owner string) (string, error) {
-	if !externalIssue.MatchString(owner) {
+	if !strings.Contains(owner, "#") {
 		return strings.ToUpper(owner), nil
 	}
-	var page dispatchwire.Page[issues.IssueAddress]
-	in := dispatchcli.StepInput{Query: url.Values{"ref": {owner}}}
-	if _, err := x.Step(ctx, "list-issue-by-reference", in, &page); err != nil {
-		return "", err
-	}
-	var keys []string
-	for _, item := range page.Items {
-		keys = append(keys, item.Key)
-	}
-	slices.Sort(keys)
-	switch len(keys) {
-	case 0:
-		return "", clikit.Failure(clikit.Problem{Code: "ISSUE_NOT_FOUND", Applied: clikit.AppliedNo, Detail: fmt.Sprintf("no Dispatch issue is linked to %s; create it first with dispatch issue create --external %s --project <key> --title <title>", owner, owner)})
-	case 1:
-		return keys[0], nil
-	}
-	return "", clikit.Failure(clikit.Problem{Code: "AMBIGUOUS_ISSUE_REF", Applied: clikit.AppliedNo, Detail: fmt.Sprintf("external issue reference %q is linked to multiple Dispatch issues: %s", owner, strings.Join(keys, ", "))})
+	return issueref.ExistingKey(ctx, x, "list-issue-by-reference", owner)
+}
+
+func actingSession(ctx context.Context, x dispatchcli.Exec) error {
+	_, err := x.Session(ctx)
+	return err
 }
 
 func hostSession(ctx context.Context, x dispatchcli.Exec) (string, error) {
