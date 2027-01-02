@@ -130,6 +130,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/going",
         "//packages/envoy/internal/dispatch/api/graph",
+        "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/usecases",

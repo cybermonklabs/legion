@@ -241,12 +241,12 @@ func blockEditRefusal(err error) error {
 	var ciCheck *docs.ErrInvalidCICheck
 	var branches *docs.ErrInvalidCheckBranches
 	var op *docs.ErrInvalidOp
-	var notRead *docs.DeleteCountNotReadError
+	var notRead docs.DeleteCountNotReadError
 	switch {
 	case errors.Is(err, docs.ErrDocumentDeletedSinceRead):
 		return core.Errorf(apicode.PreconditionFailed, "%s", docs.DocumentDeletedSinceReadMessage)
 	case errors.As(err, &notRead):
-		return core.Errorf(apicode.InvalidInput, "%s", notRead.Message())
+		return core.Errorf(apicode.InvalidInput, "%s", notRead.Error())
 	case errors.As(err, &askBlock):
 		return core.Errorf(apicode.InvalidInput, "%s", askBlock.Error())
 	case errors.As(err, &ciCheck):

@@ -120,6 +120,9 @@ type AppContextOptions struct {
 	Files                    files.Store
 	LargeFileStorage         string
 	TestHooks                core.TestHooks
+	// Clock is the API server's clock (api.DepsInput.Clock); nil is clock.Real(). Only a test
+	// process sets it.
+	Clock                    clock.Clock
 	InvocationsDeclared      bool
 	RouteRosterTTL           time.Duration
 	CredentialCheck          time.Duration
@@ -221,6 +224,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooks:                opts.TestHooks,
+		Clock:                    opts.Clock,
 		InvocationsDeclared:      opts.InvocationsDeclared,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,

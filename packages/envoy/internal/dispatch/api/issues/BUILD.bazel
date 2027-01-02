@@ -37,7 +37,6 @@ go_library(
         "document_test_hooks.go",
         "events.go",
         "gate_joined_landed.go",
-        "going_words.go",
         "handler_errors.go",
         "handoff_bodies.go",
         "handoffs.go",

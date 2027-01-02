@@ -45,6 +45,7 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
+        "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
