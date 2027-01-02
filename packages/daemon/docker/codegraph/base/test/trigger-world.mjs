@@ -15,6 +15,7 @@ import {
   createIndexReader,
   createKube,
   createTrigger,
+  createWithdrawnReader,
   ENGINE_ANNOTATION,
   jobName,
   readHead,
@@ -276,6 +277,7 @@ export function triggerOver({
     productionBuckets: BUCKETS,
     readTip: readTip ?? ((source) => readHead({ repo: source.repo, env })),
     newestUsable: newestUsable ?? createIndexReader({ backend, readJson }),
+    withdrawn: createWithdrawnReader({ backend }),
     kube: kube ?? createKube({ endpoint: manager.url, token: async () => "manager-token" }),
     log,
   });

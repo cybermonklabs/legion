@@ -12,6 +12,7 @@ import {
   createIndexReader,
   createKube,
   createTrigger,
+  createWithdrawnReader,
   jobStem,
 } from "../trigger.mjs";
 import { tmpdir } from "./helpers.mjs";
@@ -141,6 +142,7 @@ async function history({ restart, variant } = {}) {
         productionBuckets: BUCKETS,
         readTip: async (source) => ({ branch: "main", commit: TIPS[source.repo] }),
         newestUsable: createIndexReader({ backend, readJson }),
+        withdrawn: createWithdrawnReader({ backend }),
         kube,
         log: () => {},
       });

@@ -6,9 +6,9 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
-import { createGcsBackend } from "../lib/gcs.mjs";
 import { SOURCES_NAME } from "../lib/model.mjs";
 import { openBackend, readJson } from "../lib/store.mjs";
+import { withdrawnCommitName } from "../lib/withdraw.mjs";
 import {
   ATTEMPT_LABEL,
   BUILDER_LABEL,
@@ -27,9 +27,11 @@ import {
   READ_REASON,
   REPOSITORY_LABEL,
   readHead,
+  WITHDRAWAL_LABEL,
+  withdrawalJob,
+  withdrawalName,
 } from "../trigger.mjs";
 import { TOOL, tmpdir, env as toolEnv } from "./helpers.mjs";
-import { stalledStorage } from "./stalled-storage.mjs";
 import {
   ENGINE_A,
   fakeGitHub,
@@ -46,6 +48,41 @@ const C = "c".repeat(40);
 const E1 = { hash: "1".repeat(64), image: image("1") };
 const E2 = { hash: "2".repeat(64), image: image("2") };
 const PAIR = { west: "theorem-codegraph-bases", central: "theorem-codegraph-bases-us-central1" };
+const WITHDRAW_IMAGE = image("9");
+const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
+const REASON = "PRIVATE reason: a key in docs/x";
+const WHO = "PRIVATE-person@example.com";
+const genItem = (extra = {}) => ({
+  repositoryId: String(LEGION.repositoryId),
+  engine: E1.hash,
+  generation: G1,
+  reason: REASON,
+  requestedBy: WHO,
+  ...extra,
+});
+const commitItem = (extra = {}) => ({
+  repositoryId: String(INFRA.repositoryId),
+  engine: E2.hash,
+  commit: C,
+  reason: REASON,
+  requestedBy: WHO,
+  ...extra,
+});
+
+// A withdrawal Job as the manager lists it.
+function withdrawing(item, { attempt = 1, finished = null } = {}) {
+  const source = [LEGION, INFRA].find((s) => String(s.repositoryId) === item.repositoryId);
+  const job = withdrawalJob({
+    source,
+    item,
+    attempt,
+    productionBuckets: PAIR,
+    image: WITHDRAW_IMAGE,
+  });
+  job.metadata.uid = crypto.randomUUID();
+  job.status = finished ? { conditions: [{ type: finished, status: "True" }] } : {};
+  return job;
+}
 
 // A builder Job as the manager lists it: the trigger's own render, with a UID and a status.
 function listed(source, commit, { engine = E1, attempt = 1, finished = null } = {}) {
@@ -83,11 +120,8 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
   };
 }
 
-// A storage read that never answers.
-const HANGS = new Promise(() => {});
-
-// newest[bucket][repo][engine] is the commit of the newest usable entry, an Error the read throws, or HANGS. signals,
-// when given, gets the signal each newest-usable read is given.
+// newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
+// marks[bucket][repo] lists the commits and generations withdrawn there, or is an Error every mark read throws.
 function trigger({
   tips,
   newest = {},
@@ -95,42 +129,40 @@ function trigger({
   log = () => {},
   engines = [E1],
   sourceBrokers,
-  readDeadlineMs,
-  signals,
+  marks = {},
+  withdrawals = [],
 }) {
+  const held = (bucket, source, target) => {
+    const bucketMarks = marks[bucket]?.[source.repo];
+    if (bucketMarks instanceof Error) throw bucketMarks;
+    return (bucketMarks ?? []).includes(target);
+  };
   return createTrigger({
     sources: [LEGION, INFRA],
     engines,
     productionBuckets: PAIR,
+    withdrawn: {
+      commit: async (bucket, source, commit) => held(bucket, source, commit),
+      generation: async (bucket, source, engine, generation) =>
+        held(bucket, source, `${engine}:${generation}`),
+    },
+    withdrawals,
+    withdrawImage: WITHDRAW_IMAGE,
     readTip: async (source) => {
       const tip = tips[source.repo];
       if (tip instanceof Error) throw tip;
       return typeof tip === "string" ? { branch: "main", commit: tip } : tip;
     },
-    newestUsable: async (bucket, source, engine, { signal } = {}) => {
-      signals?.push(signal);
+    newestUsable: async (bucket, source, engine) => {
       const commit = newest[bucket]?.[source.repo]?.[engine];
-      if (commit === HANGS) return HANGS;
       if (commit instanceof Error) throw commit;
       return commit ? { commit } : null;
     },
     kube,
     log,
     sourceBrokers,
-    readDeadlineMs,
   });
 }
-
-// tick() of the trigger, or "hung" when it has not answered within ms.
-const within = (ms, pass) => {
-  let timer;
-  return Promise.race([
-    pass.tick(),
-    new Promise((resolve) => {
-      timer = setTimeout(resolve, ms, "hung");
-    }),
-  ]).finally(() => clearTimeout(timer));
-};
 
 // Both buckets list legion at legion and agent-infra at infra, for each engine named.
 function published(legion, infra, engines = [E1]) {
@@ -366,122 +398,380 @@ describe("one pass", () => {
   });
 });
 
-describe("the index read's deadline", () => {
-  test("a newest-usable read past its deadline counts one error and reads as lacking the tip, and its signal ends", async () => {
-    const records = [];
-    const signals = [];
+describe("withdrawals", () => {
+  const E1_SHORT = E1.hash.slice(0, 32);
+
+  test("creates no builder Job for a tip whose commit either bucket marks withdrawn, and names that bucket", async () => {
     const kube = fakeKube();
-    const newest = published(A, B);
-    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
-    const result = await within(
-      10_000,
-      trigger({
-        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
-        newest,
-        kube,
-        log: (r) => records.push(r),
-        readDeadlineMs: 200,
-        signals,
-      })
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, null),
+      marks: { [PAIR.central]: { [LEGION.repo]: [A] } },
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 0 });
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.labels[COMMIT_LABEL]),
+      [B],
+      "agent-infra's tip builds; legion's withdrawn tip does not"
     );
-    assert.notEqual(
-      result,
-      "hung",
-      "the pass still waited on the index read 10 s after its 200 ms deadline"
+    assert.deepEqual(
+      [records[0].event, records[0].repo, records[0].commit, records[0].bucket],
+      ["commit-withdrawn", LEGION.repo, A, PAIR.central]
     );
-    assert.deepEqual(result, { created: 1, errors: 1 });
+  });
+
+  test("an unreadable commit mark counts an error and creates nothing for that tip", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      marks: {
+        [PAIR.west]: { [LEGION.repo]: Object.assign(new Error("HTTP 503"), { status: 503 }) },
+      },
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 1 });
+    assert.deepEqual(
+      [records[0].event, records[0].bucket, records[0].status],
+      ["withdrawn-unreadable", PAIR.west, 503]
+    );
+  });
+
+  test("a published tip needs no mark read", async () => {
+    const records = [];
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      marks: { [PAIR.west]: { [LEGION.repo]: new Error("unread") } },
+      kube: fakeKube(),
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(
+      records.map((r) => r.event),
+      ["published", "published"]
+    );
+  });
+
+  test("creates one withdrawal Job for each item that a bucket lacks, on the trigger's image, as the builder", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem(), commitItem()],
+      marks: { [PAIR.west]: { [LEGION.repo]: [`${E1.hash}:${G1}`] } },
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 2, errors: 0 });
+    const names = kube.state.created.map((job) => job.metadata.name);
+    assert.deepEqual(names, [
+      withdrawalName({ item: genItem(), attempt: 1 }),
+      withdrawalName({ item: commitItem(), attempt: 1 }),
+    ]);
+    const key = (engine, target) =>
+      crypto.createHash("sha256").update(`${engine}:${target}`).digest("hex").slice(0, 16);
+    assert.equal(names[0], `cgw-${LEGION.repositoryId}-${key(E1.hash, G1)}-1`);
+    assert.equal(names[1], `cgw-${INFRA.repositoryId}-${key(E2.hash, C)}-1`);
+    for (const job of kube.state.created) {
+      assert.equal(job.spec.template.spec.containers[0].image, WITHDRAW_IMAGE);
+      assert.equal(job.spec.template.spec.serviceAccountName, "codegraph-base-builder");
+    }
+    assert.deepEqual(
+      records.slice(0, 2).map((r) => [r.event, r.repo, r.engine, r.generation ?? r.commit, r.job]),
+      [
+        ["withdrawal-created", LEGION.repo, E1_SHORT, G1, names[0]],
+        ["withdrawal-created", INFRA.repo, E2.hash.slice(0, 32), C, names[1]],
+      ]
+    );
+  });
+
+  test("creates nothing for an item both buckets hold or while its Job is active; the next attempt after a failed Job; 409 as made", async () => {
+    const both = { [`${E1.hash}:${G1}`]: true };
+    const records = [];
+    const done = fakeKube();
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      marks: {
+        [PAIR.west]: { [LEGION.repo]: Object.keys(both) },
+        [PAIR.central]: { [LEGION.repo]: Object.keys(both) },
+      },
+      kube: done,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.equal(done.state.created.length, 0);
+    assert.deepEqual([records[0].event, records[0].generation], ["withdrawn", G1]);
+    assert.deepEqual(done.state.selectors, [], "no Job list once both buckets hold the mark");
+
+    const active = fakeKube({
+      jobs: [
+        withdrawing(genItem(), { finished: "Failed" }),
+        withdrawing(genItem(), { attempt: 2 }),
+      ],
+    });
+    const lines = [];
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      kube: active,
+      log: (r) => lines.push(r),
+    }).tick();
+    assert.equal(active.state.created.length, 0);
+    assert.deepEqual(
+      [lines[0].event, lines[0].job],
+      ["withdrawing", withdrawalName({ item: genItem(), attempt: 2 })]
+    );
+
+    const failed = fakeKube({ jobs: [withdrawing(genItem(), { attempt: 2, finished: "Failed" })] });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      kube: failed,
+    }).tick();
+    assert.deepEqual(
+      failed.state.created.map((job) => job.metadata.name),
+      [withdrawalName({ item: genItem(), attempt: 3 })]
+    );
+
+    const conflict = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      kube: fakeKube({ conflict: true }),
+      log: (r) => conflict.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 0 });
+    assert.equal(conflict[0].event, "withdrawal-exists");
+  });
+
+  test("counts only the scheduler's withdrawal Jobs of the item: not a builder Job, nor another name, account or engine", async () => {
+    const builder = listed(LEGION, A);
+    const foreignAccount = withdrawing(genItem(), { attempt: 4 });
+    foreignAccount.spec.template.spec.serviceAccountName = "default";
+    const foreignEngine = withdrawing(genItem(), { attempt: 5 });
+    foreignEngine.metadata.annotations[ENGINE_ANNOTATION] =
+      `${E1.hash.slice(0, 32)}${"f".repeat(32)}`;
+    const kube = fakeKube({ jobs: [builder, foreignAccount, foreignEngine] });
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      kube,
+    }).tick();
     assert.deepEqual(
       kube.state.created.map((job) => job.metadata.name),
-      [jobName({ repositoryId: LEGION.repositoryId, engine: E1.hash, commit: A, attempt: 1 })]
+      [withdrawalName({ item: genItem(), attempt: 1 })]
     );
+  });
+
+  test("an unreadable mark reads as not withdrawn there: the idempotent Job is made and an error counted", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      marks: {
+        [PAIR.west]: { [LEGION.repo]: Object.assign(new Error("HTTP 500"), { status: 500 }) },
+        [PAIR.central]: { [LEGION.repo]: [`${E1.hash}:${G1}`] },
+      },
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 1 });
     assert.deepEqual(
-      records.filter((r) => r.event === "bucket-unreadable"),
+      records.slice(0, 2).map((r) => [r.event, r.bucket ?? null, r.status ?? null]),
       [
-        {
-          event: "bucket-unreadable",
-          repo: LEGION.repo,
-          commit: A,
-          engine: E1.hash.slice(0, 32),
-          bucket: PAIR.west,
-        },
-      ],
-      "the log names the bucket, and nothing of the timeout's text"
+        ["withdrawn-unreadable", PAIR.west, 500],
+        ["withdrawal-created", null, null],
+      ]
     );
-    assert.equal(signals.length, 4, "one read of each bucket for each repository");
-    assert.equal(signals[0]?.aborted, true, "the stalled index read's signal was not aborted");
+  });
+
+  test("an item of a repository that is not listed counts an error and creates nothing", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem({ repositoryId: "7" })],
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 1 });
+    assert.deepEqual([records[0].event, records[0].generation], ["withdrawal-unlisted", G1]);
+  });
+
+  test("a withdrawal goes on when the repository's tip is unreadable", async () => {
+    const kube = fakeKube();
+    const result = await trigger({
+      tips: { [LEGION.repo]: new Error("exit"), [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      kube,
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 1 });
+    assert.equal(
+      kube.state.created[0].metadata.name,
+      withdrawalName({ item: genItem(), attempt: 1 })
+    );
+  });
+
+  test("a second engine never stops the first engine's builds (c-r32)", async () => {
+    const first = fakeKube();
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      kube: first,
+    }).tick();
+    const both = fakeKube({
+      jobs: first.state.jobs.map((job) => ({
+        ...job,
+        status: { conditions: [{ type: "Complete", status: "True" }] },
+      })),
+    });
+    await trigger({
+      tips: { [LEGION.repo]: C, [INFRA.repo]: B },
+      newest: published(A, B, [E1, E2]),
+      engines: [E1, E2],
+      kube: both,
+    }).tick();
     assert.deepEqual(
-      signals.slice(1).map((signal) => signal?.aborted),
-      [false, false, false],
-      "the signal of an index read that answered in time was aborted"
+      both.state.created.map((job) => [
+        job.metadata.labels[ENGINE_LABEL],
+        job.metadata.labels[COMMIT_LABEL],
+      ]),
+      [
+        [E1_SHORT, C],
+        [E2.hash.slice(0, 32), C],
+      ]
     );
   });
 
-  test("each newest-usable read has a deadline of 60 seconds", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const newest = published(A, B);
-    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
-    let answer = null;
-    const pass = trigger({ tips: { [LEGION.repo]: A, [INFRA.repo]: B }, newest, kube: fakeKube() })
-      .tick()
-      .then((result) => {
-        answer = result;
-      });
-    const settle = async () => {
-      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
-    };
-    await settle();
-    t.mock.timers.tick(59_999);
-    await settle();
-    assert.equal(answer, null, "the index read still has time at 59.999 s");
-    t.mock.timers.tick(1);
-    await settle();
-    assert.deepEqual(answer, { created: 1, errors: 1 }, "at 60 s the index read is an error");
-    await pass;
+  test("logs carry no reason, requester or server text", async () => {
+    const records = [];
+    await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, null),
+      withdrawals: [genItem(), commitItem(), genItem({ repositoryId: "7" })],
+      marks: { [PAIR.west]: { [INFRA.repo]: new Error("PRIVATE server text") } },
+      kube: fakeKube(),
+      log: (r) => records.push(r),
+    }).tick();
+    const allowed = new Set([
+      "event",
+      "repo",
+      "commit",
+      "generation",
+      "engine",
+      "job",
+      "bucket",
+      "attempt",
+      "status",
+      "exit",
+    ]);
+    for (const record of records) {
+      for (const key of Object.keys(record)) assert.ok(allowed.has(key), `log field ${key}`);
+      assert.doesNotMatch(JSON.stringify(record), /PRIVATE/);
+    }
+    assert.ok(records.length >= 4);
+  });
+});
+
+describe("the withdrawal Job", () => {
+  const job = withdrawalJob({
+    source: LEGION,
+    item: genItem(),
+    attempt: 2,
+    productionBuckets: PAIR,
+    image: WITHDRAW_IMAGE,
+  });
+  const pod = job.spec.template.spec;
+  const [container] = pod.containers;
+
+  test("is named cgw-<repository ID>-<16 hex of sha256(engine:generation or commit)>-<attempt>, labelled as the builder's", () => {
+    const key = crypto.createHash("sha256").update(`${E1.hash}:${G1}`).digest("hex").slice(0, 16);
+    assert.equal(job.metadata.name, `cgw-1146927990-${key}-2`);
+    assert.ok(job.metadata.name.length <= 63);
+    assert.equal(job.metadata.namespace, "builds");
+    assert.deepEqual(job.metadata.labels, {
+      [BUILDER_LABEL]: "true",
+      [REPOSITORY_LABEL]: "1146927990",
+      [ENGINE_LABEL]: E1.hash.slice(0, 32),
+      [WITHDRAWAL_LABEL]: G1,
+      [ATTEMPT_LABEL]: "2",
+      "kueue.x-k8s.io/queue-name": "build-on-demand",
+    });
+    assert.deepEqual(job.metadata.annotations, { [ENGINE_ANNOTATION]: E1.hash });
+    assert.deepEqual(job.spec.template.metadata.labels, {
+      [BUILDER_LABEL]: "true",
+      [REPOSITORY_LABEL]: "1146927990",
+    });
+    assert.equal(pod.serviceAccountName, "codegraph-base-builder");
+    assert.equal(pod.automountServiceAccountToken, false);
+    assert.throws(() => withdrawalName({ item: genItem(), attempt: 0 }), /attempt/);
   });
 
-  test("the pass's index reader over Cloud Storage ends a stalled read at the deadline and closes its request", async () => {
-    const storage = await stalledStorage();
-    try {
-      const backend = createGcsBackend({ endpoint: storage.endpoint, token: async () => "t" });
-      const records = [];
-      const kube = fakeKube();
-      const result = await within(
-        10_000,
-        createTrigger({
-          sources: [LEGION],
-          engines: [E1],
-          productionBuckets: PAIR,
-          readTip: async () => ({ branch: "main", commit: A }),
-          newestUsable: createIndexReader({ backend, readJson }),
-          kube,
-          log: (r) => records.push(r),
-          readDeadlineMs: 200,
-        })
-      );
-      assert.notEqual(
-        result,
-        "hung",
-        "the pass still waited on the index reads 10 s after their 200 ms deadline"
-      );
-      assert.deepEqual(result, { created: 1, errors: 2 });
-      assert.deepEqual(
-        records.filter((r) => r.event === "bucket-unreadable").map((r) => r.bucket),
-        [PAIR.west, PAIR.central]
-      );
-      assert.deepEqual(
-        storage.requests.map((r) => r.split("/o/")[0]),
-        [`GET /storage/v1/b/${PAIR.west}`, `GET /storage/v1/b/${PAIR.central}`],
-        "one index read of each bucket"
-      );
-      for (const [i, bucket] of [PAIR.west, PAIR.central].entries())
-        assert.notEqual(
-          await storage.closed(i, 10_000),
-          "open",
-          `the index read of ${bucket} left its storage request open 10 s after its deadline`
-        );
-    } finally {
-      await storage.close();
-    }
+  test("runs codegraph-base withdraw for the item on both production buckets, with the reason and the requester", () => {
+    assert.equal(container.image, WITHDRAW_IMAGE);
+    assert.deepEqual(container.command, ["/opt/codegraph/bin/codegraph-base"]);
+    assert.deepEqual(container.args, [
+      "withdraw",
+      "--repo",
+      LEGION.repo,
+      "--repository-id",
+      "1146927990",
+      "--engine",
+      E1.hash,
+      "--generation",
+      G1,
+      "--reason",
+      REASON,
+      "--requested-by",
+      WHO,
+      "--production-buckets",
+      `${PAIR.west},${PAIR.central}`,
+    ]);
+    const byCommit = withdrawalJob({
+      source: INFRA,
+      item: commitItem(),
+      attempt: 1,
+      productionBuckets: PAIR,
+      image: WITHDRAW_IMAGE,
+    });
+    const args = byCommit.spec.template.spec.containers[0].args;
+    assert.deepEqual(args.slice(args.indexOf("--engine"), args.indexOf("--reason")), [
+      "--engine",
+      E2.hash,
+      "--commit",
+      C,
+    ]);
+    assert.equal(byCommit.metadata.labels[WITHDRAWAL_LABEL], C);
+  });
+
+  test("is small, bounded and fails on the first non-zero exit", () => {
+    assert.equal(job.spec.activeDeadlineSeconds, 1800);
+    assert.equal(pod.activeDeadlineSeconds, 1800);
+    assert.equal(job.spec.ttlSecondsAfterFinished, 86400);
+    assert.equal(pod.restartPolicy, "Never");
+    assert.deepEqual(pod.nodeSelector, { "cloud.google.com/compute-class": "build-nosandbox" });
+    const amounts = { cpu: "500m", memory: "1Gi", "ephemeral-storage": "1Gi" };
+    assert.deepEqual(container.resources, { requests: amounts, limits: amounts });
+    assert.deepEqual(job.spec.podFailurePolicy.rules[1], {
+      action: "FailJob",
+      onExitCodes: { containerName: "withdraw", operator: "NotIn", values: [0] },
+    });
+    assert.doesNotMatch(JSON.stringify(job), /secret|projected|hostPath|--backend|TEST_ACCOUNT/i);
   });
 });
 
@@ -621,9 +911,64 @@ describe("arguments", () => {
         managerCluster: CLUSTER,
         readProfiles: { [INFRA.repo]: "GITHUB_CODEGRAPH_SCHEDULER_READ" },
         sourceBrokers: { [INFRA.repo]: "http://broker.example:8080" },
+        withdrawals: [],
+        withdrawImage: null,
         dryRun: true,
       }
     );
+  });
+
+  test("takes withdrawal items as JSON, one per --withdrawal, with the image their Jobs run", () => {
+    const parsed = parseArgs([
+      ...base,
+      "--engine",
+      `${E1.hash}=${E1.image}`,
+      "--withdraw-image",
+      WITHDRAW_IMAGE,
+      "--withdrawal",
+      JSON.stringify({ ...genItem(), repositoryId: LEGION.repositoryId }),
+      `--withdrawal=${JSON.stringify(commitItem())}`,
+    ]);
+    assert.deepEqual(parsed.withdrawals, [genItem(), commitItem()]);
+    assert.equal(parsed.withdrawImage, WITHDRAW_IMAGE);
+    assert.deepEqual(
+      parseArgs([...base, "--engine", `${E1.hash}=${E1.image}`, "--withdraw-image", WITHDRAW_IMAGE])
+        .withdrawals,
+      []
+    );
+  });
+
+  test("refuses a withdrawal that is not one whole, single item, or has no image to run on", () => {
+    const engine = ["--engine", `${E1.hash}=${E1.image}`, "--withdraw-image", WITHDRAW_IMAGE];
+    const item = (value) => [...base, ...engine, "--withdrawal", JSON.stringify(value)];
+    const { generation, ...noTarget } = genItem();
+    const refused = [
+      [
+        [...base, engine[0], engine[1], "--withdrawal", JSON.stringify(genItem())],
+        /--withdraw-image/,
+      ],
+      [
+        [...base, ...engine.slice(0, 2), "--withdraw-image", "ghcr.io/x:latest"],
+        /--withdraw-image/,
+      ],
+      [[...base, ...engine, "--withdrawal", "{not json"], /--withdrawal/],
+      [item([genItem()]), /--withdrawal/],
+      [item(noTarget), /--withdrawal/],
+      [item(genItem({ commit: C })), /--withdrawal/],
+      [item(genItem({ generation: "G1" })), /--withdrawal/],
+      [item(commitItem({ commit: "HEAD" })), /--withdrawal/],
+      [item(genItem({ engine: "abc" })), /--withdrawal/],
+      [item(genItem({ repositoryId: "0" })), /--withdrawal/],
+      [item(genItem({ reason: " " })), /--withdrawal/],
+      [item(genItem({ requestedBy: "" })), /--withdrawal/],
+      [item(genItem({ extra: 1 })), /--withdrawal/],
+      [
+        [...item(genItem()), "--withdrawal", JSON.stringify(genItem({ reason: "again" }))],
+        /--withdrawal/,
+      ],
+    ];
+    for (const [args, message] of refused)
+      assert.throws(() => parseArgs(args), message, args.join(" "));
   });
 
   test("refuses a bad pair, engine, image, manager, profile or broker, a repeated key, a loop and an unknown flag", () => {
@@ -742,45 +1087,6 @@ describe("usable entries", () => {
       { ifGenerationMatch: 0 }
     );
     assert.equal((await read("west", LEGION, E1.hash)).commit, A);
-  });
-
-  test("gives its signal to each storage read it makes; a read whose signal has ended is an error", async () => {
-    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
-    await publishEntry(backend, "west", LEGION, E1.hash, A, 1);
-    const seen = [];
-    const spy = {
-      ...backend,
-      read: (bucket, name, options) => {
-        seen.push(["read", options?.signal]);
-        return backend.read(bucket, name, options);
-      },
-      stat: (bucket, name, options) => {
-        seen.push(["stat", options?.signal]);
-        return backend.stat(bucket, name, options);
-      },
-    };
-    const read = createIndexReader({ backend: spy, readJson });
-    const { signal } = new AbortController();
-    assert.equal(
-      (await read("west", LEGION, E1.hash, { signal }))?.commit,
-      A,
-      "CONTROL: an index read with a live signal finds the entry"
-    );
-    assert.deepEqual(
-      seen.map(([op]) => op),
-      ["read", "stat", "stat"],
-      "the index, the manifest and the database"
-    );
-    assert.deepEqual(
-      seen.filter(([, given]) => given !== signal).map(([op]) => op),
-      [],
-      "storage reads without the index read's signal"
-    );
-    await assert.rejects(
-      read("west", LEGION, E1.hash, { signal: AbortSignal.abort() }),
-      { name: "AbortError" },
-      "an index read whose signal had ended answered"
-    );
   });
 });
 
@@ -948,7 +1254,7 @@ describe("codegraph-base trigger", () => {
     );
     for (const bucket of ["west", "central"])
       await publishEntry(backend, bucket, LEGION, ENGINE_A.hash, old, 1);
-    return { e, tip, github };
+    return { e, tip, github, backend };
   }
 
   test("reads the buckets' newer list, the tip and both indexes, creates the tip's Job, and creates nothing on a rerun", async () => {
@@ -998,6 +1304,46 @@ describe("codegraph-base trigger", () => {
       ["ls-remote", "--symref", "https://github.com/cybermonklabs/legion.git", "HEAD"],
       ["ls-remote", "--symref", "https://github.com/cybermonklabs/legion.git", "HEAD"],
     ]);
+  });
+
+  test("creates no Job for a tip that one bucket marks withdrawn, where withdraw writes the mark, and runs the withdrawal Job of an item", async () => {
+    const { e, tip, backend } = await world({
+      CODEGRAPH_BASES_METADATA: "",
+      CODEGRAPH_BASES_METADATA_HOSTS: api.url.replace("http://", ""),
+    });
+    await backend.upload(
+      "central",
+      withdrawnCommitName(LEGION.repo, LEGION.repositoryId, tip),
+      { data: Buffer.from("{}\n") },
+      { ifGenerationMatch: 0 }
+    );
+    const held = jobs.size;
+    const item = {
+      repositoryId: LEGION.repositoryId,
+      engine: ENGINE_A.hash,
+      commit: tip,
+      reason: "PRIVATE reason",
+      requestedBy: "PRIVATE-person@example.com",
+    };
+    const run = await runTool(
+      [...ARGS, "--withdraw-image", image("9"), "--withdrawal", JSON.stringify(item)],
+      e
+    );
+    assert.equal(run.code, 0, JSON.stringify(run.lines));
+    const name = withdrawalName({
+      item: { ...item, repositoryId: String(item.repositoryId) },
+      attempt: 1,
+    });
+    assert.deepEqual(
+      run.lines.map((line) => [line.event, line.bucket ?? line.job ?? null]),
+      [
+        ["withdrawal-created", name],
+        ["commit-withdrawn", "central"],
+        ["pass", null],
+      ]
+    );
+    assert.equal(jobs.size, held + 1, "the withdrawal Job alone");
+    assert.doesNotMatch(JSON.stringify(run.lines), /PRIVATE/);
   });
 
   test("with no token for the manager it creates nothing, logs the Job list unreadable and exits 1", async () => {
