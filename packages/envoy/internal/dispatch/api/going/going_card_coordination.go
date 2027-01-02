@@ -31,11 +31,14 @@ func shortCardPerson(author model.Actor) string {
 	}
 }
 
+// shortCardStopQuery tests the state of the newer answers outside their read: with the state in it, the planner can take
+// graph_nodes_interaction_live, which leads to the newer answers of every person, for graph_nodes_short_answer_person.
 var shortCardStopQuery = `select coalesce(
   (select coalesce(last.data->>'code', $2) from (` + graphstore.LastPartSQL("part.name, part.data", "$1::uuid") + `) last
      where last.name in (` + graphstore.TerminalFrameNamesSQL + `)),
-  case when exists (select 1 from going_request_facts newer where newer.card_person = r.card_person
-    and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid)) then $3 else '' end)
+  case when exists (select 1 from (select newer.state from going_request_nodes newer where newer.card_person = r.card_person
+    and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid) offset 0) asked
+    where asked.state <> '` + graphstore.StateGone + `') then $3 else '' end)
 from ` + graphstore.RunFactsSQL("$1::uuid") + ` r`
 
 func (s *Server) shortCardStop(ctx context.Context, id string) (string, error) {

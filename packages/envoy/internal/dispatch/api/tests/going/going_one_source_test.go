@@ -339,8 +339,9 @@ func TestAShortAnswerReadsNoOldColumn(t *testing.T) {
 	}
 }
 
-// TestAShortAnswerIsReadByItsKey asks for one answer while 200 others stand that the planner's statistics
-// do not know. A statement that looks for the answer among those that stand reads each of them.
+// TestAShortAnswerIsReadByItsKey asks for one answer, with 200 older and 200 newer ones of another person that the
+// planner's statistics do not know. A statement that looks for the answer, or for a newer one of its person, among those
+// that stand reads each of them.
 func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	t.Parallel()
 	sent := &storetest.StatementArgsRecorder{}
@@ -349,23 +350,24 @@ func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	pool := database.Pool
 	issue := apitest.CreateInteractionIssue(t, handler, "KEY", "One", "")
-	nodes := func(kind, state, attributes string, count int) {
+	nodes := func(kind, state, attributes, from string, count int) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			mustExecOneSource(t, tx, `set local session_replication_role = replica`)
 			mustExecOneSource(t, tx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes)
-				select $1, gen_random_uuid()::text, $1, 'author', $2, now() - interval '1 minute', '{"kind":"user","id":"bob"}', 0, $3::jsonb from generate_series(1, $4)`,
-				kind, state, attributes, count)
+				select $1, gen_random_uuid()::text, $1, 'author', $2, now() + $4::interval, '{"kind":"user","id":"bob"}', 0, $3::jsonb from generate_series(1, $5)`,
+				kind, state, attributes, from, count)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	nodes(graphstore.KindComment, graphstore.StateLive, `{}`, 5000)
+	nodes(graphstore.KindComment, graphstore.StateLive, `{}`, "-1 minute", 5000)
 	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	nodes(graphstore.KindInteraction, graphstore.StateLive, `{"source":"going_requests","words":"why","ends_at":"2026-12-01T10:01:00Z"}`, 200)
+	const answer = `{"source":"going_requests","words":"why","ends_at":"2026-12-01T10:01:00Z"}`
+	nodes(graphstore.KindInteraction, graphstore.StateLive, answer, "-1 minute", 200)
 
 	asked := rig.Ask(t, "alice", map[string]any{"words": "Which answer is it?"})
 	apitest.WantStatus(t, "ask", asked, http.StatusCreated)
@@ -376,6 +378,7 @@ func TestAShortAnswerIsReadByItsKey(t *testing.T) {
 	}
 	apitest.WantStatus(t, "write for the answer", apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": "Written for the answer."}, "alice", run), http.StatusCreated)
+	nodes(graphstore.KindInteraction, graphstore.StateLive, answer, "1 minute", 200)
 
 	for name, statements := range map[string][]storetest.RecordedStatement{
 		"the read of the answer":                    sent.Matching("created_at, ends_at", "reading.viewer"),
