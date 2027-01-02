@@ -169,6 +169,10 @@ type LauncherHello struct {
 	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
 	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
 	EnvoyProgram bool `json:"envoyProgram,omitempty"`
+	// EnvoyCommand says that this launcher says EnvoyProgram and that its image also has the commands envoy and
+	// dispatch, by which an agent without Envoy's plugin sends. The image of v61.0.0 has the program but no command
+	// envoy. So the daemon leaves the plugin out of a start of Claude Code only where the launcher says this.
+	EnvoyCommand bool `json:"envoyCommand,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
