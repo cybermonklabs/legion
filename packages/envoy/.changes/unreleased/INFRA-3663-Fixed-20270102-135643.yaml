@@ -2,15 +2,16 @@ kind: Fixed
 body: |-
   The merge window's readiness repair no longer asks GitHub about a landing pull request (a
   member of a merge-bot staging that passed or lands, into the default branch) on every wake, about
-  every 2 seconds, while GitHub computes its test merge. After a read that gets `UNKNOWN` at the
-  same head, target branch and base, it asks again 15 seconds later, then 30 seconds later, then
-  every minute; a new head, target branch or base, or a move of the default branch, reads it at
-  once and starts the waits again. A pull request whose part of a readiness batch GitHub leaves out
-  or fails is read again 30 seconds after that attempt, doubling with each such attempt in a row at
-  the same head, up to 10 minutes; a new head, or an invalidation or ruleset wake newer than the
-  attempt, reads it at once. A landing member can get GitHub's answer up to a minute after GitHub
-  computes it: with answers from 4 to 80 seconds after a push, 56 seconds later at worst and 24
-  seconds later on average.
-time: 2027-01-02T13:56:43Z
+  every 2 seconds, while GitHub computes its test merge or answers at an older commit of the default
+  branch. GitHub sends no event when it finishes computing mergeability, so after a read that leaves
+  the member owed at the same head, target branch and base, the repair asks again 2, 4, 8, 16 and
+  32 seconds later, then every minute; a new head, target branch or base, or a move of the default
+  branch, reads it at once and starts the waits again. An answer that GitHub gives by the second
+  read is read at the same time as before; for answers from 4 to 80 seconds after a push, the
+  window stores the answer 56 seconds later at worst and 17 seconds later on average. A pull request
+  whose part of a readiness batch GitHub leaves out or fails is read again 30 seconds after that
+  attempt, doubling with each such attempt in a row at the same head, up to 10 minutes; a new head,
+  or an invalidation or ruleset wake newer than the attempt, reads it at once.
+time: 2027-01-02T14:34:25Z
 custom:
   Issue: INFRA-3663
