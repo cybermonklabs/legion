@@ -154,9 +154,6 @@ func TestGraphTiesLosesEveryArmOverAMovedKind(t *testing.T) {
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
 	requireTheIndexStampedTheOtherDocuments(t, database)
 	before := readEachArm(t, database, "before the backfill", moved, membership, tuple, fixture.stored)
-	if stamped, _ := splitStoreClass(before.tuple); len(stamped) == 0 {
-		t.Errorf("the tuple arm answers no row before the backfill, so its comparison with the stamped rows proves nothing")
-	}
 	projected := before.view
 	for index, arm := range moved {
 		t.Logf("arm %d (%s) answers %d rows before the backfill", arm.place, arm.relation, len(before.arms[index]))
@@ -178,6 +175,9 @@ func TestGraphTiesLosesEveryArmOverAMovedKind(t *testing.T) {
 		}
 	}
 	after := readEachArm(t, database, "after the backfill", moved, membership, tuple, fixture.stored)
+	if stamped, _ := splitStoreClass(after.tuple); len(stamped) == 0 {
+		t.Errorf("the tuple arm answers no row after the backfill, so its comparison with the stamped rows proves nothing")
+	}
 	stored := after.view
 	for index, arm := range moved {
 		if rows := after.arms[index]; len(rows) != 0 {

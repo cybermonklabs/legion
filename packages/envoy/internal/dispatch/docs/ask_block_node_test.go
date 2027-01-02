@@ -102,23 +102,7 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 
 	ask := blockAskOn(t, service, document, "q-tie")
 	target := graphstore.ArtifactRefKey("CORE-1", "CORE", "", slug) + "#r1"
-	var nodeKind, nodeAddress *string
-	if err := database.Pool.QueryRow(ctx, `
-		select node_kind, node_address from block_refs
-		where artifact_id = $1 and block_id = 'q-tie' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, graphstore.TupleShaped, refs.BlockNodeKind, target).Scan(&nodeKind, &nodeAddress); err != nil {
-		t.Fatalf("read the shaped row of q-tie to %s: %v", target, err)
-	}
-	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
-		t.Errorf("the shaped row of q-tie names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
-	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
-	if err != nil {
-		t.Fatalf("read the shaped ties of ask %s: %v", ask.ID, err)
-	}
-	if len(ties) != 1 || ties[0].ToKind != refs.BlockNodeKind || ties[0].ToID != target {
-		t.Errorf("ask %s states the shaped ties %+v, want one to %s", ask.ID, ties, target)
-	}
+	requireTheShapedLinkOfTheAsk(t, database, document, "q-tie", ask.ID, target)
 	if err := rig.tiesCaused(ctx, document, "q-tie"); err != nil {
 		t.Error(err)
 	}
@@ -175,22 +159,24 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 		t.Fatalf("ask %s names no node, want it marked: its documents are within the bound", ask.ID)
 	}
 	far := graphstore.ArtifactRefKey("CORE-1", "CORE", "", target) + "#r1"
-	var nodeKind, nodeAddress *string
-	if err := database.Pool.QueryRow(ctx, `
-		select node_kind, node_address from block_refs
-		where artifact_id = $1 and block_id = 'q-far' and kind = $2 and to_kind = $3 and to_id = $4
-	`, document, graphstore.TupleShaped, refs.BlockNodeKind, far).Scan(&nodeKind, &nodeAddress); err != nil {
-		t.Fatalf("read the shaped row of q-far to %s: %v", far, err)
-	}
-	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindAsk || *nodeAddress != ask.ID {
-		t.Fatalf("the shaped row of q-far names the node (%v, %v), want the ask's node (%s, %s)", nodeKind, nodeAddress, graphstore.KindAsk, ask.ID)
-	}
-	ties, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, ask.ID, []string{graphstore.TupleShaped})
-	if err != nil || len(ties) != 1 || ties[0].ToID != far {
-		t.Fatalf("ask %s states the shaped ties %+v (%v), want one to %s", ask.ID, ties, err, far)
-	}
+	requireTheShapedLinkOfTheAsk(t, database, document, "q-far", ask.ID, far)
 
 	requireNoCensusDifference(t, takeStoreCensus(t, database), graphstore.TupleShaped, graphstore.TupleShaped+"_edge")
+}
+
+func requireTheShapedLinkOfTheAsk(t *testing.T, database *store.Store, document, block, ask, target string) {
+	t.Helper()
+	var links int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from text_links l
+		join document_blocks b on b.artifact_id = l.from_id and b.block_id = l.block_id and b.node_kind = $6 and b.node_address = $7
+		where l.from_kind = $1 and l.from_id = $2 and l.block_id = $3 and l.kind = $4 and l.to_kind = 'block' and l.to_id = $5
+	`, graphstore.KindArtifact, document, block, graphstore.TupleShaped, target, graphstore.KindAsk, ask).Scan(&links); err != nil {
+		t.Fatalf("read the shaped link of %s to %s: %v", block, target, err)
+	}
+	if links != 1 {
+		t.Errorf("the block %s, whose node is the ask %s, holds %d shaped link(s) to %s, want one", block, ask, links, target)
+	}
 }
 
 func askMarked(t *testing.T, database *store.Store, ask string) bool {

@@ -113,7 +113,7 @@ func (w listedWrite) deleteNamingItsDocumentInText() explaintest.Statement {
 }
 
 var listedTables = map[string]string{
-	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "refs": "from_id", "text_links": "from_id",
+	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "text_links": "from_id",
 	"comment_blocks": "comment_id",
 }
 
@@ -139,7 +139,6 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
-			alter table refs disable trigger text_links_follow_insert, disable trigger text_links_follow_update, disable trigger text_links_follow_delete;
 			create temporary table source on commit drop as
 				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[4]d) d, unnest(array[%[5]s]) n
 				union all
@@ -153,8 +152,6 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 				from generate_series(1, 2 * %[2]d) n;
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 				select 'artifact', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, 1, now() from source;
-			insert into refs (from_kind, from_id, to_kind, to_id)
-				select 'artifact', id, 'issue', 'CORE-' || n from source;
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)

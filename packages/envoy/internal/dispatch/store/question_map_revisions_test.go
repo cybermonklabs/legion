@@ -590,7 +590,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			execSQL(t, ctx, pool, "insert non-copied_from tuple", `
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('block', 'ACME-1/doc1b#copy1', 'mentions', 'ask', $1, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+				values ('block', 'ACME-1/doc1b#copy1', 'decided_by', 'ask', $1, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
 			`, uuid.NewString())
 		})
 		assertDelta(t, ctx, pool, nil, stay, func() {
