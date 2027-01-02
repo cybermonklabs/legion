@@ -574,7 +574,6 @@ const SPLIT_KITS_GLUE = {
     ]),
     ...inputsOfPackage("issuekit", ["CreateIssueInput"]),
     ...inputsOfPackage("issues", ["ClaimIssueInput"]),
-    ...inputsOfPackage("documents", ["ApprovalRequestInput"]),
     ...inputsOfPackage("documentkit", ["EditArtifactInput", "ArtifactUploadInput"]),
     ReplaceFieldsRefusal: inPackage("documentkit", declaredFunction("ReplaceFieldsRefusal")),
     DocumentTextRefusal: inPackage("documentkit", linesOf(/^func DocumentTextRefusal\b.*$/gm)),
@@ -614,7 +613,6 @@ const SPLIT_KITS_GLUE = {
           "CommentInput",
           "CreateIssueInput",
           "ClaimIssueInput",
-          "ApprovalRequestInput",
           "EditArtifactInput",
           "ArtifactUploadInput",
         ]),
@@ -639,6 +637,34 @@ const SPLIT_KITS_GLUE = {
     },
   },
   refusal: namedRefusal("glue of the packages below the split API"),
+} as const satisfies Glue;
+
+/** The input of an approval request, which api/documents declares or takes from the package of the
+ * approval operations. */
+export const APPROVAL_INPUT_GLUE = {
+  reads: "api/documents",
+  placed: "internal/dispatch/api/documents/skill_scenarios_approval_input.go",
+  declarations: {
+    "documents.ApprovalRequestInput": inPackage(
+      "documents",
+      linesOf(/^type ApprovalRequestInput\b.*$/gm)
+    ),
+    "approvals.ApprovalRequestInput": inPackage(
+      "approvals",
+      linesOf(/^type ApprovalRequestInput\b.*$/gm)
+    ),
+  },
+  forms: {
+    documents: {
+      source: "dispatch-blocks-api-documents-with-approval-input.go",
+      declares: { "documents.ApprovalRequestInput": /^type ApprovalRequestInput struct\s*\{/ },
+    },
+    approvals: {
+      source: "dispatch-blocks-api-documents-without-approval-input.go",
+      declares: { "approvals.ApprovalRequestInput": /^type ApprovalRequestInput struct\s*\{/ },
+    },
+  },
+  refusal: namedRefusal("approval-input glue"),
 } as const satisfies Glue;
 
 type SplitInputGlue = SourceOf<typeof SPLIT_ROOT_GLUE> | typeof SPLIT_KITS_API_SOURCE;
@@ -1027,6 +1053,7 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
 type UploadRecoveryGlue = SourceOf<typeof UPLOAD_RECOVERY_GLUE>;
+type ApprovalInputGlue = SourceOf<typeof APPROVAL_INPUT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
@@ -1188,6 +1215,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
   UPLOAD_RECOVERY_GLUE,
+  APPROVAL_INPUT_GLUE,
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
@@ -1215,6 +1243,7 @@ export type ParserBuildForms = {
   admittedCallerGlue: AdmittedCallerGlue | null;
   preparedUploadGlue: PreparedUploadGlue | null;
   uploadRecoveryGlue: UploadRecoveryGlue | null;
+  approvalInputGlue: ApprovalInputGlue | null;
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
@@ -1272,6 +1301,8 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
       preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
       uploadRecoveryGlue: split ? uploadRecoveryGlue(module, commit, api) : null,
+      approvalInputGlue:
+        kits.length !== 0 ? formSource(APPROVAL_INPUT_GLUE, module, commit, kits) : null,
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
@@ -1339,6 +1370,9 @@ export function parserOverlay(
     ...(forms.uploadRecoveryGlue === null
       ? []
       : [placed(UPLOAD_RECOVERY_GLUE.placed, forms.uploadRecoveryGlue)]),
+    ...(forms.approvalInputGlue === null
+      ? []
+      : [placed(APPROVAL_INPUT_GLUE.placed, forms.approvalInputGlue)]),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
@@ -1423,16 +1457,20 @@ function coreApiPackage(module: string): string {
   return path.join(apiPackage(module), "core");
 }
 
-/** The packages under api/ that hold what the glue reads of a split API, beside the api package. */
+/** The packages that hold what the glue reads of a split API, beside the api package: those under
+ * api/, and the package of the approval operations. */
 export const SPLIT_API_PACKAGES = [
-  "core",
-  "core/wirekit",
-  "core/documentkit",
-  "documents",
-  "graph",
-  "issues",
-  "issues/issuekit",
-].map((name) => path.join("internal", "dispatch", "api", name));
+  ...[
+    "core",
+    "core/wirekit",
+    "core/documentkit",
+    "documents",
+    "graph",
+    "issues",
+    "issues/issuekit",
+  ].map((name) => path.join("internal", "dispatch", "api", name)),
+  path.join("dispatchops", "approvals"),
+];
 
 /** What the packages below a split API declare, or nothing for a checkout whose api/core still
  * holds the documents. */

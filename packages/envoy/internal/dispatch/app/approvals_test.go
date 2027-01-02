@@ -9,10 +9,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchops/approvals"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheApprovalWritesOfADocumentAreCalledWithTheirOwnTypes calls the approval request, which needs no
@@ -26,8 +26,13 @@ func TestTheApprovalWritesOfADocumentAreCalledWithTheirOwnTypes(t *testing.T) {
 	client, address := calledAs(t, "alice", served)
 	apitest.CreateTestProject(t, served, "ACME")
 	issue := apitest.AsOfIssue(t, served, map[string]any{"project": "ACME", "title": "Ship it", "spec": "# Ship it\n\nOne page.\n", "assignee": "bob"})
-	plan := testserver.CreateIssueDocument(t, served, issue.Key, "plan.md", "# Plan\n\nOne step.\n")
-	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID, plan.ID)
+	plan := apitest.AsOfUpload(t, served, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne step.\n")
+	for _, document := range []string{issue.PrimaryArtifactID, plan.ID} {
+		testwait.Until(t, "document "+document+" to owe no settlement", func() (bool, bool) {
+			owes := apitest.DocumentOwesSettlement(t, database, document)
+			return owes, !owes
+		})
+	}
 
 	for _, want := range []int{http.StatusCreated, http.StatusOK} {
 		asked, err := apptest.Call(t.Context(), approvals.Request, client, address, approvals.RequestInput{ID: issue.PrimaryArtifactID})

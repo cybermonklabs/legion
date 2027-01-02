@@ -394,6 +394,7 @@ exports_files(
         "fixtures/approval-readers/v2-reviews.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -409,6 +410,7 @@ exports_files(
 exports_files(
     ["fixtures/approval-readers/events.json"],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
@@ -438,7 +440,10 @@ exports_files(
         "fixtures/approval-readers/v1-reviews.json",
         "fixtures/approval-readers/write-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # keep
@@ -447,6 +452,7 @@ exports_files(
         "fixtures/daemon-api/state.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/cmd/legion:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
@@ -813,6 +819,7 @@ exports_files(
         "fixtures/agent-stream-stop.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/agentstream:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -830,6 +837,7 @@ exports_files(
         "fixtures/session-delivery-modes.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
@@ -1003,6 +1011,7 @@ filegroup(
     name = "files_fixtures_dispatch_api_all",
     srcs = glob(["fixtures/dispatch-api/**"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -1013,6 +1022,7 @@ filegroup(
     name = "files_fixtures_dispatch_results_any",
     srcs = glob(["fixtures/dispatch-results/*"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -1023,6 +1033,7 @@ filegroup(
     name = "files_fixtures_dispatch_version_blocks_any",
     srcs = glob(["fixtures/dispatch-version-blocks/*"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
@@ -1067,6 +1078,7 @@ filegroup(
     name = "files_fixtures_historical_tree_any",
     srcs = glob(["fixtures/historical-tree/*"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
@@ -1076,6 +1088,7 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
@@ -1085,6 +1098,7 @@ filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -1098,6 +1112,7 @@ filegroup(
         exclude = _GENERATED,
     ),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
@@ -1115,7 +1130,10 @@ filegroup(
 # keep
 exports_files(
     ["fixtures/checks-settlement/listener-rules.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # keep
