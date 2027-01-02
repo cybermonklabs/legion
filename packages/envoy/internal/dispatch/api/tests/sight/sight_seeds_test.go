@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -194,7 +195,7 @@ func (p sightPlanter) plantSettings() {
 	p.t.Helper()
 	t, tour, f := p.t, p.tour, p.f
 	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
-	f.Plant(repo, "the repository of HIDDEN's architecture", "architecture_sources")
+	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and events, settings.spec_source.updated")
 	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
 	f.Plant("planted127repository", "the default repository that HIDDEN had for a time", "events, project.updated")
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
@@ -211,6 +212,12 @@ func (p sightPlanter) plantSettings() {
 	} {
 		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)
 	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	apitest.AccessWrite(t, tour.Database, "the stored event of a spec source that HIDDEN had", func(tx pgx.Tx) error {
+		_, err := api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, model.SpecSourceUpdated.New(model.Event{ProjectKey: new(apitest.SightHidden)}, alice,
+			model.SpecSourceEventPayload{Source: model.SpecSource{Project: apitest.SightHidden, Repo: repo, Branch: "main", Enabled: true, CreatedBy: alice}}))
+		return err
+	})
 	apitest.SeedExec(t, tour.Database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		apitest.SightHidden, apitest.SightHiddenSession)
