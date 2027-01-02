@@ -12,6 +12,7 @@ The script has one row for each part of Legion v1:
 - The daemon's HTTP API for agents.
   Each route of `packages/daemon/internal/api` counts, except those of the controller, the operator and a health or state read, which the script lists in `KEPT`.
   So a new route for an agent counts too.
+  `plans/register`, `tasks/take` and `roots/close` count by name as well, so the control must have them.
 - The protocol bridges for Claude Code and Codex.
 - The count of messages, the old connection to the agent, and the worker shim.
 - The setting `acp_roles`.

@@ -62,7 +62,7 @@ ROWS = (
                'LegionClaimTaskRequest': CODE}},
     {'row': 'api', 'says': "The daemon's HTTP API for agents", 'estimate': 7923, 'counts': rf'{API}(?!contract_|contracts\.|shaping\.|version\.)\w+\.go',
      'files': tuple(f'{API}{name}.go' for name in ('claim_task', 'handoff', 'owed', 'wait')),
-     'words': {') claimGrant(': (API,), 'AnswerRegister,': (API,)}, 'routes': True},
+     'words': {') claimGrant(': (API,), 'AnswerRegister,': (API,)}, 'routes': ('plans/register', 'tasks/take', 'roots/close')},
     {'row': 'bridges', 'says': 'The protocol bridges for Claude Code and Codex', 'estimate': 4173,
      'counts': rf'{INTERNAL}(claude|codex)bridge/|{DAEMON}cmd/legion/(claude|codex)_bridge\w*\.go',
      'files': (INTERNAL + 'claudebridge/', INTERNAL + 'codexbridge/'),
@@ -183,8 +183,10 @@ def search_tree(tree):
         for word, where in row['words'].items():
             names[f'the word {word}'] = [f'{path}:{number}' for path, text in tree.items() if text and path.startswith(where) and word in text
                                          for number, line in enumerate(text.split('\n'), 1) if word in line]
-        if row.get('routes'):
-            names['routes of the daemon for an agent'] = [route for route in routes_of(tree) if agents_only(route)]
+        if 'routes' in row:
+            routes = routes_of(tree)
+            names['routes of the daemon for an agent'] = [route for route in routes if agents_only(route)]
+            names |= {f'the route {name}': [route for route in routes if route.endswith(f' /legion/v1/{name}')] for name in row['routes']}
             names['calls of these routes in the plugins'] = sorted({
                 f'{path}: {call}' for path, text in tree.items() if text and path.startswith(PLUGINS) and not TESTS.search(path)
                 for call in CALL.findall(text) if not called(call)})
@@ -287,7 +289,8 @@ case $1 in {known}) echo "usage: legion $1" ;; *) echo "legion: unknown command 
 
 def old_tree():
     """A small tree with each name of each row once."""
-    tree = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST /legion/v1/claims/ready", s.ready}},\n\t\t{{"POST " + takePath, s.take}},\n',
+    tree = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST /legion/v1/claims/ready", s.ready}},\n\t\t{{"POST " + takePath, s.take}},\n'
+                              '\t\t{"POST /legion/v1/plans/register", s.plan},\n\t\t{"POST /legion/v1/roots/close", s.close},\n',
             API + 'take.go': 'const takePath = "/legion/v1/tasks/take"\n', PI + 'src/controller.ts': 'call("/legion/v1/grants")\n',
             SHARED + 'client.ts': 'call("/legion/v1/claims/ready")\n'}
     for row in ROWS:
@@ -300,7 +303,7 @@ def old_tree():
 
 
 def write_image(path, files, known, words):
-    program = PROGRAM_TEXT.format(known='|'.join(known) or 'none').encode() + ''.join(f'# {word}\n' for word in words).encode()
+    program = PROGRAM_TEXT.format(known='|'.join(known or ()) or 'none').encode() + ''.join(f'# {word}\n' for word in words).encode()
     with tarfile.open(path, 'w') as image:
         for name, body in {**{name: b'' for name in files}, **({PROGRAM: program} if known is not None else {})}.items():
             entry = tarfile.TarInfo(name)
@@ -379,10 +382,15 @@ def self_test():
                 expect(f'{said} of {path} is left', 'FAIL', said, left)
             expect(f'the control lacks {path}', 'UNKNOWN', 'uses a wrong name',
                    judge(reading_of('3' * 40, {name: body for name, body in old.items() if name != path}, both[0]), now))
-        routes = clean[API + 'server.go']
-        for name, more in (('claims/new', {API + 'server.go': routes + '\t\t{"POST /legion/v1/claims/new", s.new},\n'}),
-                           ('tasks/take', {API + 'server.go': routes + '\t\t{"POST " + takePath, s.take},\n', API + 'take.go': old[API + 'take.go']})):
-            expect(f'the route {name} is left', 'FAIL', name, judge(control, reading_of('4' * 40, clean | more, both[1])))
+        routes, named = clean[API + 'server.go'], next(row['routes'] for row in ROWS if 'routes' in row)
+        for name in ('claims/new', *named):
+            expect(f'the route {name} is left', 'FAIL', name, judge(control, reading_of('4' * 40, clean | {
+                API + 'server.go': routes + f'\t\t{{"POST /legion/v1/{name}", s.left}},\n'}, both[1])))
+        expect('a route that a constant names is left', 'FAIL', 'tasks/take', judge(control, reading_of('4' * 40, clean | {
+            API + 'server.go': routes + '\t\t{"POST " + takePath, s.take},\n', API + 'take.go': old[API + 'take.go']}, both[1])))
+        for name in named:
+            expect(f'the control lacks the route {name}', 'UNKNOWN', f'"the route {name}"', judge(reading_of('4' * 40, {
+                path: text.replace(f'/legion/v1/{name}', '/legion/v1/other') for path, text in old.items()}, both[0]), now))
         for kind, every in enumerate((files, commands, words)):
             for one in every:
                 only = [(one,) if kind == place else () for place in range(3)]
