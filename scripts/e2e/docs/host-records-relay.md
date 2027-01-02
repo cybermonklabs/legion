@@ -53,7 +53,7 @@ Required tools are Bun, Go, npm, psql, jq, curl, Python 3, setsid, sha256sum, ta
 The driver builds and packs each selected host's production plugin and checks each host binary's pinned version and digest.
 No model credential is needed.
 
-- `HOST_RECORDS_PREBUILT_DIR` can supply the source-matched executables `natsd`, `fixturebuckets`, `envoy-listener`, `envoy-dispatch`, `dev-oidc-issuer`, `legion`, `cipher-fake` (when `pi` or `codex` is selected) and `calloutd` (when `codex` is selected).
+- `HOST_RECORDS_PREBUILT_DIR` can supply the source-matched executables `natsd`, `fixturebuckets`, `envoy-listener`, `envoy-dispatch`, `legion`, `cipher-fake` (when `pi` or `codex` is selected) and `calloutd` (when `codex` is selected).
   The driver records their hashes; the caller must retain the build source identity for supplied binaries.
 
 - `HOST_RECORDS_PI_OMP_ARCHIVE` can point to a local copy of the pinned Oh My Pi Linux x64 release archive.
@@ -198,7 +198,7 @@ Excluded for Codex: `stop`, `receipt-time` and pod placement.
 ## Scoped broker fixture
 
 When `pi` or `codex` is selected, the [stack helper](lib/host-records-stack.md) starts `packages/envoy/cmd/cipher-fake` on loopback.
-The isolated listener and scratch Dispatch verify broker DPoP tokens there using the run's `dev-oidc-issuer` account token.
+The isolated listener and scratch Dispatch verify broker DPoP tokens there, with a random account token that the fixture does not check.
 For Codex, the [hub helper](lib/host-records-codex-hub.md) writes the NATS auth-callout configuration.
 The stack starts `calloutd` against the isolated broker's `/v1/oauth/introspect` and exports `natsMonitor` in `rig.json`.
 Broker-authenticated Codex sessions connect through the callout while no-auth proof peers use `no_auth_user`.

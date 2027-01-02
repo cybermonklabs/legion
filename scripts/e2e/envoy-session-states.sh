@@ -1120,8 +1120,8 @@ outbox_event() {
 outbox_event_is() { [ "$(outbox_event "$1" "$2" "$3")" = "$4" ]; }
 
 check_role_route_reaches_its_holder() {
-  local role=ess-roleroute-$$ issue marker reached record claimed_at live held resumed attempts
-  local event_id held_lines failed_lines
+  local role=ess-roleroute-$$ issue marker reached record claimed_at live held resumed
+  local event_id failed_lines
   [ -n "$omp_pid" ] || omp_start || return 1
   [ -n "$omp_session" ] || omp_session=$(omp_session_id)
   wait_until 180 "the Oh My Pi session to be live" state_is "$port_a" "$omp_session" '' live || return 1
@@ -1156,19 +1156,16 @@ check_role_route_reaches_its_holder() {
   dispatch_person POST "/api/v1/issues/$issue/comments" \
     "$(jq -cn --arg m "stalled $marker" '{body:$m}')" ||
     refuse "the person's comment for the stalled holder answered $api_status: $(head -c 300 "$answer")" || return 1
-  wait_until 180 "Dispatch to hold the event for the unresponsive holder" \
-    outbox_event_is "$issue" "stalled $marker" "(coalesce(publish_error, '') like '%is unresponsive%')::text" true || return 1
+  wait_until 180 "Dispatch to hand the stalled holder's event to the role service" \
+    outbox_event_is "$issue" "stalled $marker" "$reached" 'true true' || return 1
   sleep 30
   held=$(role_forwards "stalled $marker")
   cp -f "$work/role-forwards.jsonl" "$evidence/answers/$check.forwards.jsonl"
   [ "$held" -eq 0 ] ||
-    refuse "$held role forwards naming 'stalled $marker' landed on the stalled holder's agent subject; an event whose role holder is unresponsive is held, not pushed at it" || return 1
-  outbox_event_is "$issue" "stalled $marker" "$reached" 'false false' ||
-    refuse "the held event reads published and role-route-reached '$(outbox_event "$issue" "stalled $marker" "$reached")', not 'false false': $(outbox_event "$issue" "stalled $marker" "coalesce(publish_error, 'no error')")" || return 1
-  note "the held event's reason is $(outbox_event "$issue" "stalled $marker" "coalesce(publish_error, 'none')")"
+    refuse "$held role forwards naming 'stalled $marker' landed on the stalled holder's agent subject; a copy for an unresponsive holder is kept, not pushed at it" || return 1
   record=$(role_record "$role")
   [ "$(jq -r '.holder_session_id' <<<"$record")" = "$omp_session" ] ||
-    refuse "envoy_roles names $(jq -r '.holder_session_id' <<<"$record") while its holder's event waits, not $omp_session" || return 1
+    refuse "envoy_roles names $(jq -r '.holder_session_id' <<<"$record") while its holder's copy is kept, not $omp_session" || return 1
   [ "$(jq -r '.claimed_at' <<<"$record")" = "$claimed_at" ] ||
     refuse "the role's claimed_at moved while its holder was stalled: $(jq -r '.claimed_at' <<<"$record"), was $claimed_at" || return 1
   role_reason_is "$port_a" "$role" holder_lapsed ||
@@ -1177,35 +1174,25 @@ check_role_route_reaches_its_holder() {
     refuse "the role lookup does not name the stalled holder, its state and its kept claim: $(head -c 300 "$answer")" || return 1
   kill -CONT "$omp_pid" || refuse "could not continue Oh My Pi" || return 1
   wait_until 180 "the holder to be live again" state_is "$port_a" "$omp_session" '' live || return 1
-  wait_until 900 "the held event to be forwarded once the holder answers again" \
+  wait_until 180 "the kept copy to be forwarded once the holder answers again" \
     role_forwards_at_least "stalled $marker" 1 || return 1
   sleep 30
   resumed=$(role_forwards "stalled $marker")
   cp -f "$work/role-forwards.jsonl" "$evidence/answers/$check.forwards.jsonl"
   [ "$resumed" -eq 1 ] ||
-    refuse "$resumed role forwards naming 'stalled $marker' arrived after SIGCONT; a held event is forwarded exactly once" || return 1
-  outbox_event_is "$issue" "stalled $marker" "$reached" 'true true' ||
-    refuse "after SIGCONT the event reads published and role-route-reached '$(outbox_event "$issue" "stalled $marker" "$reached")', not 'true true'" || return 1
-  attempts=$(outbox_event "$issue" "stalled $marker" attempt_count)
-  [ "$attempts" -lt 10 ] ||
-    refuse "the held event was tried $attempts times, the dead-letter threshold the outbox gives an event up at" || return 1
+    refuse "$resumed role forwards naming 'stalled $marker' arrived after SIGCONT; a kept copy is forwarded exactly once" || return 1
   [ "$(agent_wakes_reported "$omp_session")" -eq 0 ] ||
-    refuse "the listener's log reports a wake for $omp_session, which has a record, for a held role forward" || return 1
+    refuse "the listener's log reports a wake for $omp_session, which has a record, for a kept role forward" || return 1
   event_id=$(outbox_event "$issue" "stalled $marker" id)
   [ -n "$event_id" ] ||
     refuse "Dispatch's database names no event for 'stalled $marker'" || return 1
-  held_lines=$(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" \
-    "event_id=$event_id" "holder=$omp_session" holder_state=unresponsive) ||
-    refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
-  [ -n "$held_lines" ] ||
-    refuse "Dispatch's log does not say event $event_id waited for its unresponsive holder: $(dispatch_log_lines "$evidence/logs/dispatch.log" "dispatch outbox: event waits for its role's holder" "event_id=$event_id" | head -c 300)" || return 1
   failed_lines=$(dispatch_log_level_lines "$evidence/logs/dispatch.log" ERROR "event_id=$event_id") ||
     refuse "Dispatch's log could not be read: $evidence/logs/dispatch.log" || return 1
   [ -z "$failed_lines" ] ||
-    refuse "Dispatch's log reports the held event as a failure: $(head -c 200 <<<"$failed_lines")" || return 1
+    refuse "Dispatch's log reports the kept event as a failure: $(head -c 200 <<<"$failed_lines")" || return 1
   [ ! -s "$work/exceptions.jsonl" ] ||
     refuse "an exception landed on notifications.envoy.exceptions.*: $(head -c 200 "$work/exceptions.jsonl")" || return 1
-  note "held through the stall over $attempts attempts, the role forward arrived once after SIGCONT with the claim untouched"
+  note "kept through the stall, the role forward arrived once after SIGCONT with the claim untouched"
 }
 
 check_role_claim_survives_lookups() {

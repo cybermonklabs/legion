@@ -7,7 +7,7 @@
   — also when it was published while the session was killed and resumed, its NATS connection was cut, either of two listeners was killed, or Dispatch was SIGKILLed right after its writes, all built from the checkout and run in an issue pod;
   and a message stored on a session's own agent subject before that session first registers reaches it once;
   with `--build-from` an earlier revision's listener and plugins show the losses under a session restart.
-  The listener Dispatch sends through names Dispatch's principal and Dispatch presents its identity there, so every Dispatch mention must arrive once in every window but d, whose killed listener Dispatch cannot reach.
+  Every Dispatch mention must arrive once in every window but d, which kills the listener whose endpoints Dispatch asks over NATS.
   Manual, never CI.
 
   `--serve` runs the same stack and leaves it up instead of driving the windows, which is how a check that drives a browser gets a live stack to open.
@@ -146,9 +146,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 
 - `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`), which provisions the run's NATS server with the operator-managed buckets before either listener starts;
 
-- two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one Dispatch sends through, which names Dispatch's principal (below);
-
-- `dev-oidc-issuer` (`packages/envoy/cmd/dev-oidc-issuer`), the local stand-in for a cluster's ServiceAccount token issuer, which runs for the whole run and writes Dispatch's token into a file of the run's own, rewriting it before it lapses;
+- two listeners, machine id `shared`, where both sessions register, and machine id `dispatch`, the one beside Dispatch, which serves the endpoints that Dispatch asks (below);
 
 - Dispatch (`envoy-dispatch`), on a database the run creates in the Postgres `LEGION_TEST_PG_DSN` names and drops on exit.
   The script starts no Postgres; in a pod, start one as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says (Dispatch needs pgvector);
@@ -167,11 +165,9 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 Each session reads an `envoy.json` naming listener `shared` and, as its only NATS server, a `socat` proxy of its own, which the script can cut, with Dispatch off.
 Dispatch reaches NATS through a proxy of its own too.
 
-Listener `dispatch` names Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch`) and verifies the issuer's tokens (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`), and Dispatch presents its token (`ENVOY_ACCOUNT_TOKEN_FILE`), as a deployment gives Dispatch its identity: the listener takes a send's source `dispatch` from that principal alone, and Dispatch makes every send on its identity, so a send it makes on no identity or one the listener refuses is a Dispatch mention that never arrives.
-A listener that verifies identity tokens takes a bearer on every `/v1` call, so listener `dispatch` also takes a shared token of the run's own (`ENVOY_API_TOKEN`), which the script's own sends and publishes through it carry on curl's standard input; listener `shared` takes no credential.
+Listener `dispatch` and Dispatch have one machine id, `dispatch`, and the listener serves the endpoints at which Dispatch asks for sessions over NATS (`ENVOY_DISPATCH_ENDPOINTS=on`).
+No session registers at it, and neither listener takes a credential.
 Its restart in window d keeps the same settings.
-The notes quote listener `dispatch`'s start line (`listener role marks: …`), which names the principal, at each of its starts, the token's length at each start of Dispatch, and, before the table, listener `dispatch`'s request lines of sends with source `dispatch` by status.
-Cleanup removes the token file with the issuer.
 
 Each session gets one setup prompt, which makes it follow `notifications.dispatch.issue.<KEY>.>` and the run's own team topic `notifications.team.live-delivery-<run>`, and hold a role of its own;
 the listener's registry is then read to show them, and `GET /v1/sessions` to show each session's `delivery` reading `consumer` — read again with the table, and a failure either time
@@ -238,10 +234,11 @@ After the record says that the session stayed on the old path, each event is exp
 So a client that the listener refused during the move must register again by itself.
 
 The listener sends go to listener `dispatch`, and to listener `shared` in window d.
-Every Dispatch mention is expected once, whatever Dispatch answered, in every window but d: Dispatch sends it through listener `dispatch` on its own identity, so one it records failed, a send the listener refused among them, fails the run.
-Window d alone kills that listener, by the rig's design, so there Dispatch cannot reach it:
-its listener calls get a reset from the killed listener's kept port (a picked port refuses the connection), so its mention's attempt, read again from `GET /api/v1/comments/{id}` until it leaves `pending`, is failed with no envelope; an answer that misses the script's 20 s counts the same.
-Nothing was published for such a mention, and window d expects it 0 times (`/0` in the table).
+Every Dispatch mention is expected once, whatever Dispatch answered, in every window but d, so one it records failed fails the run.
+Window d alone kills the listener that Dispatch asks for sessions, so Dispatch cannot send a mention while it is down.
+The script reads that mention's attempt again from `GET /api/v1/comments/{id}` until it leaves `pending`, for 40 s at most.
+An attempt that failed with no envelope published nothing, and window d expects such a mention 0 times (`/0` in the table).
+It expects any other once, as Dispatch sends a pending one when the listener is back.
 
 After each window, the script waits up to `SESSION_DELIVERY_SETTLE_S` for every marker to reach its session, then `SESSION_DELIVERY_HOLD_S` more for a repeat.
 At the end it counts each marker in every transcript the session the event was meant for has had.
@@ -258,10 +255,11 @@ after a Dispatch process dies holding an outbox claim, the claimed event waits o
 The run exits 0 only when every count is the expected one and the order holds.
 For each wrong count, `wrong-counts.txt` lists every transcript line that carries the marker.
 
-`--build-from <rev>` builds the listener, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install --frozen-lockfile --ignore-scripts`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
+`--build-from <rev>` builds listener `shared`, pi-envoy (packed by that revision's own `lib/pack-plugin.sh`), claude-envoy and the `legion` bridge from `<rev>`, extracted with `git archive <rev> | tar -x` into the run's directory, its `bun install --frozen-lockfile --ignore-scripts`, pack and claude-envoy build run with the `bun` on `PATH` (`c3d09eec` and `926040d9` pin Bun 1.3.14 and both install and pack under 1.4.4).
 claude-envoy is that tree's `scripts/build.ts --out` build when its `build.ts` takes `--out`;
 a revision whose `build.ts` does not (`c3d09eec` and `926040d9` among them) is from before pull requests stopped committing `dist/`, and its committed `dist/` and `legion/` are used.
-natsd, fixturebuckets and Dispatch stay this checkout's.
+natsd, fixturebuckets, listener `dispatch` and Dispatch stay this checkout's.
+Dispatch reads a session's state from the presence record that its listener writes, so where `<rev>`'s listener writes none, a mention of either session reaches neither.
 The bridge's argv carries `--replay-user-messages` only when that revision's `claudelaunch.go` (or, before it existed, `runtime/tmux/claude.go`) does.
 `SESSION_DELIVERY_LISTENER_BIN` and `SESSION_DELIVERY_LEGION_BIN` are each, when given, the caller's build of the listener or the bridge from `<rev>`, which the run then does not build.
 The script still reads `<rev>`'s source for how the listener takes its port and for that argv, so each of the two must be built from that tree.
@@ -298,7 +296,6 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_NATSD_BIN` | built here | a prebuilt natsd, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/natsd`) |
 | `SESSION_DELIVERY_FIXTUREBUCKETS_BIN` | built here | a prebuilt `fixturebuckets`, which its caller builds from this checkout (`packages/envoy`, `./internal/testnats/cmd/fixturebuckets`); it provisions the run's NATS before either listener starts |
 | `SESSION_DELIVERY_DISPATCH_BIN` | built here | a prebuilt envoy-dispatch, which its caller builds from this checkout as the test server (`packages/envoy`, `go build -tags testhooks ./cmd/dispatch`) |
-| `SESSION_DELIVERY_OIDC_ISSUER_BIN` | built here | a prebuilt `dev-oidc-issuer`, which its caller builds from this checkout (`packages/envoy`, `./cmd/dev-oidc-issuer`) |
 | `SESSION_DELIVERY_LISTENER_BIN` | built here | a prebuilt envoy-listener, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/envoy`, `./cmd/listener`) |
 | `SESSION_DELIVERY_LEGION_BIN` | built here | a prebuilt `legion`, the bridge, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/daemon`, `./cmd/legion`) |
 | `SESSION_DELIVERY_WEB_DIST` | built here | `--serve` only: Dispatch's web app already built, which its caller builds from this checkout, the directory `bun run build:web` in `packages/dispatch` writes (`packages/dispatch/web/dist`) |

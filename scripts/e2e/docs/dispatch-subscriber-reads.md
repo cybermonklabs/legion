@@ -20,7 +20,8 @@ It knows Dispatch's requests by their reply subject, which begins with `_INBOX_e
 The run makes project `SUBS`, an issue in it and a project document, and registers one session with the listener, as a plugin's heartbeat does, following the issue's topic and the document's.
 Once Dispatch lists the session as the issue's subscriber, it reads `GET /api/v1/issues/{key}/subscribers`, `GET /api/v2/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and `GET /api/v2/artifacts/{id}/subscribers`, each of which must list the session, removes the session from the issue with `DELETE /api/v2/issues/{key}/subscribers/{session_id}`, which must answer 202.
 It judges what the recorder holds from the first of those reads to the request that removes the follow, and keeps it in `subscriber-requests.jsonl`.
-It then reads `GET /api/v1/agents`, which lists every session, and waits until the recorder holds that read, which shows that the recorder sees a read of a whole list.
+It then asks `GET /api/v1/agents`, which reads every session, and waits until the recorder holds that read, which shows that the recorder sees a read of a whole list.
+That request answers `503`: it also asks the role service who holds each role, and this rig runs none.
 
 ## How it fails
 

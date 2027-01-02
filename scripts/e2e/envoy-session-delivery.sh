@@ -26,18 +26,9 @@
 # --serve can start a third, `codex`, a real Codex CLI session, in place of either or beside both
 # (--sessions, below).
 #
-# Listener `dispatch` names Dispatch's principal (ENVOY_DISPATCH_PRINCIPAL,
-# system:serviceaccount:e2e:dispatch) and verifies tokens from packages/envoy/cmd/dev-oidc-issuer.
-# This checkout's issuer is built here unless SESSION_DELIVERY_OIDC_ISSUER_BIN names its caller's
-# build. It replaces a cluster's ServiceAccount token issuer and writes Dispatch's token into a file
-# it rewrites before the token lapses. Dispatch presents that token (ENVOY_ACCOUNT_TOKEN_FILE), as a
-# deployment gives it its identity: the listener takes a send's source dispatch from that principal
-# alone, and Dispatch makes every send on its identity. A listener that verifies identity tokens
-# takes a bearer on every /v1 call, so listener `dispatch` also takes a shared token of the run's
-# own (ENVOY_API_TOKEN), which the script's own calls through it carry on curl's standard input,
-# never on a command line; listener `shared` takes no credential. The notes quote listener
-# `dispatch`'s start line, which names the principal, and, at the table, count its send lines with
-# source dispatch by status.
+# Listener `dispatch` has Dispatch's machine id and serves the endpoints at which Dispatch asks for
+# sessions over NATS (ENVOY_DISPATCH_ENDPOINTS=on); no session registers at it. It is this checkout's
+# build under --build-from too, as Dispatch is. Neither listener takes a credential.
 #
 # Each session reaches NATS only through a socat proxy of its own, which the script can cut. natsd
 # listens on a loopback address of its own (127.0.0.1 off Linux), named in its log, and the
@@ -151,9 +142,9 @@
 #       [--second-followed-issue] [--serve [--log-model-requests] [--sessions <pi,cc,codex>]
 #       [--conversation-fixtures [--codex]]] [--native-attachments plan|normal|mentions]
 #
-# --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
-# instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd,
-# fixturebuckets and Dispatch stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and
+# --build-from <rev> builds listener `shared`, pi-envoy, claude-envoy and the `legion` bridge from
+# <rev> instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd,
+# fixturebuckets, listener `dispatch` and Dispatch stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and
 # SESSION_DELIVERY_LEGION_BIN are each,
 # when given, the caller's build of the listener or the bridge from <rev>, which the run then does
 # not build; it still reads <rev>'s source for how the listener takes its port and for the
@@ -330,8 +321,6 @@
 #                                 this checkout (packages/envoy, ./internal/testnats/cmd/fixturebuckets)
 #   SESSION_DELIVERY_DISPATCH_BIN a prebuilt envoy-dispatch, which its caller builds from this
 #                                 checkout (packages/envoy, ./cmd/dispatch)
-#   SESSION_DELIVERY_OIDC_ISSUER_BIN a prebuilt dev-oidc-issuer, which its caller builds from this
-#                                 checkout (packages/envoy, ./cmd/dev-oidc-issuer)
 #   SESSION_DELIVERY_LISTENER_BIN a prebuilt envoy-listener, which its caller builds from the
 #                                 listener tree: the commit --build-from names, else this
 #                                 checkout (packages/envoy, ./cmd/listener)
@@ -586,14 +575,13 @@ prebuilt_input() {
 prebuilt_input prebuilt_natsd SESSION_DELIVERY_NATSD_BIN program
 prebuilt_input prebuilt_fixturebuckets SESSION_DELIVERY_FIXTUREBUCKETS_BIN program
 prebuilt_input prebuilt_dispatch SESSION_DELIVERY_DISPATCH_BIN program
-prebuilt_input prebuilt_oidc_issuer SESSION_DELIVERY_OIDC_ISSUER_BIN program
 prebuilt_input prebuilt_listener SESSION_DELIVERY_LISTENER_BIN program
 prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 [[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
-readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
-readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
+readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_listener prebuilt_legion prebuilt_web
+readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database."
@@ -619,7 +607,7 @@ else
 fi
 tools=(bun jq curl socat setsid psql git tar mkfifo python3)
 [[ -n "$prebuilt_natsd" && -n "$prebuilt_fixturebuckets" && -n "$prebuilt_dispatch" &&
-   -n "$prebuilt_oidc_issuer" && -n "$prebuilt_listener" && -n "$prebuilt_legion" ]] ||
+   -n "$prebuilt_listener" && -n "$prebuilt_legion" && -z "$build_from" ]] ||
   tools=(go "${tools[@]}")
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
@@ -658,8 +646,6 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/report-port.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$repo_root/scripts/e2e/lib/host-tools.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
@@ -687,7 +673,6 @@ work=$(cd -- "$work" && pwd -P)
 readonly work
 events="$work/events.jsonl"
 : >"$events"
-readonly identity_token_file="$work/dispatch-identity-token"
 
 declare -A pid=()
 declare -A fd=()
@@ -754,11 +739,10 @@ cleanup() {
   stop_label native-model
   stop_codex
   for label in proxy-pi proxy-cc proxy-codex dispatch proxy-dispatch listener-shared listener-dispatch \
-    dev-oidc-issuer natsd model-proxy codex-model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch \
+    natsd model-proxy codex-model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-codex keep-proxy-dispatch keep-dispatch \
     keep-listener-shared keep-listener-dispatch; do
     stop_label "$label"
   done
-  rm -f "$identity_token_file"
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
   [[ -z "$codex_private_dir" ]] || rm -rf -- "$codex_private_dir"
@@ -893,7 +877,6 @@ begin build
 [[ -z "$prebuilt_natsd" ]] || note_prebuilt natsd SESSION_DELIVERY_NATSD_BIN "$prebuilt_natsd" "$prebuilt_natsd_sha256"
 [[ -z "$prebuilt_fixturebuckets" ]] || note_prebuilt fixturebuckets SESSION_DELIVERY_FIXTUREBUCKETS_BIN "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256"
 [[ -z "$prebuilt_dispatch" ]] || note_prebuilt envoy-dispatch SESSION_DELIVERY_DISPATCH_BIN "$prebuilt_dispatch" "$prebuilt_dispatch_sha256"
-[[ -z "$prebuilt_oidc_issuer" ]] || note_prebuilt dev-oidc-issuer SESSION_DELIVERY_OIDC_ISSUER_BIN "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256"
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
 [[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
 [[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
@@ -931,16 +914,16 @@ part_source() {
     printf '%s' "$3"
   fi
 }
-if [[ -z "$prebuilt_natsd$prebuilt_fixturebuckets$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
-  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, fixturebuckets, Dispatch and dev-oidc-issuer from this checkout"
+if [[ -z "$prebuilt_natsd$prebuilt_fixturebuckets$prebuilt_dispatch$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, fixturebuckets, Dispatch and the listener beside it from this checkout"
   sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
   sources_control=$tree_label
 else
   sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
   sources_note+="; fixturebuckets: $(part_source "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256" "built from this checkout")"
   sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
-  sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
   sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
+  [[ -z "$build_from" ]] || sources_note+="; the listener beside Dispatch: built from this checkout"
   sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
   [[ -z "$serve" ]] ||
     sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from this checkout")"
@@ -955,17 +938,18 @@ note "$sources_note"
 natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
 fixturebuckets_bin=${prebuilt_fixturebuckets:-$work/bin/fixturebuckets}
 dispatch_bin=${prebuilt_dispatch:-$work/bin/envoy-dispatch}
-oidc_issuer_bin=${prebuilt_oidc_issuer:-$work/bin/dev-oidc-issuer}
 listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
+dispatch_listener_bin=$listener_bin
+[[ -z "$build_from" ]] || dispatch_listener_bin=$work/bin/envoy-listener-dispatch
 legion_bin=${prebuilt_legion:-$work/bin/legion}
-readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
-if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
+readonly natsd_bin fixturebuckets_bin dispatch_bin listener_bin dispatch_listener_bin legion_bin
+if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -n "$build_from" ]]; then
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build $(scripts/nats-server-stamp.sh) -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
     { [[ -n "$prebuilt_fixturebuckets" ]] || go build $(scripts/nats-server-stamp.sh) -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
     { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
-    { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
-    fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
+    { [[ -z "$build_from" ]] || go build -o "$dispatch_listener_bin" ./cmd/listener; }) >"$work/logs/build-head.log" 2>&1 ||
+    fail "natsd, fixturebuckets, Dispatch or the listener beside it did not build; see $work/logs/build-head.log"
 fi
 if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
   ({ [[ -n "$prebuilt_listener" ]] || (cd "$tree/packages/envoy" && go build -o "$listener_bin" ./cmd/listener); } &&
@@ -1151,22 +1135,13 @@ nats_url="nats://${nats_address}"
 nats_monitor="http://${monitor_address}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
-command "$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
+command "$fixturebuckets_bin" -url "$nats_url" -dispatch-endpoints >"$work/logs/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision $nats_url; see $work/logs/fixturebuckets.log"
 
-(isolated_exec "" -- "$oidc_issuer_bin" --token "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}") \
-  >>"$work/logs/dev-oidc-issuer.log" 2>&1 &
-pid[dev-oidc-issuer]=$!
-await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 60 grep -q 'issuer listening url=' "$work/logs/dev-oidc-issuer.log"
-issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/dev-oidc-issuer.log" | head -n 1)
-[ -n "$issuer_url" ] || fail "dev-oidc-issuer reported no URL in $work/logs/dev-oidc-issuer.log"
-await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 30 test -s "$identity_token_file"
-note "dev-oidc-issuer (pid ${pid[dev-oidc-issuer]}) at ${issuer_url}: Dispatch's token for ${dispatch_identity_principal}, audience ${dispatch_identity_audience}, in ${identity_token_file}"
-listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-
 declare -A listener_port=() proxy_port=()
+listener_takes_held_port() { [[ "$1" == dispatch ]] || ((listener_held == 1)); }
 for name in shared dispatch; do
-  if ((listener_held == 1)); then
+  if listener_takes_held_port "$name"; then
     keep_port "keep-listener-$name" "listener_port[$name]"
   else
     pick_port "listener_port[$name]"
@@ -1192,27 +1167,21 @@ make_session_bucket() {
 }
 launch_listener() {
   local name=$1
-  local -a listener_cmd=("$listener_bin") identity=()
-  if ((listener_held == 1)); then
+  local -a listener_cmd=("$listener_bin") endpoints=()
+  [[ "$name" != dispatch ]] || listener_cmd=("$dispatch_listener_bin") endpoints=(ENVOY_DISPATCH_ENDPOINTS=on)
+  if listener_takes_held_port "$name"; then
     listener_cmd=(python3 "$held_port" exec --from "$keeper_socket_dir/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${listener_cmd[@]}")
   fi
-  [[ "$name" != dispatch ]] || identity=(ENVOY_API_TOKEN="$listener_token" ENVOY_OIDC_ISSUER="$issuer_url"
-    ENVOY_OIDC_AUDIENCE="$dispatch_identity_audience" ENVOY_DISPATCH_PRINCIPAL="$dispatch_identity_principal")
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" ENVOY_CONSUMER_NAMES="$consumer_names" "${identity[@]}" -- "${listener_cmd[@]}") \
+    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" ENVOY_CONSUMER_NAMES="$consumer_names" "${endpoints[@]}" -- "${listener_cmd[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
   pid[listener-$name]=$!
 }
 start_listener() {
-  local name=$1 marks
+  local name=$1
   launch_listener "$name"
   await "listener-$name" "$work/logs/listener-$name.log" 90 listener_ready "$name"
   note "listener $name (pid ${pid[listener-$name]}) healthy at $(listener_url "$name")"
-  if [[ "$name" == dispatch ]]; then
-    marks=$(jq -rR 'fromjson? | select((.msg? // "") | startswith("listener role marks: ")) | .msg' \
-      "$work/logs/listener-$name.log" | tail -n 1)
-    note "listener dispatch names Dispatch's principal ${dispatch_identity_principal} (ENVOY_DISPATCH_PRINCIPAL); its start line: ${marks:-none}"
-  fi
 }
 if [[ "$consumer_names" == fresh ]]; then
   launch_listener shared
@@ -1258,14 +1227,14 @@ start_dispatch() {
       DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
       DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
       DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
-      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
-      ENVOY_MACHINE_ID=dispatch-local ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
+      NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
+      ENVOY_MACHINE_ID=dispatch -- \
       python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
   ) \
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
-  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
+  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it asks for sessions at the endpoints of listener dispatch"
 }
 start_proxy proxy-dispatch
 start_dispatch
@@ -1869,12 +1838,7 @@ record() {
       expected: $expected, answer: ($answer | .[0:2000]), at: $at}' >>"$events"
 }
 listener_post() {
-  local -a post=(curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' -d "$3" -w '\n%{http_code}' "$(listener_url "$1")$2")
-  if [[ "$1" == dispatch ]]; then
-    printf 'Authorization: Bearer %s' "$listener_token" | "${post[@]}" -H @- 2>&1 || true
-  else
-    "${post[@]}" 2>&1 || true
-  fi
+  curl -sS --max-time 20 -X POST -H 'Content-Type: application/json' -d "$3" -w '\n%{http_code}' "$(listener_url "$1")$2" 2>&1 || true
 }
 readonly core_publish_js='
 import { connect } from "@nats-io/transport-node";
@@ -2246,9 +2210,6 @@ if cc_file=$(cc_transcript); then add_transcript cc "$cc_file"; fi
 
 begin table
 session_delivery_shown "the windows are over"
-dispatch_sends=$(jq -rR 'fromjson? | select(.msg? == "listener send" and .source? == "dispatch") | .status' \
-  "$work/logs/listener-dispatch.log" | sort | uniq -c | awk '{printf "%s%s status %s", (NR > 1 ? ", " : ""), $1, $2}')
-note "listener dispatch's send lines with source dispatch: ${dispatch_sends:-none}"
 tally
 bad=0
 lost_ok=1

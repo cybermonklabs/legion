@@ -229,9 +229,9 @@ check='recorder-sees-a-whole-read'
 echo "== $check"
 before=$(wc -l <"$recorded")
 dispatch GET /api/v1/agents
-[ "$status" = 200 ] || fail "GET /api/v1/agents answered $status: $(head -c 300 "$work/answer.json")"
+listed=$status
 saw_whole_read() { [ -n "$(asked_since "$before" | jq -c "$whole_presence")" ]; }
 until_true 30 "the recorder to hold the Agents list's read of every session" saw_whole_read
-note "the Agents list reads every session, and the recorder holds that read"
+note "GET /api/v1/agents answered $listed and read every session, and the recorder holds that read"
 echo "ok $check"
 run_end

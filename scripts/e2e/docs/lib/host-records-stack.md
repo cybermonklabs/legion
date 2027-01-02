@@ -14,7 +14,10 @@ Local Claude runs select the `linux-x64` or `linux-arm64` optional-package binar
 The [local startup command](../host-records-relay.md#local-keeper-startup-check) uses this same installation and packing path.
 With `--host claude` it selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
 
-NATS, two listeners, a development identity issuer and scratch Dispatch run under the shared rig's process tracking.
+NATS, two listeners and scratch Dispatch run under the shared rig's process tracking.
+One listener takes the sessions; the other has Dispatch's machine id and serves the endpoints at which Dispatch asks for sessions over NATS, so Dispatch still reads them while `listener-stop` holds the first one down.
+The run sends to no role, so no role service runs.
+The base Dispatch runs with `DISPATCH_SESSION_DELIVERY=envoy`, which makes it ask at the same endpoints.
 The listener is built with a two-second cycle in place of one minute (`presenceIntervalBuild`), so that its expiry walk keeps ahead of the mail that a schedule lets expire.
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.

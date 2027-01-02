@@ -119,21 +119,19 @@ address_answers() {
 }
 
 start_scratch_dispatch() {
-  local binary=$1 dispatch_token envoy_token
+  local binary=$1 dispatch_token
   shift
   dispatch_token=$(cat "$work/dispatch-token")
-  envoy_token=$(cat "$work/envoy-token")
   mkdir -p "$work/dispatch-home"
   chmod 0700 "$work/dispatch-home"
   DATABASE_URL="$(pg_dsn dispatch)" \
-    DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
+    DISPATCH_AGENT_TOKEN="$dispatch_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
-    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" ENVOY_MACHINE_ID=dispatch-local \
-    ENVOY_URL="http://$listener_host:$port_listener" \
+    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" ENVOY_MACHINE_ID="$envoy_machine_id" \
     start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
+    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" \
     "${dispatch_broker_dispatch_env[@]}" "$@" \
     "$binary"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \

@@ -107,7 +107,6 @@ fi
 prebuilt_reason="this run takes no prebuilt part, since its manifest names the commit each part is built from, and a prebuilt one names none; unset it"
 [ -z "${SESSION_DELIVERY_NATSD_BIN:-}" ] || refuse "SESSION_DELIVERY_NATSD_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_DISPATCH_BIN:-}" ] || refuse "SESSION_DELIVERY_DISPATCH_BIN is set: $prebuilt_reason"
-[ -z "${SESSION_DELIVERY_OIDC_ISSUER_BIN:-}" ] || refuse "SESSION_DELIVERY_OIDC_ISSUER_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_LISTENER_BIN:-}" ] || refuse "SESSION_DELIVERY_LISTENER_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_LEGION_BIN:-}" ] || refuse "SESSION_DELIVERY_LEGION_BIN is set: $prebuilt_reason"
 [ -z "${SESSION_DELIVERY_WEB_DIST:-}" ] || refuse "SESSION_DELIVERY_WEB_DIST is set: $prebuilt_reason"

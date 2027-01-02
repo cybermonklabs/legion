@@ -876,7 +876,6 @@ filegroup(
     name = "reads_delivery_intents",
     srcs = [
         "delivery-intents-db.py",
-        "dispatch-identity.sh",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",

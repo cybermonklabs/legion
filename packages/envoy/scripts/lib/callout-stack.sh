@@ -66,10 +66,9 @@ callout_after_natsd() {
 
 callout_endpoints_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" | grep -o '"dispatch_endpoints":true'; }
 callout_roles_taken_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" | grep -x 'envoy_listener_role_pass_subscribed 1'; }
-callout_role_service_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.msg == "role service started") | .listen][0] // empty' "$1"; }
 callout_before_dispatch() {
   [ "$CALLOUT" = true ] && [ "$WITH_DISPATCH" = true ] || return 0
-  local port_file="$WORK_DIR/dispatch-listener-port" role_service_url setting
+  local port_file="$WORK_DIR/dispatch-listener-port" role_service_url="http://$NATS_HOST:9040" setting
   local -a settings=(PATH="$PATH"
     ENVOY_LISTEN_HOST=127.0.0.1
     ENVOY_API_TOKEN="$LISTENER_API_TOKEN"
@@ -87,11 +86,9 @@ callout_before_dispatch() {
   await 'the listener beside Dispatch' "$DISPATCH_LISTENER_PID" "$DISPATCH_LISTENER_LOG" "http://$awaited/healthz" \
     'its endpoints for Dispatch' callout_endpoints_at
   echo "dev-stack: starting the role service..." >&2
-  start_with_only "$ROLE_SERVICE_LOG" ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:0 \
+  start_with_only "$ROLE_SERVICE_LOG" ENVOY_ROLE_LISTEN_ADDR="$NATS_HOST:9040" \
     NATS_SERVICE_TOKEN_FILE="$callout_role_service_token" NATS_URLS="$NATS_URL" -- "$BIN_DIR/role-service"
   ROLE_SERVICE_PID=$started_pid
-  await 'the role service' "$ROLE_SERVICE_PID" "$ROLE_SERVICE_LOG" "$ROLE_SERVICE_LOG" 'its address' callout_role_service_addr_in
-  role_service_url="http://$awaited"
   await 'the role service' "$ROLE_SERVICE_PID" "$ROLE_SERVICE_LOG" "$role_service_url/readyz" 'its /readyz answering 200' answered_at
   await 'the listener' "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_URL/metrics" "that it takes the role service's messages" callout_roles_taken_at
   echo "dev-stack: role service $role_service_url" >&2

@@ -147,8 +147,8 @@ at_startup() {
   printf 'driver %s\\n' "$rc" >>"$LOG"
   printf 'fixture\\n' >"$work/dispatch-token"
   printf 'fixture\\n' >"$work/envoy-token"
-  app_key_unsets=() dispatch_identity_dispatch_env=() dispatch_broker_dispatch_env=()
-  pg_url=postgres://localhost nats_host=localhost listener_host=localhost port_nats=4222 port_dispatch=5432
+  app_key_unsets=() dispatch_broker_dispatch_env=()
+  pg_url=postgres://localhost nats_host=localhost envoy_machine_id=fixture port_nats=4222 port_dispatch=5432
   dispatch_pid=fixture
   start_held() {
     while [[ $1 != -- ]]; do shift; done
@@ -242,7 +242,7 @@ for (const [driver, evidenceVar, args] of [
       mkdirSync(path.join(release, member), { recursive: true });
     const kit = path.join(dir, "kit");
     mkdirSync(kit);
-    for (const name of ["legion", "legiond", "envoy-dispatch"])
+    for (const name of ["legion", "legiond", "envoy-dispatch", "fixturebuckets"])
       writeFileSync(path.join(kit, name), "", { mode: 0o755 });
     writeFileSync(
       startup,
@@ -359,7 +359,7 @@ set -T
       expect(readFileSync(path.join(dir, "built-argv"), "utf8").split("\0").slice(0, -1)).toEqual([
         path.join(root, "scripts/e2e/lib/built-from.sh"),
         release,
-        ...["legion", "legiond", "envoy-dispatch"].map((name) => path.join(kit, name)),
+        ...["legion", "legiond", "envoy-dispatch", "fixturebuckets"].map((name) => path.join(kit, name)),
       ]);
       expect(readFileSync(path.join(evidence, "build-info.txt"), "utf8")).toBe("fixture build\n");
     }

@@ -77,7 +77,9 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 
 - `address_answers HOST PORT` succeeds when `HOST:PORT` accepts a TCP connection from this machine within 10 seconds: `start_docker_postgres`'s dial, bounded because a connect to an address nothing routes waits out the kernel's retries, minutes.
 
-- `start_scratch_dispatch BINARY [VAR=VALUE...]` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres, NATS and listener (`listener_host` and `port_listener`, the caller's), trusting `X-Dispatch-User` as a scratch Dispatch does.
+- `start_scratch_dispatch BINARY [VAR=VALUE...]` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres and NATS, trusting `X-Dispatch-User` as a scratch Dispatch does.
+  Its machine id is `envoy_machine_id`, the caller's, which its listener has too: that listener serves the endpoints at which Dispatch asks for sessions (`ENVOY_DISPATCH_ENDPOINTS=on`).
+  No role service runs, so this Dispatch sends to no role, and its Agents list answers `503`.
   The server gets a scratch home, `rig_path` and each optional assignment, but receives none of `app_key_unsets`; the helper sets `dispatch_base`.
 
 - `scratch_legion_config` prints the `legion.yaml` keys every scratch rig's daemon takes: the run's project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch with `dispatch_token_broker`, the design gate off, `admission_cap: 1` and `worker_wakes_per_minute: 0`.

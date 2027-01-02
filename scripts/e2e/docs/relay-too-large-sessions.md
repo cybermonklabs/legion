@@ -255,7 +255,7 @@ The driver gives `envoy-session-delivery.sh` its own `SESSION_DELIVERY_EVIDENCE_
 It gives it `ENVOY_CONSUMER_NAMES=fixed` the same way, and `manifest.json` records that value under `command.harness.env` and `inputs_env`.
 The harness hands that naming mode to both listeners, and the sizes helper names each session's consumer `s-<session>` (`bus.SessionConsumerName`), the name the fixed mode gives it, which step 1 and every settle wait read.
 In the fresh mode the listeners would name that consumer `session~<random>`, and no consumer `s-<session>` would exist.
-The driver refuses the harness's prebuilt parts (`SESSION_DELIVERY_NATSD_BIN`, `SESSION_DELIVERY_DISPATCH_BIN`, `SESSION_DELIVERY_OIDC_ISSUER_BIN`, `SESSION_DELIVERY_LISTENER_BIN`, `SESSION_DELIVERY_LEGION_BIN` and `SESSION_DELIVERY_WEB_DIST`) with exit `2`: the harness then builds every part from the commits the manifest names, since the driver cannot tell which commit built a part its caller hands it.
+The driver refuses the harness's prebuilt parts (`SESSION_DELIVERY_NATSD_BIN`, `SESSION_DELIVERY_DISPATCH_BIN`, `SESSION_DELIVERY_LISTENER_BIN`, `SESSION_DELIVERY_LEGION_BIN` and `SESSION_DELIVERY_WEB_DIST`) with exit `2`: the harness then builds every part from the commits the manifest names, since the driver cannot tell which commit built a part its caller hands it.
 Every other `SESSION_DELIVERY_*` variable (such as the model, the Claude Code version or the Codex endpoint) passes through unchanged.
 The driver unsets any caller `NATS_*` variables before invoking `natscli`.
 

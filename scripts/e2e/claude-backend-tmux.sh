@@ -209,8 +209,6 @@ pass() { printf 'ok %s\n' "$check"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
 . "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
@@ -274,7 +272,6 @@ cleanup() {
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
-  stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
@@ -769,10 +766,9 @@ start_nats
 note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
 
 
-provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" -dispatch-endpoints
 
 (cd "$root" && "$realbin/bun" install --frozen-lockfile --ignore-scripts >/dev/null)
-dispatch_identity_start
 dispatch_broker_start
 start_listener
 # shellcheck disable=SC2119 # the Claude Code proof's Dispatch takes no setting of its own

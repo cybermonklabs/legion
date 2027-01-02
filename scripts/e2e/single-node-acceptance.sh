@@ -135,8 +135,6 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
 . "$root/scripts/e2e/lib/rig-services.sh"
 rig_path=$PATH
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
 . "$root/scripts/e2e/lib/dispatch-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
@@ -370,7 +368,6 @@ teardown() {
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_github_pid"
-  stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
 
@@ -496,15 +493,7 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  # Dispatch's identity at the listener (dispatch_identity_start) goes into the override below, as
-  # more of the listener's own settings. Compose reads each value as a double-quoted YAML scalar and
-  # interpolates it, so none may hold a quote, a backslash, a dollar sign or a line break. Check them
-  # all before the override is written.
-  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
-  for setting in "${dispatch_identity_listener_env[@]}"; do
-    [[ $setting =~ $setting_grammar ]] ||
-      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
-  done
+  envoy_machine_id=legion-sna-$$
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
@@ -531,23 +520,23 @@ services:
       ENVOY_WEBHOOKS: github
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$verdict_app_id"
+      ENVOY_DISPATCH_ENDPOINTS: "on"
 EOF
-  for setting in "${dispatch_identity_listener_env[@]}"; do
-    printf '      %s: "%s"\n' "${setting%%=*}" "${setting#*=}"
-  done >>"$work/envoy.compose.yml"
+  [ -z "$ci_delivery" ] ||
+    printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
   envoy_compose_started=1
   local up=0 rig_docker_complete=no
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
+    --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+  [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+  [[ $rig_docker_complete == yes && $up == 0 ]] || fail "NATS did not come up; see logs/envoy-compose.log"
+  provision_fixture_buckets "$kit/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" -dispatch-endpoints
   if [ -n "$ci_delivery" ]; then
-    printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
-      --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
-    [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
-    [[ $rig_docker_complete == yes && $up == 0 ]] || fail "NATS did not come up; see logs/envoy-compose.log"
     provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
       fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
   fi
   envoy_compose_answered=
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="$envoy_machine_id" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
     envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
@@ -1232,11 +1221,12 @@ if [ -z "$kit" ]; then
   if [ -d "$source_root/packages/daemon/cmd/legiond" ]; then
     (cd "$source_root/packages/daemon" && go build -o "$kit/legiond" ./cmd/legiond)
   fi
-  (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
+  (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch &&
+    go build $(scripts/nats-server-stamp.sh) -o "$kit/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 fi
 kit_binaries=(legion)
 [ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
-kit_binaries+=(envoy-dispatch)
+kit_binaries+=(envoy-dispatch fixturebuckets)
 for binary in "${kit_binaries[@]}"; do
   [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
 done
@@ -1275,7 +1265,6 @@ ln -s "$kit/legion" "$work/legion"
 start_docker_postgres
 (umask 077 && printf '%s\n' "$(pg_dsn legion)" >"$work/store-dsn")
 note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
-dispatch_identity_start
 dispatch_broker_start
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
 listener_host=$nats_host

@@ -148,17 +148,18 @@ make_state_dir() {
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
+  envoy_machine_id=$deployment_tag-$$
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$deployment_tag-$$" NATS_URLS="nats://$nats_host:$port_nats" \
+    ENVOY_MACHINE_ID="$envoy_machine_id" ENVOY_DISPATCH_ENDPOINTS=on NATS_URLS="nats://$nats_host:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
-    PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
+    PATH="$rig_path" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
 
 start_dispatch() {
-  listener_host=127.0.0.1 start_scratch_dispatch "$work/envoy-dispatch" "$@"
+  start_scratch_dispatch "$work/envoy-dispatch" "$@"
 }
 
 start_daemon() {

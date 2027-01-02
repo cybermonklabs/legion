@@ -1607,7 +1607,7 @@ services_postgres=$work/services/postgres-url
 
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
+    ENVOY_MACHINE_ID="$tag" ENVOY_DISPATCH_ENDPOINTS=on NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
     start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$listener_binary"
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
@@ -1674,7 +1674,7 @@ listener_up() {
   local fixture_binary
   rig_program listener_binary SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener
   rig_program fixture_binary SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-  FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
+  FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" -dispatch-endpoints >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the operator-managed buckets; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
@@ -1720,26 +1720,20 @@ start_listening() {
 }
 
 start_dispatch() {
-  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
-  local listener token_file nats driver binary server
+  local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log
+  local nats driver binary server
   local RIG_DISPATCH_NATS_URL
   : >"$log"
   rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
     fail "Dispatch's build failed; see $log"
   server=$binary
   if [ "${3:-}" = with-comments ]; then
-    listener=$(service_value ENVOY_URL)
-    [[ $listener =~ ^http://127\.0\.0\.1:([0-9]+)$ ]] || fail "the batch has no loopback Envoy listener in $services_env"
-    port=${BASH_REMATCH[1]}
-    token_file=$(service_value ENVOY_TOKEN_FILE)
-    [ -s "$token_file" ] || fail "the batch has no Envoy token file in $services_env"
     nats=$(service_value ENVOY_NATS_URL)
     [ -n "$nats" ] || fail "the batch has no NATS URL in $services_env"
     driver=$R/dispatch-server
     {
-      printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
-      printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
-      printf '%s\n' 'export ENVOY_TOKEN NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
+      printf '%s\n' '#!/usr/bin/env bash' 'unset DISPATCH_TEST_ENVOY_STAND_IN DISPATCH_NATS_DISABLED' \
+        'export NATS_URLS="$RIG_DISPATCH_NATS_URL"' 'unset RIG_DISPATCH_NATS_URL'
       printf 'export ENVOY_MACHINE_ID=%q\n' "$tag"
       printf 'exec %q "$@"\n' "$binary"
     } >"$driver"
@@ -1748,7 +1742,7 @@ start_dispatch() {
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
   start_broker
-  DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=${4:-1} FAKE_BROKER_PORT=$broker_port \
+  DATABASE_URL=$url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=${4:-1} FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
     'dispatch: listening".*["=]127\.0\.0\.1:([0-9]+)' dispatch_port bash "$checkout/packages/dispatch/e2e/run-server.sh"

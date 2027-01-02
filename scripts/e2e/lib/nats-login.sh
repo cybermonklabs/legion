@@ -56,21 +56,16 @@ nats_login_serve() {
     grep -qF 'calloutd: ready' "$evidence/logs/calloutd.log"
 }
 
-_role_service_reports() {
-  role_service_url=$(jq -Rr 'fromjson? | select(.msg == "role service started") | "http://" + .listen' \
-    "$evidence/logs/role_service.log" | head -n1)
-  [ -n "$role_service_url" ]
-}
-
 _listener_takes_roles() {
   curl -fsS --max-time 5 "$1/metrics" | grep -q '^envoy_listener_role_pass_subscribed 1$'
 }
 
 start_role_service() {
-  start_with_settings role_service NATS_URLS="$nats_url" ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:0 \
+  local address=${nats_url#nats://}
+  address=${address%:*}:9040
+  role_service_url=http://$address
+  start_with_settings role_service NATS_URLS="$nats_url" ENVOY_ROLE_LISTEN_ADDR="$address" \
     "${_nats_login_role_service_env[@]}" -- "$1/envoy-role-service"
-  await_start role_service "$role_service_pid" 60 "the role service to report its address" _role_service_reports
-  _role_service_reports
   await_start role_service "$role_service_pid" 60 "the role service to be ready" \
     curl -fsS --max-time 5 "$role_service_url/readyz"
   until_true 60 "the listener to take the role service's messages" _listener_takes_roles "$2"

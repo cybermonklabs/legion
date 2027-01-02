@@ -10,8 +10,6 @@ note() { printf '%s\n' "$*" >&2; }
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
-# shellcheck source-path=SCRIPTDIR source=dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
 database=host_records_$$_${RANDOM}
@@ -51,7 +49,6 @@ build natsd packages/envoy ./internal/testnats/cmd/natsd $(nats_server_stamp "$r
 build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets $(nats_server_stamp "$root/packages/envoy")
 build envoy-listener packages/envoy ./cmd/listener -ldflags '-X main.presenceIntervalBuild=2s'
 build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
-build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer
 build legion packages/daemon ./cmd/legion
 selected_hosts=,${HOST_RECORDS_HOSTS:?expected the selected packed hosts},
 if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
@@ -132,19 +129,19 @@ advertised_nats_port=$nats_port
 if [ "$advertise" != 127.0.0.1 ]; then
   start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
 fi
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
-dispatch_identity_start
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" -dispatch-endpoints
 keep_port listener_socket local_listener_port
 access_broker=
 access_broker_pid=
 calloutd_pid=
 broker_listener_env=()
+broker_account_token=$work/broker-account-token
 if [[ $selected_hosts == *,pi,* || $selected_hosts == *,codex,* ]]; then
   FAKE_BROKER_PORT='' start_process access_broker "$work/bin/cipher-fake"
   await_start access_broker "$access_broker_pid" 120 'the scoped broker fixture to report its port' report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:'
   access_broker="http://127.0.0.1:$(report_port "$work/logs/access_broker.log" 'fake broker listener on 127\.0\.0\.1:')"
-  broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token")
+  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$broker_account_token")
+  broker_listener_env=(ENVOY_AGENT_SECRETS_URL="$access_broker" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$broker_account_token")
 fi
 if [[ $selected_hosts == *,codex,* ]]; then
   start_process calloutd "$work/bin/calloutd" -keys "$work/nats-callout" -nats "$nats_url" -introspect "$access_broker/v1/oauth/introspect"
@@ -164,10 +161,9 @@ start_listener() {
 }
 start_listener
 setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-listener-home" \
-  NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed \
-  ENVOY_API_TOKEN=host-records-isolated-listener "${dispatch_identity_listener_env[@]}"
+  NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch ENVOY_CONSUMER_NAMES=fixed ENVOY_DISPATCH_ENDPOINTS=on
 start_held dispatch_listener port_dispatch_listener ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
-await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 -H 'Authorization: Bearer host-records-isolated-listener' "http://127.0.0.1:$port_dispatch_listener/healthz"
+await_start dispatch_listener "$dispatch_listener_pid" 90 'Dispatch listener health' curl -fsS --max-time 5 "http://127.0.0.1:$port_dispatch_listener/healthz"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\""
 created=1
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$sessions\""
@@ -177,16 +173,16 @@ mkdir -p "$work/web"
 printf '<!doctype html><title>Host records proof</title>\n' >"$work/web/index.html"
 keep_port dispatch_socket local_dispatch_port
 broker_dispatch_env=()
-if [ -n "$access_broker" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/dispatch-listener-token"); fi
+if [ -n "$access_broker" ]; then broker_dispatch_env=(DISPATCH_AGENT_SECRETS_URL="$access_broker" DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$broker_account_token"); fi
 start_dispatch() {
-  local binary=$1
+  local binary=$1 base_env=()
+  [ "$binary" != "$work/bin/dispatch-base" ] || base_env=(DISPATCH_SESSION_DELIVERY=envoy)
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/dispatch-home" \
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
     DISPATCH_SERVER_URL="http://127.0.0.1:$local_dispatch_port" DISPATCH_PROOF_ORIGINS="$dispatch_origin$gate_origins" \
     DISPATCH_WEB_DIST="$work/web" DISPATCH_SIGNING_KEY="$signing_key" NATS_URLS="$nats_url" \
-    ENVOY_URL="http://127.0.0.1:$port_dispatch_listener" "${dispatch_identity_dispatch_env[@]}" \
-    "${broker_dispatch_env[@]}"
+    ENVOY_MACHINE_ID=dispatch "${base_env[@]}" "${broker_dispatch_env[@]}"
   start_kept dispatch dispatch_socket DISPATCH_LISTEN_FD "${setting_flags[@]}" --env "DISPATCH_PORT=$local_dispatch_port" -- "$binary"
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS --max-time 5 "http://127.0.0.1:$local_dispatch_port/healthz"
 }

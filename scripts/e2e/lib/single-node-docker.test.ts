@@ -36,7 +36,7 @@ rig_docker_wait=${wait} rig_service_wait=${serviceWait} rig_build_wait=600 rig_b
 work=${shellQuote(path.join(dir, "work"))} evidence=$work/evidence source_root=$work
 pg_container=pg-test rig_postgres_id=cid rig_postgres_creating= listener_container=listener-test
 compose_project=legion-sna-test envoy_compose_file=$work/compose.yml
-envoy_compose_started= envoy_compose_answered= dispatch_identity_listener_env=(ENVOY_OIDC_ISSUER=x)
+envoy_compose_started= envoy_compose_answered= kit=$work/kit
 port_nats= port_listener= verdict_app_id=1 run_word=test nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
 note() { :; }
@@ -45,6 +45,7 @@ git() { case $* in *rev-parse*) echo c0ffee ;; esac; }
 free_port() { local n=40000; [ ! -f "$STATE/port" ] || read -r n <"$STATE/port"; echo $((n + 1)) >"$STATE/port"; echo $((n + 1)); }
 until_true() { shift 2; "$@"; }
 listener_answers() { :; }
+provision_fixture_buckets() { echo "provisioned $*" >>"$LOG"; }
 cat() { if [ $# = 0 ]; then command cat; else echo secret; fi; }
 ${["rig_on_docker", "rig_docker", "rig_psql"].map(rigFunctions).join("\n")}
 ${body}
@@ -526,52 +527,20 @@ start_envoy${success ? "\nremove_envoy || exit $?" : ""}`,
     });
     if (success) {
       expect(ran.lines).toContain("docker logs listener-test");
+      const provisioned = ran.lines.findIndex((line) => line.startsWith("provisioned "));
+      const ups = ran.lines.flatMap((line, at) =>
+        /^docker compose .+ up(?: |$)/.test(line) ? [at] : []
+      );
+      expect(ups).toHaveLength(2);
+      expect(ran.lines[provisioned]).toEndWith(" -dispatch-endpoints");
+      expect(ups.map((at) => at < provisioned)).toEqual([true, false]);
       expect(readFileSync(path.join(dir, "work/evidence/logs/listener.log"), "utf8")).toBe(
         "listener message\n"
       );
       expect(readFileSync(path.join(dir, "work/envoy.compose.yml"), "utf8")).toEndWith(
-        '      ENVOY_VERDICT_APP_ID: "1"\n      ENVOY_OIDC_ISSUER: "x"\n'
+        '      ENVOY_VERDICT_APP_ID: "1"\n      ENVOY_DISPATCH_ENDPOINTS: "on"\n'
       );
     }
-  });
-}
-
-// The override holds each identity value in a double-quoted YAML scalar that Compose interpolates.
-// The refused setting comes after an accepted one, so a check made while writing would leave that one.
-for (const [character, value] of [
-  ["a quote", 'x"y'],
-  ["a backslash", "x\\y"],
-  ["a dollar sign", "x$y"],
-  ["a line break", "x\ny"],
-] as const) {
-  test(`start_envoy refuses an identity setting with ${character} before it writes the override`, () => {
-    const dir = scene("exit 0");
-    const compose = path.join(dir, "work/packages/envoy/deploy/compose");
-    mkdirSync(compose, { recursive: true });
-    writeFileSync(path.join(compose, "single-node.compose.yml"), "");
-    const ran = run(
-      dir,
-      singleNodeScript(
-        dir,
-        `${["envoy_compose", "start_envoy"].map(singleNodeFunctions).join("\n")}
-build_envoy_image() { :; }
-dispatch_identity_listener_env=(ENVOY_OIDC_AUDIENCE=fixture ${shellQuote(`ENVOY_OIDC_ISSUER=${value}`)})
-start_envoy`,
-        "1",
-        "1"
-      )
-    );
-    expect({
-      code: ran.code,
-      lines: ran.lines,
-      override: existsSync(path.join(dir, "work/envoy.compose.yml")),
-    }).toEqual({
-      code: 1,
-      lines: [
-        `fail: Dispatch's identity setting ENVOY_OIDC_ISSUER cannot be written into ${path.join(dir, "work")}/envoy.compose.yml`,
-      ],
-      override: false,
-    });
   });
 }
 

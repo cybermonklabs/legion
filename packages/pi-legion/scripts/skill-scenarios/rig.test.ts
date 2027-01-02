@@ -984,7 +984,7 @@ test.each([
 );
 
 test.skipIf(withoutPython)(
-  "start_dispatch with-comments answers the settings probe of run-server.sh, then serves with the given database, bus and Envoy token",
+  "start_dispatch with-comments answers the settings probe of run-server.sh, then serves with the given database and bus",
   () => {
     const dir = freshDir("dispatch-with-comments");
     mkdirSync(path.join(dir, "logs"));
@@ -996,11 +996,11 @@ test.skipIf(withoutPython)(
         'case "$*" in',
         "  settings)",
         `    echo settings >>${JSON.stringify(seen)}`,
-        `    echo '{"settings":[{"name":"DISPATCH_TEST_EMBEDDER_OFF"}]}'`,
+        `    echo '{"settings":[{"name":"DISPATCH_TEST_EMBEDDER_OFF"},{"name":"DISPATCH_TEST_ENVOY_STAND_IN"}]}'`,
         "    ;;",
         "  '')",
         '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
-        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_MACHINE_ID|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
+        `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|DISPATCH_TEST_ENVOY_STAND_IN|ENVOY_[A-Z_]+|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
         `    echo '{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:'"$DISPATCH_PORT"'"}'`,
         "    ;;",
         "  *) exit 2 ;;",
@@ -1009,14 +1009,8 @@ test.skipIf(withoutPython)(
       ].join("\n"),
       { mode: 0o755 }
     );
-    const token = fixtureSecret("envoy");
-    const tokenFile = path.join(dir, "envoy-token");
-    writeFileSync(tokenFile, `${token}\n`);
     const { url: nats } = natsWithToken();
-    writeFileSync(
-      path.join(dir, "services-env"),
-      `ENVOY_URL=http://127.0.0.1:7\nENVOY_NATS_URL=${nats}\nENVOY_TOKEN_FILE=${tokenFile}\n`
-    );
+    writeFileSync(path.join(dir, "services-env"), `ENVOY_NATS_URL=${nats}\n`);
     const database = "postgres://rig@127.0.0.1:5999/run_fixture?sslmode=disable";
     const result = bash(
       [
@@ -1038,8 +1032,6 @@ test.skipIf(withoutPython)(
       "settings",
       `DATABASE_URL=${database}`,
       "ENVOY_MACHINE_ID=t",
-      `ENVOY_TOKEN=${token}`,
-      "ENVOY_URL=http://127.0.0.1:7",
       `NATS_URLS=${nats}`,
     ]);
   }
