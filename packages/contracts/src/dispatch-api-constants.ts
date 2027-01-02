@@ -839,8 +839,9 @@ export const KEPT_FORWARD_UNCONFIRMED_CAUSE = "The holder may already have the m
 
 /**
  * The failure an earlier release of Dispatch settled an attempt with when a deferred copy's forward
- * to the role's holder was not confirmed. Attempts that release stored still carry it, so the
- * dashboard still warns of a second delivery for it; this build never writes it.
+ * to the role's holder was not confirmed. Attempts that release stored still carry it, so
+ * `rolesend.SaysPossiblyDelivered` still reads it as possibly delivered; this build never
+ * writes it.
  */
 const EARLIER_RELEASE_KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";

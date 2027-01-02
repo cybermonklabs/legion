@@ -1176,8 +1176,7 @@ the copy's id; or `too_large`, where the copy with the header that names where i
 published does not fit the bus. The attempt's error says which, and a notice with no cause, from
 a listener of an earlier release, reads as the end of the hour. When the attempt read `sent`, the
 notice says `forward_unconfirmed`, or an earlier try of the attempt got no answer, the
-attempt's error says that a session may already have the message, and the targeted message's card
-warns beside its Retry that sending it in a different mode delivers it again. A notice that
+attempt's error says that a session may already have the message. A notice that
 reaches Dispatch before it has recorded the attempt settles it all the same: Dispatch records the
 forward of the copy (`kept_delivery_forwards`) or its end and its cause
 (`kept_delivery_expiries`), and records the attempt `sent` or `failed` when its send reports. A

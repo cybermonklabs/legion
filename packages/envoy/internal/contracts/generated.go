@@ -145,7 +145,7 @@ const GithubPushForcedField = "forced"
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
-// and the string the dashboard keys its retry wording on cannot drift apart.
+// and the string rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const ReceiptTimeoutCause = "The listener didn't answer within the send window; the message may already have been delivered."
 
 // NoLiveSession opens the listener's refusal of a session it will not answer for ("no live
@@ -162,20 +162,18 @@ const DeletedPostDeliveryError = "ended by the post's delete"
 // StoreUnconfirmedCause is what a delivery attempt records when the listener answered its send
 // 503 with the code that says the message may be stored (listenerwire.CodeMaybeStored). Generated
 // from STORE_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the string
-// the dashboard keys its retry wording on cannot drift apart.
+// rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const StoreUnconfirmedCause = "The listener sent the message but could not confirm it was stored; the message may already have been delivered."
 
 // KeptForwardUnconfirmedCause is the last sentence of the failure a delivery attempt of a post to
 // a role records when the copy the listener deferred for the role ended after a forward of it to
 // the role's holder began and was never confirmed (bus.KeptCopyExpiry.ForwardUnconfirmed).
 // Generated from KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the sentence Dispatch
-// ends that failure with and the sentence the dashboard keys its retry wording on cannot drift
-// apart.
+// ends that failure with and the sentence rolesend.SaysPossiblyDelivered reads cannot drift apart.
 const KeptForwardUnconfirmedCause = "The holder may already have the message."
 
 // HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
-// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
-// string the dashboard keys its retry wording on cannot drift apart.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts.
 const HiddenDeliveryCause = "the delivery failed"
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from

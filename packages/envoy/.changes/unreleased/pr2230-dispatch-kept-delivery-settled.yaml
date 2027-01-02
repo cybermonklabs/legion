@@ -33,9 +33,9 @@ body: |-
   the holder of role:<token> was not confirmed. The holder may already have the message.", whose
   last sentence is `KEPT_FORWARD_UNCONFIRMED_CAUSE` (generated into Go as
   `contracts.KeptForwardUnconfirmedCause`),
-  one of the causes the dashboard warns of a second delivery on (`POSSIBLY_DELIVERED_CAUSES`): its
-  card says beside Retry that sending it in a different mode delivers it again. An attempt a
-  session already answered is left as it is, a repeated notice settles nothing twice, and a notice
+  one of the causes whose send may already have reached the recipient (`POSSIBLY_DELIVERED_CAUSES`).
+  An attempt a session already answered is left as it is, a repeated notice settles nothing twice,
+  and a notice
   naming a post the store holds no delivery of to its role, or an envelope other than that of the
   copy at the sequence it names, is passed over with one Error line: a notice stored for one role
   settles no attempt of another role's, and blocks none of its notices.
