@@ -77,7 +77,7 @@ create function verification_landed_owners(p_repo text, p_number integer, p_head
           and h.base_ref = landing.base_ref and h.number <> landing.number and h.state = 'merged'
         offset 0
       ) merged
-      where landing.depth < 9
+      where landing.depth < 8
     )
     select distinct landing.repo, landing.number from landing where landing.depth > 0
   ) landed
