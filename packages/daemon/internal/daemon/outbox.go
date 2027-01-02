@@ -4300,7 +4300,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			var err error
 			stop, err = store.ClaimStartStop(ctx, tx, token, row.ID)
-			return stop != 0, err
+			return false, err
 		})
 		if err != nil {
 			return err
