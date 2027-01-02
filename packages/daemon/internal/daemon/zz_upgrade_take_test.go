@@ -932,9 +932,12 @@ func (k *takeRun) take(c *stepClaimant, prompt shimwire.Prompt) {
 		class, difference := "task", ""
 		if k.every == nil {
 			class, difference = k.classify(prompt.Message)
+			if class == "other" && strings.HasPrefix(prompt.DeliveryID, "relaunch:") {
+				class = "relaunch"
+			}
 		}
 		p := takePrompt{at: k.since(), token: string(c.token), session: c.session, boot: c.bootToken, class: class, delivery: prompt.DeliveryID, live: turn != nil && turn.live}
-		if k.row.crash && !k.crashed && class != "other" && turn == nil {
+		if k.row.crash && !k.crashed && takesWork(class) && turn == nil {
 			k.crashed, p.unconfirmed = true, true
 			k.prompts = append(k.prompts, p)
 			k.note("CRASH the process of %s in %s ends after it received %s as %s and before it confirms it: %.200q", c.token, c.session, prompt.DeliveryID, class, prompt.Message)
@@ -975,10 +978,14 @@ func (k *takeRun) take(c *stepClaimant, prompt shimwire.Prompt) {
 	switch {
 	case turn == nil:
 		k.turns[c.token] = &takeTurn{c: c, due: time.Now().Add(takeTaskTurnLasts), prompt: index}
-	case !turn.live && index >= 0 && k.prompts[index].class != "other" && (turn.prompt < 0 || k.prompts[turn.prompt].class == "other"):
+	case !turn.live && index >= 0 && takesWork(k.prompts[index].class) && (turn.prompt < 0 || !takesWork(k.prompts[turn.prompt].class)):
 		turn.prompt, turn.due = index, time.Now().Add(takeTaskTurnLasts)
 	}
 }
+
+// takesWork is false for a text that gives the agent no task of its own: a relaunch's record still counts as a
+// text the agent was given, so it counts against one text, but the stand-in reports on the task alone.
+func takesWork(class string) bool { return class != "other" && class != "relaunch" }
 
 func (k *takeRun) classify(text string) (class, difference string) {
 	body := k.facts.Old.Text
@@ -1026,7 +1033,7 @@ func (k *takeRun) endTurns() {
 		old := false
 		if k.every != nil && turn.prompt >= 0 {
 			k.every(turn.c, k.prompts[turn.prompt])
-		} else if turn.prompt >= 0 && k.prompts[turn.prompt].class != "other" {
+		} else if turn.prompt >= 0 && takesWork(k.prompts[turn.prompt].class) {
 			p := k.prompts[turn.prompt]
 			old = strings.HasPrefix(p.class, "old")
 			if old && k.row.silent {
