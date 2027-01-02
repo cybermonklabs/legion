@@ -2568,11 +2568,15 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. It writes each message it stores to disk before it answers the sender, so a stored message
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
 is still there after the machine lost power. The setting is `sync_interval: always` in
 `single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
 setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
-same volume, with its messages. After a change of `single-node.nats.conf`, run
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again, so keep the checkout where it is. After you move the checkout, or change its version,
+run the `up` command from it again. After a change of `single-node.nats.conf` alone, run
 `docker compose -f single-node.compose.yml restart nats`.
 
 A restart keeps the last 72 hours of events, and the subscriptions and role claims of every

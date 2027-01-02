@@ -28,6 +28,8 @@ of_project() { docker "$@" --filter "label=com.docker.compose.project=$project";
 cleanup() {
   local status=$?
   if [ -n "$made" ]; then
+    docker compose -p "$project" logs --timestamps >"$evidence/compose.log" 2>&1 || :
+    of_project ps -aq | xargs -r docker inspect >"$evidence/containers.json" || :
     of_project ps -aq | xargs -r docker rm -f -v >/dev/null || :
     of_project volume ls -q | xargs -r docker volume rm -f >/dev/null || :
     docker image rm -f "$image" >/dev/null 2>&1 || :
@@ -40,7 +42,8 @@ trap cleanup EXIT
 for tool in docker go sudo systemctl; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-docker compose version >/dev/null || fail "docker compose is not installed"
+docker compose version || fail "docker compose is not installed"
+docker version --format 'Docker {{.Server.Version}}, client {{.Client.Version}}' || fail "Docker does not answer"
 sudo -n true || fail "sudo asks for a password, and the proof restarts Docker"
 [ -z "$(of_project ps -aq)$(of_project volume ls -q)" ] ||
   fail "this machine holds containers or a volume of $project: the proof makes and removes them, so it runs on a machine without the setup"
@@ -55,7 +58,7 @@ echo "the Envoy image built after $((SECONDS - started))s"
 check=setup
 (
   cd "$root/packages/envoy"
-  ONE_MACHINE_IMAGE_TAG=$tag ONE_MACHINE_EVIDENCE_DIR=$evidence \
+  ONE_MACHINE_IMAGE_TAG=$tag \
     go test -tags onemachine -count=1 -timeout 45m -run '^TestTheOneMachineSetup$' -v ./internal/singlenodetest
 )
 

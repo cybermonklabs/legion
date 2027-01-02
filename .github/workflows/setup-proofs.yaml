@@ -7,6 +7,7 @@ on:
       - .github/workflows/setup-proofs.yaml
       - packages/envoy/deploy/compose/buckets.Dockerfile*
       - packages/envoy/deploy/compose/single-node.*
+      - packages/envoy/docker/Dockerfile*
       - packages/envoy/internal/singlenodetest/**
       - scripts/e2e/lib/run-verdict.sh
       - scripts/e2e/lib/transcript.sh
@@ -34,7 +35,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/envoy/go.mod
-          cache-dependency-path: packages/envoy/go.sum
+          cache: false
       - name: Run the setup with Docker Compose
         env:
           ONE_MACHINE_EVIDENCE_DIR: ${{ runner.temp }}/evidence

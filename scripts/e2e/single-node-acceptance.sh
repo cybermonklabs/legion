@@ -511,7 +511,7 @@ services:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    command: [--config=/etc/nats/single-node.conf, --name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:

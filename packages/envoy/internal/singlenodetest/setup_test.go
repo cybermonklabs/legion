@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,6 +28,9 @@ const (
 	hubURL      = "nats://127.0.0.1:4222"
 	monitorURL  = "http://127.0.0.1:8222"
 
+	sender   = "ses_sender"
+	receiver = "ses_receiver"
+
 	upBound    = 15 * time.Minute
 	readyBound = 2 * time.Minute
 )
@@ -39,55 +41,67 @@ type setup struct {
 }
 
 // TestTheOneMachineSetup starts the setup with Docker Compose on a machine that holds none.
+// scripts/e2e/one-machine-setup.sh runs it, keeps the containers' logs and removes the setup.
 func TestTheOneMachineSetup(t *testing.T) {
 	tag := os.Getenv("ONE_MACHINE_IMAGE_TAG")
 	require.NotEmpty(t, tag, "ONE_MACHINE_IMAGE_TAG names the Envoy image of this checkout")
-	earlier := setup{imageTag: tag, files: []string{"testdata/earlier.compose.yml"}}
-	current := setup{imageTag: tag}
-	t.Cleanup(func() {
-		current.keepLogs(t)
-		current.compose(t, "down", "--volumes")
-	})
+	current := setup{imageTag: tag, files: []string{"testdata/limits.compose.yml"}}
+	earlier := setup{imageTag: tag, files: append([]string{"testdata/earlier.compose.yml"}, current.files...)}
 
 	earlier.compose(t, "up", "-d", "--wait")
-	require.False(t, syncsEachWrite(t), "the earlier setup already writes each message to disk, so the move shows nothing")
-	register(t, "ses_sender", "ses_receiver")
+	require.False(t, syncsEachWrite(t), "the earlier setup already forces each message to disk, so the move shows nothing")
+	register(t, sender)
+	register(t, receiver)
 
-	t.Run("move-in-place", func(t *testing.T) {
-		send(t, "before the move")
-		current.compose(t, "up", "-d", "--wait")
-		require.True(t, syncsEachWrite(t), "NATS answers a write before it is on disk")
-		receive(t, "before the move")
-	})
-	t.Run("message", func(t *testing.T) {
-		send(t, "to a running session")
-		receive(t, "to a running session")
-	})
-	t.Run("second-up", func(t *testing.T) {
-		send(t, "before the second up")
-		current.compose(t, "up", "-d", "--wait")
-		logs := current.compose(t, "logs", "--no-log-prefix", "buckets")
-		for _, bucket := range []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions"} {
-			require.Contains(t, logs, bucket+" present at 1 copies with its own configuration: left as it is")
-		}
-		receive(t, "before the second up")
-	})
-	t.Run("docker-restart", func(t *testing.T) {
-		send(t, "before Docker stopped")
-		started := hubStart(t)
-		command(t, upBound, "sudo", "-n", "systemctl", "restart", "docker")
-		eventually(t, "the setup runs again after Docker's restart", func(ctx context.Context) error {
-			if now, err := readHubStart(ctx); err != nil || now == started {
-				return fmt.Errorf("NATS still runs from %s, or does not answer: %w", started, err)
+	for _, c := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"move-in-place", func(t *testing.T) {
+			send(t, "before the move")
+			current.compose(t, "up", "-d", "--wait")
+			require.True(t, syncsEachWrite(t), "NATS answers a write before it is on disk")
+			attend(t).receive(t, "before the move")
+		}},
+		{"message", func(t *testing.T) {
+			session := attend(t)
+			send(t, "to a running session")
+			session.receive(t, "to a running session")
+		}},
+		{"second-up", func(t *testing.T) {
+			send(t, "before the second up")
+			started, before := hubStart(t), current.bucketLog(t)
+			current.compose(t, "up", "-d", "--wait")
+			require.Equal(t, started, hubStart(t), "the second up started NATS anew")
+			after := current.bucketLog(t)
+			for _, bucket := range []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions"} {
+				kept := bucket + " present at 1 copies with its own configuration: left as it is"
+				require.Equal(t, strings.Count(before, kept)+1, strings.Count(after, kept), "the second up says once of %s that it left it as it is:\n%s", bucket, after)
 			}
-			_, err := get(ctx, listenerURL+"/readyz")
-			return err
-		})
-		require.True(t, syncsEachWrite(t), "NATS lost its settings file with Docker's restart")
-		receive(t, "before Docker stopped")
-		send(t, "after Docker's restart")
-		receive(t, "after Docker's restart")
-	})
+			attend(t).receive(t, "before the second up")
+		}},
+		{"docker-restart", func(t *testing.T) {
+			send(t, "before Docker stopped")
+			started := hubStart(t)
+			command(t, upBound, "sudo", "-n", "systemctl", "restart", "docker")
+			eventually(t, "the setup runs again after Docker's restart", func(ctx context.Context) error {
+				if now, err := readHubStart(ctx); err != nil || now == started {
+					return fmt.Errorf("NATS still runs from %s, or does not answer: %w", started, err)
+				}
+				_, err := get(ctx, listenerURL+"/readyz")
+				return err
+			})
+			require.True(t, syncsEachWrite(t), "NATS lost its settings file with Docker's restart")
+			session := attend(t)
+			session.receive(t, "before Docker stopped")
+			send(t, "after Docker's restart")
+			session.receive(t, "after Docker's restart")
+		}},
+	} {
+		if !t.Run(c.name, c.run) {
+			return
+		}
+	}
 }
 
 func (s setup) compose(t *testing.T, args ...string) string {
@@ -99,15 +113,9 @@ func (s setup) compose(t *testing.T, args ...string) string {
 	return command(t, upBound, "env", append([]string{"ENVOY_IMAGE_TAG=" + s.imageTag, "ENVOY_MACHINE_ID=one-machine", "docker"}, append(all, args...)...)...)
 }
 
-func (s setup) keepLogs(t *testing.T) {
+func (s setup) bucketLog(t *testing.T) string {
 	t.Helper()
-	dir := os.Getenv("ONE_MACHINE_EVIDENCE_DIR")
-	if dir == "" {
-		return
-	}
-	for name, args := range map[string][]string{"compose.log": {"logs", "--timestamps"}, "compose-config.json": {"config", "--format", "json"}} {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(s.compose(t, args...)), 0o600))
-	}
+	return s.compose(t, "logs", "--no-log-prefix", "buckets")
 }
 
 func command(t *testing.T, bound time.Duration, name string, args ...string) string {
@@ -203,43 +211,62 @@ func hubStart(t *testing.T) string {
 	return start
 }
 
-func register(t *testing.T, sessions ...string) {
+func register(t *testing.T, session string) {
 	t.Helper()
-	for _, session := range sessions {
-		body := listenerwire.SubscribeRequest{
-			SessionID: session, Dir: "/work", Topics: []string{"notifications.agent." + session}, Title: session,
-			Capabilities: []string{}, Delivery: &listenerwire.SubscribeDelivery{Consumer: true},
-		}
-		eventually(t, "the registration of "+session, func(ctx context.Context) error {
-			_, err := answer(ctx, http.MethodPost, listenerURL+"/v1/interests/subscribe", body)
-			return err
-		})
+	body := listenerwire.SubscribeRequest{
+		SessionID: session, Dir: "/work", Topics: []string{"notifications.agent." + session}, Title: session,
+		Capabilities: []string{}, Delivery: &listenerwire.SubscribeDelivery{Consumer: true},
 	}
+	eventually(t, "the registration of "+session, func(ctx context.Context) error {
+		_, err := answer(ctx, http.MethodPost, listenerURL+"/v1/interests/subscribe", body)
+		return err
+	})
 }
 
 func send(t *testing.T, message string) {
 	t.Helper()
 	body := listenerwire.SendRequest{
-		MessageBody:   listenerwire.MessageBody{Source: "agent", SourceSession: "ses_sender", Message: message},
-		TargetSession: "ses_receiver",
+		MessageBody:   listenerwire.MessageBody{Source: "agent", SourceSession: sender, Message: message},
+		TargetSession: receiver,
 	}
 	_, err := answer(t.Context(), http.MethodPost, listenerURL+"/v1/messages/send", body)
 	require.NoError(t, err)
 }
 
-func receive(t *testing.T, message string) {
+type attending struct {
+	frames chan string
+}
+
+func attend(t *testing.T) attending {
 	t.Helper()
 	conn, err := nats.Connect(hubURL)
 	require.NoError(t, err)
-	defer conn.Close()
-	js, err := jetstream.New(conn)
+	t.Cleanup(conn.Close)
+	session := attending{frames: make(chan string, 64)}
+	_, err = conn.Subscribe(bus.DeliverSubject(receiver), func(msg *nats.Msg) {
+		if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
+			session.frames <- string(msg.Data)
+		}
+		_ = msg.Respond([]byte(bus.RelayReplyDone))
+	})
 	require.NoError(t, err)
-	name, ok := bus.SessionConsumerName("ses_receiver")
-	require.True(t, ok)
-	consumer, err := js.Consumer(t.Context(), bus.Stream, name)
-	require.NoError(t, err, "the consumer of ses_receiver")
-	msg, err := consumer.Next(jetstream.FetchMaxWait(readyBound))
-	require.NoError(t, err, "ses_receiver got no message")
-	require.Contains(t, string(msg.Data()), message)
-	require.NoError(t, msg.DoubleAck(t.Context()))
+	require.NoError(t, conn.Flush())
+	register(t, receiver)
+	return session
+}
+
+func (a attending) receive(t *testing.T, message string) {
+	t.Helper()
+	late := time.After(readyBound)
+	for {
+		select {
+		case frame := <-a.frames:
+			if strings.Contains(frame, message) {
+				return
+			}
+			t.Logf("%s got another message first: %s", receiver, frame)
+		case <-late:
+			t.Fatalf("the listener sent %s no message %q within %s", receiver, message, readyBound)
+		}
+	}
 }
