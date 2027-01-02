@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject } from "./api";
 import { pinnedUser } from "./document-delete-processes";
 import { documentEditor } from "./editor";
 import {
@@ -33,7 +33,7 @@ async function textOn(
   target: DispatchProcess
 ): Promise<{ status: number; body: string }> {
   const answer = await fetch(new URL(`/api/v1/artifacts/${id}/text`, baseUrl), {
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(target) },
+    headers: { ...agentHeaders(), ...pinnedTo(target) },
   });
   return { body: await answer.text(), status: answer.status };
 }

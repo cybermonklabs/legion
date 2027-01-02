@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -329,7 +330,7 @@ func TestASilentStreamOutlivesTheBoundThatEndsItsJSONRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "the run of "+row.name, row.runs, row.id)
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+row.path, nil)
+			request, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+row.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

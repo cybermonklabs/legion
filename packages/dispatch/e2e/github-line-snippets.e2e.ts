@@ -8,6 +8,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { type AnswerAgentStream, agentStreamTest } from "./agent-stream-test";
 import { setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   createAsk,
   createComment,
   createIssue,
@@ -849,7 +850,7 @@ test("unlinked and machine readers receive no private source", async ({ page }) 
       });
       for (const target of dispatchProcesses) {
         const response = await fetch(`${dispatchOrigin()}${path}`, {
-          headers: { Authorization: `Bearer ${token}`, ...pinnedTo(target) },
+          headers: { ...agentHeaders(token), ...pinnedTo(target) },
         });
         expect(response.status, `alice's agent token on Dispatch ${target.toUpperCase()}`).toBe(
           200

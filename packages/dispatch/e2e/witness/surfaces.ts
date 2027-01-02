@@ -2,7 +2,7 @@ import { request } from "node:http";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { baseUrl, e2eAgentToken } from "../api";
+import { agentHeaders, baseUrl } from "../api";
 import { documentEditor } from "../editor";
 import { harnessPorts } from "../harness-ports";
 import { type DispatchProcess, harnessProcessCount, processPinCookie } from "../harness-processes";
@@ -62,7 +62,7 @@ function hookAt(
   const call = request(
     {
       headers: {
-        Authorization: `Bearer ${e2eAgentToken}`,
+        ...agentHeaders(),
         ...(sent === undefined ? {} : { "Content-Length": Buffer.byteLength(sent) }),
         "Content-Type": "application/json",
         Host: host,

@@ -7,7 +7,7 @@
  *  and what is written there is stored once and kept */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
@@ -52,8 +52,7 @@ async function newIssue(title: string): Promise<string> {
 }
 
 async function send(path: string, body: object, as: "session" | string): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },

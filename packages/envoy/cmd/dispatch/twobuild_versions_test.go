@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -377,7 +378,7 @@ var readBackClient = &http.Client{Transport: func() *http.Transport {
 func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnswer {
 	return func(read versionRead) versionAnswer {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, p.url(read.target), nil)
+		request, err := testcall.NewRequest(http.MethodGet, p.url(read.target), nil)
 		if err != nil {
 			t.Fatalf("GET %s: %v", read.target, err)
 		}

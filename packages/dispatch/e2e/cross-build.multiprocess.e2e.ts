@@ -24,6 +24,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   answerAsk,
   baseUrl,
   createAsk,
@@ -31,7 +32,6 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
-  e2eAgentToken,
   getAsk,
   getComment,
   getCommentBlocks,
@@ -1559,7 +1559,7 @@ async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
   async function read(process: DispatchProcess) {
     const path = servesThisTree(process) ? "/api/v2/schema" : "/api/v2/block-schema";
     const response = await fetch(new URL(path, baseUrl), {
-      headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
+      headers: { ...agentHeaders(), ...pinnedTo(process) },
     });
     expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
     const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {

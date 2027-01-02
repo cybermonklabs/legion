@@ -32,6 +32,7 @@ import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { testCall } from "./test-call";
 import {
   cookieHeader,
   forgetVerifiedSessions,
@@ -205,10 +206,14 @@ export async function userHeaders(
 ): Promise<Record<string, string>> {
   if (harnessSignIn === "oidc") {
     const cookies = await verifiedSessionCookies(verifiedPersonOf(login), target);
-    return { Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
+    return { ...testCall, Cookie: cookieHeader(cookies), Origin: dashboardOrigin };
   }
   const cookie = await sessionCookie(login, target);
-  return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
+  return { ...testCall, Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
+}
+
+export function agentHeaders(token = e2eAgentToken): Record<string, string> {
+  return { ...testCall, Authorization: `Bearer ${token}` };
 }
 
 export class ApiError extends Error {
@@ -228,7 +233,7 @@ async function requestResponse(
   options: ApiOptions = {}
 ): Promise<Response> {
   const as = options.as ?? "user";
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { ...testCall, "Content-Type": "application/json" };
   const payload =
     body === undefined
       ? undefined
@@ -237,7 +242,7 @@ async function requestResponse(
         : body;
 
   if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    Object.assign(headers, agentHeaders(options.token));
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
     Object.assign(headers, session);

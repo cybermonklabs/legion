@@ -36,6 +36,7 @@ import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-h
 import { holdRequests } from "./held-press";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
+import { testCall } from "./test-call";
 import { asUser } from "./users";
 
 const PARAGRAPHS = [
@@ -2012,10 +2013,10 @@ for (const refused of [false, true]) {
       await expect(answerDraft).toHaveValue(keptAnswer);
       await answerDraft.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(12, 18));
       const stale = await page.evaluate(
-        async ({ askId, at }) => {
+        async ({ askId, at, mark }) => {
           const response = await fetch(
             `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
-            { headers: { Accept: "text/event-stream" } }
+            { headers: { ...mark, Accept: "text/event-stream" } }
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");
@@ -2032,7 +2033,7 @@ for (const refused of [false, true]) {
           }
           return { frame, status: response.status };
         },
-        { askId: seeded.askId, at: first }
+        { askId: seeded.askId, at: first, mark: testCall }
       );
       expect(stale).toEqual({ status: 200, frame: "event: end\ndata: {}\n\n" });
       editor.release();

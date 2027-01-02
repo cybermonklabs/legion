@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -1189,7 +1190,7 @@ func TestARepeatedRefusalThatNamesEarlierStepsIsReadWholeOnceACandidateIsHidden(
 		if err != nil {
 			t.Fatal(err)
 		}
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, bytes.NewReader(encoded))
+		request, err := testcall.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatal(err)
 		}

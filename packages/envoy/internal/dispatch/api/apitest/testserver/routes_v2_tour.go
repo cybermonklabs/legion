@@ -330,8 +330,12 @@ func TourContractOf(location string, encoded []byte) (*TourContract, error) {
 	return &TourContract{Location: location, Document: document, Compiler: compiler, Compiled: map[string]*jsonschema.Schema{}}, nil
 }
 
+// Hold holds the answer of a route to the document, which states none of a route that has ended.
 func (contract *TourContract) Hold(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
+	if route.HasEnded() {
+		return
+	}
 	if err := contract.answerHeld(route.Method, route.Pattern, response.Code, response.Header(), response.Body.Bytes(), false); err != nil {
 		t.Fatal(err)
 	}

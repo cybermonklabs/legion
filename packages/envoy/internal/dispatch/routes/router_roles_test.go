@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,7 +151,7 @@ func apiTablePatterns(t *testing.T) []string {
 	for call := range internalRows(t, mux) {
 		patterns = append(patterns, call)
 	}
-	return patterns
+	return slices.AppendSeq(patterns, maps.Keys(endedRows()))
 }
 
 func extraPatterns(got, want []string) []string {

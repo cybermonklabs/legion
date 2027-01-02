@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import type { BlockSchema } from "@legion/contracts";
 
-import { baseUrl, e2eAgentToken } from "./api";
+import { agentHeaders, baseUrl } from "./api";
 import {
   type DispatchProcess,
   dispatchProcesses,
@@ -34,7 +34,7 @@ export const newerSchemaVersion = builtSchemaVersion + 1;
 export async function installedSchema(process?: DispatchProcess): Promise<BlockSchema> {
   const response = await fetch(new URL("/api/v2/schema", baseUrl), {
     headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
+      ...agentHeaders(),
       ...(process === undefined ? {} : pinnedTo(process)),
     },
   });

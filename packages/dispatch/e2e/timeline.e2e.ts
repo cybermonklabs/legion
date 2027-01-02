@@ -17,13 +17,13 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
 import { pageGanttNow, pageTimelinePullOpen } from "../web/src/theme/classes";
 import {
+  agentHeaders,
   baseUrl,
   changeIssueStatus,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
-  e2eAgentToken,
   editArtifact,
   patchIssue,
   putStep,
@@ -120,7 +120,7 @@ async function putPlanAgain(
         tasks: tasks.map((id) => ({ id, needs: [], steps: [...STEPS] })),
         version: 2,
       } satisfies PlanRecordInput),
-      headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+      headers: { ...agentHeaders(), "Content-Type": "application/json" },
       method: "PUT",
     }
   );
@@ -213,7 +213,7 @@ async function overtake(key: string, slug: string, task: string): Promise<void> 
   const node = encodeURIComponent(`dispatch://${key}/artifact/${slug}#b-${task}`);
   const response = await fetch(new URL(`/api/v2/issues/${key}/nodes/${node}/state`, baseUrl), {
     body: JSON.stringify({ actor: { id: "o-planner", kind: "session" }, state: "overtaken" }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "PUT",
   });
   if (!response.ok)

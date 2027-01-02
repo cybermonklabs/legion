@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -126,7 +127,7 @@ func TestDeploysByGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request, err := http.NewRequest(http.MethodPost, process.url("/api/v2/deploys"), bytes.NewReader(body))
+		request, err := testcall.NewRequest(http.MethodPost, process.url("/api/v2/deploys"), bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}

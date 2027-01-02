@@ -11,7 +11,7 @@ import (
 func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody) ApiRoute {
 	row := RouteRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, Ended: p.Ended, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, List: p.List, Orders: p.Orders, OwnPage: p.OwnPage,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach, FullMembersOnly: p.FullMembersOnly, OnRequestPool: p.OnRequestPool,

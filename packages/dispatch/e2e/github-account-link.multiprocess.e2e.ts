@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type { BrowserContext, Cookie, Page } from "@playwright/test";
 
-import { createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
+import { agentHeaders, createProject, mintAgentToken, putProjectDefaultRepository } from "./api";
 import {
   changeFakeGithubUser,
   expireFakeGithubAccessTokens,
@@ -476,7 +476,7 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
   const anonymous = await playwright.request.newContext({ baseURL: dispatchOrigin() });
   try {
     const askers: Record<string, Record<string, string>> = {
-      "an agent token Alice owns": { Authorization: `Bearer ${token}` },
+      "an agent token Alice owns": agentHeaders(token),
       "an email header alone": {
         "X-Dispatch-User": verifiedPeople.alice.email,
         "X-Goog-Authenticated-User-Email": `accounts.google.com:${verifiedPeople.alice.email}`,

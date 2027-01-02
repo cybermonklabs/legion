@@ -4,7 +4,7 @@
  *  words of the question its row draws, and one press of Rewrite sends one request */
 
 import { setLiveSessions } from "./agents";
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
@@ -24,8 +24,7 @@ interface ReadNode {
 }
 
 async function send(path: string, body: object, as: "session" | string): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },

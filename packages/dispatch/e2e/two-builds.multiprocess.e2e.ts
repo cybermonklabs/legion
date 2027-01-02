@@ -15,6 +15,7 @@ import { type AnswerAgentStream, agentStreamTest } from "./agent-stream-test";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
+  agentHeaders,
   baseUrl,
   createAsk,
   createBroadcast,
@@ -25,7 +26,6 @@ import {
   createProject,
   createProjectDocument,
   dashboardOrigin,
-  e2eAgentToken,
   patchIssue,
   putArchitectureSource,
   syncArchitectureSource,
@@ -231,7 +231,7 @@ async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "tree
         },
       ],
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(proposed.status, `the requirement in the tree: ${await proposed.clone().text()}`).toBe(

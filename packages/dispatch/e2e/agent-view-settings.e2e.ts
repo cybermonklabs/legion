@@ -9,8 +9,8 @@ import {
   setSessionStopped,
 } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
-  e2eAgentToken,
   listAgentComments,
   mintAgentToken,
   publishAgentStreamFrame,
@@ -579,7 +579,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
   const switchBody = { body: "/model anthropic/model-b", delivery: "steer" };
   const shared = await fetch(new URL(postsPath, baseUrl), {
     body: JSON.stringify({ ...switchBody, actor: { id, kind: "session" } }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(shared.status).toBe(403);
@@ -592,7 +592,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
 
   const sent = await fetch(new URL(`${postsPath}?session=${agentSession}`, baseUrl), {
     body: JSON.stringify(switchBody),
-    headers: { Authorization: `Bearer ${personal}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(personal), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(sent.status, await sent.text()).toBe(201);
@@ -612,7 +612,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
     new URL(`/api/v2/comments/${stored.id}/deliveries/${stored.attempt}/state`, baseUrl),
     {
       body: JSON.stringify({ actor: { id, kind: "session" }, state: "accepted" }),
-      headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+      headers: { ...agentHeaders(), "Content-Type": "application/json" },
       method: "PUT",
     }
   );

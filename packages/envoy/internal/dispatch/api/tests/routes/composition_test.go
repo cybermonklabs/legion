@@ -141,6 +141,9 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Policy.Caller = routing.Caller{}
 		}), testserver.Paints, routing.Hooks{})), path + ": states no caller rule (Caller)"},
 		{"no hook for a check its policy makes", apptest.Serving("scratch", bound), "POST /projects/{key}/paints of module scratch: its policy reads the Project hook, and its binding gives none"},
+		{"no hook for a check its policy makes at /api/v1 alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions = routing.OnlyV1
+		}), testserver.Paints, routing.Hooks{})), "POST /projects/{key}/paints of module scratch: its policy reads the Project hook, and its binding gives none"},
 		{"no sight class", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Sight = routing.SightUnset
 		}), testserver.Paints, routing.Hooks{})), path + ": no sight class"},

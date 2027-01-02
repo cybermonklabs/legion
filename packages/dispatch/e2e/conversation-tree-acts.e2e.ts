@@ -10,11 +10,11 @@
 
 import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createComment,
   createIssue,
   createProject,
-  e2eAgentToken,
   requestApproval,
   retryCommentDelivery,
   userHeaders,
@@ -77,8 +77,7 @@ async function newIssue(title: string): Promise<string> {
 }
 
 async function send(path: string, body: object, as: "session" | string): Promise<Response> {
-  const headers =
-    as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
+  const headers = as === "session" ? agentHeaders() : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },
@@ -1058,7 +1057,7 @@ test("tree-origin-title: a session's own title on its write names its row in the
       body: "A reply that carries its writer's title.",
       under: `dispatch://${key}/comment/${post}`,
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.ok, `the session's reply: ${await response.clone().text()}`).toBe(true);

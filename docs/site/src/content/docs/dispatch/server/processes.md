@@ -285,7 +285,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
   So the server takes the member first, and a client sends it only after every replica of production takes it.
   From then on, production can't go back behind that build.
-  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
+  A task attestation naming a pull request uses `PUT /api/internal/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
 - A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.

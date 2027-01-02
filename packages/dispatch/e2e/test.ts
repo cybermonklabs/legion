@@ -4,6 +4,7 @@ import * as api from "./api";
 import { launchFirefoxInMemory } from "./browser-profiles";
 import type { ConversationChoice } from "./conversation-option";
 import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
+import { markTestCalls } from "./test-call";
 import { signIn } from "./users";
 
 export type { BlockSeed, SeededIds } from "./reset";
@@ -77,9 +78,27 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
     }
     await use(context);
   },
+  browser: [
+    async ({ browser }, use) => {
+      const open = browser.newContext.bind(browser);
+      browser.newContext = async (options) => {
+        const context = await open(options);
+        markTestCalls(context.request);
+        return context;
+      };
+      await use(browser);
+    },
+    { scope: "worker" },
+  ],
   playwright: [
     async ({ playwright }, use) => {
       const undo = launchFirefoxInMemory(playwright.firefox);
+      const open = playwright.request.newContext.bind(playwright.request);
+      playwright.request.newContext = async (options) => {
+        const requests = await open(options);
+        markTestCalls(requests);
+        return requests;
+      };
       try {
         await use(playwright);
       } finally {

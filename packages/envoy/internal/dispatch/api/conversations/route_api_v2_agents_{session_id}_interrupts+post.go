@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: routing.Caller{Kind: routing.CallerPerson}, Ended: routing.EndedV1,
 		Sight: routing.SightOpenOnly,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +

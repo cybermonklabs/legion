@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 )
 
 func seedShortCardWithoutLocalWorker(t *testing.T, s *api.ServerForTest) string {
@@ -27,7 +28,7 @@ func seedShortCardWithoutLocalWorker(t *testing.T, s *api.ServerForTest) string 
 
 func readShortCardOverHTTP(t *testing.T, ctx context.Context, host *httptest.Server, id string) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+id+"/stream", nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+id+"/stream", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
