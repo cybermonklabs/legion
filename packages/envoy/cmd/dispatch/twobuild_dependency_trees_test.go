@@ -459,7 +459,7 @@ func requireBlockedByAlone(t *testing.T, database *store.Store, what string, pid
 	if err := database.Pool.QueryRow(t.Context(), `select pg_blocking_pids($1::int)`, pid).Scan(&blockers); err != nil {
 		t.Fatal(err)
 	}
-	if want := []uint32{store.BackendPID(holder)}; !slices.Equal(blockers, want) {
+	if want := []uint32{store.ConnForTest(holder).PgConn().PID()}; !slices.Equal(blockers, want) {
 		t.Errorf("%s waits for the backends %v, want the test's own %v alone", what, blockers, want)
 	}
 }

@@ -32,7 +32,13 @@ const pages = [
     name: "project Board",
     path: "/projects/CORE/issues",
     ready: "[data-board-card]",
-    controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
+    controls: [
+      "Filter by label",
+      "Filter by needs you",
+      "Filter by unread",
+      "Filter by unclaimed",
+      "Filter by roots",
+    ],
   },
   {
     name: "Agents page",
@@ -80,10 +86,10 @@ test("every narrowing that is no column opens from its page's one filter trigger
       ]),
       spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
       spyOn(api, "getMyState").mockResolvedValue({}),
-      spyOn(api, "listAgentMessages").mockResolvedValue([]),
+      spyOn(api, "listAgentComments").mockResolvedValue([]),
       spyOn(api, "listAgentPods").mockResolvedValue([]),
       mockIssueReads(),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     ];
     const view = render(
       <MemoryRouter initialEntries={[path]}>

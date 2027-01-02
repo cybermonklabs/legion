@@ -44,7 +44,7 @@ func ReviewDocument(t *testing.T, handler http.Handler, artifactID, login, state
 
 func ReviseDocument(t *testing.T, handler http.Handler, artifactID, find, with string, number int) {
 	t.Helper()
-	edited := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": SessionActor(),
 	})
@@ -88,7 +88,7 @@ func InsertDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifact
 
 func InsertDecisionMarkdown(t *testing.T, handler http.Handler, artifactID, markdown string, number int) {
 	t.Helper()
-	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})

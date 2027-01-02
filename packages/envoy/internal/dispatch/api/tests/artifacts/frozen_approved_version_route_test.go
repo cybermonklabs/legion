@@ -125,7 +125,7 @@ func TestFrozenApprovedVersionChildWaitsForParentOwner(t *testing.T) {
 	// Project defaults cover roots. Publish and read back C's own Spec gate.
 	publishHold := func(holds bool) {
 		t.Helper()
-		apitest.WantStatus(t, "publish C's exact Spec hold", c.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+		apitest.WantStatus(t, "publish C's exact Spec hold", c.Call(t, http.MethodPatch, "", daemon, map[string]any{
 			"design_gates": []map[string]any{{"step": "spec", "artifact_id": child.Document, "holds": holds}},
 		}), http.StatusOK)
 		gates := testserver.RecordedDesignGates(t, handler, child.Key)

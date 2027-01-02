@@ -51,6 +51,17 @@ func (r *runner) shows(id, conversation string, sent []string) (shown Shown, the
 }
 
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
+	if r.program.Joins() {
+		sent, known := r.texts[shown.Message]
+		if !known {
+			return written{}
+		}
+		line := written{part: part{Message: shown.Message}}
+		if sent.Ahead > 0 {
+			line.Block = 1
+		}
+		return line
+	}
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
 		next := r.journal.Blocks(after)
@@ -84,11 +95,15 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 			r.log.Error("the proof of a message is not saved", "turn", before.Turn, "message", id, "error", err)
 			return false
 		}
+		r.readShellsIn(before.Turn)
 	}
 	for _, each := range []*turn{t, r.turn, r.unshown[id]} {
 		if each != nil && each.message == id {
 			each.shown = true
 		}
+	}
+	if m := r.messages[id]; m != nil && m.steered && !m.turn.runs() && r.program.Keeps() {
+		r.late[id] = true
 	}
 	delete(r.messages, id)
 	delete(r.unshown, id)
@@ -167,11 +182,18 @@ func (r *runner) pointToUnread(steps int) bool {
 	if slices.ContainsFunc(r.items, func(it *item) bool { return it.soon }) {
 		return false
 	}
-	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(unreadNote)})
+	note := unreadNote
+	if r.program.Keeps() {
+		note = keptNote
+	}
+	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(note)})
 	if err != nil && !errors.Is(err, ErrAdmissionClosed) {
 		r.log.Error("the turn for the unread messages did not start", "error", err)
 	}
 	return err == nil
 }
 
-const unreadNote = "What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on."
+const (
+	unreadNote = "What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on."
+	keptNote   = "What came in at the very end of your turn, right before or right after this message, you have not read yet. Read it now, and go on."
+)

@@ -15,8 +15,8 @@ import (
 // write under an old revision must not land in a store that was made again.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
-// the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
-// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
+// the place of which, under rolelease.Link.Key. Held is a copy of Leases that finds work and fills lists, and
+// nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -26,7 +26,6 @@ type Stores struct {
 	MaxAnswer int
 	Groups    GroupRecords
 	Presence  Presence
-	Marks     Marks
 	Projects  Projects
 	Notices   Notices
 }
@@ -34,9 +33,10 @@ type Stores struct {
 // Bucket holds one record for each key. The leader of its stream answers each read.
 //
 // Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
-// error. Write lands only if the key is still as a read saw it, and Delete leaves a newer value; each is false
-// if there is one. Their error says nothing about whether they landed. Keys can name a key under which Read
-// finds no record.
+// error, and it is rolelease.ErrUnreadable while no value of the key that the store keeps can be read. Write
+// lands only if the key is still as a read saw it, and Delete only if this call deletes the record and no newer
+// one is there. Their error says nothing about whether they landed. Keys can name a key under which Read finds
+// no record.
 type Bucket interface {
 	Read(ctx context.Context, key string) (Record, error)
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
@@ -45,11 +45,13 @@ type Bucket interface {
 }
 
 // Record is what a read saw of a key. A key without a record has the revision 0, for the write that makes
-// the record.
+// the record. LostAt is the last loss of the leases that the process has read of when it gives a lease, which can
+// be later than the one in the group's record that an act goes by.
 type Record struct {
 	Found    bool
 	Value    []byte
 	Revision uint64
+	LostAt   time.Time
 }
 
 // HeldLeases is a copy of the bucket of the leases, of whatever kind each record is. It is an error while the
@@ -60,8 +62,12 @@ type HeldLeases interface {
 
 // GroupRecords says who serves the roles. Without the small group's record nobody knows which roles are in it, so the
 // rest is SideMissing too.
+//
+// The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
+// MakeWhole to repair such a loss. It changes nothing that Read says, and only copies what one of the places has.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
+	MakeWhole(ctx context.Context) error
 }
 
 // Side is who serves a group of roles.
@@ -85,10 +91,12 @@ type Groups struct {
 }
 
 // Group is the record of one group. From is the side that a group in SideMoving leaves, SideMissing for a
-// group that does not move. Number is higher at each write of the record.
+// group that does not move. StartedAt is when a move that is not finished yet began, zero for none: the side
+// can have changed already. Number is higher at each write of the record, 0 for a record that states none.
 type Group struct {
 	Side         Side
 	From         Side
+	StartedAt    time.Time
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 	Number       uint64
@@ -104,17 +112,11 @@ type Presence interface {
 // Process is one process of a session.
 type Process struct{ Session, ID string }
 
-// Marks says whether a session is suspended. Standing is an error if a mark that stands can be missing in it.
-type Marks interface {
-	Read(ctx context.Context, session string) (rolelease.Mark, error)
-	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
-}
-
-// Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
-// that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.
+// Projects says whether a project is public. It is Unknown while Dispatch does not say. Private lists the projects
+// that are private now. It is an error while nobody can say that of one of them.
 type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
-	Named(ctx context.Context) ([]string, error)
+	Private(ctx context.Context) ([]string, error)
 }
 
 // Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one

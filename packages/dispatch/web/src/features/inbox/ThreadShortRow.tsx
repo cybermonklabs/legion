@@ -10,6 +10,7 @@ import { ThreadOwnerLine } from "./AskOwnerLink";
 import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { CheckInMark } from "./check-ins/CheckInMark";
 import { DismissControl } from "./DismissControl";
 import {
   type InboxListRow,
@@ -99,8 +100,19 @@ export function shortRowMarks(
   };
 }
 
-export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
-  if (part === "approval") return <RowApprovalMark gate={rowApprovalGate(row)} />;
+export function shortRowMark(
+  row: InboxListRow,
+  part: ShortRowPart,
+  withinIssue?: string
+): ReactNode {
+  if (part === "approval") {
+    return (
+      <>
+        <CheckInMark checkIn={row.kind === "thread" ? row.thread.check_in : undefined} />
+        <RowApprovalMark gate={rowApprovalGate(row)} tooltip={withinIssue === undefined} />
+      </>
+    );
+  }
   return part === "kind" ? <RowKindIcon type={rowType(row)} /> : null;
 }
 
@@ -175,6 +187,13 @@ export function ThreadShortRow({
     >
       {(part) => {
         switch (part) {
+          case "actions":
+            return (
+              <>
+                {copy("max-md:-mr-2 max-md:-ml-2")}
+                <DismissControl shown={selected} thread={thread} />
+              </>
+            );
           case "after":
             return after;
           case "check":
@@ -191,17 +210,11 @@ export function ThreadShortRow({
             return inIssue ? copy() : null;
           case "owner":
             return (
-              <>
-                <ThreadOwnerLine
-                  className={`truncate text-sm ${textMutedOnCanvas}`}
-                  sizedByKey
-                  thread={thread}
-                />
-                <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-                  {copy("max-md:-mr-2 max-md:-ml-2")}
-                  <DismissControl shown={selected} thread={thread} />
-                </div>
-              </>
+              <ThreadOwnerLine
+                className={`truncate text-sm ${textMutedOnCanvas}`}
+                sizedByKey
+                thread={thread}
+              />
             );
           case "text":
             return phone && thread.kind !== "agent" ? (
@@ -220,7 +233,7 @@ export function ThreadShortRow({
               />
             );
           default:
-            return shortRowMark(row, part);
+            return shortRowMark(row, part, withinIssue);
         }
       }}
     </ShortRowFrame>

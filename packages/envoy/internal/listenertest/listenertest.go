@@ -1,6 +1,7 @@
 package listenertest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,13 @@ import (
 	"syscall"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -174,4 +180,16 @@ func (l *Listener) ExitCode() (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func StoreSend(ctx context.Context, js natsgo.JetStreamContext, send listenerwire.SendRequest) (contracts.Envelope, *natsgo.PubAck, error) {
+	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+	})
+	data, err := json.Marshal(item)
+	if err != nil {
+		return item, nil, err
+	}
+	ack, err := js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(ctx))
+	return item, ack, err
 }

@@ -20,14 +20,14 @@ interface Waiting {
 async function seen(scenarios: PiScenarios, host: PiHost, waiting: Waiting, phase: string) {
   const { door, relay } = scenarios;
   const { id, words, mark, others, floor } = waiting;
-  const { message } = await relay.messageThread(id);
+  const { comment } = await relay.messageThread(id);
   const rows: number[] = [];
   for (const each of [words, ...others]) rows.push((await scenarios.rows(host, each)).length);
   const found = {
     phase,
     at: Date.now(),
     id,
-    attempts: message.deliveries as Json[],
+    attempts: comment.deliveries as Json[],
     replies: await relay.repliesTo(id),
     rows,
     records: hostRecords(await host.stored("records")).filter(

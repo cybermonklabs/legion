@@ -508,7 +508,7 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-    emits: ["step.recorded", "plan.recorded"],
+    emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
     emits_fields: [
       "handoff.recorded:waits_for",
       "result.recorded:request_id",
@@ -715,6 +715,7 @@ test("a reply names the block it answers, and an event recorded before reads no 
     anchor: null,
     answers: null,
     artifact_id: null,
+    broadcast_id: null,
     ask_id: null,
     author: actor,
     body: "On the second paragraph.",
@@ -722,6 +723,7 @@ test("a reply names the block it answers, and an event recorded before reads no 
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id: "comment-2",
     issue_key: "DSP-1",

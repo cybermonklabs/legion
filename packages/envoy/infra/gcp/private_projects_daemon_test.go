@@ -92,7 +92,7 @@ func TestPrivateProjectsDaemonStandsInTheClusteredHubsFile(t *testing.T) {
 		t.Parallel()
 		args := privateHubWithDaemons(t)
 		args.AccountLayout = string(natslayout.StepFirstHold)
-		file := inputsOf(runClusteredHub(t, args).One(t, configMapType))
+		file := inputsOf(runClusteredHub(t, args).Named(t, configMapType, hubFileResource))
 		text := file["data"].(map[string]any)["auth.conf"].(string)
 		authServiceAndDaemons(t, text)
 		require.Contains(t, text, `server_tags: ["`+natsgrant.PrivateProjectsServerTag+`", "`+natslayout.StepTag(natslayout.StepFirstHold)+`"]`+"\n")

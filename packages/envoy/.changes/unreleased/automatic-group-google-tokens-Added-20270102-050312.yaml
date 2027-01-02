@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A registered service on the requester list of a group-owned, agent-tier Google service-account secret can get a grant automatically. Human-tier requests still wait for a person in the group. The `one-live-token` tag protects the account across both tiers and all replicas that share the broker database.
+time: 2027-01-02T05:03:12Z
+custom:
+    Issue: automatic-group-google-tokens

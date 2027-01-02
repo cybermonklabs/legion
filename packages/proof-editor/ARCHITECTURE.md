@@ -88,6 +88,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
 
+- Only a list says what kind its items are and counts them, and no page corrects the `label` or the `listType` of an item that is in the shared document.
+  `src/lib.ts` leaves out Milkdown's `syncListOrderPlugin`, which corrects them together with the person's own edit: y-prosemirror then no longer recognizes the list and writes the blocks above it anew, and what another page types there at that moment is lost.
+  A copy, a cut and a drag give each item the `listType` of the list that it leaves, because ProseMirror puts a bullet list around items that arrive without one (`src/copied-items.ts`).
+  That bullet list becomes a numbered one when all its items are numbered and it has no block id yet.
+  A list that has a block id never changes its type: Yjs stores that as a new list, and two pages that do it at once leave two.
+
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 
@@ -150,6 +156,21 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
+- A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
+  The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
+  What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
+
+- A handler of Enter, `beforeinput` or `compositionstart` finds the selection that the browser shows.
+  ProseMirror reads the browser's selection at `selectionchange` and at most keys, but text from an input method, an emoji picker or dictation can come before both, right after a click, and so can the Enter of an input method.
+  A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
+
+- A selection stays through another page's change only while each end stands in the block that it stood in (`restoreRelativeSelection` in the patch of `y-prosemirror`).
+  That holds for text and for a picture selected whole; a block selected whole is known by its own `blockId` alone, because the block around it can get another id.
+  Selected table cells are not selected again: after any change of another page, only the text of the cell where the selection ended stays selected, under the same rule.
+  The Yjs item at an end does not tell, because a move inside one list is written into the items that are there already, so the `blockId` decides.
+  Where another page deleted or moved that block, a caret goes near the place, in text, so the next letter replaces no block that the person did not select.
+  What another page puts between two ends that both stay is selected too, and the page shows it so.
+
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.
   Two who type at one place would then each be carried along behind the other's last letter, and their words would be torn.
@@ -173,6 +194,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   While the text is being drawn there is no binding of y-prosemirror's own, so the place is read and found by the mapping that the build keeps of the blocks that it has drawn (`src/progressive-build.ts`).
   The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
   For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
+  A selected node without an id of its own, such as a picture, comes back only where a node of its type and attributes stands (`leaf`); an attribute that is `null` counts as empty, because y-prosemirror writes no `null`.
   A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
   Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
   The editor takes the focus before the selection, because ProseMirror scrolls to no selection in an editor without it.

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -255,6 +257,81 @@ func TestABaselineRunsOnlyOnAnEmptyTable(t *testing.T) {
 	}
 }
 
+// A set whose newest baseline covers files that it no longer holds starts a database that records
+// each of them and counts none as a fault, and refuses a database that lacks one before it changes
+// anything.
+func TestASetWithoutItsCoveredFilesAsksForTheirVersions(t *testing.T) {
+	t.Parallel()
+	set, _ := baselineRunnerSet(t)
+	files := pgmigrate.WithoutBaselines(set, "migrations")
+	gone := maps.Clone(set)
+	delete(gone, "migrations/0040_baseline.up.sql")
+	for _, v := range baselineRunnerCovers[70] {
+		delete(gone, "migrations/"+baselineRunnerName(v))
+	}
+	t.Run("every covered version is recorded", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		if err := store.migrate(ctx, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.migrate(ctx, gone); err != nil {
+			t.Fatalf("start on a database that records every covered version: %v", err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 25, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Errorf("schema_migrations records %v, want %v", got, want)
+		}
+		if ran := checkpointsRan(t, store); len(ran) != 0 {
+			t.Errorf("baselines that ran: %v, want none", ran)
+		}
+		if check := checkCraftedVersions(t, store, gone); !check.OK() {
+			t.Errorf("the version check counts a fault: %+v", check)
+		}
+	})
+	t.Run("a version below the newest that the baseline does not cover is missing", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		earlier := maps.Clone(gone)
+		delete(earlier, "migrations/"+baselineRunnerName(25))
+		if err := store.migrate(ctx, earlier); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Fatalf("before the late file schema_migrations records %v, want %v", got, want)
+		}
+		if err := store.migrate(ctx, gone); err != nil {
+			t.Fatalf("apply the late file: %v", err)
+		}
+		if got, want := versionsOfRows(readVersionRows(t, store)), []int64{10, 20, 25, 30, 50, 60, 70, 80}; !slices.Equal(got, want) {
+			t.Errorf("schema_migrations records %v, want %v", got, want)
+		}
+		if got := readText(t, store, "select count(*)::text from "+baselineRunnerTable(25)); got != "1" {
+			t.Errorf("the table of the late file holds %s rows, want 1", got)
+		}
+	})
+	t.Run("a covered version is missing", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openEmptyTestStore(t)
+		if err := store.migrateThrough(ctx, files, 50); err != nil {
+			t.Fatal(err)
+		}
+		before := readVersionRows(t, store)
+		err := store.migrate(ctx, gone)
+		if err == nil || !strings.Contains(err.Error(), "the first 60") || !strings.Contains(err.Error(), ReleasesWithCoveredFiles) {
+			t.Fatalf("migrate = %v, want a refusal that names version 60 and %s", err, ReleasesWithCoveredFiles)
+		}
+		if after := readVersionRows(t, store); !reflect.DeepEqual(after, before) {
+			t.Errorf("the refused run changed schema_migrations from %v to %v", versionsOfRows(before), versionsOfRows(after))
+		}
+		if check := checkCraftedVersions(t, store, gone); check.OK() {
+			t.Error("the version check passes a database that lacks version 60")
+		}
+	})
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return "<null>"
@@ -359,19 +436,6 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			}
 		})
 	}
-	t.Run("a listed baseline whose covered file is omitted", func(t *testing.T) {
-		t.Parallel()
-		store := openEmptyTestStore(t)
-		if _, err := store.MigrateVersions(context.Background(), files, []int{10, 20, 25, 40}); err == nil {
-			t.Error("MigrateVersions recorded baseline 40 although its covered version 30 was not selected")
-		}
-		if rows := versionsOfRows(readVersionRows(t, store)); !slices.Equal(rows, []int64{10, 20, 25}) {
-			t.Errorf("schema_migrations records %v, want only the selected ordinary versions [10 20 25]", rows)
-		}
-		if ran := checkpointsRan(t, store); len(ran) != 0 {
-			t.Errorf("baselines ran %v although the list omitted a covered file", ran)
-		}
-	})
 }
 
 func openStoreAt(t *testing.T, url string) *Store {

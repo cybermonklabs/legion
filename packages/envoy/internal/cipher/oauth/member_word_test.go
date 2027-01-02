@@ -357,15 +357,15 @@ func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
 
 //nolint:paralleltest // logtest.SetDefault
 func TestNoRefusalForAnUnreadKindLogsThePerson(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	unanswered := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(unanswered.Close)
 	dispatches := []struct {
 		name     string
 		dispatch func(*testing.T) projectaccess.Access
 		says     string
 	}{
 		{"no-answer", func(*testing.T) projectaccess.Access {
-			return projectaccess.New(closed.URL, projectaccesstest.StaticAccount("token"), nil)
+			return projectaccess.New(unanswered.URL, projectaccesstest.StaticAccount("token"), nil)
 		}, "the broker could not ask Dispatch"},
 		{"no-answer-and-no-kept-kind", func(t *testing.T) projectaccess.Access {
 			dispatch := newHoldDispatch(t, nil)

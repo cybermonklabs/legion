@@ -129,11 +129,15 @@ func (*serviceSeams) runAfterRetireLeft(string) {}
 
 func (*serviceSeams) runAwaitingRetirement(string) {}
 
+func (*serviceSeams) runAwaitingRecovery(string) {}
+
 func (*serviceSeams) runAwaitingLoads(string) {}
 
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 
 func (*serviceSeams) runBeforePeerApply(string) {}
+
+func (*serviceSeams) runBeforeBehindCopy(string) {}
 
 func (*serviceSeams) runBeforeRowsBehindRead(string) {}
 

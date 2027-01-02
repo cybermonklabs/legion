@@ -296,6 +296,8 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
   The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
   Elsewhere the answer clears nothing, and the stop reads once.
+  Where the first release failed, or its record could not be cleared after the drain, the stop reads and clears once more after its second release by the same rule.
+  It waits then for a late end of the binding only if no earlier read proved the durable unbound.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -378,7 +380,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait for what the first wait left of 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most).
    The subscription then stays until the lease record names another holder `subscribed`, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), and then drains (2 s at most); when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
-   The stop budget bounds both of these relay waits, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   The stop budget bounds both of these relay waits, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), both a second time where the first release or its clear failed, while the flush and drain use their own bounds.
    These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
    The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.
@@ -671,6 +673,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
   - A takeover record (`bus.TakeoverSubject`, `cmd/listener/role_takeover.go`) is a message of the stream rather than a key, written by a pass only while its subject's newest message is the one its pass read (`bus.Client.WriteTakeoverRecordAt`), and never over a finished record (`bus.ErrTakeoverRecordFinished`); a write that lost that race, or whose record the stream removed meanwhile, stores nothing (`bus.ErrTakeoverRecordMoved`) unless the stream refused a resend after a first send nobody answered, which may have stored the record, and the record's next pass reads it again either way.
     The claim route's first write of a record stores only while the record's subject holds nothing (`bus.Client.WriteTakeoverRecord`), so no send of it lands over a pass's write, a finish included; a resend after a first send nobody answered, refused because the subject holds a message, counts as stored only when the subject's newest record names the same claim (role, previous holder and claim time), and fails the write otherwise.
+    A release, a registration that releases a role and the role claim reaper write a new record by that same first write before they free the role (`recordFreedRoles`, `cmd/listener/role_release_record.go`), and start no pass of it.
     The claim route writes a new record and runs its passes on whichever pod served the claim, within its handover window (10 min, `roleKeepHandoverWindow`) and not the request's;
     the kept lane's sweep runs the passes of every unfinished record on the lease holder alone, each copy and record write held to its receive term and the lease's loss deadline (`takeoverWriteContext`), as the reapers' deletes are.
     Two pods' passes over one record store each copy once, under its message id (`takenCopyIdentity`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
@@ -952,7 +955,7 @@ the lease holder stamps the rest of the policy onto it and subscribes.
 The two-process and two-build tests start real listener binaries against one in-process NATS server, each behind a relay that can cut, freeze or delay its link.
 They carry the build tag `multiprocess`.
 `BUILD.bazel` partitions them into `listener_multiprocess_state_test` and the `listener_multiprocess_<group>_test` targets.
-The targets carry `x86_64`; affected small targets run on pull requests as other small tests do.
+The targets carry `x86_64`; `ci` selects the small ones for a pull request as it selects other small tests.
 Those whose cases a time limit of a few seconds decides (`_MULTIPROCESS_ALONE` in `BUILD.bazel`, and `listener_multiprocess_state_test`) also carry `exclusive-if-local` and run alone; the others run beside other targets.
 For example, the standby-readiness rows run with `bazel test --config=ci //packages/envoy/cmd/listener:listener_multiprocess_readiness_test`.
 To run the same suite locally with `go test`:

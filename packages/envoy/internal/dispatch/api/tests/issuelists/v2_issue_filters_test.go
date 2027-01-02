@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -234,6 +235,10 @@ func oracleCompareRank(a, b apitest.StoredIssueMeta) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
+func oracleCompareCreated(a, b apitest.StoredIssueMeta) int {
+	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.Key, b.Key))
+}
+
 func oracleCompareClosed(a, b apitest.StoredIssueMeta) int {
 	if a.ClosedAt == nil || b.ClosedAt == nil {
 		return cmp.Or(openLast(a, b), strings.Compare(a.Key, b.Key))
@@ -252,17 +257,19 @@ func openLast(a, b apitest.StoredIssueMeta) int {
 }
 
 type oracleOrder struct {
-	order   apiissues.V2OrderForTest
+	order   lists.V2OrderForTest
 	sort    string
 	compare func(a, b apitest.StoredIssueMeta) int
 }
 
 var oracleReorders = []oracleOrder{
-	{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-	{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
-	{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-	{apiissues.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
-	{apiissues.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
+	{lists.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+	{lists.V2OrderRankForTest, "rank", oracleCompareRank},
+	{lists.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+	{lists.V2OrderCreatedForTest, "created", oracleCompareCreated},
+	{lists.V2OrderCreatedReversedForTest, "-created", func(a, b apitest.StoredIssueMeta) int { return oracleCompareCreated(b, a) }},
+	{lists.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
+	{lists.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
 }
 
 func oracleHasLabel(labels []string, want string) bool {
@@ -1615,8 +1622,28 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart4(t *testing.T)
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 3)
 }
 
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart5(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 4)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart6(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 5)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart7(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 6)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart8(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 7)
+}
+
 const (
-	v2InventoryParts = 4
+	v2InventoryParts = 8
 	v2InventoryPage  = 100
 	// v2InventoryAncestorPage is the page of the ancestor= lists in another order than the default.
 	// Their text orders twice, once to pick the page and once to sort it, so a list of one page hides
@@ -2124,7 +2151,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		board := strings.Contains(row.name, "_index_board_")
 		for _, o := range oracleReorders {
-			if board && apiissues.V2OrderRankForTest2(o.order) {
+			if board && lists.V2OrderOfColumnsForTest(o.order) {
 				continue
 			}
 			target := apitest.WithQuery(row.target, "sort="+o.sort)
@@ -2145,14 +2172,14 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				page = v2InventoryAncestorPage
 			}
 			scope, plainRoutes := strings.CutSuffix(row.name, "_routed_routes")
-			names := []string{row.name + apiissues.V2OrderNameForTest(o.order)}
+			names := []string{row.name + lists.V2OrderNameForTest(o.order)}
 			if plainRoutes {
-				inventory = append(inventory, textRow{name: scope + "_routes" + apiissues.V2OrderNameForTest(o.order), target: target, refused: true, reader: reader, expected: row.expected})
-				if apiissues.V2OrderRankForTest2(o.order) {
-					names = []string{scope + "_routed_keys" + apiissues.V2OrderNameForTest(o.order), scope + "_routed_count"}
+				inventory = append(inventory, textRow{name: scope + "_routes" + lists.V2OrderNameForTest(o.order), target: target, refused: true, reader: reader, expected: row.expected})
+				if lists.V2OrderOfColumnsForTest(o.order) {
+					names = []string{scope + "_routed_keys" + lists.V2OrderNameForTest(o.order), scope + "_routed_count"}
 				}
 			}
-			everyProject := apiissues.V2OrderRankForTest2(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
+			everyProject := lists.V2OrderOfColumnsForTest(o.order) && !row.pinned && strings.HasPrefix(row.name, "plain_") && !strings.HasPrefix(row.name, "plain_project")
 			for _, name := range names {
 				ordered := textRow{name: name, target: target, pinned: row.pinned, stored: row.stored, drops: row.drops, reader: reader, page: page, expected: expected}
 				if everyProject && !strings.HasSuffix(name, "_count") {
@@ -2294,7 +2321,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		}
 		for _, o := range oracleReorders {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, "sort="+o.sort), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
+				name: row.name + lists.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, "sort="+o.sort), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)
@@ -2413,7 +2440,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(builtTexts)) {
-			if !listed[name] {
+			if !listed[name] && !strings.HasSuffix(name, "_behind") {
 				t.Errorf("/api/v2 builder writes text %q, which TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead does not list", name)
 			}
 			for _, line := range filterLinesOf(builtTexts[name]) {
@@ -2484,7 +2511,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					if row.refused {
 						resp := cred.send(row.target)
 						if len(row.expected(cred)) == 0 {
-							if page := apitest.DecodeBody[apiissues.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
+							if page := apitest.DecodeBody[lists.IssueListPageV2ForTest](t, resp); resp.Code != http.StatusOK || len(page.Items) != 0 || page.Total == nil || *page.Total != 0 {
 								t.Fatalf("%s as %s with the listener down: status=%d body=%s, want an empty page", row.target, cred.name, resp.Code, resp.Body.String())
 							}
 						} else if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusServiceUnavailable || code != "ENVOY_UNAVAILABLE" {
@@ -2723,6 +2750,7 @@ type v2ChangedAfterTestPage struct {
 	Offset          int                           `json:"offset"`
 	ChangedThrough  int64                         `json:"changed_through"`
 	ChangedComplete bool                          `json:"changed_complete"`
+	Next            *string                       `json:"next"`
 }
 
 func (p v2ChangedAfterTestPage) Keys() []string {
@@ -2752,6 +2780,7 @@ func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2Cha
 	}
 	page := apitest.DecodeBody[v2ChangedAfterTestPage](t, resp)
 	apitest.RequireStatedEventIDs(t, resp, len(page.Items))
+	apitest.RequireNextOfLink(t, resp, page.Next)
 	for i, item := range page.Items {
 		if item.LastEventID == nil {
 			t.Fatalf("changed_after item %s has last_event_id null: %s", item.Key, resp.Body.String())
@@ -3231,7 +3260,7 @@ func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 
 func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
 	t.Helper()
-	due := fake.Now().Add(apiissues.ChangedAfterSinceWaitForTest)
+	due := fake.Now().Add(lists.ChangedAfterSinceWaitForTest)
 	answered := apitest.StartRead(t, handler, target)
 	answeredEarly := func() {
 		select {

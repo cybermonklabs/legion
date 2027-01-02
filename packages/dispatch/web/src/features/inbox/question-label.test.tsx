@@ -13,9 +13,9 @@ import {
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import type { OwnedAsk } from "./ask-name";
@@ -49,7 +49,7 @@ beforeEach(() => {
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
 });
 
 afterEach(() => {

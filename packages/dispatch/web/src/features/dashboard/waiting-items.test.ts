@@ -8,9 +8,8 @@ import type {
   IssueDecisions,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
-import { decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -19,7 +18,6 @@ import decisionsBody from "./fixtures/decisions.json";
 import issueBody from "./fixtures/issue.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import {
-  type NodeStateRead,
   requestedDocument,
   type WaitingIssue,
   type WaitingReads,
@@ -46,7 +44,13 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => 
   };
 });
 const DECISIONS = decisionsBody as IssueDecisions;
-const CHANGES: readonly Comment[] = changesBody;
+// Captured from a server of the release before `direct_session_id` and `broadcast_id`; each
+// comment reads as one on the decisions document, of no direct conversation.
+const CHANGES: readonly Comment[] = changesBody.map((change) => ({
+  ...change,
+  direct_session_id: null,
+  broadcast_id: null,
+}));
 const COVERAGE: IssueCoverage = coverageBody;
 const REPLIES: MyRepliesResponse = {
   ...myRepliesBody,
@@ -65,10 +69,20 @@ function decisionOf(heading: string): DecisionEntry {
   return found;
 }
 
-function blockIdOf(decision: DecisionEntry): string {
-  const id = decisionBlockId(decision);
-  if (id === undefined) throw new Error(`decision ${decision.ref} has no block id`);
-  return id;
+function heldAsD1(
+  slug: string,
+  decision: DecisionEntry,
+  changedAt = decision.changed_at
+): DecisionEntry {
+  const node = `${ISSUE.key}/${slug}#d1`;
+  const ref = `dispatch://${ISSUE.key}/artifact/${slug}`;
+  return {
+    ...decision,
+    changed_at: changedAt,
+    document: { artifact_id: `${slug}-id`, block: node, block_id: "d1", ref },
+    node: { id: node, kind: "block" },
+    ref: `${ref}#b-d1`,
+  };
 }
 function rowOf(subject: string): MyReplyRow {
   const found = (REPLIES.rows ?? []).find((row) => row.subject === subject);
@@ -90,6 +104,8 @@ const HANDED_ON = askOf("Who reviews the tile words?");
 const APPROVAL = approvalRequest();
 const FIRST = decisionOf("Draw five items at a time");
 const SECOND = decisionOf("Count what waits by its items");
+const ALPHA = heldAsD1("alpha-md", SECOND);
+const BETA = heldAsD1("beta-md", SECOND, "2026-11-25T22:25:00Z");
 const KEPT = decisionOf("Keep the list to what waits on the person");
 const MESSAGE = rowOf("The tiles read the results and the coverage.");
 const COMMENT = rowOf("Does the count drop as soon as I act?");
@@ -187,8 +203,25 @@ describe("the item table", () => {
 
   test("D1: a decision in the review list is one decision", () => {
     expect(drawn({ decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([
-      `decision-${blockIdOf(FIRST)}`,
+      `decision-${FIRST.node.id}`,
     ]);
+  });
+
+  test("D5: two documents that each hold a decision d1 are two decisions, in either order", () => {
+    const both = [`decision-${BETA.node.id}`, `decision-${ALPHA.node.id}`];
+    expect(drawn({ decisions: { ...DECISIONS, entries: [ALPHA, BETA] } })).toEqual(both);
+    expect(drawn({ decisions: { ...DECISIONS, entries: [BETA, ALPHA] } })).toEqual(both);
+  });
+
+  test("D6: a Change on one document's d1 leaves the other document's d1 waiting", () => {
+    const decisions = { ...DECISIONS, entries: [ALPHA, BETA] };
+    const on = ({ document }: DecisionEntry): Comment[] =>
+      CHANGES.map((change) => ({
+        ...change,
+        anchor: change.anchor && { ...change.anchor, artifact_id: document?.artifact_id ?? "" },
+      }));
+    expect(drawn({ changes: on(ALPHA), decisions })).toEqual([`decision-${BETA.node.id}`]);
+    expect(drawn({ changes: on(BETA), decisions })).toEqual([`decision-${ALPHA.node.id}`]);
   });
 
   test("D2: a kept decision is none", () => {
@@ -202,7 +235,7 @@ describe("the item table", () => {
       [READER, "Chosen so the count and the list agree."],
     ]);
     expect(drawn({ changes: CHANGES, decisions: second })).toEqual([]);
-    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${blockIdOf(SECOND)}`]);
+    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${SECOND.node.id}`]);
   });
 
   test("D4: a decision whose every tie names no statement of the coverage read is none", () => {
@@ -326,24 +359,24 @@ describe("the item table", () => {
     ]);
   });
 
-  test("V1: an open ask whose node in ?view=decisions reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({ id: BY_OPTION.id, state });
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("live")] })).toEqual([
-      `question-${BY_OPTION.id}`,
-    ]);
+  test("V2: a decision to review whose entry reads overtaken is none, though it still waits for review", () => {
+    const first = (state: DecisionEntry["state"]) => ({
+      ...DECISIONS,
+      entries: [{ ...FIRST, state }],
+    });
+    expect(FIRST.waiting_review).toBe(true);
+    expect(drawn({ decisions: first("overtaken") })).toEqual([]);
+    expect(drawn({ decisions: first("live") })).toEqual([`decision-${FIRST.node.id}`]);
   });
 
-  test("V2: a decision to review whose node reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({
-      block_id: blockIdOf(FIRST),
-      id: "7d0e3c1a-2b4f-4e6d-9a8b-1c2d3e4f5a6b",
-      state,
-    });
-    const first = { ...DECISIONS, entries: [FIRST] };
-    expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
-      `decision-${blockIdOf(FIRST)}`,
+  test("V3: one document's overtaken d1 leaves the other document's d1 waiting", () => {
+    const over = (entry: DecisionEntry): DecisionEntry => ({ ...entry, state: "overtaken" });
+    const decisions = (entries: DecisionEntry[]) => ({ ...DECISIONS, entries });
+    expect(drawn({ decisions: decisions([over(ALPHA), BETA]) })).toEqual([
+      `decision-${BETA.node.id}`,
+    ]);
+    expect(drawn({ decisions: decisions([ALPHA, over(BETA)]) })).toEqual([
+      `decision-${ALPHA.node.id}`,
     ]);
   });
 
@@ -354,8 +387,8 @@ describe("the item table", () => {
       `thread-${COMMENT.thread_id}`,
       `stale-${VERIFICATION_ID}`,
       `approval-${APPROVAL.id}`,
-      `decision-${blockIdOf(SECOND)}`,
-      `decision-${blockIdOf(FIRST)}`,
+      `decision-${SECOND.node.id}`,
+      `decision-${FIRST.node.id}`,
       `question-${REPLIED.id}`,
       `question-${IN_WORDS.id}`,
       `question-${BY_OPTION.id}`,

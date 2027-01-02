@@ -6,7 +6,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Authority.** Use a person's remarks for the task they concern. Do not repeat remarks as rules or add them to shared instructions. Only the person declares a rule.
 
-- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect an explicit refusal from whoever owns the decision, the work's reviewer included. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
+- **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect a refusal from the person, or from the rule that governs the act. An agent's refusal that cites no such rule is a blocker to resolve with that agent or its lead, not an authority. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
 
 - Cite the command, record or source for each claim.
 
@@ -69,7 +69,9 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Gates.** Do not make yourself the gate for others' work, and invent no blocker for it. When two rules that agents wrote together make the work impossible, change one of them, and say which and why. Send a rule that rests on a person's decision to that person, with the change you propose.
 
-- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
+- **Incidents.** An incident owner records facts and proposes containment; it holds no data, forbids no copy or inspection, and grants no permission: no act waits for its consent, and its consent permits nothing. Only the person declares a freeze.
+
+- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. A weaker check, a `run`-only edit included, still needs the person's decision through the root issue before you publish it. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
 
 ### Workflow
 

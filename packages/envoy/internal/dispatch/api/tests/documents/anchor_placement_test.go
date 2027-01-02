@@ -275,7 +275,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 
-		rig.Edit(t, "delete the anchored block",
+		rig.EditFrom(t, "delete the anchored block", apitest.UploadBase(t, rig.Handler, rig.Spec),
 			map[string]any{"op": "delete", "block": *comment.Anchor.BlockID})
 
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
@@ -302,7 +302,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 
-		rig.Edit(t, "delete the anchored block", map[string]any{"op": "delete", "block": held})
+		rig.EditFrom(t, "delete the anchored block", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": held})
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "after the anchored block was deleted", comment.ID, stood)
 
@@ -348,7 +348,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		held := *comment.Anchor.BlockID
 		rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
 
-		rig.Edit(t, "delete the resolved comment's block", map[string]any{"op": "delete", "block": held})
+		rig.EditFrom(t, "delete the resolved comment's block", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": held})
 		rig.RequireComment(t, "after the resolved comment's block was deleted", comment.ID,
 			apitest.Placement{Quote: "beta", Orphaned: true})
 
@@ -367,10 +367,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 				return rig.Suggestion(t, "Alpha beta.", replaceWith, nil)
 			}},
 			{name: "browser-created", make: func(t *testing.T, rig *testserver.AnchorRig, replaceWith string) model.Comment {
-				apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-sugg",
-					Attrs: apitest.BrowserSuggestionAttrs("m-sugg", "user:alice", "replace"),
-				}, "Alpha beta.")
+				apitest.WriteCraftedMark(t, rig.Database, rig.Documents, rig.Spec, apitest.BrowserSuggestion("m-sugg", "user:alice", "replace"), "Alpha beta.")
 				created := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 					"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-sugg"},
 					"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": replaceWith},
@@ -834,7 +831,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 		peer.Edit(t, func(tree *pmdoc.Node) error { return splitMarkedRunInThree(tree, "One ") })
 		peer.Barrier(t)
-		rig.Edit(t, "delete the first of the three blocks the mark runs across",
+		rig.EditFrom(t, "delete the first of the three blocks the mark runs across", apitest.UploadBase(t, rig.Handler, rig.Spec),
 			map[string]any{"op": "delete", "block": held})
 		rig.SettleNow(t)
 
@@ -1106,7 +1103,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", "later-half") })
 		peer.Barrier(t)
-		rig.Edit(t, "delete the half holding the mark", map[string]any{"op": "delete", "block": "later-half"})
+		rig.EditFrom(t, "delete the half holding the mark", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": "later-half"})
 
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "at once after the server deleted the half holding the mark", comment.ID, stood)
@@ -1275,7 +1272,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 
-		rig.Edit(t, "delete the anchored block and write its id again in one batch",
+		rig.EditFrom(t, "delete the anchored block and write its id again in one batch", apitest.UploadBase(t, rig.Handler, rig.Spec),
 			map[string]any{"op": "delete", "block": held},
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 
@@ -1292,7 +1289,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 		held := *comment.Anchor.BlockID
 
-		rig.Edit(t, "split the paragraph, then delete its first half and the marked words, in one batch",
+		rig.EditFrom(t, "split the paragraph, then delete its first half and the marked words, in one batch", apitest.UploadBase(t, rig.Handler, rig.Spec),
 			map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
 			map[string]any{"op": "delete", "block": held},
 			map[string]any{"op": "delete", "find": "gamma "})
@@ -1436,7 +1433,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
 			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
 
-		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
+		rig.EditFrom(t, "delete the resolved ask's block", apitest.UploadBase(t, rig.Handler, rig.Spec), map[string]any{"op": "delete", "block": held})
 		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after the resolved ask's block was deleted", "asks", ask.ID, held)
 
@@ -1636,18 +1633,27 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, the two items a quote crosses made one item of two paragraphs", func(t *testing.T) {
-		rig := server.Rig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		rig := testserver.NewPeerAnchorRig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 
 		rig.Upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
 
-		read := rig.ReadComment(t, comment.ID)
-		if read.Anchor == nil || read.Anchor.BlockID == nil {
-			t.Fatalf("after an upload made the two items one item of two paragraphs: the comment names no block, anchor %+v", read.Anchor)
+		live, err := pmdoc.Read(rig.Peer(t).Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("read the live tree after the upload: %v", err)
 		}
-		item := *read.Anchor.BlockID
-		apitest.RequirePlacement(t, "after an upload made the two items one item of two paragraphs", read.Anchor,
-			read.AnchorPosition, apitest.Placement{Quote: "one Bravo", Block: new(item), AnchorBlock: item})
+		var items []string
+		pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+			if node.Type == "list_item" {
+				items = append(items, node.ID())
+			}
+			return true
+		})
+		if len(items) != 1 {
+			t.Fatalf("the live tree holds the list items %q after the upload, want one", items)
+		}
+		rig.RequireComment(t, "after an upload made the two items one item of two paragraphs", comment.ID,
+			apitest.Placement{Quote: "one Bravo", Block: new(items[0]), AnchorBlock: items[0]})
 	})
 
 	t.Run("upload, the quote a mark crosses written anew inside one stand-in", func(t *testing.T) {

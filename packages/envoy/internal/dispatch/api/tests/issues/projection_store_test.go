@@ -49,7 +49,8 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // a row whose node was never written is refused inside the statement that writes it, the real
 // write paths leave every row they insert with its node and its tuples from the transaction that
 // inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended. TestNoMigrationWritesAProjectedTable reads the migrations.
+// tuple it appended. The one exception is release 1's bridge (bridgeProjectionWrites). TestNoMigrationWritesAProjectedTable
+// reads the migrations.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -252,13 +253,17 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		"comments constraint comments_watermark deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden_delete deferred=true type=t",
+		"comments constraint person_nodes_note_comment_deleted deferred=true type=t",
+		"comments constraint person_nodes_note_comment_updated deferred=true type=t",
 		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
 		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
 		"comments trigger meaning_vectors_comment_hidden function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden_delete function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=9",
+		"comments trigger person_nodes_note_comment_deleted function=public.person_nodes_note_comment enabled=O deferred=true events=9",
+		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters and the two that take a hidden comment out of meaning_vectors %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -816,7 +821,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: store.BackendPID(tx)}
+		traced: &watchedWrite{}, backend: store.ConnForTest(tx).PgConn().PID()}
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -1002,7 +1007,7 @@ func requireAReparentCarriesItsTuplesTransaction(t *testing.T, ctx context.Conte
 	if quote.id == "" || moving.id == "" || moving.parent != quote.id {
 		t.Fatalf("the mover document holds %+v, want the paragraph %q inside a quote", before, moverLine)
 	}
-	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v1/artifacts/"+run.moverID+"/edits", map[string]any{
+	moved := apitest.DispatchRequest(t, run.handler, http.MethodPost, "/api/v2/artifacts/"+run.moverID+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": moving.id, "after": "block:" + quote.id}},
 	}, "alice")
 	if moved.Code != http.StatusOK || !strings.Contains(moved.Body.String(), `"changed":true`) {
@@ -1087,7 +1092,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatalf("begin the second write: %v", err)
 	}
-	secondBackend := store.BackendPID(second)
+	secondBackend := store.ConnForTest(second).PgConn().PID()
 	written := make(chan error, 1)
 	go func() {
 		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {

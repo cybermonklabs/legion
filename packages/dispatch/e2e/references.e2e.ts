@@ -17,7 +17,7 @@ import {
 import { coveredPresses } from "./design-audits";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
@@ -38,16 +38,11 @@ test("an issue and its ask show a cross-project message and structural backlinks
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(`/issues/${target.key}`);
-  await openIssueDetails(page);
-  await page
-    .getByTestId("issue-header")
-    .getByRole("button", { name: /^Referenced by/ })
-    .click();
+  const foot = issueFootReferences(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
 
-  const issueReferences = page.getByTestId("issue-header").getByRole("region", {
-    name: "Referenced by",
-  });
-  await expect(issueReferences).toContainText(`Message · ${source.key}`);
+  const issueReferences = foot.getByRole("region", { name: "Referenced by" });
+  await expect(issueReferences).toContainText(`Comment · ${source.key}`);
   await expect(issueReferences).toContainText(`Depends on ${target.key} and`);
   await expectIssueReference(
     issueReferences.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -59,19 +54,19 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(issueReferences).toContainText(`Attached document · ${target.key}`);
   await expect(issueReferences).toContainText("spec.md");
 
-  const desktopHeader = testInfo.outputPath("referenced-by-issue-header-1440.png");
-  await page.getByTestId("issue-header").screenshot({ path: desktopHeader });
-  await testInfo.attach("Referenced by issue header (1440px)", {
+  const desktopFoot = testInfo.outputPath("referenced-by-issue-foot-1440.png");
+  await foot.screenshot({ path: desktopFoot });
+  await testInfo.attach("Referenced by issue foot (1440px)", {
     contentType: "image/png",
-    path: desktopHeader,
+    path: desktopFoot,
   });
 
   await page.setViewportSize({ height: 844, width: 390 });
-  const phoneHeader = testInfo.outputPath("referenced-by-issue-header-390.png");
-  await page.getByTestId("issue-header").screenshot({ path: phoneHeader });
-  await testInfo.attach("Referenced by issue header (390px)", {
+  const phoneFoot = testInfo.outputPath("referenced-by-issue-foot-390.png");
+  await foot.screenshot({ path: phoneFoot });
+  await testInfo.attach("Referenced by issue foot (390px)", {
     contentType: "image/png",
-    path: phoneHeader,
+    path: phoneFoot,
   });
   await expect(
     page.evaluate(
@@ -83,7 +78,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   const phoneCard = await askCard(page, decision.id);
   await phoneCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(phoneCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
 
   const phoneAsk = testInfo.outputPath("referenced-by-ask-card-390.png");
@@ -98,7 +93,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(desktopCard).toBeVisible();
   await desktopCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();
   await expect(desktopCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
 
   const desktopAsk = testInfo.outputPath("referenced-by-ask-card-1440.png");
@@ -119,11 +114,9 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
 
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
-  await openIssueDetails(page);
-  await page.getByRole("button", { name: /^Referenced by/ }).click();
-  const references = page.getByTestId("issue-header").getByRole("region", {
-    name: "Referenced by",
-  });
+  const foot = issueFootReferences(page);
+  await foot.getByRole("button", { name: /^Referenced by/ }).click();
+  const references = foot.getByRole("region", { name: "Referenced by" });
   const live = { timeout: 30_000 };
   await expect(references).toContainText("Attached document", live);
 
@@ -376,7 +369,9 @@ test("an Inbox card gains its count when a document edit cites the ask", async (
   });
 });
 
-test("an issue header's count follows an ask whose question cites it @phone", async ({ page }) => {
+test("the count at an issue's foot follows an ask whose question cites it @phone", async ({
+  page,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
@@ -384,22 +379,21 @@ test("an issue header's count follows an ask whose question cites it @phone", as
 
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
-  const header = page.getByTestId("issue-header");
-  await openIssueDetails(page);
-  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
-  await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
+  const foot = issueFootReferences(page);
+  await foot.getByRole("button", { exact: true, name: "Referenced by" }).click();
+  await expect(foot.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
   const decision = await createAsk(source.key, {
     question: `Does dispatch://${target.key} ship first?`,
   });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(header.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible({
+  await expect(foot.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 
   await editAsk(decision.id, { question: "Does anything ship first?" });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
-  await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
+  await expect(foot.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible({
     timeout: 30_000,
   });
 });
@@ -417,12 +411,11 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   );
 
   await page.goto(`/issues/${target.key}`);
-  await openIssueDetails(page);
-  const header = page.getByTestId("issue-header");
-  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
-  await expect(header.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
-  const references = header.getByRole("region", { name: "Referenced by" });
-  await expect(references).toContainText(`Message · ${source.key}`);
+  const foot = issueFootReferences(page);
+  await foot.getByRole("button", { exact: true, name: "Referenced by" }).click();
+  await expect(foot.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
+  const references = foot.getByRole("region", { name: "Referenced by" });
+  await expect(references).toContainText(`Comment · ${source.key}`);
   await expect(references).toContainText(`Waiting on ${target.key} to land.`);
   await expectIssueReference(
     references.locator(`a[data-dispatch-ref="dispatch://${target.key}"]`),
@@ -466,7 +459,7 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
 
   await panelControl.click();
   await expect(citedCard.getByRole("region", { name: "Referenced by" })).toContainText(
-    `Message · ${source.key}`
+    `Comment · ${source.key}`
   );
   expect(referenceReads).toBe(1);
 });

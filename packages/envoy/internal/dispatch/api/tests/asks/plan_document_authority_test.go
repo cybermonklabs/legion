@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -134,9 +133,7 @@ func TestAHeldPlanTakesTheWritesOfItsHolderAlone(t *testing.T) {
 	for index, words := range inserted {
 		for _, document := range []model.Artifact{official, notes} {
 			mark := fmt.Sprintf("inserted-%d", index)
-			apitest.WriteBrowserMark(t, source.Database, documents, document.ID, docs.MarkSpec{
-				Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
-			}, words)
+			apitest.WriteCraftedMark(t, source.Database, documents, document.ID, apitest.BrowserSuggestion(mark, "user:alice", "insert"), words)
 			suggestions[document.Slug+" "+words] = apitest.CreateThreadComment(t, source.Handler, source.Issue.Key, map[string]any{
 				"body": "Add these words.", "anchor": map[string]string{"artifact": document.Slug, "mark_id": mark},
 				"suggestion": map[string]string{"replace_with": words},

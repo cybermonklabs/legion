@@ -75,6 +75,9 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 
 const MessageRefusedNotice NoticeKind = "message-refused"
 
+// ConversationsUnsavedNotice tells the controller that the conversations of many agents are not saved.
+const ConversationsUnsavedNotice NoticeKind = "conversations-unsaved"
+
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
@@ -105,16 +108,18 @@ var retiredControllerNoticeKinds = []NoticeKind{
 }
 
 // RetiredNoticeOf names the kind of a queued notice that an earlier release wrote and this one settles
-// unsent. Two notices of these kinds ask for an act and are still sent: a checks-red in accepting, where the
-// architect waits for the reviewer's approval of the merged head, and a controller's held that gives its reason.
+// unsent. Three notices of these kinds ask for an act and are still sent: a checks-red in accepting, where the
+// architect waits for the reviewer's approval of the merged head, a controller's held that gives its reason, and
+// an architect's held that carries no escalation, which tells of a hold the architect did not raise itself.
 func RetiredNoticeOf(row OutboxRow) (NoticeKind, bool) {
 	if row.Kind != OutboxKindNotice && row.Kind != OutboxKindControllerNotice {
 		return "", false
 	}
 	var notice struct {
-		Kind   NoticeKind  `json:"kind"`
-		Phase  phase.Phase `json:"phase"`
-		Reason string      `json:"reason"`
+		Kind       NoticeKind  `json:"kind"`
+		Phase      phase.Phase `json:"phase"`
+		Reason     string      `json:"reason"`
+		Escalation string      `json:"escalation"`
 	}
 	if err := json.Unmarshal(row.Payload, &notice); err != nil {
 		return "", false
@@ -124,6 +129,8 @@ func RetiredNoticeOf(row OutboxRow) (NoticeKind, bool) {
 		return notice.Kind, notice.Reason == ""
 	case row.Kind == OutboxKindControllerNotice:
 		return notice.Kind, slices.Contains(retiredControllerNoticeKinds, notice.Kind)
+	case notice.Kind == "held":
+		return notice.Kind, notice.Escalation != ""
 	case notice.Kind == "checks-red":
 		return notice.Kind, notice.Phase != phase.Accepting
 	default:

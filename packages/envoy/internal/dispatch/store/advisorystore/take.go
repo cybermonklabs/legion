@@ -53,13 +53,12 @@ type Take struct {
 	statement     Statement
 	args          []any
 	key           string
-	spelled       string
 	keys          []string
-	modes         []Mode
-	owners        bool
+	owners        ownerKeys
 	firstRefused  bool
 	answersGrants bool
 	embedded      bool
+	embeddedHold  Mode
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -125,6 +124,7 @@ func placeholders(sql string) int {
 // caller's, and no statement of the registry's goes around it (Take.waits). It is timed by the
 // client, from its send to its answer.
 func (t Take) Embed(sql string, args ...any) Take {
+	t.embeddedHold = t.holdMode()
 	t.statement.sql, t.args, t.embedded = sql, args, true
 	return t
 }
@@ -144,7 +144,7 @@ func (t Take) SQL() (string, []any) {
 }
 
 // Fragment returns the take's statement as its row holds it, and its args, for a statement of the
-// caller's that embeds it (Embed).
+// caller's that embeds it (Embed), or for store.ExecLockWait, which lifts the statement_timeout itself.
 func (t Take) Fragment() (string, []any) { return t.statement.sql, t.args }
 
 const clockSQL = `select clock_timestamp()`
@@ -173,18 +173,28 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
-func ownerOf(key string) *Row {
-	kind, _, _ := strings.Cut(key, ":")
-	switch kind {
-	case "issue":
-		return &OwnerIssue
-	case "artifact":
-		return &OwnerArtifact
-	case "project":
-		return &OwnerProject
-	default:
-		panic("advisorystore: unknown owner kind: " + kind)
-	}
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+}
+
+func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 }
 
 func LockSessionOwners(logins []string) Take {
@@ -197,11 +207,11 @@ func LockSessionOwners(logins []string) Take {
 }
 
 func LockSessionOwnerShared(login string) Take {
-	return take(&SessionOwner, Shared, Transaction, login, login)
+	return TakeOf(&SessionOwner, Shared, Transaction, login)
 }
 
 func LockSessionTie(session string) Take {
-	return take(&SessionTie, Exclusive, Transaction, session, session)
+	return TakeOf(&SessionTie, Exclusive, Transaction, session)
 }
 
 func LockAccessGroupName(name string) Take {
@@ -219,7 +229,7 @@ func LockDependencyTree(root string, mode Mode) Take {
 }
 
 func LockIssueRank(project string) Take {
-	return take(&IssueRank, Exclusive, Transaction, project, project)
+	return TakeOf(&IssueRank, Exclusive, Transaction, project)
 }
 
 // TryIssueRanks tries the issue rank key of each of projects once, in ascending key order, and
@@ -256,10 +266,8 @@ func LockDeployProgram(repo, program string, mode Mode) Take {
 // write, before its program's lock (LockDeployProgram), and exclusive for a close whose check of
 // the live deploy names no program.
 func LockDeployProgramSet(repo string, mode Mode) Take {
-	return take(&DeployProgramSet, mode, Transaction, repo, repo)
+	return TakeOf(&DeployProgramSet, mode, Transaction, repo)
 }
-
-func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
 
 // DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
 // untimed, and logs one delivery change. Each argument is an SQL expression for the function's
@@ -286,7 +294,7 @@ func TryProjectCopies(project string) Take {
 }
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
-	return take(&DocumentRoom, mode, scope, room, room)
+	return TakeOf(&DocumentRoom, mode, scope, room)
 }
 
 func LockDutyLease(lease string) Take {
@@ -325,6 +333,20 @@ func distinctKeys(keys []string) []string {
 	return slices.Compact(keys)
 }
 
+// TryPullRequestLinkReadShared tries a shared hold of a pull request's head while its task report is checked.
+func TryPullRequestLinkReadShared(repo string, number int) Take {
+	return sharedTry(&PullRequestLinkRead, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+func sharedTry(row *Row, key string, args ...any) Take {
+	for _, statement := range row.Statements {
+		if statement.Scope == Transaction && statement.triesShared() {
+			return Take{row: row, statement: statement, key: key, args: args}
+		}
+	}
+	panic("advisorystore: " + row.Name + " lists no shared try")
+}
+
 // LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
 // once and in the order of the keys, as the park of owed link reads does before it locks any of
 // their rows.
@@ -351,6 +373,22 @@ func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	return t
 }
 
+// LockPullRequestHeadIdentities locks each immutable repository and pull ID pair in key order.
+func LockPullRequestHeadIdentities(repositoryIDs, pullIDs []int64) Take {
+	args := PullRequestHeadIdentityArgs(repositoryIDs, pullIDs)
+	t := take(&PullRequestHeadIdentity, Exclusive, Transaction, "", args)
+	t.keys = args
+	return t
+}
+
+func PullRequestHeadIdentityArgs(repositoryIDs, pullIDs []int64) []string {
+	args := make([]string, 0, len(repositoryIDs))
+	for i, repositoryID := range repositoryIDs {
+		args = append(args, strconv.FormatInt(repositoryID, 10)+":"+strconv.FormatInt(pullIDs[i], 10))
+	}
+	return distinctKeys(args)
+}
+
 // LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
 func LockMergeWindowPostBudget(installation string) Take {
 	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
@@ -358,25 +396,49 @@ func LockMergeWindowPostBudget(installation string) Take {
 
 // LockGoingAgent takes the lock of instance's working command-bar runs.
 func LockGoingAgent(instance string) Take {
-	return take(&GoingAgent, Exclusive, Transaction, instance, instance)
+	return TakeOf(&GoingAgent, Exclusive, Transaction, instance)
 }
 
 // LockGoingRuns takes the lock of login's command-bar runs.
 func LockGoingRuns(login string) Take {
-	return take(&GoingRuns, Exclusive, Transaction, login, login)
+	return TakeOf(&GoingRuns, Exclusive, Transaction, login)
 }
 
 // TryGoingRuns tries the lock of login's command-bar runs.
 func TryGoingRuns(login string) Take {
-	return take(&GoingRuns, Tried, Transaction, login, login)
+	return TakeOf(&GoingRuns, Tried, Transaction, login)
+}
+
+// LockExternalIssueCreation serializes imports of the same external reference before their link reservation.
+func LockExternalIssueCreation(reference string) Take {
+	return take(&IssueCreateExternal, Exclusive, Transaction, reference, reference)
+}
+
+// TryRecipientsCatchUp tries the deployment's recipients catch-up cursor for one transaction.
+func TryRecipientsCatchUp() Take {
+	return take(&RecipientsCatchUp, Tried, Transaction, "")
 }
 
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
 func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
 
+// LockMeaningVectorIndexBuild tries the session key of the meaning vector index build.
+func LockMeaningVectorIndexBuild() Take {
+	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
+}
+
+// LockMeaningGraphBuilds takes the meaning graph builds' key shared for the session.
+func LockMeaningGraphBuilds() Take {
+	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
+}
+
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
-	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
+	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
 }
 
 // LockCILaneControls takes the lock of the CI lane's controls.
@@ -387,7 +449,7 @@ func LockCILaneControls() Take {
 // LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
 // and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {
-	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
+	return TakeOf(&CILoss, Exclusive, Transaction, receipt)
 }
 
 // LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
@@ -404,9 +466,16 @@ func TryCILosses(receipts []string) Take {
 	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
 }
 
+// LockGitHubSendAllowances takes the locks of the GitHub send shares keys in one statement, each
+// key once and in the order of the keys' hashes, the same in every process.
+func LockGitHubSendAllowances(keys []string) Take {
+	return Take{row: &GitHubSendAllowances, statement: GitHubSendAllowances.Statements[0], args: []any{keys},
+		keys: distinctKeys(append([]string{}, keys...))}
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
-	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
+	return TakeOf(&MergeWindowBase, Exclusive, Transaction, repo)
 }
 
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of
@@ -448,6 +517,53 @@ func TryBacklinkCountsAsksToFill() Take {
 
 func answeringGrants(row *Row, statement Statement, args ...any) Take {
 	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
+}
+
+// TryKeyFillBatchTurn tries the turn of a batch of the key fill or of the session tuples fill, for
+// its transaction.
+func TryKeyFillBatchTurn() Take {
+	return take(&KeyFillBatchTurn, Tried, Transaction, "", KeyFillBatchTurnKey)
+}
+
+// TryMigrationShared tries the migration key shared for its transaction, as a batch of the key fill
+// does after its turn, so that a migration's hold refuses the batch.
+func TryMigrationShared() Take { return sharedTry(&Migration, "", MigrationKey) }
+
+// LockSessionFirstUse takes the first-use lock of session, as the use that makes the session's row
+// does before it reads whether the session wrote before.
+func LockSessionFirstUse(session string) Take {
+	return take(&SessionFirstUse, Exclusive, Transaction, session, SessionFirstUseNamespace, session)
+}
+
+// TrySessionFirstUses is the try of each session's first-use key in the where of a select over
+// named(session), the distinct sessions of a batch of the key fill. Embed the fragment (Fragment) as
+// the only condition of that select, whose every row names in its first column a session whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the sessions the select answers.
+func TrySessionFirstUses() Take {
+	return answeringGrants(&SessionFirstUse, SessionFirstUse.Statements[1])
+}
+
+// TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
+func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
+
+// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
+// it reads the registry for a process of a build that does not check the fence.
+func LockLegionFenceActivation() Take {
+	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
+}
+
+// LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
+func LockLegionFenceGate(project string) Take {
+	return take(&LegionFenceGate, Exclusive, Transaction, project, FenceGateNamespace, project)
+}
+
+// LockLegionFenceGateIfWrote takes project's Legion fence gate shared where its transaction wrote
+// at read committed, as a daemon write's step before its commit does (legion.TransactionStep). Its
+// statement answers one row where it took the gate, and no row where it did not: that take
+// observes no wait and records no hold and no take.
+func LockLegionFenceGateIfWrote(project string) Take {
+	return take(&LegionFenceGate, Shared, Transaction, project, FenceGateNamespace, project)
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
@@ -557,21 +673,22 @@ func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 type Unlock struct {
 	row  *Row
 	key  string
+	mode Mode
 	args []any
 }
 
 func (t Take) unlocks() bool {
-	return t.statement.Scope == Session && t.statement.Mode != Shared && t.row.unlockSQL != ""
+	return t.statement.Scope == Session && t.row.unlockSQL != "" && (t.holdMode() == Shared) == t.row.sharedUnlock
 }
 
-// Unlock answers the unlock of a session take. A shared session take has none: a row's unlock
-// statement frees an exclusive hold, which a shared hold is not, so a shared hold ends at the close
-// of its connection.
+// Unlock answers the unlock of a session take: its row's unlock statement, where that statement
+// frees a hold of the take's kind. An exclusive unlock frees no shared hold, so a shared take whose
+// row unlocks exclusively has none, and its hold ends at the close of its connection.
 func (t Take) Unlock() Unlock {
 	if !t.unlocks() {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
-	return Unlock{row: t.row, key: t.key, args: t.args}
+	return Unlock{row: t.row, key: t.key, mode: t.holdMode(), args: t.args}
 }
 
 func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
@@ -581,7 +698,7 @@ func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
 func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) { return u.try(ctx, q) }
 
 // TryInExecMode is Try sent on conn with pgx.QueryExecModeExec, for a connection its caller closes
-// next, where a cached statement would be prepared for one use.
+// or resets next, where a cached statement would be prepared for one use.
 func (u Unlock) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	return u.try(ctx, conn, pgx.QueryExecModeExec)
 }
@@ -619,7 +736,7 @@ func (r *takeRows) Next() bool {
 		column = 1
 	}
 	tried := a.traced && a.take.statement.Mode == Tried
-	scalar := tried && !a.take.owners && !a.take.firstRefused && !a.take.answersGrants
+	scalar := tried && a.take.keys == nil
 	ranks := tried && a.take.firstRefused
 	if timed || scalar || ranks {
 		if cap(r.dest) < len(values) {
@@ -642,15 +759,8 @@ func (r *takeRows) Next() bool {
 			return false
 		}
 	}
-	if tried && a.take.owners {
-		if a.ownerGrant == "" {
-			a.ownerGrant = string(values[column])
-		} else {
-			if a.ownerGrants == nil {
-				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
-			}
-			a.ownerGrants[string(values[column])] = struct{}{}
-		}
+	if tried {
+		a.take.owners.note(values[column])
 	}
 	if ranks {
 		a.refused = true
