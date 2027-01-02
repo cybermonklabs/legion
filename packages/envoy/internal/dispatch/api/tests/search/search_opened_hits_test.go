@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -533,8 +532,8 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 		lostKey, lostKeyPage := searchPageAs(t, rig, maker, "/api/v1/search?kind=issue&q="+lost.Key)
 		lostKeyRank := rankOnPage(t, lostKeyPage, "issue", lost.Key)
 		for _, id := range []string{keyed, lostKey} {
-			if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
-				t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
+			if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != model.SearchShapeIssueKey {
+				t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, model.SearchShapeIssueKey)
 			}
 		}
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -143,7 +144,7 @@ type meaningQueue struct {
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
 	causes                  []string
-	coldDrops               searchColdDrops
+	coldDrops               model.SearchColdDrops
 	filteredPasses          []*meaningFilteredPassState
 	worstKept               meaningKeptEnd
 	filteredPlace           bool
@@ -499,7 +500,7 @@ func (q *meaningQueue) settle(ctx context.Context, role core.MeaningRole, item *
 		switch {
 		case answer.dropped:
 			q.causes = append(q.causes, SearchCauseGraphCold)
-			q.coldDrops.add(item.arm.kind, item.project)
+			q.coldDrops.Add(item.arm.kind, item.project)
 			return false
 		case answer.exhausted:
 			q.filteredTimedOut(item, answer.elapsed)

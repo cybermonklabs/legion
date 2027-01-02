@@ -53,7 +53,7 @@ type searchRecordAnswer struct {
 	RealCaller     bool                         `json:"real_caller"`
 	Results        []map[string]json.RawMessage `json:"results"`
 	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
-	Steps          []searchkit.SearchStep       `json:"steps"`
+	Steps          []model.SearchStep           `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -1081,7 +1081,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	})
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
-		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
+		if (record.Shape == model.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
 		}
 		if record.Filters.ProjectCount != search.count {
@@ -1135,7 +1135,7 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
 	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
-	if record.Shape != searchkit.SearchShapeIssueKey || record.Total == nil {
+	if record.Shape != model.SearchShapeIssueKey || record.Total == nil {
 		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
 	}
 	if *record.Total != 1 {
@@ -1263,8 +1263,8 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
 	for _, id := range []string{keyOfEleven, keyOfTen} {
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
-			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != model.SearchShapeIssueKey {
+			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, model.SearchShapeIssueKey)
 		}
 	}
 	now := time.Now().UTC()

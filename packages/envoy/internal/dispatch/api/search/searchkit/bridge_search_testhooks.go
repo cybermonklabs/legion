@@ -559,9 +559,9 @@ func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string
 
 func SearchTraceStatementForTest(v *SearchTrace) *searchStepClock { return &v.statement }
 
-func SearchTraceStepsForTest(v *SearchTrace) []SearchStep { return v.steps }
+func SearchTraceStepsForTest(v *SearchTrace) []model.SearchStep { return v.steps }
 
-func AppendSearchTraceStepsForTest(v *SearchTrace, steps ...SearchStep) {
+func AppendSearchTraceStepsForTest(v *SearchTrace, steps ...model.SearchStep) {
 	v.steps = append(v.steps, steps...)
 }
 
@@ -605,8 +605,6 @@ func ReadRelatedTermCountsForTest(
 	counts, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
 	return counts.Items, counts.Df, err
 }
-
-type SearchEmbedCallForTest = searchEmbedCall
 
 var (
 	ChooseRelatedTermsForTest = chooseRelatedTerms
@@ -1062,10 +1060,6 @@ var MeaningWalkVectorForTest = meaningWalkVector
 var RelatedKeywordsOnlyNoteForTest = relatedKeywordsOnlyNote
 
 type RelatedMeaningSlotForTest = relatedMeaningSlot
-
-type SearchColdDropsForTest = searchColdDrops
-
-type SearchHelpersForTest = searchHelpers
 
 var SearchMeaningUnreadBoundForTest = searchMeaningUnreadBound
 

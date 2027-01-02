@@ -69,10 +69,6 @@ const (
 	SearchCauseSlotsBusy    = "slots_busy"
 )
 
-const SearchRecordProjectKeys = 10
-
-const SearchRecordStoreTimeout = 30 * time.Second
-
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
 
 // SearchRecordDegradedCauses are the causes that a search record can name, those of a partial meaning half first.
@@ -87,30 +83,10 @@ func SearchDegradedLabels(reason, cause string) [][2]string {
 
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
-type SearchStep struct {
-	Name    string            `json:"name"`
-	US      int64             `json:"us"`
-	Outcome string            `json:"outcome"`
-	Path    string            `json:"path,omitempty"`
-	Calls   []searchEmbedCall `json:"calls,omitempty"`
-	Dropped *searchColdDrops  `json:"dropped,omitempty"`
-	Helpers *searchHelpers    `json:"helpers,omitempty"`
-}
-
-type searchEmbedCall struct {
-	Deployment   string            `json:"deployment"`
-	US           int64             `json:"us"`
-	Outcome      string            `json:"outcome" enum:"ok,failed,canceled,timed_out"`
-	Taken        bool              `json:"taken"`
-	IdleUS       *int64            `json:"idle_us"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	OtherHeaders []string          `json:"other_headers,omitempty"`
-}
-
-func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
-	listed := make([]searchEmbedCall, len(calls))
+func searchEmbedCallsOf(calls []embed.Call) []model.SearchEmbedCall {
+	listed := make([]model.SearchEmbedCall, len(calls))
 	for index, call := range calls {
-		listed[index] = searchEmbedCall{Deployment: call.Deployment, US: call.Duration.Microseconds(), Outcome: call.Outcome,
+		listed[index] = model.SearchEmbedCall{Deployment: call.Deployment, US: call.Duration.Microseconds(), Outcome: call.Outcome,
 			Taken: call.Taken, Headers: call.Headers, OtherHeaders: call.OtherHeaders}
 		if call.Idle != nil {
 			listed[index].IdleUS = new(call.Idle.Microseconds())
@@ -119,55 +95,17 @@ func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
 	return listed
 }
 
-type searchColdDrops struct {
-	Count  int         `json:"count"`
-	Sample [][2]string `json:"sample"`
-}
-
-func (d *searchColdDrops) add(kind, project string) {
-	d.Count++
-	if len(d.Sample) < SearchRecordProjectKeys {
-		if d.Sample == nil {
-			d.Sample = make([][2]string, 0, SearchRecordProjectKeys)
-		}
-		d.Sample = append(d.Sample, [2]string{kind, project})
-	}
-}
-
-func (d *searchColdDrops) KeepReadable(viewer model.Viewer) {
-	if d != nil {
-		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
-	}
-}
-
-type searchHelpers struct {
-	Asked  int `json:"asked"`
-	Opened int `json:"opened"`
-}
-
-type SearchRecordFilters struct {
-	Projects      []string `json:"projects,omitempty"`
-	ProjectCount  int      `json:"project_count,omitempty"`
-	NumberProject string   `json:"number_project,omitempty"`
-	Status        string   `json:"status,omitempty" closedset:"issue_status"`
-	Author        string   `json:"author,omitempty"`
-	Since         string   `json:"since,omitempty"`
-	Until         string   `json:"until,omitempty"`
-	Kinds         []string `json:"kinds,omitempty"`
-	AsOf          string   `json:"as_of,omitempty"`
-}
-
 func (p SearchParameters) NamingEveryKindReorders() bool {
 	unnamed := p
 	unnamed.KindsNamed = false
 	return p.Versions == nil && p.Kinds == 0 && p.listsWordsFirst() != unnamed.listsWordsFirst()
 }
 
-func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
-	filters := SearchRecordFilters{NumberProject: parameters.NumberProject, Status: parameters.Status, Author: parameters.Author}
+func searchRecordFiltersOf(parameters SearchParameters) model.SearchRecordFilters {
+	filters := model.SearchRecordFilters{NumberProject: parameters.NumberProject, Status: parameters.Status, Author: parameters.Author}
 	switch {
 	case len(parameters.Projects) > 0:
-		filters.Projects = parameters.Projects[:min(len(parameters.Projects), SearchRecordProjectKeys)]
+		filters.Projects = parameters.Projects[:min(len(parameters.Projects), model.SearchRecordProjectKeys)]
 		filters.ProjectCount = len(parameters.Projects)
 	case parameters.Project != "":
 		filters.Projects, filters.ProjectCount = []string{parameters.Project}, 1
@@ -194,11 +132,11 @@ type SearchTrace struct {
 	origin                  searchorigin.Origin
 	words                   string
 	wordsCut                bool
-	filters                 SearchRecordFilters
+	filters                 model.SearchRecordFilters
 	keywordsOnly            bool
 	limit                   int
 	offset                  int
-	steps                   []SearchStep
+	steps                   []model.SearchStep
 	statement               searchStepClock
 	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
@@ -220,7 +158,7 @@ type SearchTrace struct {
 }
 
 func NewSearchTrace() *SearchTrace {
-	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]SearchStep, 0, 16),
+	return &SearchTrace{id: uuid.NewString(), Started: time.Now(), steps: make([]model.SearchStep, 0, 16),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
@@ -265,7 +203,7 @@ type searchStepClock struct {
 
 func (t *SearchTrace) recordPart(name string, elapsed time.Duration, outcome string) {
 	if t != nil {
-		t.steps = append(t.steps, SearchStep{Name: name, US: elapsed.Microseconds(), Outcome: outcome})
+		t.steps = append(t.steps, model.SearchStep{Name: name, US: elapsed.Microseconds(), Outcome: outcome})
 	}
 }
 
@@ -276,7 +214,7 @@ func (t *SearchTrace) start(name string) searchStepClock {
 func (c searchStepClock) end(outcome string) int64 {
 	us := time.Since(c.started).Microseconds()
 	if c.trace != nil {
-		c.trace.steps = append(c.trace.steps, SearchStep{Name: c.name, US: us, Outcome: outcome})
+		c.trace.steps = append(c.trace.steps, model.SearchStep{Name: c.name, US: us, Outcome: outcome})
 	}
 	return us
 }
@@ -371,7 +309,7 @@ func (t *SearchTrace) reserveEmbedding() int {
 	if t == nil {
 		return -1
 	}
-	t.steps = append(t.steps, SearchStep{Name: searchStepEmbed})
+	t.steps = append(t.steps, model.SearchStep{Name: searchStepEmbed})
 	return len(t.steps) - 1
 }
 
@@ -379,7 +317,7 @@ func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embe
 	if t == nil || at < 0 {
 		return
 	}
-	t.steps[at] = SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
+	t.steps[at] = model.SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
 		Calls: searchEmbedCallsOf(calls.Calls())}
 }
 
@@ -542,7 +480,7 @@ func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	storing := poolguard.ForConcurrentWorker(core.DetachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.SearchPipeline
 	core.GoReserved(ctx, record, func() {
-		ctx, cancel := context.WithTimeout(storing, SearchRecordStoreTimeout)
+		ctx, cancel := context.WithTimeout(storing, model.SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
 			s.SearchRecordFailures.Inc()

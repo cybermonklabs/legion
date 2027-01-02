@@ -12,13 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Operations is the module's set.
@@ -41,7 +39,7 @@ var Records = routing.Declare(Operations, routing.Operation[RecordsInput, Record
 			strconv.Itoa(int(RecordsWindowMax/time.Hour)) + " hours apart: a wider window is 400 " + apicode.SearchRecordsWindowOver24Hours.Name() + ". " +
 			"A record is kept 90 days after its search. Its source is the address that searched, or answerer for a search of an answer run. " + RecordText +
 			" searched_at is when the search began, and its record is stored once it has answered, up to " +
-			searchkit.SearchRecordStoreTimeout.String() + " after that answer. So a read of every page should end its window at least the search's own time plus " +
+			model.SearchRecordStoreTimeout.String() + " after that answer. So a read of every page should end its window at least the search's own time plus " +
 			"that long before now.",
 	},
 	Policy: routing.Policy{
@@ -115,7 +113,7 @@ var Coverage = routing.Declare(Operations, routing.Operation[CoverageInput, Cove
 		Caller:        routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:         routing.SightFiltered,
 		Programs:      []routing.Program{routing.SearchMeasure, routing.CoverageProbe},
-		OwnerRules:    []ownerrule.Rule{store.OwnerReadsSearchCoverage},
+		OwnerRules:    []ownerrule.Rule{ownerrule.ReadsSearchCoverage},
 		OnRequestPool: true,
 		Read:          readNoHistory,
 		Resource:      "search-coverage",

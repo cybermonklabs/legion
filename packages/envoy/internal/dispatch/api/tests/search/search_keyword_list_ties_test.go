@@ -319,7 +319,7 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
 // every project.
 func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 	t.Parallel()
-	const depth = searchkit.SearchKeywordListMatches
+	const depth = model.SearchKeywordListMatches
 	counts := []int{contracts.SearchKindDepth - 1, contracts.SearchKindDepth, contracts.SearchKindDepth + 1, depth - 1, depth, depth + 1}
 	draw := rand.New(rand.NewPCG(19, 19))
 	pair := func(at int) (string, string) {

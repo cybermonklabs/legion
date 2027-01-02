@@ -11,8 +11,7 @@ const (
 	SearchKeywordListRows     = 300
 	SearchKeywordListWideRows = 100000
 
-	SearchKeywordListMatches = 120
-	searchKeywordListDeeper  = 4
+	searchKeywordListDeeper = 4
 )
 
 const (

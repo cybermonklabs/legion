@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -41,8 +42,6 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
  where c.oid = 'search_items'::regclass
    and m.project = any($1::text[])`
 
-const SearchBM25RescoreDepth = 20
-
 const searchBM25ConditionCutoff = contracts.SearchKindDepth
 
 const searchBM25ConditionCandidateLimit = 100000
@@ -52,7 +51,7 @@ type searchBM25Depths struct {
 }
 
 var searchBM25ProductionDepths = searchBM25Depths{
-	rescore:    SearchBM25RescoreDepth,
+	rescore:    model.SearchBM25RescoreDepth,
 	cutoff:     searchBM25ConditionCutoff,
 	candidates: searchBM25ConditionCandidateLimit,
 }

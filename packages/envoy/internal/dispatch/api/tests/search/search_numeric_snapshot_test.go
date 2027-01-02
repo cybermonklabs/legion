@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -203,14 +204,14 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 			target, record.Shape, answer.Degraded, arm.shape, arm.degraded)
 	}
 	if arm.timeout && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackMeaningTimeout ||
-		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+		!slices.ContainsFunc(record.Steps, func(step model.SearchStep) bool {
 			return step.Name == searchkit.SearchStepKeywordFallbackForTest && step.Outcome == core.SearchOutcomeOK
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want a successful keyword fallback after meaning_timeout",
 			target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}
 	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailed ||
-		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
+		!slices.ContainsFunc(record.Steps, func(step model.SearchStep) bool {
 			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == core.SearchOutcomeFailed
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, core.DerefForTest(record.FallbackReason), record.Steps)

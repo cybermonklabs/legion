@@ -169,7 +169,7 @@ func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 						t.Errorf("the count ran under the statement timeouts %v ms, want one of 1 to %d ms: what the page left of the bound", limits, left)
 					}
 					record := awaitSearchRecord(t, w.database, "a search whose count does not end", id)
-					counted := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
+					counted := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
 					if record.Status != core.SearchOutcomeOK || record.Total == nil || *record.Total != got.Total ||
 						counted < 0 || record.Steps[counted].Outcome != core.SearchOutcomeTimedOut {
 						t.Errorf("the record holds status %q, total %v and steps %+v; want ok, %d and a %s that timed out",
@@ -218,7 +218,7 @@ func TestASearchWhoseContextEndsWhileItCounts(t *testing.T) {
 			len(got.Results), got.Total, got.TotalCapped, got.Reachable, len(whole.Results), contracts.SearchKindDepth)
 	}
 	steps := searchkit.SearchTraceStepsForTest(trace)
-	counted := slices.IndexFunc(steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
+	counted := slices.IndexFunc(steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepCountForTest })
 	if counted < 0 || steps[counted].Outcome != core.SearchOutcomeTimedOut {
 		t.Errorf("a search whose deadline passes while it counts records the steps %+v, want a %s that timed out", steps, searchkit.SearchStepCountForTest)
 	}

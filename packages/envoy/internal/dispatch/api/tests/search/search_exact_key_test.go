@@ -113,10 +113,10 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	if answer.record.Total != nil {
 		recorded = *answer.record.Total
 	}
-	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOK || recorded != total ||
+	if answer.record.Shape != model.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOK || recorded != total ||
 		!slices.Equal(answer.record.ResultIDs, ids) {
 		t.Errorf("%s records the shape %q, status %q, total %d and results %v; want %q, ok, %d and %v", what,
-			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, searchkit.SearchShapeIssueKey, total, ids)
+			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, model.SearchShapeIssueKey, total, ids)
 	}
 }
 

@@ -9,12 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const searchIssuesAlone = SearchNoKind &^ (1 << searchIssueKind)
-
-const SearchShapeIssueKey = "issue-key"
 
 var searchSpacedKeyDashesPattern = regexp.MustCompile(`\s+-[-\s]*`)
 
@@ -81,7 +80,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	if err != nil || !readable {
 		return displaymodel.SearchResponse{}, false, err
 	}
-	parameters.noteShape(ctx, SearchShapeIssueKey)
+	parameters.noteShape(ctx, model.SearchShapeIssueKey)
 	SearchTraceOf(ctx).noteKeyProjects(projects)
 	parameters.ownKeys = keys
 	parameters.Text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.Text, "-")

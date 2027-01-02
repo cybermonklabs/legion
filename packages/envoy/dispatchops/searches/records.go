@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // RealCallerClientPrefixes are the starts of the clients whose searches count as a real caller's.
@@ -41,9 +41,9 @@ var RecordText = "Each item names the search's id (the " +
 	"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (one-wide, " +
 	"the one keyword list read from the index over every kind, one-narrow, made of each kind's best " +
 	strconv.Itoa(contracts.SearchKindDepth) + " in the kind's own index, or one-author, as one-narrow but from the items of the author the search " +
-	"names for each kind of which at most " + strconv.Itoa(searchkit.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
+	"names for each kind of which at most " + strconv.Itoa(model.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
 	"server keeps a list for each kind, wide, each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +
-	strconv.Itoa(searchkit.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
+	strconv.Itoa(model.SearchBM25RescoreDepth) + " of each kind in its order again from their text, narrow, " +
 	"read from each kind's own index and scored from their text, or by that scan while the index over every " +
 	"kind is missing, author, read from the items of the author the search names for each kind of which at most " +
 	strconv.Itoa(contracts.SearchKindDepth) + " match, and as narrow for any other, or builtin, matched in the text index over " +
@@ -55,7 +55,7 @@ var RecordText = "Each item names the search's id (the " +
 	"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 	"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 	"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
-	strconv.Itoa(searchkit.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
+	strconv.Itoa(model.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 	"one for each of documents and comments whose count pass ended in a search filtered by status, author or a written time that " +
 	"held the process's extended-budget place, and one for a list that a search with one of these filters, holding that place or not, made first of the issues, asks or messages " +
 	"that the filter keeps (of its lists the one whose outcome comes last in the order below, or the slowest where they ended alike), holds path besides (document, comment, issue, ask or message), its us the time of the pass or list, " +
@@ -108,7 +108,7 @@ var RecordText = "Each item names the search's id (the " +
 	"issue keeps only the project of a number, and names none - only to a caller who sees that project " +
 	"where it keeps one, and only to a caller that is not a restricted member where it keeps none, and, " +
 	"once any project is private, only to the one who made it or to a caller who sees every " +
-	"project; and the record of a search of issues that answered a key directly (shape " + searchkit.SearchShapeIssueKey +
+	"project; and the record of a search of issues that answered a key directly (shape " + model.SearchShapeIssueKey +
 	") only to a caller who may see a project the key can name and " +
 	"from whom no other project the key can name is hidden. Such a record's project_count counts, " +
 	"beside the projects the search named, each project the key can name that projects does not list; " +
@@ -130,36 +130,36 @@ var RecordText = "Each item names the search's id (the " +
 	"fall back) and status each keep the records they name."
 
 type SearchRecordRead struct {
-	ID              string                        `json:"id"`
-	SearchedAt      time.Time                     `json:"searched_at"`
-	Source          string                        `json:"source"`
-	CallerKind      string                        `json:"caller_kind"`
-	CallerID        string                        `json:"caller_id"`
-	Client          string                        `json:"client"`
-	Words           string                        `json:"words"`
-	WordsCut        bool                          `json:"words_cut"`
-	Filters         searchkit.SearchRecordFilters `json:"filters"`
-	KeywordsOnly    bool                          `json:"keywords_only"`
-	PageLimit       int                           `json:"page_limit"`
-	PageOffset      int                           `json:"page_offset"`
-	Total           *int                          `json:"total"`
-	Broadened       bool                          `json:"broadened"`
-	Shape           string                        `json:"shape"`
-	FallbackReason  *string                       `json:"fallback_reason"`
-	Degraded        *string                       `json:"degraded"`
-	DegradedCause   *string                       `json:"degraded_cause"`
-	Embedder        *string                       `json:"embedder"`
-	TextVersion     *int                          `json:"text_version"`
-	Steps           []searchkit.SearchStep        `json:"steps"`
-	TotalUS         int64                         `json:"total_us"`
-	EmbedUS         *int64                        `json:"embed_us"`
-	LessEmbedUS     int64                         `json:"less_embed_us"`
-	Status          string                        `json:"status"`
-	HTTPStatus      *int                          `json:"http_status"`
-	PipelineVersion string                        `json:"pipeline_version"`
-	RealCaller      bool                          `json:"real_caller"`
-	Results         []SearchRecordResult          `json:"results"`
-	OpenedHits      []SearchRecordOpening         `json:"opened_hits"`
+	ID              string                    `json:"id"`
+	SearchedAt      time.Time                 `json:"searched_at"`
+	Source          string                    `json:"source"`
+	CallerKind      string                    `json:"caller_kind"`
+	CallerID        string                    `json:"caller_id"`
+	Client          string                    `json:"client"`
+	Words           string                    `json:"words"`
+	WordsCut        bool                      `json:"words_cut"`
+	Filters         model.SearchRecordFilters `json:"filters"`
+	KeywordsOnly    bool                      `json:"keywords_only"`
+	PageLimit       int                       `json:"page_limit"`
+	PageOffset      int                       `json:"page_offset"`
+	Total           *int                      `json:"total"`
+	Broadened       bool                      `json:"broadened"`
+	Shape           string                    `json:"shape"`
+	FallbackReason  *string                   `json:"fallback_reason"`
+	Degraded        *string                   `json:"degraded"`
+	DegradedCause   *string                   `json:"degraded_cause"`
+	Embedder        *string                   `json:"embedder"`
+	TextVersion     *int                      `json:"text_version"`
+	Steps           []model.SearchStep        `json:"steps"`
+	TotalUS         int64                     `json:"total_us"`
+	EmbedUS         *int64                    `json:"embed_us"`
+	LessEmbedUS     int64                     `json:"less_embed_us"`
+	Status          string                    `json:"status"`
+	HTTPStatus      *int                      `json:"http_status"`
+	PipelineVersion string                    `json:"pipeline_version"`
+	RealCaller      bool                      `json:"real_caller"`
+	Results         []SearchRecordResult      `json:"results"`
+	OpenedHits      []SearchRecordOpening     `json:"opened_hits"`
 }
 
 type SearchRecordShown struct {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -29,7 +30,7 @@ type StoredSearchRecord struct {
 	Client          string
 	Words           string
 	WordsCut        bool
-	Filters         searchkit.SearchRecordFilters
+	Filters         model.SearchRecordFilters
 	KeywordsOnly    bool
 	Limit           int
 	Offset          int
@@ -43,7 +44,7 @@ type StoredSearchRecord struct {
 	DegradedCause   *string
 	Embedder        *string
 	TextVersion     *int
-	Steps           []searchkit.SearchStep
+	Steps           []model.SearchStep
 	TotalUS         int64
 	EmbedUS         *int64
 	Status          string
@@ -119,7 +120,7 @@ func (a *ScriptedAnswerer) WantRecord(login, agent, project, words string) Store
 	want := StoredSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
 		Words: words, Limit: searchkit.SearchDefaultLimit}
 	if project != "" {
-		want.Filters = searchkit.SearchRecordFilters{Projects: []string{project}, ProjectCount: 1}
+		want.Filters = model.SearchRecordFilters{Projects: []string{project}, ProjectCount: 1}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

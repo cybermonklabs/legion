@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -485,8 +486,8 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					tb.Fatalf("decode the search: %v", err)
 				}
 				record := oneSearchRecord(t, w.database, "id = $1::uuid", response.SearchID)
-				at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
-				var dropped *searchkit.SearchColdDropsForTest
+				at := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
+				var dropped *model.SearchColdDrops
 				if at >= 0 {
 					dropped = record.Steps[at].Dropped
 				}

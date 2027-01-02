@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,7 +94,7 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", ids[index])
-		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct || record.Filters.ProjectCount != search.count {
+		if (record.Shape == model.SearchShapeIssueKey) != search.direct || record.Filters.ProjectCount != search.count {
 			t.Fatalf("%s is recorded with the shape %s and %d projects, want the direct key read: %t and %d", search.name, record.Shape, record.Filters.ProjectCount, search.direct, search.count)
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -119,7 +120,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 	t.Parallel()
 	const saved = 3
-	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": searchkit.SearchKeywordListMatches + 10} {
+	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": model.SearchKeywordListMatches + 10} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			draw := rand.New(rand.NewPCG(uint64(written), 3))
@@ -161,7 +162,7 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 // test of the scan is the only one.
 func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
 	t.Parallel()
-	const meeting, missing = searchkit.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
+	const meeting, missing = model.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
 	kinds, draw := []string{"comment", "document"}, rand.New(rand.NewPCG(130, 110))
 	var rows []keywordRow
 	for _, kind := range kinds {

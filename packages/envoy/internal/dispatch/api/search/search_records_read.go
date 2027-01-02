@@ -59,7 +59,7 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	}
 	everyProject := access.EveryProjectClause(viewerParam)
 	makerProject := alias + `.maker_project_key`
-	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
+	directKey := alias + `.shape = ` + store.QuoteLiteral(model.SearchShapeIssueKey)
 	keyProjects := text.WrittenKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`
@@ -354,7 +354,7 @@ func (row *searchRecordRow) read(viewer model.Viewer) (searches.SearchRecordRead
 	for index := range record.Steps {
 		record.Steps[index].Dropped.KeepReadable(viewer)
 	}
-	if wait := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
+	if wait := slices.IndexFunc(record.Steps, func(step model.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US
 	} else if row.embedUS != nil {
 		record.LessEmbedUS -= *row.embedUS
