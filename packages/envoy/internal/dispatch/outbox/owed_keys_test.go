@@ -27,10 +27,9 @@ import (
 // as its key; and nothing for a destination already reached, by an earlier batch or this one, a
 // destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
 // reads into batchEvent.delivered) or this one, or a role route reached with nothing to send. An
-// event whose recipient read failed owes model.OwedAnySession besides; one whose row scanned but
-// whose actor does not decode owes nothing, as does a row that did not scan
-// (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record writes the answer is
-// the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
+// event whose row scanned but whose actor does not decode owes nothing, as does a row that did not
+// scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record writes the answer
+// is the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
 	topic := "notifications.dispatch.issue.TT.T-1.message.created"
@@ -136,11 +135,6 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 				{subject: rolePlanned, role: "reviewer", forward: &roleForward{holder: "ses_holder", skip: "the holder wrote it"}},
 			}},
 			want: []string{},
-		},
-		{
-			name:  "a recipient read that failed",
-			event: batchEvent{incomplete: true, destinationsOf: []destination{{subject: topic}}},
-			want:  []string{model.OwedAnySession, model.OwedTopicFamily},
 		},
 		{
 			name: "an event whose actor does not decode",

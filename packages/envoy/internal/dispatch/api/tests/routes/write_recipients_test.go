@@ -528,7 +528,7 @@ func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ 
 	return p.record(subject, item)
 }
 
-func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients, stable ...bool) {
+func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRecipients) {
 	t.Helper()
 	pool, err := f.db.Pool.Outbox()
 	if err != nil {
@@ -547,9 +547,6 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 		}
 		return pending, pending == 0
 	})
-	if len(stable) > 0 && !stable[0] {
-		return
-	}
 	testwait.Until(t, "the write's delivery intents settled", func() (int, bool) {
 		var pending int
 		if err := f.db.Pool.QueryRow(t.Context(), `select count(*) from delivery_intents where event_id = any($1::bigint[]) and state = 'pending'`, answer.EventIDs).Scan(&pending); err != nil {
@@ -833,8 +830,7 @@ func TestWriteRecipientsLeaveOutAFollowerWhosePersonMayNotSeeTheProject(t *testi
 	}
 }
 
-// Unmarked events use the current route on replay, not the route at commit.
-func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
+func TestWriteRecipientsReplayNamesWhomTheStoredEventTold(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
 	path := "/api/v1/issues/" + f.issue + "/comments"
@@ -842,9 +838,6 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	body := map[string]any{"body": "One idempotent write."}
 	firstResponse := f.request(t, http.MethodPost, path, body, false, key, false)
 	first := audienceOf(t, firstResponse)
-	for _, id := range first.EventIDs {
-		storetest.ForgetRecipients(t, f.db, id)
-	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -853,9 +846,11 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	if !slices.Equal(first.EventIDs, second.EventIDs) {
 		t.Fatalf("replay appended another event: %v -> %v", first.EventIDs, second.EventIDs)
 	}
-	if !slices.ContainsFunc(first.Items, func(item model.WriteRecipient) bool { return item.ID == "recipient" }) ||
-		!slices.ContainsFunc(second.Items, func(item model.WriteRecipient) bool { return item.ID == "changed" }) {
-		t.Fatalf("routing snapshots: %#v then %#v", first, second)
+	for _, answer := range []model.WriteRecipients{first, second} {
+		if !slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.ID == "recipient" }) ||
+			slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.ID == "changed" }) {
+			t.Fatalf("an answer does not name the route at the commit alone: %#v then %#v", first, second)
+		}
 	}
 	var original, replay map[string]json.RawMessage
 	_ = json.Unmarshal(firstResponse.Body.Bytes(), &original)
@@ -870,29 +865,24 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("created %d events, want one", count)
 	}
+	f.comparePublication(t, second)
 }
 
-// Unmarked events use publish-time routing, so the write's answer is not a publication receipt.
-func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
+// The maintenance pass deletes the record of whom an event told once no key is meant to answer from it any more.
+func TestARepeatedStartDoesNotSayThatNobodyWasToldOnceTheRecordIsGone(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
-	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
-	for _, id := range answer.EventIDs {
-		storetest.ForgetRecipients(t, f.db, id)
+	path, key := "/api/v1/issues/"+f.issue+"/status-change", uuid.NewString()
+	start := func() model.WriteRecipients {
+		return audienceOf(t, f.request(t, http.MethodPost, path, map[string]any{"status": "in_progress"}, false, key, false))
 	}
-	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
-		t.Fatal(err)
+	first := start()
+	if !first.Known || len(first.EventIDs) == 0 {
+		t.Fatalf("the start does not say whom its events told: %#v", first)
 	}
-	f.comparePublication(t, answer, false)
-	var subjects []string
-	if err := f.db.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, answer.EventIDs[len(answer.EventIDs)-1]).Scan(&subjects); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(subjects, "notifications.agent.changed") {
-		t.Fatalf("publication ignored the moved route: %v", subjects)
-	}
-	if !slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.ID == "recipient" }) {
-		t.Fatalf("write snapshot lost original route: %#v", answer)
+	storetest.ForgetRecipients(t, f.db, first.EventIDs...)
+	if again := start(); again.Known || !slices.Equal(again.EventIDs, first.EventIDs) {
+		t.Errorf("the repeated start answers %#v, want its own events %v and that it is unknown whom they told", again, first.EventIDs)
 	}
 }
 

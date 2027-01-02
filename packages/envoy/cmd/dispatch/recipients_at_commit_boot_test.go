@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAServerRecordsRecipientsAtTheCommitUnlessToldNotTo(t *testing.T) {
+func TestAServerToldToLeaveTheRecipientsStillRecordsThemAtTheCommit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name              string
