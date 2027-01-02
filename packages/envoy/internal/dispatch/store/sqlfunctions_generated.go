@@ -283,6 +283,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"verification_owe_on_merge_bot_pull_request_claims":     {},
 	"verification_owe_on_merge_window_repositories":         {},
 	"verification_owe_on_pull_request_heads":                {},
+	"verification_owe_on_pull_request_merges":               {},
 	"verification_owe_on_pull_request_window_facts":         {},
 	"verification_owe_on_workflow_nodes":                    {},
 	"verification_owe_on_workflow_run_launches":             {},
