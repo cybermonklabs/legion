@@ -142,6 +142,10 @@ func clusteredHubSelector(release string) map[string]string {
 // render is as if the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first
 // see that the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
 // (infra/docs/nats-hub.md, "The judge's queue").
+//
+// SessionSendAlarms counts the messages that agents kept and never stored, from the log of the containers it
+// names, which are none of the hub's own (infra/docs/nats-hub.md, "Metrics and alerts"). It needs an explicit
+// Google provider. Unset, the hub makes no metric and no alert for them.
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
@@ -186,6 +190,8 @@ type ClusteredNatsHubArgs struct {
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
 	LoginJudge        bool     `pulumi:"loginJudge,optional"`
+
+	SessionSendAlarms *SessionSendAlarmsArgs `pulumi:"sessionSendAlarms,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -294,6 +300,7 @@ type clusteredHubSettings struct {
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
 	listenerAlarms               *ListenerAlarmsArgs
+	sessionSendAlarms            *SessionSendAlarmsArgs
 	bucketProvisioning           *BucketProvisioningArgs
 }
 
@@ -363,6 +370,11 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	}
 	if w := args.Websocket; w != nil {
 		fields = append(fields, field{"websocket.hostname", w.Hostname}, field{"websocket.tlsSecretName", w.TLSSecretName})
+	}
+	if a := args.SessionSendAlarms; a != nil {
+		fields = append(fields, field{"sessionSendAlarms.project", a.Project}, field{"sessionSendAlarms.clusterName", a.ClusterName},
+			field{"sessionSendAlarms.clusterLocation", a.ClusterLocation}, field{"sessionSendAlarms.namespace", a.Namespace})
+		list("sessionSendAlarms.containers", a.Containers)
 	}
 	if r := args.RouteAuthorization; r != nil {
 		fields = append(fields, field{"routeAuthorization.secretName", r.SecretName},
@@ -547,6 +559,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.listenerAlarms = listenerArgs.Alarms
 	}
+	if err := args.SessionSendAlarms.check("sessionSendAlarms"); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.sessionSendAlarms = args.SessionSendAlarms
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -833,7 +849,7 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
-	if s.listenerAlarms != nil {
+	if s.listenerAlarms != nil || s.sessionSendAlarms != nil {
 		if err := providers.Require(ctx.Context(), clusteredHubType, "gcp", opts...); err != nil {
 			return nil, err
 		}
@@ -868,6 +884,9 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 		comp.TailnetEnvoyUrl = pulumi.StringPtr(t.envoyURL).ToStringPtrOutput()
 	}
 	if err := newClusteredHubKubernetes(ctx, comp, name, args, s); err != nil {
+		return nil, err
+	}
+	if err := newSessionSendAlarms(ctx, comp, s.namespace, s.name, s.sessionSendAlarms); err != nil {
 		return nil, err
 	}
 	return comp, nil
