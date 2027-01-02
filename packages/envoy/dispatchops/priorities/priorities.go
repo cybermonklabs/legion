@@ -29,6 +29,7 @@ var priority = resource.Kind{
 		Resource:     "priorities",
 		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:        routing.SightOpenOnly,
+		KeptAnswer:   routing.KeptNoProject,
 		Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Scope:        routing.ScopeDeployment,
 		CrossProject: true,
