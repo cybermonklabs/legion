@@ -28,8 +28,8 @@
     },
     "resolved_priority": {
       "type": [
-        "integer",
-        "null"
+        "null",
+        "integer"
       ]
     },
     "unread": {

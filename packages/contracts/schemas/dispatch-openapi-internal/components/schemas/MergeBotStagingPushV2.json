@@ -23,8 +23,8 @@
     "completed_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "intended_at": {
@@ -62,8 +62,8 @@
     "sent_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "timed_out": {

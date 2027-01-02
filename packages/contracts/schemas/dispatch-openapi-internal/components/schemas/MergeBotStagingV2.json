@@ -13,8 +13,8 @@
     "ended_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "group_id": {
@@ -22,8 +22,8 @@
     },
     "half_of": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "id": {
@@ -69,8 +69,8 @@
     "tested_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "tester": {

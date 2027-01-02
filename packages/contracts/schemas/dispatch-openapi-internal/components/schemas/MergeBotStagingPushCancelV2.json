@@ -12,8 +12,8 @@
     },
     "reason": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "works": {

@@ -10,8 +10,8 @@
     "next": {
       "description": "The address of the next page, to be sent as it stands. It is null on the last page and with limit=0.",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "total": {

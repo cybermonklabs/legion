@@ -3,21 +3,21 @@
   "properties": {
     "attempt": {
       "type": [
-        "integer",
-        "null"
+        "null",
+        "integer"
       ]
     },
     "bot_group": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "bot_group_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "bot_members": {
@@ -52,8 +52,8 @@
     },
     "conclusion": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "created_at": {
@@ -88,8 +88,8 @@
     "members_read_at": {
       "format": "date-time",
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "started_at": {
