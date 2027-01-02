@@ -658,7 +658,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
 		away := d.recipientOf(ctx, recipientSession, found, err)
 		if aliasTarget {
-			away = away.ofSubagent()
+			away = d.recipientOfSubagent(ctx, recipientSession, away)
 		}
 		hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away)
 		if hidden {

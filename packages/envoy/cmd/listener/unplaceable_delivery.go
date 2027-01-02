@@ -208,7 +208,7 @@ func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage
 	}
 	recipient := cfg.recipients.look(context.Background(), reader, entry, registered)
 	if subagent {
-		recipient = recipient.ofSubagent()
+		recipient = cfg.recipients.ofSubagent(context.Background(), reader, recipient)
 	}
 	if recipient.path == onNewPath {
 		recipient = cfg.recipients.present(context.Background(), reader, recipient)

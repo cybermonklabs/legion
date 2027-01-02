@@ -47,6 +47,7 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_turned_round":      {put(closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) { r.To, r.Change.Place, r.Change.Continues = native.SideNative, 4, 2 }), back(2)},
 		"ses_going_back":        {put(func(r *native.Transfer) { r.To = native.SideLegacy }), sessionpath.Answer{Side: sessionpath.NotOld, Moved: true, GoesBack: true}},
 		"ses_moves_again":       {put(went(native.SideNative, morning), afterAWayBack), open},
+		"ses_leaves_again":      {put(went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) { r.To, r.Change.TransferID = native.SideNative, strings.Repeat("e", 32) }), sessionpath.Answer{Side: sessionpath.NotOld, Moved: true, StillBack: true}},
 		"ses_unknown":           {put(func(r *native.Transfer) { *r = native.Transfer{State: native.TransferUnknown, SessionID: r.SessionID} }), saysUnknown},
 		"ses_damaged":           {func(sessionID string) { h.put(sessionID, []byte("{")) }, unread},
 		"ses_wrong_name":        {func(sessionID string) { h.put(sessionID, encoded(t, record("ses_other"))) }, unread},

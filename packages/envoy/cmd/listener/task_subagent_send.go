@@ -41,7 +41,7 @@ func (d *listenerDeps) taskSubagentSends(ctx context.Context, owner, alias strin
 	if registered {
 		return true, nil
 	}
-	parent := d.recipientOf(ctx, owner, session.SessionEntry{}, nats.ErrKeyNotFound).ofSubagent()
+	parent := d.recipientOfSubagent(ctx, owner, d.recipientOf(ctx, owner, session.SessionEntry{}, nats.ErrKeyNotFound))
 	if parent.path == onNewPath {
 		return true, nil
 	}

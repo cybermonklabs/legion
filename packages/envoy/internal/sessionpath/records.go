@@ -33,7 +33,8 @@ const (
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
 // GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
-// session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
+// session had on the new side. StillBack says that the session has come back from the new side and that an open
+// move takes it there again, but has not changed its side yet. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
 // Unanswered is of Ask alone: the store did not answer this read, so it says nothing of a session without a record
 // either.
 type Answer struct {
@@ -46,6 +47,7 @@ type Answer struct {
 	HandedOver bool
 	Word       bool
 	GoesBack   bool
+	StillBack  bool
 	Lack       Lack
 	Unanswered bool
 }
@@ -240,6 +242,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
 		GoesBack:   read.Found == Recorded && read.GoesBack,
+		StillBack:  read.Found == Recorded && read.Open && !read.GoesBack && read.Change == native.SideLegacy,
 	}
 }
 
