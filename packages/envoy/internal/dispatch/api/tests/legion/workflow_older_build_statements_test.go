@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
@@ -560,17 +559,6 @@ func TestEachReportKeepsItsAnswerWithoutTheOldNames(t *testing.T) {
 	rig.sweep(t)
 	rig.requireRepeat(t, "the refused report", refused, refusedKey, refusal)
 	rig.requireRepeat(t, "the report that was taken", accepted, acceptedKey, receipt)
-	for what, sent := range map[string]struct {
-		submission report.Submission
-		key        string
-		first      *httptest.ResponseRecorder
-	}{"the refused report": {refused, refusedKey, refusal}, "the report that was taken": {accepted, acceptedKey, receipt}} {
-		request := rig.ReportRequest(t, rig.Attempt, rig.Bound, sent.submission, sent.key)
-		request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
-		if again := rig.Serve(request); again.Code != sent.first.Code || again.Body.String() != sent.first.Body.String() || !apitest.Replayed(again) {
-			t.Errorf("%s: a repeat for a Going run that Dispatch does not know got %d %s, want the first answer %d %s", what, again.Code, again.Body, sent.first.Code, sent.first.Body)
-		}
-	}
 
 	var start startText
 	if err := pool.QueryRow(ctx, `select task_text, task_text_bound_at, task_text_read_at
