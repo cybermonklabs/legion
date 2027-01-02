@@ -44,7 +44,7 @@ begin
   select ended.key, substring(new.target from 6), 'comment', new.comment_id,
     coalesce((ended.value ->> 'forward_unconfirmed')::boolean, false)
   from jsonb_each(new.send_ended_envelopes) ended
-  where new.target like 'role:%' and ended.value ->> 'session_id' is null
+  where new.target like 'role:%'
     and (tg_op = 'INSERT' or old.send_ended_envelopes -> ended.key is distinct from ended.value)
   order by ended.key
   on conflict (envelope_id, role, post_kind, post_id) do update set forward_unconfirmed = true
