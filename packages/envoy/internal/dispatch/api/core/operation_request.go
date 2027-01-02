@@ -26,7 +26,7 @@ func OperationRequest(ctx context.Context, path ...string) *http.Request {
 // IssueProjectHooks gives the chain the project of an operation whose path names an issue as {key}.
 func IssueProjectHooks(server func() *Server) routing.Hooks {
 	return routing.Hooks{Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {
-		return IssueProject(ctx, server().Database(), path.PathValue("key"))
+		return "", false, nil
 	}}
 }
 
