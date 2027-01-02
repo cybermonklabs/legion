@@ -3179,11 +3179,11 @@ test("Open page in the head's More opens an agent in the workspace from inside t
   }
 });
 
-for (const { outcome, tone, words, works } of [
-  { outcome: "finished", tone: successText, words: "Copied", works: true },
-  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
+for (const { outcome, over, tone, words, works } of [
+  { outcome: "finished", over: false, tone: successText, words: "Copied", works: true },
+  { outcome: "failed", over: true, tone: dangerText, words: "Copy failed - planner", works: false },
 ] as const) {
-  test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
+  test(`a ${outcome} copy is said in the head's More while it is open, and ${over ? "over the card" : "under More"} once it is shut`, async () => {
     const user = userEvent.setup();
     const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
       if (!works) throw new Error("Clipboard denied");
@@ -3216,8 +3216,13 @@ for (const { outcome, tone, words, works } of [
       await user.keyboard("{Escape}");
       expect(page.queryByRole("menu")).toBeNull();
       expect(more).toHaveFocus();
-      expect(said(status)).toBe(words);
-      const note = status.querySelector("[data-copy-status]");
+      const place = over
+        ? view.container.querySelector<HTMLElement>('[data-place="note"]')
+        : status;
+      if (place === null) throw new Error("the head draws no note");
+      expect(said(place)).toBe(words);
+      if (over) expect(status).toBeEmptyDOMElement();
+      const note = place.querySelector("[data-copy-status]");
       expect(note).toHaveClass("text-xs", "font-medium", tone);
       expect(note).not.toHaveClass("max-w-64");
     } finally {

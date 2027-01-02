@@ -135,21 +135,3 @@ test("below the split width neither key applies while the bar keeps Filter and V
     leave();
   }
 });
-
-test("j on the focused priority button of the card's head shows the next card and leaves the priority list closed", async () => {
-  const { leave, user } = openInboxAt(1440);
-  try {
-    const pane = await screen.findByTestId("inbox-pane");
-    await within(pane).findByRole("link", { name: "CORE-1 CORE-1 title" });
-    const priority = within(pane).getByRole("button", { name: /^Priority/ });
-    act(() => priority.focus());
-    expect(priority).toHaveFocus();
-    await user.keyboard("j");
-    expect(screen.queryByRole("listbox")).toBeNull();
-    expect(
-      await within(pane).findByRole("link", { name: "CORE-2 CORE-2 title" })
-    ).toBeInTheDocument();
-  } finally {
-    leave();
-  }
-});

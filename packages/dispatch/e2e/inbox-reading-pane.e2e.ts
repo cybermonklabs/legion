@@ -795,7 +795,7 @@ test("Open page opens the question's own page for each kind of question and for 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
-    const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
+    const openPage = pane.locator("[data-inbox-owner]").first();
     const showsTalk = () => expect(pane).toContainText(OPEN_TALK_HEADING);
     const issue = `/issues/${seed.issueKey}`;
     const askPage = (id: string) => `${issue}/asks/${id}`;

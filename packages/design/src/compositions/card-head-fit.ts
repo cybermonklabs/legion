@@ -139,18 +139,27 @@ function columnGap(element: Element): number {
 
 const OUT_OF_FLOW: Readonly<Record<string, true>> = { absolute: true, fixed: true };
 
+function inTheFlow(part: Element): readonly Element[] {
+  return getComputedStyle(part).display === "contents" ? [...part.children] : [part];
+}
+
 function besideTheTitle(issue: Element, title: Element): number {
-  const others = [...issue.children].filter(
-    (part) =>
-      !part.contains(title) &&
-      wide(part) > 0 &&
-      !Object.hasOwn(OUT_OF_FLOW, getComputedStyle(part).position)
-  );
+  const others = [...issue.children]
+    .flatMap(inTheFlow)
+    .filter(
+      (part) =>
+        !part.contains(title) &&
+        wide(part) > 0 &&
+        !Object.hasOwn(OUT_OF_FLOW, getComputedStyle(part).position)
+    );
   return others.reduce((room, part) => room + wide(part) + columnGap(issue), 0);
 }
 
 function partsWidth(line: Element): number {
-  const parts = [...line.children].map(wide).filter((width) => width > 0);
+  const parts = [...line.children]
+    .flatMap(inTheFlow)
+    .map(wide)
+    .filter((width) => width > 0);
   return (
     parts.reduce((sum, width) => sum + width, 0) + Math.max(0, parts.length - 1) * columnGap(line)
   );

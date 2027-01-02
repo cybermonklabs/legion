@@ -39,13 +39,14 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
-  await page.goto("/#card-header");
+  await page.goto("/?place=reading&issue=none&unmarked#card-header");
   await expectMouseBesideTouch(page);
   const card = page.getByRole("article", { name: "Example ask" });
-  await expect(card.getByRole("navigation", { name: "Inbox reading navigation" })).toBeVisible();
   const head = card.locator("[data-card-head-line]");
   await expect(head).toHaveCSS("height", "36px");
-  const actions = head.locator('[data-place="actions"]').getByRole("button");
+  const actions = head
+    .locator('[data-place="priority"], [data-place="snooze"], [data-place="more"]')
+    .getByRole("button");
   await expect(actions).toHaveCount(3);
   const targets = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {

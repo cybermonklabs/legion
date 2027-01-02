@@ -694,7 +694,7 @@ function SnoozePlace({
         </span>
       ) : (
         <span
-          className={`inline-flex min-w-0 ${PRESS_WIDTH} @max-card-head-tight/cardhead:[&>button]:min-w-7 @max-card-head-tight/cardhead:[&>button]:justify-center @max-card-head-tight/cardhead:[&>button]:px-1`}
+          className={`inline-flex min-w-0 ${PRESS_WIDTH} @max-card-head-tight/cardhead:not-any-pointer-coarse:[&>button]:min-w-7 @max-card-head-tight/cardhead:[&>button]:justify-center @max-card-head-tight/cardhead:[&>button]:px-1`}
           title={tooltips ? hint : undefined}
         >
           <ListButton list={list} palette={palette}>

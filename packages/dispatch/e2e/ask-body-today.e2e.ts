@@ -413,7 +413,7 @@ async function expectCardRow(
   for (const part of [head, kind, byline, asker, time, words, column]) {
     await expect(part).toBeVisible();
   }
-  await expect(head.locator("[data-copy-ref]")).toHaveCount(1);
+  await expect(head).toHaveAttribute("data-ask-copy", /\S/);
   await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
   const {
     first,
