@@ -111,12 +111,6 @@ func classifyMigration(sql, earlier string) (migration, error) {
 	return classifyMigrationAfter(sql, earlier, nil, nil, nil)
 }
 
-// classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
-// checked maps each column that one of them adds with a CHECK to the path of that migration. The
-// result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "". existing holds the names of the relations and types that the
-// previous release has in public: those its migrations leave there (previousNames) and those its
-// daemon's Go source gives at run time (runtimeNames), and atRunTime holds the latter.
 func classifyMigrationAfter(sql, earlier string, checked map[column]string, existing, atRunTime map[string]bool) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
@@ -839,13 +833,6 @@ func statementKind(stmt *pgquery.Node) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
-// classifyStatement classifies one statement of a migration, and gives apart from that classification
-// why the statement can hide a relation or type of the previous release (shadowOf), or gives in public
-// a name that the previous daemon gives at run time, atRunTime (givesRunTimeName), which a record can
-// accept with the statement's finding. The second reason follows the first where the statement has
-// both, such as a CREATE with no schema of a name that the previous daemon gives at run time, which
-// existing holds too. temporary holds the tables that the migration's earlier statements created as
-// temporary.
 func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[string]bool) (migration, error, error) {
 	var result migration
 	var err error
@@ -869,16 +856,6 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[st
 	return result, err, shadow
 }
 
-// givesRunTimeName refuses a statement that gives a relation or type in public a name of atRunTime, the
-// names that the previous daemon's Go source gives at run time (runtimeNames), in any form that
-// publicNames reads from the statement alone: a CREATE of a relation or type in public or with no
-// schema, such as a table or an index, the index of a named PRIMARY KEY, UNIQUE or EXCLUDE constraint
-// or the sequence that SEQUENCE NAME names in a CREATE TABLE or an ALTER TABLE, or a RENAME TO, RENAME
-// CONSTRAINT or SET SCHEMA public. On a database where that daemon has not run yet, such as a fresh
-// one, the name is free, so the statement succeeds, and the daemon then cannot create what it names
-// there, such as an index of claims, and runs without it. The reason names each such name, in order. An
-// index on one of temporary, the temporary tables that the migration has created before it, is in
-// pg_temp.
 func givesRunTimeName(node *pgquery.Node, atRunTime, temporary map[string]bool) error {
 	given := map[string]bool{}
 	publicNames(node, given, map[[2]string]indexOwner{}, maps.Clone(temporary))
@@ -1089,34 +1066,11 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 	return names, nil
 }
 
-// indexOwner is the table, by its schema and its name, of an index or a sequence that publicNames
-// records, and whether the index is that of a PRIMARY KEY, UNIQUE or EXCLUDE constraint.
 type indexOwner struct {
 	schema, table string
 	constraint    bool
 }
 
-// publicNames applies one statement of a previous migration to names, the relations and types in
-// public; to indexes, the owner of each index that a CREATE INDEX made, and of each index of a named
-// PRIMARY KEY, UNIQUE or EXCLUDE constraint and each sequence that an identity column named with
-// SEQUENCE NAME that a CREATE TABLE or an ALTER TABLE made with its table (createdRelations), by the
-// schema and the name of the index or the sequence; and to temporary, the relations and types that the
-// migration made in pg_temp. It adds each name that the statement creates, or renames or moves a
-// relation or type to, with no schema or in public, and removes each that it drops, renames or moves
-// away. A name with no schema that temporary holds is the one in pg_temp, which PostgreSQL searches
-// first, so a DROP, rename or move of it, or an index on it, leaves public as it is. Such an index or
-// sequence goes with its table, also a sequence in another schema than the table's, as in PostgreSQL: a
-// DROP of the table removes it, a rename of the table keeps it, and a SET SCHEMA of the table moves it.
-// A DROP CONSTRAINT drops the index of the constraint, and a RENAME CONSTRAINT renames it, but an index
-// that a CREATE INDEX made and a sequence stay, since a foreign key or CHECK constraint on the table
-// can have the same name; the new name of a RENAME CONSTRAINT of a constraint with no index here counts
-// too, since a constraint that a statement made elsewhere can have an index, but not on a temporary
-// table, where a name in temporary would hide a table of public from a later statement. An index or a
-// sequence of a name that its schema has already fails, or with IF NOT EXISTS does nothing, so it
-// changes nothing here; names does not tell a type from a relation, so a type's name in public counts
-// too, although an index can take it. A DROP ... CASCADE removes nothing else that depends on what it
-// drops, such as a view, and an ALTER TABLE that drops a column or an identity keeps the index or the
-// sequence of the column.
 func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]indexOwner, temporary map[string]bool) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.

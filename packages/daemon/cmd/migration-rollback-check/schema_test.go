@@ -40,15 +40,10 @@ func takesName(name string) string {
 	return "creates " + name + " with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's " + name
 }
 
-// takesRunTimeName is why check refuses a statement in any other form that gives a relation or type
-// in public a name, name, that the previous daemon's Go source gives at run time.
 func takesRunTimeName(name string) string {
 	return "takes the name " + name + " in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own " + name
 }
 
-// createsRunTimeName is why check refuses a statement that names no schema and creates name, a name
-// that the previous daemon's Go source gives at run time, such as a CREATE TABLE or a CREATE INDEX on a
-// table named with no schema: both takesName and takesRunTimeName.
 func createsRunTimeName(name string) string {
 	return takesName(name) + "; " + takesRunTimeName(name)
 }
