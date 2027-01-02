@@ -556,6 +556,7 @@ func (a *AgentListener) carryOutCall(
 			landing.Answer = goingUndoLostAnswer(answer)
 			return a.keepCallLanding(ctx, request, landing, "done")
 		}
+		effect.Document = goingplan.DocumentAgain(ctx, lookups, row.Document)
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:

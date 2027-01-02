@@ -43,6 +43,7 @@ var rowParts = map[string]string{
 	"rows.values.allowed": partShape, "rows.values.editable": partShape, "rows.values.head": partShape, "rows.source.field": partShape,
 	"rows.arguments": partPlaced, "rows.before": partPlaced, "rows.after": partPlaced, "rows.values.value": partPlaced, "rows.was": partPlaced,
 	"rows.reason": partWords, "rows.says": partWords, "rows.values.shown": partWords, "rows.source.record": partWords, "rows.source.words": partWords,
+	"rows.document.version": partShape, "rows.document.delete_count": partShape, "rows.document.token": partWords, "rows.document.text": partWords,
 }
 
 var rawJSON = reflect.TypeFor[json.RawMessage]()
