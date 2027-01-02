@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,5 +96,39 @@ func TestProgramParsesBeforeReadingSettings(t *testing.T) {
 	}, Stdio{Stdout: io.Discard, Stderr: &stderr}, nil)
 	if code != 2 || !strings.Contains(stderr.String(), "--unrecognized") {
 		t.Fatalf("Unknown flag returned %d and %q", code, stderr.String())
+	}
+}
+
+func TestProgramFixture(t *testing.T) {
+	binary := os.Getenv("DISPATCH_FRAME_FIXTURE")
+	if binary == "" {
+		t.Skip("DISPATCH_FRAME_FIXTURE names the Bazel-built command")
+	}
+	root := t.TempDir()
+	for _, row := range []struct {
+		args   []string
+		exit   int
+		stdout string
+		stderr string
+	}{
+		{[]string{"--version"}, 0, "dispatch ", ""},
+		{[]string{"issue", "view", "--json"}, 0, "{\"key\":\"DSP-1\"}\n", ""},
+		{[]string{"issue-view"}, 2, "", "dispatch issue view"},
+	} {
+		var stdout, stderr bytes.Buffer
+		cmd := exec.CommandContext(t.Context(), binary, row.args...)
+		cmd.Env = []string{"HOME=" + root, "DISPATCH_STATE_DIR=" + root}
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		if err != nil && cmd.ProcessState == nil {
+			t.Fatalf("dispatch %v did not start: %v", row.args, err)
+		}
+		if cmd.ProcessState.ExitCode() != row.exit ||
+			(row.stdout == "" && stdout.Len() != 0 || !strings.HasPrefix(stdout.String(), row.stdout)) ||
+			(row.stderr == "" && stderr.Len() != 0 || !strings.Contains(stderr.String(), row.stderr)) {
+			t.Errorf("dispatch %v exit %d, stdout %q, stderr %q", row.args, cmd.ProcessState.ExitCode(), stdout.String(), stderr.String())
+		} else {
+			t.Logf("dispatch %v exit %d, stdout %q, stderr %q", row.args, row.exit, stdout.String(), stderr.String())
+		}
 	}
 }

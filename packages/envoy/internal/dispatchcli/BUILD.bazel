@@ -57,6 +57,7 @@ go_test(
     name = "dispatchcli_test",
     srcs = [
         "actor_test.go",
+        "credentials_test.go",
         "exec_test.go",
         "files_test.go",
         "identity_test.go",
@@ -65,7 +66,9 @@ go_test(
         "origin_test.go",
         "state_test.go",
     ],
+    data = [":dispatchcli_test_program"],
     embed = [":dispatchcli"],
+    env = {"DISPATCH_FRAME_FIXTURE": "$(rootpath :dispatchcli_test_program)"},
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/clikit",
