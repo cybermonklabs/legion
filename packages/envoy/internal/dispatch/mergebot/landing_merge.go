@@ -369,7 +369,7 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 		if !ok || m.Head != a.Layers[i].Head || l.left(m) {
 			continue
 		}
-		if err := l.leave(ctx, m, m.Head, LeftRefused, a.Refused, nil); err != nil {
+		if err := l.fail(ctx, a.Refused); err != nil {
 			return err
 		}
 		left = true
