@@ -15,9 +15,18 @@ Never move the checkout.
      Require success with no diff.
    - Name `<head>` and `<revision>` in the summary.
      Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
-3. **Check the shared workspace.** Run the two commands from before step 1 of `skill://legion-retro` again.
-   Require the same `@`, parents and paths as then.
-   `@` need not stand on `<revision>`: Legion can make the workspace again from the default branch.
-   If step 2 verified an update, the merger may have moved `@`.
-   Then also accept an `@` that is `<revision>` or its direct child with no other parent, if `jj -R "<copy>" diff --from <revision> --to @ --name-only` succeeds and lists no paths.
+3. **Check the shared workspace.** Run the command from before step 1 of `skill://legion-retro` again.
+   If it prints the recorded commit ID, this step passes.
+   Otherwise the merger may have moved `@`, or Legion may have made the workspace again.
+   Then all three commands must succeed and print only what their comments allow:
+
+   ```sh
+   # Nothing, or the recorded commit ID: the recorded commit has no unpushed change.
+   jj -R "<copy>" log -r 'present(<recorded change ID>) ~ ::(remote_bookmarks() | present(<revision>))' --no-graph -T 'commit_id ++ "\n"'
+   # Nothing: `@` holds no edit.
+   jj -R "<copy>" diff -r @ --name-only
+   # Nothing: no local commit with an edit is under `@`. Empty commits, such as a clean base merge, hold no edit.
+   jj -R "<copy>" log -r '::@- ~ empty() ~ ::(remote_bookmarks() | present(<revision>))' --no-graph -T 'commit_id ++ "\n"'
+   ```
+
 4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.
