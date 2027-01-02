@@ -115,6 +115,13 @@ function clonePartialTableSelection(
   return stripTableChrome(copy);
 }
 
+function selectionReachesTableChrome(range: Range, table: HTMLTableElement): boolean {
+  return (
+    !table.contains(range.commonAncestorContainer) ||
+    Array.from(table.querySelectorAll(tableChrome)).some((control) => range.intersectsNode(control))
+  );
+}
+
 function coversTable(range: Range, table: HTMLTableElement): boolean {
   const bounds = table.ownerDocument.createRange();
   bounds.selectNodeContents(table);
@@ -221,7 +228,12 @@ function copyVisibleTables(
   }
 
   if (copies.size === 0) {
-    if (copyingPost) writeSelectedReferences(event, range, clonePartialTableSelection);
+    if (
+      copyingPost &&
+      covered.some(({ frame, post }) => post && selectionReachesTableChrome(range, frame.table))
+    ) {
+      writeSelectedReferences(event, range, clonePartialTableSelection);
+    }
     return;
   }
   writeSelectedReferences(event, range, (selected, swap) => {

@@ -1430,6 +1430,14 @@ test("copy from a sorted and filtered comment preserves every row the view keeps
     expect.soft(heading.html, "clipboard markup from a single header").not.toMatch(frameMarkup);
     expect(heading.text.trim()).toBe(headerAddress);
     expect(heading.links).toEqual([headerHref]);
+
+    const bodyRow = await copyCommentSelection(
+      page,
+      table.getByRole("row").filter({ hasText: "Outside the selection" })
+    );
+    expect(bodyRow.rows, "native clipboard table markup from a single body row").toEqual([
+      ["Outside the selection", "Later"],
+    ]);
   });
 
   await test.step("paste the seven selected rows", async () => {
