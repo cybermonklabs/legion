@@ -22,9 +22,12 @@ elsif new.target_project_keys is null then
 end if;
 `
 
+// goingTablesThen are goingTables as they stood when their rows were closed.
+var goingTablesThen = append([]string{"going_events"}, goingTables...)
+
 func beforeClosedRows(source RowSecurityList) RowSecurityList {
 	classes := beforeReplyPreviews(source)
-	for _, name := range goingTables {
+	for _, name := range goingTablesThen {
 		table := classes[name]
 		table.ClosedUnplaced, table.NobodyWhen = false, ""
 		classes[name] = table
@@ -47,7 +50,7 @@ func RowSecurityClosedRowsSQL() (string, error) {
 do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
-  where started_at is not null and table_name in (` + QuoteLiterals(goingTables) + `);
+  where started_at is not null and table_name in (` + QuoteLiterals(goingTablesThen) + `);
   if found then
     update key_fill_control set paused = true;
   end if;

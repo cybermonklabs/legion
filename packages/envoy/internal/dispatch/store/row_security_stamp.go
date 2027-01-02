@@ -438,6 +438,9 @@ func changedColumns(columns []string) string {
 
 func (l RowSecurityList) replacedColumns(name string, form stampForm) ([]string, error) {
 	table, replaced := l[name], slices.Clone(replacedContent[name+form.suffix()])
+	if table.wordsStored {
+		replaced = append(replaced, "words")
+	}
 	if !table.Writer || table.TargetOnly {
 		return replaced, nil
 	}
@@ -473,7 +476,7 @@ var replacedContent = map[string][]string{
 	"graph_tuples":                {"from_kind", "from_id", "to_kind", "to_id", "who"},
 	"post_body_history":           {"comment_id", "message_id", "body"},
 	"going_runs":                  {"context", "issues", "words"},
-	"going_requests":              {"author", "project", "words"},
+	"going_requests":              {"author", "project"},
 	"going_plan_landings":         {"run_id", "plan", "row"},
 	"going_request_sources":       {"request_id", "kind", "item_id"},
 	"going_request_posts":         {"request_id", "comment_id", "message_id"},
