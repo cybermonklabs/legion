@@ -16,13 +16,17 @@ go_library(
         "staging_reads.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/githubapp",

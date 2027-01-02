@@ -102,17 +102,20 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	ctx := context.Background()
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target)
-		values ('{"kind":"user","id":"alice"}', 'Queued and left alone.', 'session:s1')
+		insert into comments (direct_session_id, author, body, moved)
+		values ('s1', '{"kind":"user","id":"alice"}', 'Queued and left alone.', true)
 		returning id::text
 	`).Scan(&messageID); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
+	apitest.SeedExec(t, database, "the message's mention", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', 'steer', 's1')
+	`, messageID)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id,
-		                                claimed_at, created_at, requested_by)
-		values ($1::uuid, 1, 'steer', 's1', 'queued', 'envelope-s1',
-		        now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, envelope_id,
+		                                claimed_at, created_at, requested_by, queues_unknown_session)
+		values ($1::uuid, 'session:s1', 1, 'steer', 's1', 'queued', 'envelope-s1',
+		        now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}', true)
 	`, messageID); err != nil {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
@@ -324,10 +327,10 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
 				stranded := rig.strand(t, session, line, "steer", false)
 				rig.sweep(t)
-				retried := rig.Store(t, session, line)
+				retried := rig.Store(t, session, line, "steer")
 				if _, err := rig.database.Pool.Exec(context.Background(), `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-					values ($1::uuid, 1, 'steer', 's1', 'failed', 'the session is stopped')
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, queues_unknown_session)
+					values ($1::uuid, 'session:s1', 1, 'steer', 's1', 'failed', 'the session is stopped', true)
 				`, retried); err != nil {
 					t.Fatalf("write the session's message's first attempt: %v", err)
 				}
@@ -452,26 +455,29 @@ func (rig switchRuleRig) attempt(t *testing.T, what, messageID string, n int, as
 	}
 }
 
-func (rig switchRuleRig) Store(t *testing.T, author, body string) string {
+func (rig switchRuleRig) Store(t *testing.T, author, body, delivery string) string {
 	t.Helper()
 	var messageID string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
-		insert into messages (author, body, target) values ($1::text::jsonb, $2, 'session:s1')
+		insert into comments (direct_session_id, author, body, moved) values ('s1', $1::text::jsonb, $2, true)
 		returning id::text
 	`, author, body).Scan(&messageID); err != nil {
 		t.Fatalf("store the message: %v", err)
 	}
+	apitest.SeedExec(t, rig.database, "the message's mention", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', $2, 's1')
+	`, messageID, delivery)
 	return messageID
 }
 
 func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, connectedOnly bool) string {
 	t.Helper()
-	messageID := rig.Store(t, author, body)
+	messageID := rig.Store(t, author, body, delivery)
 	if _, err := rig.database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
-		                                claimed_at, created_at, requested_by, connected_only)
-		values ($1::uuid, 1, $2, 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes',
-		        $3::text::jsonb, $4)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state,
+		                                claimed_at, created_at, requested_by, connected_only, queues_unknown_session)
+		values ($1::uuid, 'session:s1', 1, $2, 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes',
+		        $3::text::jsonb, $4, true)
 	`, messageID, delivery, author, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 		t.Fatalf("strand the message's attempt: %v", err)
 	}

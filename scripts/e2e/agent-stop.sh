@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-target.sh
+. "$root/scripts/e2e/lib/agent-target.sh"
+
 usage() {
   cat <<'EOF'
 agent-stop.sh: a person stops an issue, and its agents and their background work end (INFRA-8609)
@@ -228,9 +232,10 @@ if [ -n "$case" ]; then
   esac
   [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
-  [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]] || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
-  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_BROKER_URL:-}" ] ||
-    unknown "STAGING_RUN_DISPATCH_BIN, STAGING_RUN_DISPATCH_URL and STAGING_RUN_BROKER_URL are needed to read the issue"
+  can_stop || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
+  on_copy || [ -n "${STAGING_RUN_BROKER_URL:-}" ] || unknown "STAGING_RUN_BROKER_URL is needed to read the issue"
+  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] ||
+    unknown "STAGING_RUN_DISPATCH_BIN and STAGING_RUN_DISPATCH_URL are needed to read the issue"
   namespace=${AGENT_STAGING_NAMESPACE:-}
   context=${AGENT_STAGING_CONTEXT:-}
   [ -n "$namespace" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace"
@@ -244,9 +249,7 @@ else
   }
   [ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
 fi
-kube=(--kubeconfig /dev/null)
-[ -z "$context" ] || kube=(--context "$context")
-root=$(cd "$(dirname "$0")/../.." && pwd)
+cluster_of "$context"
 
 evidence=''
 followers=()
@@ -266,12 +269,12 @@ finish() {
 }
 trap finish EXIT
 
-cluster() { kubectl "${kube[@]}" --namespace "$namespace" "$@"; }
+cluster() { kubectl "${reach[@]}" --namespace "$namespace" "$@"; }
 
 # there runs a shell command where the agents run. It takes the place of its subshell, so that the end of
 # a follower ends what it runs.
 there() {
-  [ -z "$pod" ] || exec kubectl "${kube[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
+  [ -z "$pod" ] || exec kubectl "${reach[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
   exec sh -c "$1" sh "${@:2}"
 }
 
@@ -366,9 +369,7 @@ stop_issue() {
     dispatch issue-update --issue "$issue" --status backlog
     return
   fi
-  local sequence
-  sequence=$(dispatch_reads '' | jq -er .last_seq) || return 1
-  "$STAGING_RUN_STOP_COMMAND" --issue "$issue" --expected-sequence "$sequence"
+  stop_as_person "$issue" 2>>"$evidence/errors"
 }
 
 clocks() { stopped=$(there 'date +%s.%N' 2>>"$evidence/errors") && began=$(date +%s.%N); }

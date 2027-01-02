@@ -26,6 +26,7 @@ func TestAReadOfResultsLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	rig.Github.SetPull(70, apitest.AfterMergePull(issue, 70, afterMergeH1, "legion/"+issue, "main", apitest.AfterMergeM, afterMergeT), 0)
 	apitest.WriteHeadOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, "merged", issue, "")
 
+	testserver.AwaitSettledDocuments(t, rig.Database)
 	storetest.RequireOneTimeToGiveWay(t, rig.Database, store.IssueOwner(other), store.IssueOwner(issue), func(context.Context) error {
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
 		if response.Code != http.StatusOK {
@@ -63,6 +64,7 @@ func TestACloseOfSeveralIssuesLetsTheWritesGoFirstForOneTime(t *testing.T) {
 				busy = append(busy, store.IssueOwner(other))
 			}
 
+			testserver.AwaitSettledDocuments(t, rig.Database)
 			storetest.RequireOneTimeToGiveWay(t, rig.Database, busy[0], busy[1], func(context.Context) error {
 				response := apitest.DispatchRequest(t, rig.Handler, route.method, route.path(parent),
 					map[string]any{route.state: "done", "include_children": true}, "alice")

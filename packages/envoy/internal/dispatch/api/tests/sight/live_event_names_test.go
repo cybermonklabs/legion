@@ -69,13 +69,14 @@ func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64
 	return rows
 }
 
-// TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
-// socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so do a limited member of the
-// visible project and an agent whose token names only another project, though its person is on the list. What the event says of the
-// visible project stays, and so do its authors. The event of a step that a writer of the hidden project recorded reaches none of them. A
-// limited member, and an agent whose token lacks its person's scope, get no answer of the conversation with the visible agent, which acts
-// for another person. Controls: the member on the list and an agent of theirs on the project get each event whole but the title of a
-// delivery to a role, which nobody gets while a project is private, and the full members get each whole once the project is public.
+// TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open socket,
+// as a page gets them. An outsider gets each event without what it holds of the hidden project, and so do a limited member of the visible
+// project and an agent whose token names only another project, though its person is on the list. What the event says of the visible
+// project stays, and so do its authors. The event of a step that a writer of the hidden project recorded reaches none of them. A limited
+// member, and an agent whose token lacks its person's scope, get no answer of the conversation with the visible agent, which acts for
+// another person, and a limited member gets no event of a message that an agent of somebody else's refused. Controls: the member on the
+// list and an agent of theirs on the project get each event whole but the title of a delivery to a role, which nobody gets while a
+// project is private, and the full members get each whole once the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := routedrives.NewSightFixture(t)
@@ -89,7 +90,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 		for _, event := range planted {
 			if sees := public || sees && !event.forNobody; reader.gets(event.plantedEvent, sees) {
-				event.check(t, socket.reader, socket.next(t, event), sees)
+				event.check(t, socket.reader, reader, socket.next(t, event), sees)
 			}
 		}
 	}
@@ -130,7 +131,7 @@ func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.
 	for index, reader := range readers {
 		for _, event := range rows {
 			if reader.gets(event.plantedEvent, reader.sees) {
-				event.check(t, sockets[index].reader, sockets[index].next(t, event), reader.sees && !event.forNobody)
+				event.check(t, sockets[index].reader, reader.eventReader, sockets[index].next(t, event), reader.sees && !event.forNobody)
 			}
 		}
 	}
@@ -167,7 +168,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 			held.Release()
 			testserver.EventsStart(t, socket.SocketClient, "events")
 			for _, event := range planted {
-				event.check(t, socket.reader, socket.next(t, event), sees && !event.forNobody)
+				event.check(t, socket.reader, reader, socket.next(t, event), sees && !event.forNobody)
 			}
 		})
 	}
@@ -197,13 +198,14 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			planted, after := plantNamingEvents(t, f)
 			server := httptest.NewServer(f.Rig.Handler)
 			testcleanup.Add(t, server.Close)
-			socket := openEventSocket(t, f, server, personReader(t, apitest.SightControl))
+			reader := personReader(t, apitest.SightControl)
+			socket := openEventSocket(t, f, server, reader)
 			failing.Passes = 0
 			testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 			for _, event := range planted {
 				row := socket.next(t, event)
 				if slices.Contains([]string{follower, result, words, question}, event.name) {
-					event.check(t, socket.reader+" while the question "+name+" fails", row, !slices.Contains(tc.hides, event.name))
+					event.check(t, socket.reader+" while the question "+name+" fails", reader, row, !slices.Contains(tc.hides, event.name))
 				}
 			}
 			if failing.Failed.Load() == 0 {

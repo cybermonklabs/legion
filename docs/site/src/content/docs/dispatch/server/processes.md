@@ -108,7 +108,7 @@ What several processes share, and what each keeps of its own:
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
-  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
+  Session cookies and the sign-in state are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these two.
 
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
@@ -260,7 +260,8 @@ Each process has its own queue of the writes that wait for an issue, a document 
 A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
 Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 A write that waits in Postgres's line checks each second that its client is still connected, where its session has no check of its own (`client_connection_check_interval`).
-So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 16 seconds later: pgx waits up to 15 seconds for the server's answer before it closes the connection.
+So a write that ends while it waits, and whose cancel does not reach Postgres, gives back the locks that it already took once its connection closes, at most about 19 seconds later: the server gives a request's cancel up to 3 seconds (the abort bound), pgx then waits up to 15 seconds for the server's answer before it closes the connection, and Postgres sees the close within the check's second.
+A session whose own check is longer than a second takes that much longer.
 Each lock wait that lifts the session's default statement timeout checks its client in the same way: those of the store's lock-wait helpers, and each take of the advisory-lock registry that waits.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.

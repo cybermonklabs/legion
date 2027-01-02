@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
-		OwnerRules: []ownerrule.Rule{dispatchgithub.OwnerEndsReaderProofs},
+		Sight: routing.SightOwn, OnRequestPool: true,
+		OwnerRules: []ownerrule.Rule{dispatchgithub.OwnerEndsOwnConnection, dispatchgithub.OwnerEndsReaderProofs},
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
 			"Another principal's connection is unchanged. An already unlinked account stays unchanged. " +

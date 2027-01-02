@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -33,7 +35,6 @@ const (
 func rights() []string {
 	allow := []string{
 		"$JS.API.INFO",
-		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
 		"$JS.API.CONSUMER.DELETE." + leasesStream + ".>",
@@ -44,13 +45,24 @@ func rights() []string {
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		"$KV." + bus.RoleGroupsCopyBucket + ".>",
 		storetest.NoticeSubject,
-		storetest.PushSubject,
+		testnats.StoreFailureSubject,
+	}
+	for n := range topology.RoleMailStreams {
+		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())
 	}
 	for _, stream := range []string{leasesStream, linksStream, groupsStream, copyStream} {
 		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)
 	}
 	for _, bucket := range rolestoretest.Buckets() {
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+	}
+	return allow
+}
+
+func writerRights() []string {
+	allow := []string{testnats.StoreFailureSubject}
+	for _, bucket := range bothBuckets {
+		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket, "$KV."+bucket+"."+bus.RoleGroupSmall, "$KV."+bucket+"."+bus.RoleGroupRest)
 	}
 	return allow
 }
@@ -66,35 +78,40 @@ func readerRights(buckets ...string) []string {
 type rig struct {
 	cluster *testnats.Cluster
 	conn    *nats.Conn
+	calls   *nats.Conn
 	js      nats.JetStreamContext
 	service string
 	reader  string
 	half    string
-	none    string
 	blind   string
+	pusher  string
+	writer  string
 }
 
 func start(t *testing.T) *rig {
 	serviceSeed, service := testnats.User(t)
 	readerSeed, reader := testnats.User(t)
 	halfSeed, half := testnats.User(t)
-	noneSeed, none := testnats.User(t)
 	blindSeed, blind := testnats.User(t)
+	pusherSeed, pusher := testnats.User(t)
+	writerSeed, writer := testnats.User(t)
 	_, all := testnats.User(t)
 	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
-	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, none: noneSeed, blind: blindSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", %q] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), none, strings.Join(readerRights(), `", "`), blind, strings.Join(sightless, `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
+	r.calls = r.clientAs(t, r.cluster.Servers[0].URL(), r.pusher)
 	var err error
 	if r.js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
@@ -137,6 +154,16 @@ func (r *rig) clientAs(t *testing.T, url, seed string) *nats.Conn {
 	return testnats.Connect(t, url, testnats.SeedOption(t, seed))
 }
 
+func (r *rig) asWriter(t *testing.T, url string) *nats.Conn {
+	t.Helper()
+	conn, err := nats.Connect(url, nats.NoReconnect(), testnats.SeedOption(t, r.writer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
 func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 	t.Helper()
 	return r.openWith(t, client, nil, slog.New(slog.DiscardHandler))
@@ -144,7 +171,7 @@ func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {
 
 func (r *rig) openWith(t *testing.T, client *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, &rolestore.Seen{}, signals, logger)
+	stores, end, err := rolestore.Open(testwait.Context(t), client, r.calls, rolestore.NewSeen(time.Now), signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

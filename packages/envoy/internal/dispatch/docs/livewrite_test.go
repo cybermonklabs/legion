@@ -402,7 +402,7 @@ func TestASettlementWhoseCommitPostgresRefusesKeepsTheBrowserUpdateOwed(t *testi
 			state = service.lockState(artifactID)
 			generation = state.roomGeneration
 			service.unlockState(artifactID, state)
-			if outcome := service.settleRoomWithin(withSettlementNow(context.Background()), artifactID, generation, false); outcome.err != nil {
+			if outcome := service.settleRoomWithin(withSettlementWait(context.Background(), &settlementWait{left: time.Minute}), artifactID, generation, false); outcome.err != nil {
 				t.Errorf("the next try ended as %d: %v", outcome.next, outcome.err)
 			}
 			if stored := storedHead(t, database, artifactID); stored != head+1 {

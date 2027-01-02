@@ -10,14 +10,14 @@ go_library(
         "schedule.go",
         "stub.go",
     ],
-    cdeps = ["//packages/daemon/internal/core/agentsession/lean:link"],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core/agentsession",
-        "//packages/daemon/internal/core/agentsession/leancopy/leancodec",
-        "//packages/daemon/internal/core/agentsession/leancopy/leanlink",
+        "//packages/daemon/internal/core/lean/leancodec",
+        "//packages/daemon/internal/core/lean/leanlink",
     ],
 )
 
@@ -48,7 +48,7 @@ go_test(
     deps = [
         ":leancopy",
         "//packages/daemon/internal/core/agentsession",
-        "//packages/daemon/internal/core/agentsession/leancopy/leancodec",
-        "//packages/daemon/internal/core/agentsession/leancopy/leanlink",
+        "//packages/daemon/internal/core/lean/leancodec",
+        "//packages/daemon/internal/core/lean/leanlink",
     ],
 )

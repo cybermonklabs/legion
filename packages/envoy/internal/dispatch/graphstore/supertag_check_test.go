@@ -26,7 +26,7 @@ func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, nam
 	}
 }
 
-const unheldTestType = "graphstore_type_unheld"
+const unheldTestType = "invented_type_unheld"
 
 type unheldTestAttributes struct{}
 
@@ -37,7 +37,7 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
-	const unheld, alsoUnheld = unheldTestType, "graphstore_type_also_unheld"
+	const unheld, alsoUnheld = unheldTestType, "invented_type_also_unheld"
 	node := func(supertag, id string) Node {
 		return Node{
 			Type: NodeType{kind: supertag, supertag: supertag}, ID: id, Visibility: VisibilityProject, State: StateLive,

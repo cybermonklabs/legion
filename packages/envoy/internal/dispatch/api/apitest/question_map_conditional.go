@@ -26,7 +26,7 @@ func QmSetNodeVisibility(t *testing.T, db *store.Store, kind, id, vis, madeByJSO
 	t.Helper()
 	SeedExec(t, db, "set node visibility "+kind+"/"+id, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ($1, $2, $1, $3, 'live', now(), $4::jsonb, 0)
+		values ($1, $2, case $1 when 'artifact' then 'document' else $1 end, $3, 'live', now(), $4::jsonb, 0)
 		on conflict (kind, id) do update
 		set visibility = excluded.visibility, made_by = excluded.made_by
 	`, kind, id, vis, madeByJSON)

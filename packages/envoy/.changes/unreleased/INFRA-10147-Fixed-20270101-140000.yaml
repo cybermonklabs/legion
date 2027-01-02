@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Three commands for the baselines of Dispatch's migrations now work where the set no longer holds the files that the newest baseline covers. `baseline cut` prints the lines that put these files back for a calibration. `baseline inventory` prints how a row that has no file differs from what the baseline names for it. The proof of a new baseline asks for each `REVOKE` on a table from a role that the baseline does not make, which no comparison of two databases shows. `baseline cut` also takes a migration that changes a row policy with `ALTER POLICY`, where it stopped before.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-10147

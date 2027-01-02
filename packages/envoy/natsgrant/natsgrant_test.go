@@ -79,11 +79,13 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
-// tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
-// them, although it is built on the grant the listeners' sets are built on. No entry of any set's
-// publish, less its denies, reaches a write of a record, a direct get or another call on the stream,
-// with a wildcard either, but for two: the sets that may ask for every stream's info can list the
-// bucket's keys, and the operator that holds the writers can delete the stream.
+// tool's set writes the records. The topology Job's set, which makes the table's stores, names the
+// stream's info, create and update, as for every row, and nothing else of it.
+// No other set that natsgrant builds names the bucket, Host's among them, although it is built on the
+// grant the listeners' sets are built on. No entry of any set's publish, less its denies, reaches a
+// write of a record, a direct get or another call on the stream, with a wildcard either, but for two:
+// the sets that may ask for every stream's info can list the bucket's keys, and the operator that
+// holds the writers can delete the stream.
 // The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
 // the edge listener, the read service and the move tool, each with an inbox of its own, and every
 // other set do not.
@@ -105,9 +107,12 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	require.Contains(t, grants, "Host(m)")
+	const update = "$JS.API.STREAM.UPDATE.KV_envoy_transfers"
+	makes := []string{reads[0], "$JS.API.STREAM.CREATE.KV_envoy_transfers", update}
+	makesTheStore := []string{"Topology()"}
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
-	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), makesTheStore, listsEveryStream, deletesStreams) {
 		require.Contains(t, grants, name)
 	}
 	for name, grant := range grants {
@@ -117,7 +122,12 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 				named = append(named, entry)
 			}
 		}
-		require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		maker := slices.Contains(makesTheStore, name)
+		if maker {
+			require.Equal(t, makes, named, "%s's entries that name the records of moves", name)
+		} else {
+			require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		}
 		sharesItsInbox := want[name] != nil && slices.Contains(grant.Subscribe, "_INBOX.>")
 		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
 			subject, _, _ := strings.Cut(entry, " ")
@@ -125,16 +135,16 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 			return meets
 		})
 		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
-		require.Equal(t, want[name] != nil || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, want[name] != nil || maker || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
 		require.Equal(t, want[name] != nil, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
 		require.Equal(t, name == "SessionMove()", allowsSomeOf(grant, records), "%s writes the records of moves", name)
 		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
+		require.Equal(t, maker, allowsSomeOf(grant, update), "%s changes the settings of the records' stream", name)
 		for _, call := range []string{
 			"$JS.API.DIRECT.GET.KV_envoy_transfers",
 			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_transfers.*",
-			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
 			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
 		} {
@@ -467,7 +477,7 @@ func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
 	}
 	for _, stream := range []string{
-		"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
 		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_session_records",
 		"KV_envoy_fanout", "KV_envoy_fanout_liveness",
 	} {
@@ -816,6 +826,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.k",
 		"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.$KV.envoy_dpop_proofs.k",
+		"$JS.API.DIRECT.GET.KV_envoy_presence",
 		"$JS.API.STREAM.INFO.KV_envoy_listener",
 		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
@@ -1344,7 +1355,14 @@ func operatorHeld() []string {
 	return append(publish,
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
-		"notifications.envoy.mailbox.role.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
 		"notifications.envoy.agentinput.cut",
 		"$KV.envoy_role_leases.accounts.moved",
 	)

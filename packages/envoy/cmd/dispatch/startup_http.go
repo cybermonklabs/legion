@@ -136,7 +136,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	intakes, waitCancel := state.intakes, state.waitCancel
+	intakes := state.intakes
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -210,7 +210,6 @@ func (state *startupState) prepareServer() {
 		intakes.wait()
 		waitFill()
 		waitAll(state.countStops)
-		waitCancel()
 		state.waitMergeReads()
 		state.waitMergeBot()
 		waitPush()
@@ -356,7 +355,6 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobKeywordFill].name, state.waitFill},
 		}, state.countStops, []stopStep{
 			{jobs[jobEmbedderKeepWarm].name, state.waitKeepWarm},
-			{jobs[jobMergeGroupCancel].name, state.waitCancel},
 			{jobs[jobMergeStateReads].name, state.waitMergeReads},
 			{jobs[jobMergeBot].name, state.waitMergeBot},
 			{jobs[jobSearchUpkeep].name, func() { waitForJob(state.upkeepStopped) }},

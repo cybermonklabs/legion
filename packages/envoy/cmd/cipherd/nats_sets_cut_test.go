@@ -120,6 +120,44 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 	}
 }
 
+// TestTheNewServersAloneFinishAnEnd has one end stay open while the auth service names both sets and today's
+// servers never answer. Then it names the new servers alone, and that end is finished, and so is a later one.
+func TestTheNewServersAloneFinishAnEnd(t *testing.T) {
+	t.Parallel()
+	s := newBothSetsStand(t)
+	url := s.native[1].url()
+	start := func(settings ...string) {
+		t.Helper()
+		s.startUntilAnswering(t, s.nativeDoor.url, append(settings, offersNative, startsOnNative))
+		for _, hub := range s.native {
+			s.awaitCutsAt(t, hub.name)
+		}
+	}
+
+	start(s.knowingBoth("BROKER_NATS_URLS=nats://" + reservedAddress(t))...)
+	p, token := s.nativeSession(t, "ses_before")
+	conn := s.in(t, p, url, token)
+	ended := time.Now()
+	before := s.endPath(t, p.name)
+	requireCutInTime(t, conn, ended, p.name)
+	testwait.WithinPolling(t, time.Until(ended.Add(rowOverdue+3*lookLate)), 100*time.Millisecond, "the end to count as overdue for today's servers", func() bool { return s.silentOverdue(t) == 1 })
+	if s.finished(t, before) {
+		t.Error("the end is finished, and today's servers were never asked")
+	}
+
+	start("BROKER_NATS_URLS="+s.nativeDoor.url, "BROKER_NATS_SERVER_NAMES=m1,m2,m3")
+	s.awaitCutOf(t, before)
+	p, token = s.nativeSession(t, "ses_after")
+	conn = s.in(t, p, url, token)
+	othersStay := s.requireOthersStay(t, "ses_of_somebody_else", url)
+	ended = time.Now()
+	after := valueOf[int64](t, s.cutStand, `insert into nats_cuts (kind, record, cause) values ('token', $1, 'token_revoked') returning number`, s.recordOf(t, "token", token))
+	requireCutInTime(t, conn, ended, p.name)
+	s.awaitCutOf(t, after)
+	s.requireLogged(t, "session/"+p.name, "token_revoked", "m2", after)
+	othersStay()
+}
+
 func (s *cutStand) requireNoneOverdue(t *testing.T, when string) {
 	t.Helper()
 	for process, counts := range s.overdue(t) {

@@ -314,6 +314,7 @@ func (c *client) createRequest(ctx context.Context, signer Signer, names []strin
 		return json.Marshal(signed)
 	}
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
+		// arch: sends id=agent-broker-access in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="Credential requests, grants, and application calls carried by the broker Airlock proxy" direction="two-way" when="AGENT_SECRETS_URL"
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
 		return raw, err
 	})

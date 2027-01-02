@@ -187,7 +187,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 
 func specFormReadAtVersion(t *testing.T, tree testserver.SpecFormTree, artifactID string, version int) documents.SpecFormReadForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, tree.Handler, "GET", fmt.Sprintf("/api/v1/artifacts/%s/spec-form?version=%d", artifactID, version), nil, "alice")
+	response := apitest.DispatchRequest(t, tree.Handler, "GET", fmt.Sprintf("/api/v2/artifacts/%s/spec-form?version=%d", artifactID, version), nil, "alice")
 	if response.Code != 200 {
 		t.Fatalf("read the form of version %d of %s: status=%d body=%s", version, artifactID, response.Code, response.Body.String())
 	}

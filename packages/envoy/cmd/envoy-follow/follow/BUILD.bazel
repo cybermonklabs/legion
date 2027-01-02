@@ -7,6 +7,7 @@ go_library(
         "follow.go",
         "handover.go",
         "host.go",
+        "newer.go",
         "topics.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/envoy-follow/follow",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
@@ -29,8 +31,10 @@ go_test(
     size = "small",
     srcs = [
         "body_test.go",
+        "follow_test.go",
         "handover_test.go",
         "host_test.go",
+        "newer_test.go",
         "topics_test.go",
     ],
     embed = [":follow"],
@@ -39,5 +43,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/nativeclient",
+        "//packages/envoy/program",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

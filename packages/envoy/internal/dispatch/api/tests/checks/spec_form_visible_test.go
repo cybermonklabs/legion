@@ -342,7 +342,7 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want 409 SPEC_FORM with %q and %q", test.name, test.response.Code, test.response.Body.String(), finding, newVersion)
 		}
 	}
-	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
+	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
 	if body := apitest.DecodeBody[map[string]any](t, read); read.Code != http.StatusOK || body["version"] != float64(2) || body["refuses_approval"] != true ||
 		!strings.Contains(read.Body.String(), `"rule":"unreadable"`) {
 		t.Errorf("the read route: status=%d body=%s, want 200 for version 2, refuses_approval and the rule unreadable", read.Code, read.Body.String())
@@ -404,7 +404,7 @@ func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.
 	if counted, ok := form["terms"].(float64); !ok || counted != 0 {
 		t.Errorf("the request's spec_form counts %v terms: %s, want 0, since no approved document under the root defines a term", form["terms"], requested.Body.String())
 	}
-	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+clean.PrimaryArtifactID+"/spec-form", nil, "alice")
+	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+clean.PrimaryArtifactID+"/spec-form", nil, "alice")
 	if body := apitest.DecodeBody[map[string]any](t, read); read.Code != http.StatusOK || !containsLine(unreadOf(t, body), line) || body["refuses_approval"] != false {
 		t.Errorf("the read route: status=%d body=%s, want 200 naming %q and refusing nothing", read.Code, read.Body.String(), line)
 	}
@@ -484,7 +484,7 @@ func TestAVersionThatTheJudgmentNamesAndDispatchCannotReadIsRefused(t *testing.T
 			t.Errorf("%s: status=%d body=%s, want 409 SPEC_FORM", test.name, response.Code, response.Body.String())
 		}
 	}
-	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
+	read := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
 	if body := apitest.DecodeBody[map[string]any](t, read); read.Code != http.StatusOK || body["refuses_approval"] != true || !strings.Contains(read.Body.String(), `"rule":"unreadable"`) {
 		t.Errorf("the read route: status=%d body=%s, want 200, refuses_approval and the rule unreadable", read.Code, read.Body.String())
 	}

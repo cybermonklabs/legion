@@ -363,7 +363,7 @@ func corruptHistory(t *testing.T, pair *dispatchPair, artifactID string) {
 }
 
 func rebuildPath(artifactID string) string {
-	return "/api/v1/artifacts/" + artifactID + "/rebuild"
+	return "/api/v2/artifacts/" + artifactID + "/rebuilds"
 }
 
 func (p *dispatchPair) resumedBetween(t *testing.T, artifactID string, from, to time.Time) []string {

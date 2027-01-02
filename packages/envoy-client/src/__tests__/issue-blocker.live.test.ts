@@ -389,6 +389,43 @@ describe.skipIf(!dispatchStackEnabled)(
           due_date: dueDate,
         });
       }, 5_000);
+
+      test("set, list and clear a blocked milestone status", async () => {
+        const { key } = await createIssue("MILE", "Get a guide reviewed");
+        const note = "Waiting for review";
+        await prints(
+          key,
+          "set",
+          note,
+          ...id,
+          "--name",
+          "Publish the guide",
+          "--status",
+          "blocked",
+          "--status-note",
+          note
+        );
+        const listed = await prints(key, "list", "blocked");
+        expect(listed).toContain(note);
+        expect((await read(key)).milestones).toMatchObject([
+          {
+            id: "first-eval",
+            status: "blocked",
+            status_note: note,
+            status_set_by: { id: SESSION },
+          },
+        ]);
+        await prints(key, "set", "open", ...id, "--clear-status");
+        expect((await read(key)).milestones).toMatchObject([
+          {
+            id: "first-eval",
+            status: null,
+            status_note: null,
+            status_set_at: null,
+            status_set_by: null,
+          },
+        ]);
+      }, 5_000);
     });
   }
 );

@@ -193,7 +193,7 @@ func (l line) savedAfter(before int64) bool { return l.came == 0 || before == 0 
 
 func (l line) beginsMessage(before update) bool {
 	u := l.update
-	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || before.MessageID != u.MessageID || u.MessageID == "")
+	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || u.MessageID == "" || before.sending() != u.sending())
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {
@@ -272,6 +272,8 @@ func (r *reading) statesAfter(ctx context.Context, f *fold) error {
 			delete(f.sent, l.sentID())
 		case l.update.Kind == "_message_state" && f.sent[l.sentID()] != nil:
 			f.messageState(l)
+		case l.update.Kind == legionacp.UpdateShellEnded:
+			f.dropSent(l.sentID())
 		}
 	}
 	return nil

@@ -263,7 +263,7 @@ func (r *statesProof) setUpDispatch() {
 			if spec.verification != nil {
 				verification = spec.verification(issue)
 			}
-			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+			r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
 			issue.checks = r.writeChecks(key, verification)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
 			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
@@ -282,7 +282,7 @@ func (r *statesProof) fileIssue(title, repo string) string {
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues",
+	r.dispatch.user(http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": r.cfg.Project, "title": title, "repo": repo, "force": true}, http.StatusCreated, &created)
 	if created.Key == "" {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
@@ -291,7 +291,7 @@ func (r *statesProof) fileIssue(title, repo string) string {
 }
 
 func (r *statesProof) startIssue(key, checks string) {
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "in_progress"}, http.StatusOK, nil)
 	r.approveDocuments(key, r.writeChecks(key, checks))
 }
 
@@ -301,14 +301,14 @@ func (r *statesProof) writeChecks(key, checks string) (document string) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	r.dispatch.user(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		map[string]any{"name": "verification.md", "content": checks}, http.StatusCreated, &verification)
 	return verification.Artifact.ID
 }
 
 func (r *statesProof) approveDocuments(key, checks string) {
 	for _, document := range []string{r.dispatch.issue(key).PrimaryArtifactID, checks} {
-		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+		r.dispatch.user(http.MethodPost, "/api/v2/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	}
 }
 

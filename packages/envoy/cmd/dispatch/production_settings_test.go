@@ -18,7 +18,7 @@ import (
 
 const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
-var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
+var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
@@ -33,7 +33,6 @@ var notGitHubLoopSettings = map[string]string{
 
 var testSuppliedSettings = map[string]string{
 	"DISPATCH_APP_PEM_B64":             "the App's private key, a secret",
-	"DISPATCH_CANCEL_APP_PEM_B64":      "the cancel App's private key, a secret",
 	"DISPATCH_GITHUB_API_BASE":         "the URL of the test's stand-in for GitHub's API",
 	"DISPATCH_MERGE_WINDOW_WORKER_URL": "the URL of the conflict worker, a private in-cluster host in production",
 }
@@ -41,8 +40,8 @@ var testSuppliedSettings = map[string]string{
 // TestTheProductionSettingsNameEveryGitHubLoopSetting holds productionGitHubLoopsFile to
 // the server's settings table, so a test that boots with that file runs
 // each GitHub loop as production does: the delivery reconcile with its CI repair step,
-// the webhook redelivery sweep, the merge window and its bot, the merge-group cancel,
-// the architecture import and the rate reading.
+// the webhook redelivery sweep, the merge window and its bot, the architecture import and the rate
+// reading.
 //
 // The table marks no row as a GitHub loop's, so the test derives the loops' settings from how the
 // table is declared. Each feature declares its rows in a settings group of its own
@@ -139,7 +138,6 @@ func suppliedValues(t *testing.T) map[string]string {
 	_, pem := githubtest.Key(t)
 	return map[string]string{
 		"DISPATCH_APP_PEM_B64":             pem,
-		"DISPATCH_CANCEL_APP_PEM_B64":      pem,
 		"DISPATCH_GITHUB_API_BASE":         "http://127.0.0.1:9",
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 	}

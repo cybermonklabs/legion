@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
 import type { CheckBlock } from "@legion/contracts";
-import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import {
   type CheckStateReads,
   checkStanding,
@@ -11,7 +10,8 @@ import {
   standsAtBasis,
   stateAtCommit,
   statementState,
-} from "./statement-rules";
+} from "../../lib/check-state";
+import { type CheckState, NODE_STATE_WORDS, VERIFICATION_WORDS } from "./page-words";
 import { COMMIT, check, OTHER_COMMIT, result } from "./verification-filter/verification-fixtures";
 
 function atNamedCommit(checks: readonly CheckStateReads[]) {

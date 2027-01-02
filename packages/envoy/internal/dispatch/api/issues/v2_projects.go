@@ -186,7 +186,7 @@ func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginPriorityWrite(r.Context(), id, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

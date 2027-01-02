@@ -260,19 +260,6 @@ type SavedStep struct {
 
 const WholeTurns = 8
 
-func WholeFrom(history []SavedStep) int {
-	models := 0
-	for at := len(history) - 1; at >= 0; at-- {
-		if history[at].Kind != StepModel {
-			continue
-		}
-		if models++; models == WholeTurns {
-			return history[at].Step
-		}
-	}
-	return 0
-}
-
 type Lease struct {
 	Run        string `json:"run"`
 	LeaseToken string `json:"lease_token"`

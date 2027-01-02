@@ -31,7 +31,6 @@ type IssueResults struct {
 	Failing            []string
 	NoBranchNoResult   []string
 	NotCompleted       []string
-	NotCompletedRuns   []string
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -170,7 +169,7 @@ func issueReadinessWithWait(claimed bool, results IssueResults, allowWaiting boo
 	return Readiness{Ready: true}
 }
 
-func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]mergewindow.RunningCheck, bool) {
+func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot, base string) ([]string, bool) {
 	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
 		return nil, false
 	}

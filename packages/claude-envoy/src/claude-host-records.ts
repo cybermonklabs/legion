@@ -93,6 +93,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
   takenLines(olderPosts?: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
+  isUnread(line: RowReference): Promise<HostRead<boolean>>
   isFirstStart(): Promise<HostRead<boolean>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
@@ -710,6 +711,13 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         else if (mayBePost === true) unnamed.push({ at, text })
       }
       return { kind: "found", value: { named, namedAttempts, unnamed, unread } }
+    },
+    async isUnread(line) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const { isUnread, rows } = snapshot.value
+      const row = rows.find(({ reference }) => sameRow(reference, line))
+      return { kind: "found", value: row !== undefined && isUnread(row) }
     },
     async isFirstStart() {
       const snapshot = await scanner.read()
