@@ -10,6 +10,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { ChipText } from "@legion/design/ui";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -50,7 +51,6 @@ import { useNearCards } from "../../lib/near-cards";
 import { placeInView } from "../../lib/readers-place";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  badgePrimary,
   inlineWarningText,
   quoteAccentBorder,
   quoteBodyText,
@@ -403,10 +403,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
           {facts}
         </span>
         {unread ? (
-          <span
-            className={`rounded-full px-2 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            New
+          <span className="-my-1 inline-flex shrink-0">
+            <ChipText label="New" tone="info" />
           </span>
         ) : null}
         {actions == null ? null : (
