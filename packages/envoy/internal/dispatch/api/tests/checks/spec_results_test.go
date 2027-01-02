@@ -432,25 +432,26 @@ func TestAnIdentityFieldInTheBodyIsIgnoredAndRoleIsRefused(t *testing.T) {
 		},
 	}
 	for _, sent := range []struct {
-		name, field string
-		value       any
+		field string
+		value any
+		form  string
 	}{
-		{"actor", "actor", "actor-chosen-by-the-caller"},
-		{"job", "job", "job-chosen-by-the-caller"},
-		{"leg", "leg", "leg-chosen-by-the-caller"},
-		{"attempt", "attempt", 987654321},
-		{"session", "session", "session-chosen-by-the-caller"},
-		{"repository", "repository", "example-org/repository-chosen-by-the-caller"},
-		{"run_id", "run_id", "987654322"},
-		{"check_run_id", "check_run_id", "987654323"},
-		{"procedure_digest", "procedure_digest", "digest-chosen-by-the-caller"},
-		{"subject", "subject", "subject-chosen-by-the-caller"},
-		{"actor, an object", "actor", map[string]string{"kind": "session", "id": "actor-chosen-by-the-caller"}},
-		{"subject, a list", "subject", []model.AttestationSubject{{
+		{field: "actor", value: "actor-chosen-by-the-caller"},
+		{field: "job", value: "job-chosen-by-the-caller"},
+		{field: "leg", value: "leg-chosen-by-the-caller"},
+		{field: "attempt", value: 987654321},
+		{field: "session", value: "session-chosen-by-the-caller"},
+		{field: "repository", value: "example-org/repository-chosen-by-the-caller"},
+		{field: "run_id", value: "987654322"},
+		{field: "check_run_id", value: "987654323"},
+		{field: "procedure_digest", value: "digest-chosen-by-the-caller"},
+		{field: "subject", value: "subject-chosen-by-the-caller"},
+		{field: "actor", value: map[string]string{"kind": "session", "id": "actor-chosen-by-the-caller"}, form: ", an object"},
+		{field: "subject", form: ", a list", value: []model.AttestationSubject{{
 			Name: "git+https://github.com/example-org/chosen-by-the-caller", Digest: map[string]string{"gitCommit": specResultsOtherCommit},
 		}}},
 	} {
-		t.Run(sent.name, func(t *testing.T) {
+		t.Run(sent.field+sent.form, func(t *testing.T) {
 			body := apitest.PassOf(apitest.ProbeCheck)
 			body[sent.field] = sent.value
 			written := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), body))
@@ -959,6 +960,17 @@ const (
 	workflowFileRead = apitest.SpecResultsWorkflowPath + " of " + apitest.SpecResultsRepository + " at " + apitest.SpecResultsCommit + ", the workflow file the job ran"
 )
 
+func wantUnreadNamed(t *testing.T, refusal apitest.RefusalAnswer, read string) {
+	t.Helper()
+	words := "GitHub did not answer the read of "
+	if refusal.Code == "WORKFLOW_NOT_SHOWN" {
+		words = "GitHub refuses Dispatch the read of "
+	}
+	if !strings.Contains(refusal.Error, words+read+",") {
+		t.Errorf("the refusal reads %q, want it to say %q", refusal.Error, words+read)
+	}
+}
+
 func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -970,18 +982,16 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 	}{
 		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: specFilesRead},
 		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: workflowFileRead},
-		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
-		{name: "the workflow file, GitHub answering 403", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusForbidden }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
-		{name: "a workflow file the commit does not hold", setUp: func(g *apitest.SpecGitHub) { g.Workflows = nil }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
+		{name: "the workflow file, GitHub answering 403", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusForbidden }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
+		{name: "a workflow file the commit does not hold", setUp: func(g *apitest.SpecGitHub) { g.Workflows = nil }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			row.setUp(rig.Github)
 			refusal := rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), row.status, row.code)
-			if row.read != "" && !strings.Contains(refusal.Error, "GitHub did not answer the read of "+row.read+",") {
-				t.Errorf("the refusal reads %q, want it to name the read of %s", refusal.Error, row.read)
-			}
+			wantUnreadNamed(t, refusal, row.read)
 		})
 	}
 }
@@ -1313,7 +1323,7 @@ func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
 	}{
 		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: specFilesRead, reaches: true},
 		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: workflowFileRead, reaches: true},
-		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN", read: workflowFileRead},
 		{name: "the files, GitHub refusing the App's token", setUp: func(g *apitest.SpecGitHub) {
 			g.TokenAnswer = githubtest.ServeHTTPFixture(t, "refused-token-mint-401.txt", "Bad credentials", canary)
 		}, status: http.StatusBadGateway, code: "GITHUB_UNREADABLE", read: specFilesRead, reaches: true},
@@ -1336,9 +1346,7 @@ func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
 			before := len(logged.String())
 			response := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
 			refusal := rig.RefusedWith(t, response, row.status, row.code)
-			if row.read != "" && !strings.Contains(refusal.Error, "GitHub did not answer the read of "+row.read+",") {
-				t.Errorf("the refusal reads %q, want it to name the read of %s", refusal.Error, row.read)
-			}
+			wantUnreadNamed(t, refusal, row.read)
 			if row.reaches && strings.Contains(response.Body.String(), canary) {
 				t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
 			}

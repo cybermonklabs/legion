@@ -139,9 +139,14 @@ func (r *SpecResultsRig) WorkflowsAsked() []string {
 	return slices.Clone(r.Github.WorkflowsAsked)
 }
 
+// SpecCheckRunReadsPath is the address at which a person reads what Dispatch recorded of project's CI-results runs.
+func SpecCheckRunReadsPath(project string) string {
+	return "/api/v2/projects/" + project + "/spec-check-run-reads"
+}
+
 // ReadRunReads is every read that Dispatch recorded of project's CI-results runs at commit.
 func (r *SpecResultsRig) ReadRunReads(t *testing.T, project, commit string) []apitest.WireRunRead {
 	t.Helper()
-	path := "/api/v2/projects/" + project + "/spec-check-run-reads?limit=200&commit=" + commit
+	path := SpecCheckRunReadsPath(project) + "?limit=200&commit=" + commit
 	return apitest.DecodeBody[core.PageForTest[apitest.WireRunRead]](t, r.wholePage(t, path)).Items
 }
