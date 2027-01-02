@@ -14,7 +14,12 @@ import {
 } from "react";
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import { focusOwnStop, useFocusLossOwner } from "../../components/focus-place";
+import {
+  focusOwnStop,
+  inSightNow,
+  scrollToNearest,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
@@ -23,7 +28,6 @@ import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { ComposerHeader } from "../conversation/ComposerHeader";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView, placingRoom } from "../doc/readers-place";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
@@ -257,10 +261,8 @@ function OpenedSuggestion({
     if (told.current === failure) return;
     told.current = failure;
     const note = words.current?.nextElementSibling;
-    if (words.current === null || !(note instanceof HTMLElement)) return;
-    const { bottom, top } = words.current.getBoundingClientRect();
-    const room = placingRoom(words.current);
-    if (bottom > room.top && top < room.bottom) placeInView(note, { block: "nearest" });
+    if (words.current === null || note == null) return;
+    if (inSightNow(words.current, new Map())) scrollToNearest(note);
   }, [failure]);
   if (comment.suggestion === null) return null;
   return (
