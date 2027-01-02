@@ -20,7 +20,6 @@ import { repositoryParser, storedText } from "./dispatch-fixtures";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
-import type * as seedDispatchModule from "./seed-dispatch";
 
 repositoryParser();
 
@@ -29,7 +28,6 @@ setDefaultTimeout(60_000);
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let seed: typeof seedModule;
-let seedDispatch: typeof seedDispatchModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
@@ -39,10 +37,6 @@ beforeAll(async () => {
   delete process.env.PLAYWRIGHT_BASE_URL;
   useRowGuard(65_000);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
-  seedDispatch = await settled(
-    "seed-dispatch.ts and the modules it imports to load",
-    import("./seed-dispatch")
-  );
 }, 65_000);
 let dirs = 0;
 function freshDir(name: string): string {

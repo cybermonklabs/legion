@@ -47,8 +47,6 @@ export function jsonLines<T>(
   });
 }
 
-export type PartEnd = z.infer<typeof PartEnd>;
-
 export function runSessionDirs(dir: string): string[] {
   const subOwners = path.join(dir, "sub-owners");
   return [

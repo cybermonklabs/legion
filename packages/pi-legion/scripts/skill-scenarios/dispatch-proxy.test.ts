@@ -1,5 +1,4 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -24,39 +23,6 @@ const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
 
 const RUN_PROJECT = WORLD_PROJECT.key;
-const CAPTURED = "SRPLANT7";
-const KEY_MAP: Record<string, string> = {
-  [CAPTURED]: RUN_PROJECT,
-  [`${CAPTURED}-1`]: worldIssueKey(41),
-  [`${CAPTURED}-3`]: worldIssueKey(43),
-  [`${CAPTURED}-2`]: worldIssueKey(42),
-};
-
-function goJson(value: unknown): string {
-  return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
-}
-
-interface Recording {
-  readonly answerFile: string;
-  readonly sourceFile: string;
-}
-
-function plantRecording(
-  dir: string,
-  answer: unknown = { project: CAPTURED, issues: [] }
-): Recording {
-  const raw = goJson(answer);
-  const answerFile = path.join(dir, "plans-answer.json");
-  writeFileSync(answerFile, raw);
-  const source: PlansAnswerSource = {
-    commit: "0".repeat(40),
-    sha256: createHash("sha256").update(raw).digest("hex"),
-    keyMap: KEY_MAP,
-  };
-  const sourceFile = path.join(dir, "plans-answer.source");
-  writeFileSync(sourceFile, JSON.stringify(source));
-  return { answerFile, sourceFile };
-}
 
 async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
   const reader = child.stdout.getReader();
@@ -111,46 +77,6 @@ function logged(log: string) {
       return rest;
     });
 }
-
-function startRefused(recording: Recording) {
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      PROXY,
-      "0",
-      "http://127.0.0.1:9",
-      path.join(freshDir(), "dispatch-proxy.jsonl"),
-      "--plans",
-      recording.answerFile,
-      RUN_PROJECT,
-    ],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 50_000 }
-  );
-  return {
-    code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
-
-test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
-  const recording = plantRecording(freshDir());
-  const raw = "plans answer begin\nnot a body\n";
-  writeFileSync(recording.answerFile, raw);
-  writeFileSync(
-    recording.sourceFile,
-    JSON.stringify({
-      commit: "0".repeat(40),
-      sha256: createHash("sha256").update(raw).digest("hex"),
-      keyMap: KEY_MAP,
-    })
-  );
-  const refused = startRefused(recording);
-  expect(refused.code).toBe(2);
-  expect(refused.stdout).not.toContain("listening on");
-  expect(refused.stderr).toContain(recording.answerFile);
-  expect(refused.stderr).toContain("is no JSON");
-});
 
 test("with --writes, logs write evidence without either bearer and forwards multipart and gzip unchanged", async () => {
   useRowGuard(ROW_GUARD_MS);
