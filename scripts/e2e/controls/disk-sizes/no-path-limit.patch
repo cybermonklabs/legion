@@ -1,0 +1,12 @@
+Control of c-disk-sizes: the walk measures the paths in the order of their names, without a limit for each.
+--- a/packages/daemon/internal/launcher/volumewalk.go
++++ b/packages/daemon/internal/launcher/volumewalk.go
+@@ -176,1 +176,1 @@
+-	freeable := measuringEach(w.freeableThere(handle, &result))
++	freeable := measuringEach(nil)
+@@ -186,1 +186,1 @@
+-	late, others := w.lateFirst(found)
++	late, others := []walkTarget{}, found
+@@ -302,1 +302,1 @@
+-	if shares > 1 {
++	if false && shares > 1 {

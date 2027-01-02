@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # The size report of a pod's work disk on staging, when one path is too large to measure in time.
 #
-#   disk-sizes.sh --spec-file FILE --run-dir DIR
+#   disk-sizes.sh --spec-file FILE --run-dir DIR [--program NAME] [--case disk-sizes]
 #   disk-sizes.sh --self-test
 #
 # The issue is made, started and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
-# DISK_SIZES_POD is an absolute executable of the staging environment. It is called as
+# The script reaches the pod with DISK_SIZES_POD, an absolute executable of the environment. It is called as
 #   POD run ISSUE     runs the bash script on its standard input in the pod of ISSUE, as a user that may write in /legion
 #   POD told ISSUE    prints [VOLUME...]: the `volume` of each volume-near-full notice of ISSUE, as the daemon wrote it
+# Both calls have STAGING_RUN_MANIFEST, the manifest of the issue. Without DISK_SIZES_POD it is lib/disk-sizes-pod.sh,
+# which needs AGENT_STAGING and its settings.
+# --program names the agent program of the run. The report does not depend on it.
 #
 # DISK_SIZES_DIRS (default 1000000) is the number of directories in the large path, and DISK_SIZES_PERCENT (default 92)
 # how full the disk is made. It must be above the project's `high_percent`.
@@ -45,7 +48,7 @@ judge() {
 }
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
-pod() { env "$DISK_SIZES_POD" "$1" "$issue"; }
+pod() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$DISK_SIZES_POD" "$1" "$issue"; }
 finish() {
   local status=$? left=''
   trap '' INT TERM HUP
@@ -119,6 +122,27 @@ self_test() {
   ends 2 0 1 0
   ends 2 0 0 1
   ends 1 1 1 1
+  # lib/disk-sizes-pod.sh, with recorded answers of AGENT_STAGING and a kubectl that runs the script here.
+  mkdir "$work/pod"
+  printf '%s\n' '#!/bin/sh' "[ \"\$STAGING_RUN_MANIFEST\" = $work/manifest.json ] || exit 1" \
+    'case "$*" in' '"read X pod") echo "{\"name\":\"legion-x\"}" ;;' "\"read X published\") cat $work/pod/published ;;" \
+    '*) exit 1 ;;' 'esac' >"$work/pod/staging"
+  printf '%s\n' '#!/bin/sh' "echo \"\$*\" >$work/pod/kubectl.args" 'exec bash' >"$work/pod/kubectl"
+  chmod +x "$work/pod/staging" "$work/pod/kubectl"
+  jq -cn '[{at: 1, to: "t", payload: {kind: "worker-idle", volume: {}}}, {at: 2, to: "t", payload: null},
+    {at: 3, to: "t", payload: {kind: "volume-near-full", volume: {sizesAt: "2027-01-02T00:00:00Z", sizes: []}}},
+    {at: 4, to: "t", payload: "not JSON"}]' >"$work/pod/published"
+  # reach CALL WANTED: what the executable prints for CALL.
+  reach() {
+    local said
+    said=$(echo 'echo here' | env PATH="$work/pod:$PATH" AGENT_STAGING="$work/pod/staging" AGENT_STAGING_CONTEXT=c \
+      AGENT_STAGING_NAMESPACE=n STAGING_RUN_MANIFEST="$work/manifest.json" "$root/scripts/e2e/lib/disk-sizes-pod.sh" "$1" X) || said="exit $?"
+    [ "$said" = "$2" ] || { printf 'FAIL self-test %s, want "%s", got "%s"\n' "$1" "$2" "$said" >&2; faults=1; }
+  }
+  reach told '[{"sizesAt":"2027-01-02T00:00:00Z","sizes":[]}]'
+  reach run here
+  [ "$(cat "$work/pod/kubectl.args")" = "--context c --namespace n exec -i legion-x -c roles -- bash" ] ||
+    { echo "FAIL self-test, kubectl was called as $(cat "$work/pod/kubectl.args")" >&2; faults=1; }
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -130,11 +154,17 @@ while [ $# -gt 0 ]; do
     --self-test) self_test; exit ;;
     --spec-file) spec=$2; shift 2 ;;
     --run-dir) dir=$2; shift 2 ;;
+    --program) shift 2 ;;
+    --case) [ "$2" = disk-sizes ] || unknown "case '$2'"; shift 2 ;;
     *) unknown "argument $1" ;;
   esac
 done
 [ -n "$dir" ] && [ -r "$spec" ] || unknown "--spec-file and --run-dir are needed"
-[ -x "${DISK_SIZES_POD:-}" ] || unknown "DISK_SIZES_POD names no executable"
+if [ -z "${DISK_SIZES_POD:-}" ]; then
+  [ -x "${AGENT_STAGING:-}" ] || unknown "neither DISK_SIZES_POD nor AGENT_STAGING names an executable"
+  DISK_SIZES_POD=$root/scripts/e2e/lib/disk-sizes-pod.sh
+fi
+[ -x "$DISK_SIZES_POD" ] || unknown "DISK_SIZES_POD names no executable"
 dirs=${DISK_SIZES_DIRS:-1000000} links=20 percent=${DISK_SIZES_PERCENT:-92}
 [[ $dirs =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]$ ]] || unknown "DISK_SIZES_DIRS or DISK_SIZES_PERCENT is no number that fits"
 
