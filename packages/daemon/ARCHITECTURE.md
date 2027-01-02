@@ -554,7 +554,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It moves nothing else of the record: a close, a stop or a `todo` in Dispatch's log that the daemon has not taken is still read and taken later, as for a root with no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
   The catch-up of one of the daemon's own status writes reads the events of the issue alone, and no result of a check.
   So the daemon first takes a verified close below that write, with the failed checks of its closed period (`catchUpRootOwnWrite` in `internal/daemon/task_reconcile.go`).
-  A stop is taken also when the log before it shows a history that the daemon cannot settle; only a failed read of that log makes it wait for the next read.
+  A stop is taken also when the log before it shows a history that the daemon cannot settle; only a read that Dispatch may still answer makes it wait.
+  A log that Dispatch refuses, or that the daemon cannot decode, is an answer too: the stop is taken without what came before it (`TaskLogUnanswered` in `internal/intake/task_issue.go`), since a person must be able to stop every root.
+  A close that the daemon missed below a stop is taken first, so the retro of that close goes on (`takeCloseBeforeStop` in `internal/daemon/task_reconcile.go`).
   A listing decides on a root in full: where Dispatch does not answer a read that the decision needs, the listing applies nothing to the root, and the issue reconcile decides on it again.
   Where Dispatch answers with a log that no later read repairs, such as one with a gap, the listing takes the close it shows with no word of its checks (`ErrTaskLogUnusable` in `internal/intake/task_issue.go`).
   The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a session's `todo` never ends a verified close from before the binding (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
@@ -583,7 +585,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A listing that shows a stopped root at `todo` compares from the last stop that the record applied and not from how far the record has read, so a `todo` whose event never arrives still counts, and a stop after it wins.
   It does so also where the listing shows a status that the root moved on to after that `todo`; there it reads no log for a root that runs with no stop.
 
-- A close that only a listing shows is recorded with the proof of its checks, which the daemon reads once from the event of that close (`listedVerifiedClose` in `internal/daemon/task_admission.go`).
+- A close of a root with a parent that only a listing shows is recorded with the proof of its checks, which the daemon reads once from the event of that close (`listedVerifiedClose` in `internal/daemon/task_admission.go`).
+  For a root with no parent the listing reads no log: it takes the close without that proof, and Dispatch's workflow read then names the verified close and the `todo` that may reopen it (`rootTodoAfterListedClose` in `internal/daemon/task_lifecycle_snapshot.go`).
   Where Dispatch answers that read with a log that cannot be used, the close is taken without the proof and the daemon logs a warning, because a root that Dispatch shows closed must not run on; a session's `todo` can then reopen it.
   Where Dispatch does not answer, the listing applies nothing to the root, and the issue reconcile decides on it again.
 
