@@ -2786,11 +2786,11 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- **On a hub with more than one server, turn it on only with our build of 2.15.4 with commit `c9a39b0`, or a later one of these builds.**
+- **On a hub with more than one server, turn it on only with our builds of 2.15.4 that report `ef3146f`, `4eafb22` or `c9a39b0`, or with a later build made from one of them.**
   Neither NATS's own 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`) may have it on.
   With this setting, such a server cuts each replicated stream back at its next start after a kill, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
   All these builds report version `2.15.4`.
-  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
+  `git_commit` in the server's `/varz` tells them apart, and so does `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
@@ -2823,7 +2823,8 @@ By these numbers, the first read takes about 15 to 30 seconds for each million m
 - **After a kill, a second read can follow, and the log says nothing about it.**
   A server that has to cut the end of its stream reads all of it again.
   Meanwhile the stream gives no answer, not even to `nats stream info`.
-  Then the log has `WriteFullState took <time>`, and the stream gets a leader.
+  Then the stream gets a leader.
+  Just before that, the log has `WriteFullState took <time>` if the new index took more than a minute to write.
 - **Wait for it.**
   A restart in the middle begins the read again.
   Kubernetes gives a server of this hub 90 minutes for its start (`NATSStoreStartup` in `core/nats_startup.go`).
@@ -2847,12 +2848,18 @@ The newest sequence of a stream can stand in that file alone, when its newest me
 One server at a time gets it back from the other two.
 If all three lose it, the stream can stay without a leader, or give a sequence twice.
 
+**Never take a stream with one copy back to a build that doesn't know its `index.db`.**
+It has no other copy to get its newest sequence from.
+In 2,296 of 3,000 histories its state was wrong at once, although the server had been stopped cleanly.
+Mostly the newest sequence was too low, and some replaced messages were back.
+So look for such streams before you go back: `nats stream info <stream> --json` has `"num_replicas": 1` under `config`.
+
 Tested with random histories of writes, deletes and stops, on three servers that went back to a build that doesn't know the newer form:
 
 | The way back | Streams without a leader |
 |---|---|
-| One server at a time, each healthy before the next one stopped | None in three series of 60, 40 and 59 histories |
-| All three killed, then started with the earlier build | 39 of 80 in one series, 25 of 25 in another |
+| One server at a time, each healthy before the next one stopped | None in four series of 60, 40, 59 and 200 histories |
+| All three killed, then started with the earlier build | 39 of 80 in each of two series, 25 of 25 in a third |
 | All three killed, then started with the build that they ran last | None of 80 |
 
 On the way back one at a time, a server could start with a last sequence that was too low.
