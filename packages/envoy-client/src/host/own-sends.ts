@@ -13,13 +13,10 @@ import type { GivenUpSend, SendEnd, SendTarget, SessionSends } from "./session-m
 const RECIPIENT_READ_MS = 2_000;
 const TEAM_TOPICS = "notifications.team.";
 
-/** What a session's native path gives its tools to send with. */
 export type OwnSends = Pick<SessionSends, "isAllowed" | "send">;
 
-/** Where a session may send by itself. */
 export interface OwnSendsAs {
   readonly sends: OwnSends;
-  /** The address of the task subagent that speaks. */
   readonly subagent?: string | undefined;
   readonly roles?: readonly string[] | undefined;
 }
@@ -58,6 +55,9 @@ const ASK_FIRST = "Ask the recipient before you send it again.";
 const givenUpText = ({ may_be_stored, reason }: GivenUpSend): string =>
   `${may_be_stored === true ? "may or may not have been sent" : "was not sent"}: ${waitText(reason)}`;
 
+const doubtfulRefusalText = (refused: Extract<SendEnd, { readonly outcome: "refused" }>): string =>
+  `may or may not have been sent: a first try had no answer, and a later one was refused: ${refusalText(refused)}. ${ASK_FIRST}`;
+
 export function sendTargetText(to: SendTarget): string {
   switch (to.kind) {
     case "agent":
@@ -69,7 +69,6 @@ export function sendTargetText(to: SendTarget): string {
   }
 }
 
-/** The line for an agent about a message that it was told its session keeps, or nothing where the message is stored. */
 export function lostSendText(
   end: SendEnd,
   to: SendTarget,
@@ -83,7 +82,7 @@ export function lostSendText(
       return undefined;
     case "refused":
       return end.may_be_stored === true
-        ? `${message} may or may not have been sent: a first try had no answer, and a later one was refused: ${refusalText(end)}. ${ASK_FIRST}`
+        ? `${message} ${doubtfulRefusalText(end)}`
         : `${message} was not sent: ${refusalText(end)}. Nobody gets it.`;
     case "given-up":
       return `${message} ${givenUpText(end)}, and this session stopped trying. ${end.may_be_stored === true ? ASK_FIRST : "Nobody gets it."}`;
@@ -95,7 +94,6 @@ interface SendingSession {
   finishSends(withinMs?: number): Promise<readonly GivenUpSend[]>;
 }
 
-/** The sessions of one program that can still have messages to store, those that it left included. */
 export class SendingSessions {
   readonly #sessions = new Set<SendingSession>();
 
@@ -107,7 +105,6 @@ export class SendingSessions {
     void session.finishSends().then(() => this.#sessions.delete(session));
   }
 
-  /** One line for the screen and the log about each message that is not stored in that time. */
   async finish(withinMs: number): Promise<readonly string[]> {
     const lines = await Promise.all(
       [...this.#sessions].map(async (session) =>
@@ -165,16 +162,17 @@ async function sendTo(
       };
     case "refused":
       throw new LoggableError(
-        `not sent to ${target}: ${refusalText(answer)}. Envoy stored nothing from this call.`
+        answer.may_be_stored === true
+          ? `the message ${answer.id} to ${target} ${doubtfulRefusalText(answer)}`
+          : `not sent to ${target}: ${refusalText(answer)}. Envoy stored nothing from this call.`
       );
     case "given-up":
       throw new LoggableError(
-        `the message ${answer.id} to ${target} ${givenUpText(answer)}, and this session stopped trying`
+        `the message ${answer.id} to ${target} ${givenUpText(answer)}, and this session stopped trying.${answer.may_be_stored === true ? ` ${ASK_FIRST}` : ""}`
       );
   }
 }
 
-/** The answer of `envoy_send`, or nothing where the listener has to take the message on to Legion. */
 export async function sendFromSession(
   as: OwnSendsAs,
   client: Pick<EnvoyClient, "findSession">,
@@ -248,7 +246,6 @@ function publishTarget(topic: string): SendTarget {
   );
 }
 
-/** The answer of `envoy_publish`. */
 export async function publishFromSession(
   as: OwnSendsAs,
   args: { readonly topic: string; readonly message: string } & MessageMetadataArguments

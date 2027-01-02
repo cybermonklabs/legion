@@ -151,6 +151,16 @@ describe("a message that the session keeps", () => {
     }
   });
 
+  test("answers a later call under its key with its end, and says where it may have arrived", async () => {
+    for (const end of [lost, { id: "send-5", outcome: "refused", reason: "project" } as const]) {
+      const again = (answer: SendAnswer) =>
+        sendFromSession({ sends: sending(answer) }, live, WORDS);
+      await expect(again(end)).rejects.not.toThrow("Ask the recipient");
+      const inDoubt = expect(again({ ...end, may_be_stored: true })).rejects;
+      await inDoubt.toThrow(/may or may not have been sent.*Ask the recipient/);
+    }
+  });
+
   test("of a session that the program left is named at the program's end, until it is stored", async () => {
     const sessions = new SendingSessions();
     const settled = Promise.withResolvers<readonly GivenUpSend[]>();

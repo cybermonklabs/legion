@@ -31,14 +31,14 @@ export const toTeam = (topic = "notifications.team.ops.all"): SendRequest => ({
   said: { text: "hello" },
 });
 
-/** What the log or the role service does with one try: it stores the message or not, and answers or not. */
 export type Turn =
   | "stores"
   | "stores in silence"
   | "is silent"
   | "nobody listens"
   | "is full"
-  | { readonly fails: number };
+  | { readonly fails: number }
+  | { readonly answersAfter: readonly number[] };
 
 interface Try {
   readonly at: number;
@@ -47,7 +47,6 @@ interface Try {
   readonly body: string;
 }
 
-/** A session that sends over a stand-in hub with a stand-in of the log and of the role service. */
 export class SendsBench {
   readonly clock = new Timeline(STARTED_AT, 20);
   readonly hub = new MemoryHub(this.clock);
@@ -159,7 +158,7 @@ export class SendsBench {
     const turn = this.turns.shift() ?? this.otherwise;
     const reply = message.reply ?? "";
     if (turn === "is silent") return;
-    if (typeof turn === "object") {
+    if (typeof turn === "object" && "fails" in turn) {
       const failure = headers();
       failure.set("Nats-Service-Error-Code", String(turn.fails));
       this.#server.publish(reply, "", { headers: failure });
@@ -176,8 +175,9 @@ export class SendsBench {
     }
     const repeat = this.stored.includes(id);
     if (!repeat) this.stored.push(id);
-    if (turn === "stores") {
-      this.#server.publish(reply, answer(this.stored.indexOf(id) + 1, repeat));
-    }
+    if (turn === "stores in silence") return;
+    const words = answer(this.stored.indexOf(id) + 1, repeat);
+    for (const ms of typeof turn === "object" ? turn.answersAfter : [0])
+      this.clock.setTimer(ms, () => this.#server.publish(reply, words));
   }
 }

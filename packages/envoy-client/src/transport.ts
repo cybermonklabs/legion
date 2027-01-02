@@ -392,7 +392,6 @@ export function mergeInterestSources(
 
 export type SessionInfo = z.infer<typeof SessionWireSchema>;
 
-/** One session as the listener knows it. `isHandedOn` says that Legion gets a message for a session with no record. */
 export type FoundSession =
   | { readonly state: "live" | "unresponsive" | "stopped"; readonly lastSeen?: number }
   | { readonly state: "unknown"; readonly isHandedOn: boolean };
@@ -497,8 +496,6 @@ export function expandSubscriptionTopics(
   }
   return [...expanded];
 }
-
-export type MessageSource = "agent" | "human";
 
 export type AgentSourceInput = {
   readonly source?: "agent";
@@ -740,31 +737,11 @@ export type EnvoyClient = {
   readonly setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
   readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
-  /** One attempt, for a caller that goes on without the answer. */
   readonly findSession: (
     sessionID: string,
     options: { readonly timeoutMs: number }
   ) => Promise<FoundSession>;
 };
-
-export type TransportSessionList = {
-  readonly sessions: readonly SessionInfo[];
-  readonly notice?: string;
-};
-
-export async function listTransportSessions(
-  listener: Pick<EnvoyClient, "listSessions">,
-  isNativeSession: (session: SessionInfo) => boolean,
-  input?: ListSessionsInput
-): Promise<TransportSessionList> {
-  const sessions = await listener.listSessions(input);
-  return sessions.some(isNativeSession)
-    ? { sessions }
-    : {
-        sessions,
-        notice: "A session missing from this list can still be live on native delivery.",
-      };
-}
 
 export type EnvoyCall = keyof EnvoyClient | "handBack";
 

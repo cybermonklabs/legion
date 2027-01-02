@@ -98,10 +98,11 @@ export class MemoryConnection {
     if (data.length > this.#hub.mostBytes)
       throw new InvalidArgumentError("the payload is too large");
     if (this.#hub.refusesPublish(subject)) {
+      const quoted = JSON.stringify(subject);
       const error = new PermissionViolationError(
-        `Permissions Violation for Publish to "${subject}"`,
+        `Permissions Violation for Publish to ${quoted}`,
         "publish",
-        subject
+        quoted.slice(1, -1)
       );
       this.#hub.later(() => this.#say({ type: "error", error }));
       return;

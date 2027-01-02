@@ -86,7 +86,6 @@ export interface BrokerToken {
   readonly pathPlace: number | null;
   readonly pathProblem: string;
   readonly listDiffers: string;
-  /** `own` where the stack lets a session of this token store its own messages to agents, and empty elsewhere. */
   readonly sends: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier

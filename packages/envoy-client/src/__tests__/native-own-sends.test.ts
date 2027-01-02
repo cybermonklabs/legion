@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { rightsTo } from "../../test/native/hub-bench";
+import { agentStreamControlSubject } from "@legion/contracts";
+import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
 import { PEER, SendsBench, toPeer, toReviewer, toTeam } from "../../test/native/own-sends-bench";
-import type { SendAnswer, SendEnd } from "../native/own-sends";
+import type { GivenUpSend, SendAnswer, SendEnd, SendTarget } from "../native/own-sends";
 
 async function started(): Promise<SendsBench> {
   const b = new SendsBench().start();
@@ -68,6 +69,19 @@ test("messages of an outage are kept, and go out in their order once the connect
   expect(words.map(({ end }) => end?.outcome)).toEqual(["stored", "stored", "stored"]);
 });
 
+test("an answer that comes late counts, and a second one changes nothing", async () => {
+  const b = await started();
+  b.turns.push({ answersAfter: [12_000, 12_500, 30_000] }, "is silent");
+  const word = lastWord(await b.sent(toPeer(), 10_500));
+  await b.run(60_000);
+  expect(word.end).toMatchObject({ outcome: "stored", sequence: 1n });
+  expect(b.seconds()).toEqual([0, 11]);
+  expect(b.logs).toEqual([
+    `Envoy send kept: ${word.end?.id}`,
+    `Envoy send stored: ${word.end?.id}`,
+  ]);
+});
+
 test("a message that was on its way when the connection broke goes out again", async () => {
   const b = await started();
   b.turns.push("is silent");
@@ -96,12 +110,36 @@ test("a message from before the first connection is kept and stored", async () =
 });
 
 test("the hub's refusal of a subject ends the message, and no other one", async () => {
-  const b = await started();
-  b.hub.refusesPublish = (subject) => subject.endsWith(PEER);
-  expect(await b.sent(toPeer())).toMatchObject({ outcome: "refused", reason: "outside_grant" });
+  const b = new SendsBench();
+  b.rights = { ...rightsTo("ACME"), member: "full" };
+  b.start();
+  await b.run(100);
+  b.hub.refusesPublish = (subject) => subject.startsWith("notifications.");
+  for (const request of [toPeer(), toTeam(), toTeam('notifications.team.ops."a\\b"')])
+    expect(await b.sent(request)).toMatchObject({ outcome: "refused", reason: "outside_grant" });
   expect((await b.sent(toReviewer())).outcome).toBe("stored");
   await b.run(600_000);
   expect(b.tries).toHaveLength(1);
+});
+
+test("a message said while the session's rights change is formed under the new ones", async () => {
+  const b = await started();
+  b.isHubAway = true;
+  b.change(rightsTo("ACME", "OPS"));
+  const { said } = toPeer();
+  const words = [
+    lastWord(await b.sent(toPeer())),
+    lastWord(await b.sent({ to: { kind: "agent", session: PEER, project: "OPS" }, said })),
+  ];
+  b.isHubAway = false;
+  await b.run(60_000);
+  expect(words.map(({ end }) => end?.outcome)).toEqual(["stored", "stored"]);
+  expect(b.tries.map(({ subject }) => subject)).toEqual([
+    `notifications.agent._.${PEER}`,
+    `notifications.agent.OPS.${PEER}`,
+  ]);
+  for (const { body } of b.tries)
+    expect(Object.keys(JSON.parse(body).sender)).toEqual(["session_id"]);
 });
 
 test("a message kept for a project that the session loses is refused once it has other rights", async () => {
@@ -158,10 +196,72 @@ test("a second call with the key of a message is that message, also while it wai
   await b.run(2_000);
   expect(b.tries).toHaveLength(2);
   expect(await b.sent(named)).toMatchObject({ id: waiting.id, outcome: "stored", repeat: true });
-  expect(b.stored).toHaveLength(1);
+  expect(b.tries).toHaveLength(2);
   const other = await b.sent({ ...toPeer(), key: "twice" });
   expect(other.id).not.toBe(waiting.id);
   expect(b.stored).toHaveLength(2);
+});
+
+test("the key and the receiver alone name a message, however the call is written", async () => {
+  const b = await started();
+  const { said } = toPeer();
+  const sameReceiver: readonly (readonly [SendTarget, SendTarget])[] = [
+    [
+      { kind: "agent", session: PEER },
+      { session: PEER, project: "ACME", kind: "agent" },
+    ],
+    [
+      { kind: "role", project: "ACME", role: "reviewer" },
+      { role: "reviewer", project: "ACME", kind: "role", delivery_mode: "connected_only" },
+    ],
+  ];
+  for (const [one, other] of sameReceiver) {
+    const first = await b.sent({ to: one, said, key: "once" });
+    expect(await b.sent({ to: other, said, key: "once" })).toMatchObject({
+      id: first.id,
+      outcome: "stored",
+    });
+  }
+  expect(b.stored).toHaveLength(2);
+});
+
+test("a message that waits keeps its key, however many other ones are refused", async () => {
+  const b = await started();
+  b.turns.push("is silent");
+  const named = { ...toPeer(), key: "once" };
+  const waiting = await b.sent(named, 10_500);
+  for (let number = 0; number < 1_001; number += 1)
+    await b.links.sends.send({ ...toPeer(" "), key: `refused ${number}` });
+  expect(await b.sent(named)).toBe(waiting);
+  await b.run(2_000);
+  expect(b.stored).toHaveLength(1);
+});
+
+test("a message that was stored under its key is not said again under other rights or without a hub", async () => {
+  const b = await started();
+  const named = { ...toPeer(), key: "once" };
+  const first = await b.sent(named);
+  b.change(rightsTo("OPS"));
+  await b.run(1_000);
+  expect(await b.sent(named)).toMatchObject({ id: first.id, outcome: "stored" });
+  b.connection?.break();
+  await b.run(10);
+  expect(await b.sent(named)).toMatchObject({ id: first.id, outcome: "stored" });
+  expect(await b.links.sends.close()).toEqual([]);
+  expect(b.tries).toHaveLength(1);
+  expect(b.logs).toEqual([]);
+});
+
+test("a message that may be stored keeps that answer under its key, and a refused one can be sent anew", async () => {
+  const b = await started();
+  const named = { ...toReviewer(), key: "once" };
+  b.turns.push({ fails: 403 }, "is silent", { fails: 403 });
+  expect((await b.sent(named)).outcome).toBe("refused");
+  const word = lastWord(await b.sent(named, 10_500));
+  await b.run(2_000);
+  expect(word.end).toMatchObject({ outcome: "refused", may_be_stored: true });
+  expect(await b.sent(named)).toEqual(word.end as SendEnd);
+  expect(b.tries).toHaveLength(3);
 });
 
 test("a refused message says that it may be stored only where an earlier try had no answer", async () => {
@@ -254,6 +354,45 @@ test("a full store refuses the new message and loses none that it keeps", async 
   expect((await b.sent(toPeer())).outcome).toBe("stored");
 });
 
+test("messages from before the first connection are kept only while their bodies fit", async () => {
+  const b = new SendsBench();
+  b.isHubAway = true;
+  b.start();
+  const text = '"'.repeat(240_000);
+  const answers = await Promise.all(
+    Array.from({ length: 50 }, () => b.links.sends.send(toPeer(text)))
+  );
+  const kept = answers.filter(({ outcome }) => outcome === "kept").map(lastWord);
+  expect(answers.filter(({ outcome }) => outcome !== "kept")).toEqual(
+    Array.from({ length: 50 - kept.length }, () =>
+      expect.objectContaining({ outcome: "refused", reason: "full" })
+    )
+  );
+  b.isHubAway = false;
+  await b.run(60_000);
+  expect(new Set(kept.map(({ end }) => end?.outcome))).toEqual(new Set(["stored"]));
+  const bytes = b.tries.reduce((sum, { body }) => sum + body.length, 0);
+  expect(bytes).toBeLessThanOrEqual(16_777_216);
+  expect(bytes).toBeGreaterThan(16_000_000);
+});
+
+test("the end comes after eleven minutes at most, and at once where nothing is kept", async () => {
+  for (const withinMs of [Number.POSITIVE_INFINITY, Number.NaN, 1_200_000]) {
+    expect(await (await started()).links.sends.close(withinMs)).toEqual([]);
+    const b = await started();
+    b.otherwise = "is silent";
+    await b.sent(toPeer(), 10_500);
+    let givenUp: number | undefined;
+    void b.links.sends.close(withinMs).then(({ length }) => {
+      givenUp = length;
+    });
+    await b.run(650_000);
+    expect(givenUp).toBeUndefined();
+    await b.run(10_100);
+    expect(givenUp).toBe(1);
+  }
+});
+
 test("the end waits for what is kept, and gives up by name what has no answer in time", async () => {
   const b = await started();
   b.otherwise = "is silent";
@@ -280,8 +419,39 @@ test("a session that goes back to the old path names what it could not store", a
   b.isOnOldPath = true;
   b.change(rightsTo("OPS"));
   await b.run(1_000);
-  expect(word.end?.outcome).toBe("given-up");
+  expect(word.end).toMatchObject({ outcome: "given-up", may_be_stored: true });
+  expect(await b.links.sends.close()).toEqual([word.end as GivenUpSend]);
   expect(b.hub.connected).toBe(1);
+});
+
+test("the live view ends with the mail, also where the connection stays for a message", async () => {
+  const b = await started();
+  const control = agentStreamControlSubject(SESSION);
+  const orders: string[] = [];
+  b.links.onOrder((order) => {
+    orders.push(new TextDecoder().decode(order));
+  });
+  const order = async (words: string) => {
+    b.hub.connect().publish(control, words);
+    await b.run(50);
+  };
+  await order("before");
+  b.turns.push("is silent", "is silent");
+  const word = lastWord(await b.sent(toPeer(), 10_500));
+  b.links.close();
+  const isSilent = async () => {
+    await order("after");
+    expect(orders).toEqual(["before"]);
+    expect(b.links.sendFrame(new Uint8Array())).toBe(false);
+    expect(b.connection?.listens(control)).toBe(false);
+  };
+  await isSilent();
+  b.change(rightsTo("ACME", "OPS"));
+  await b.run(100);
+  expect(word.end).toBeUndefined();
+  await isSilent();
+  await b.run(20_000);
+  expect(word.end?.outcome).toBe("stored");
 });
 
 test("the connection outlives the session's mail while a message is kept, also through a break", async () => {

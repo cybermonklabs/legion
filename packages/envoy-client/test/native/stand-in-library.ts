@@ -24,7 +24,6 @@ export type GivenItem = Partial<
 };
 export type RoleAnswer = Parameters<Host["tell"]>[1];
 
-/** The messages that a test's session stores itself. The test says how each one goes. */
 export class StandInSends implements SessionSends {
   isAllowed = false;
   readonly asked: SendRequest[] = [];
