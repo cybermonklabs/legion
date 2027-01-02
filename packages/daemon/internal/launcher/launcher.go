@@ -1095,7 +1095,7 @@ func (m *manager) state() error {
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets = login.Identity()
+		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
 	}
 	m.told, state.LateReports = m.countReports()
 	if m.told.unknown != "" {

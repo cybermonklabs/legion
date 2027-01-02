@@ -1,9 +1,8 @@
+import type { ReferenceTarget } from "@legion/contracts";
 import type {
   ReferenceTarget as EditorReferenceTarget,
   ReferenceTitles,
 } from "@legion/proof-editor/reference-titles";
-
-import type { ReferenceTarget } from "../../api/types";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import {
   drawnTarget,
