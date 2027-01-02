@@ -1,4 +1,4 @@
--- 20270103010008_link_facts_counted_no_more.up.sql: a fact that repeats a link of a text marks no kept count.
+-- 20270103010009_link_facts_counted_no_more.up.sql: a fact that repeats a link of a text marks no kept count.
 --
 -- The kept counts of a question (backlink_counts) take the links of texts from text_links, and a change there marks the
 -- question. So the delete of the facts that repeat those links changes no count. Without this file each deleted fact that
