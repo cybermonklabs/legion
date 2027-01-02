@@ -401,7 +401,8 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 }
 
 // TestAChangedSessionIsForgottenAlone: a notice says which sessions changed, so the next request of every other session writes
-// nothing. A server of an earlier release sends a notice that does not say it, and then each session is forgotten.
+// nothing. A server of an earlier release sends a notice that does not say it, and then each session is forgotten. So it is
+// once the notice connection is made again, since a notice can have been lost meanwhile.
 func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
@@ -440,12 +441,16 @@ func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 		notify(events.SessionGroup(marker))
 		testwait.Eventually(t, "this process has heard the marker's notice, and so each one before it", func() bool { return !slices.Contains(remembered(), marker) })
 	}
+	remember := func(sessions ...string) {
+		t.Helper()
+		testwait.Eventually(t, fmt.Sprintf("this process remembers %q once it has heard each notice", sessions), func() bool {
+			prove(sessions...)
+			hearAll()
+			return slices.Equal(remembered(), sessions)
+		})
+	}
 	hearAll()
-	testwait.Eventually(t, "this process remembers the three sessions once it has heard each notice", func() bool {
-		prove(first, second, third)
-		hearAll()
-		return slices.Equal(remembered(), []string{first, second, third})
-	})
+	remember(first, second, third)
 
 	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, third, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("another process ties the third session to bob: %v", err)
@@ -469,6 +474,12 @@ func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 
 	notify("")
 	testwait.Eventually(t, "this process forgets each session on the notice of an earlier release", func() bool { return len(remembered()) == 0 })
+
+	remember(first, second)
+	if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen %'`); err != nil {
+		t.Fatalf("end the notice connection: %v", err)
+	}
+	testwait.Eventually(t, "this process forgets each session once it listens again", func() bool { return len(remembered()) == 0 })
 }
 
 // TestATieWrittenAcrossAForgetIsNotRemembered: a proof ties its session under the person's lock and
