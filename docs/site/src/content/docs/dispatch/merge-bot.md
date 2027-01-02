@@ -1283,9 +1283,10 @@ A member leaves:
   the conflict-worker answer has a count of its own.
   Each kind of fact keeps its own count for each member. A repository wait, and another member's
   wait for another kind of fact or for no GitHub fact, preserve the counts already collected. A
-  member's count starts again when the member waits for a different kind of fact or for no GitHub
-  fact, and when the landing finds the member ready: the landing reads each member at each step, and
-  a member that it found ready has its facts back, also between two asks.
+  member's count starts again when the fact comes back: where the landing reads it, and where the
+  landing finds the member ready or waiting for another fact. It also starts again when the member
+  waits for a different kind of fact or for no GitHub fact. The landing reads each member at each
+  step, so a fact can come back between two asks.
   It is also the process's own: a restart starts it again, and so does a staging step that another
   process took, as two processes can beside a deploy. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch

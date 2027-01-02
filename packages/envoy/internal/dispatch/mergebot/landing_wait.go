@@ -185,6 +185,12 @@ func (a gitHubAnswers) keep(kept func(fact gitHubFact, number int) bool) gitHubA
 	return out
 }
 
+func (a gitHubAnswers) given(fact gitHubFact, members []Member) gitHubAnswers {
+	return a.keep(func(f gitHubFact, n int) bool {
+		return f != fact || !slices.ContainsFunc(members, func(m Member) bool { return m.Number == n })
+	})
+}
+
 func (a gitHubAnswers) forget(number int) gitHubAnswers {
 	return a.keep(func(_ gitHubFact, n int) bool { return n != number })
 }
