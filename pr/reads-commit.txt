@@ -1,0 +1,10 @@
+feat(dispatch): Legion's own programs read a project's work, held tasks and admission block at /api/internal (INFRA-10582)
+
+Three reads of one project, each answered whole from one snapshot and read by Huma:
+GET /api/internal/projects/{key}/work is the order in which its issues start, and the ranks of its
+open issues where Dispatch can read no order.
+GET /api/internal/projects/{key}/held-tasks is the tasks of other projects' issues that its teams hold.
+GET /api/internal/projects/{key}/admission-block is the newest admission block of its daemon.
+
+Legion-Role: implementer
+Omp-Session: 01a2d4a7-34a8-77b9-b419-b535a6faf97e

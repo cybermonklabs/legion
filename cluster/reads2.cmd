@@ -1,0 +1,22 @@
+s=0
+( cd packages/envoy
+echo "== build"; go build ./dispatchops/... ./dispatchwire/... ./internal/dispatch/app ./cmd/dispatch || exit 1
+echo "== vet"; go vet -tags testhooks ./dispatchops/... ./dispatchwire/... ./internal/dispatch/app/... ./internal/dispatch/api/... ./internal/dispatch/deliveryrank/... ./internal/dispatch/platform/... || exit 1
+echo "== documents"; go run -tags testhooks ./cmd/dispatch openapi || exit 1
+git status --short | head -20
+echo "== capture"
+go test -tags testhooks ./internal/dispatch/api/tests/routes -count=1 -timeout 20m -run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' -args -capture-caller-answers -capture-caller-mounts 'GET /api/internal/projects/{key}/work,GET /api/internal/projects/{key}/held-tasks,GET /api/internal/projects/{key}/admission-block' 2>&1 | tail -60
+c=${PIPESTATUS[0]}
+echo "== architecture"; go run ./cmd/architecture-check ../../.dispatch/architecture || c=1
+exit $c ) || s=1
+echo "== gazelle"; $BZ run --noshow_progress //:gazelle 2>&1 | tail -5
+git add -A; git diff --cached --stat
+git diff --cached --binary > /work/out/before-tests.patch
+echo "== tests"
+$BZ test --noshow_progress --keep_going --test_output=errors --local_test_jobs=6 \
+  //packages/envoy/internal/dispatch/app/... //packages/envoy/internal/dispatch/deliveryrank:all //packages/envoy/internal/dispatch/api/tests/{routes,access,sight,rest,legion,delivery,projects}:all //packages/envoy/internal/dispatch/platform/routing:all //packages/envoy/internal/dispatch/api/core:all \
+  //packages/envoy/internal/dispatch/api/tests/issues:all //packages/envoy/checks/... //packages/envoy/internal/dispatch/architecture/notes:all //packages/envoy/internal/dispatch/routes:all //packages/envoy/dispatchwire/... //packages/envoy/dispatchops/... \
+  //packages/daemon/internal/dispatch:api_document_test //packages/envoy/cmd/dispatch:openapi_check //packages/envoy/cmd/dispatch:openapi_hooks_check //:gazelle_test //:changelog_fragments_test >/work/out/tests.log 2>&1 || s=1
+grep -E '^//|^Executed|^ERROR' /work/out/tests.log | grep -v PASSED
+grep -E '^ *--- FAIL|^panic|_test\.go:[0-9]+:' /work/out/tests.log | grep -v "storetest: dispatch_test_run\|on clickhouse" | cut -c1-900 | sort | uniq -c | sort -rn | head -200
+exit $s
