@@ -142,6 +142,30 @@ function definedLinks(
       case "footnoteDefinition":
         definedLinks(node.children, links);
         break;
+      case "break":
+      case "code":
+      case "containerDirective":
+      case "delete":
+      case "emphasis":
+      case "footnoteReference":
+      case "heading":
+      case "html":
+      case "image":
+      case "imageReference":
+      case "inlineCode":
+      case "leafDirective":
+      case "link":
+      case "linkReference":
+      case "paragraph":
+      case "strong":
+      case "table":
+      case "tableCell":
+      case "tableRow":
+      case "text":
+      case "textDirective":
+      case "thematicBreak":
+      case "yaml":
+        break;
     }
   }
   return links;
@@ -191,7 +215,23 @@ function blockOf(node: Parsed, links: DefinedLinks): DisplayTree | undefined {
       const text = node.value === "" ? "---\n---" : `---\n${node.value}\n---`;
       return { content: [{ text, type: "text" }], type: "frontmatter" };
     }
-    default:
+    case "break":
+    case "containerDirective":
+    case "definition":
+    case "delete":
+    case "emphasis":
+    case "footnoteReference":
+    case "image":
+    case "imageReference":
+    case "inlineCode":
+    case "leafDirective":
+    case "link":
+    case "linkReference":
+    case "strong":
+    case "tableCell":
+    case "tableRow":
+    case "text":
+    case "textDirective":
       return undefined;
   }
 }
@@ -256,6 +296,23 @@ function addRuns(
         break;
       case "html":
         runs.push({ type: "html" });
+        break;
+      case "blockquote":
+      case "code":
+      case "containerDirective":
+      case "definition":
+      case "footnoteDefinition":
+      case "heading":
+      case "leafDirective":
+      case "list":
+      case "listItem":
+      case "paragraph":
+      case "table":
+      case "tableCell":
+      case "tableRow":
+      case "textDirective":
+      case "thematicBreak":
+      case "yaml":
         break;
     }
   }

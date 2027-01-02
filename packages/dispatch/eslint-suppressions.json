@@ -288,11 +288,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/activity/ActivityLine.tsx": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/agent-view/ActivityLists.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
@@ -710,11 +705,6 @@
       "count": 2
     }
   },
-  "packages/dispatch/web/src/features/decision-card/stored-reading.ts": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 3
-    }
-  },
   "packages/dispatch/web/src/features/doc/ApprovalChip.tsx": {
     "react-hooks/refs": {
       "count": 1
@@ -782,16 +772,6 @@
   },
   "packages/dispatch/web/src/features/doc/readers-place.ts": {
     "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/going/run-states.ts": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/going/useWaitWords.ts": {
-    "react-hooks/purity": {
       "count": 1
     }
   },
@@ -1455,21 +1435,6 @@
   "packages/dispatch/web/src/features/issue/IssuePage.tsx": {
     "react-hooks/exhaustive-deps": {
       "count": 2
-    }
-  },
-  "packages/dispatch/web/src/features/issue/RelatedItems.tsx": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/issue/parent-status/useParentStatusMove.test.tsx": {
-    "react-hooks/globals": {
-      "count": 2
-    }
-  },
-  "packages/dispatch/web/src/features/issue/useIssueDrafts.exploration.test.ts": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/issue/useIssueDrafts.ts": {
