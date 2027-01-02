@@ -1,14 +1,4 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { displayTree } from "../../../__tests__/display-trees";
-import { nextFrame } from "../../../__tests__/frames";
-import { answerIssueComments } from "../../../__tests__/send-answers";
-import { ApiError, api } from "../../../api/client";
 import type {
   Actor,
   ArtifactText,
@@ -16,7 +6,16 @@ import type {
   Decision,
   DecisionKeep,
   IssueDecisions,
-} from "../../../api/types";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { displayTree } from "../../../__tests__/display-trees";
+import { nextFrame } from "../../../__tests__/frames";
+import { answerIssueComments } from "../../../__tests__/send-answers";
+import { ApiError, api } from "../../../api/client";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";

@@ -9,14 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/sjawhar/envoy/internal/intake/receiverconfig"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 )
 
-const (
-	defaultListen        = ":8080"
-	defaultMetricsListen = ":9090"
-)
+var defaultListen = ":" + strconv.Itoa(receiverconfig.Port)
+
+const defaultMetricsListen = ":9090"
 
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{

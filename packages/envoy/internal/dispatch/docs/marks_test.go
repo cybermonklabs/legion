@@ -463,6 +463,11 @@ func TestSuggestionKindRefusesNonStringBrowserValues(t *testing.T) {
 
 func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, quote string, attrs pmdoc.MarkAttrs) {
 	t.Helper()
+	browserMarkOnOccurrence(t, service, artifactID, markType, quote, nil, attrs)
+}
+
+func browserMarkOnOccurrence(t *testing.T, service *Service, artifactID, markType, quote string, occurrence *int, attrs pmdoc.MarkAttrs) {
+	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		tree, err := treeOf(doc)
@@ -470,7 +475,7 @@ func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, 
 			t.Errorf("read browser tree: %v", err)
 			return
 		}
-		range_, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		range_, err := pmdoc.FindQuote(tree, quote, occurrence)
 		if err != nil {
 			t.Errorf("find browser quote: %v", err)
 			return

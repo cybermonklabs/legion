@@ -2,7 +2,9 @@
 import * as api from "./api";
 import { holdTooltip } from "./cold-tooltip";
 import { expectDesignAudits } from "./design-audits";
+import { delayFrames, nextFrames } from "./frames";
 import { seedNavColumn, visitNavigation } from "./nav-seed";
+import { NAVIGATION, NAVIGATION_DRAWER } from "./page-column";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { signIn } from "./users";
@@ -13,6 +15,7 @@ async function open(page: Page) {
     await expect(page.getByRole("navigation", { name: "Navigation" })).toHaveCount(0);
     await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("dialog", { name: "Navigation" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Navigation" }).locator(":focus")).toHaveCount(1);
   }
   const nav = page.getByRole("navigation", { name: "Navigation" });
   await expect(nav).toBeVisible();
@@ -83,6 +86,45 @@ for (const width of [1440, 1024, 390]) {
     navigationCases();
   });
 }
+
+test.describe("the navigation drawer", () => {
+  test.use({ viewport: { height: 1200, width: 1024 } });
+
+  // SLOW(>=2s): the seeded column, opened as a drawer.
+  test("after a press on a free place in it Tab goes to its first control and Shift+Tab to its last", async ({
+    page,
+  }) => {
+    await seedNavColumn(api);
+    await open(page);
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    for (const [key, control] of [
+      ["Tab", drawer.getByRole("button", { name: "Dispatch", exact: true })],
+      ["Shift+Tab", drawer.getByRole("link", { name: "Settings", exact: true })],
+    ] as const) {
+      await drawer.click({ position: { x: 160, y: 1180 } });
+      await expect(drawer.locator("a:focus, button:focus")).toHaveCount(0);
+      await page.keyboard.press(key);
+      await expect.soft(control, `${key} after a press in the drawer`).toBeFocused();
+    }
+  });
+});
+
+test.describe("the navigation drawer over an issue", () => {
+  test.use({ viewport: { height: 844, width: 390 } });
+
+  // SLOW(>=2s): the seeded column and an issue page whose dialogs' script has come.
+  test("Search opened from it lists the commands of the issue behind it", async ({ page }) => {
+    await seedNavColumn(api);
+    await page.goto("/issues/CORE-1?issue_page=new");
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    const drawer = page.locator(`${NAVIGATION_DRAWER}[data-open]`);
+    await expect(drawer, "the loaded dialog draws the drawer").toBeVisible();
+    await drawer.getByRole("button", { name: "Search", exact: true }).click();
+    const search = page.getByRole("dialog", { name: "Search" });
+    await search.getByRole("combobox").fill("Edit the title");
+    await expect(search.getByRole("option", { name: /^Edit the title/ })).toBeVisible();
+  });
+});
 
 function navigationCases() {
   // SLOW(>=2s): a fresh database, a sign-in and the three section reads before the column is read.
@@ -231,15 +273,6 @@ function navigationCases() {
       await trigger.focus();
       await page.keyboard.press(key);
       await expect(menu.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
-      if ((page.viewportSize()?.width ?? 0) < 1280) {
-        const drawer = page.getByRole("dialog", { name: "Navigation" });
-        await expect
-          .soft(
-            drawer.getByRole("menu", { name: "Account", exact: true }),
-            "menu inside the drawer"
-          )
-          .toBeVisible();
-      }
       await expect(
         menu.getByRole("menuitem", { name: landing, exact: true }),
         `${opening} opening, by ${key}`
@@ -247,6 +280,24 @@ function navigationCases() {
       await page.keyboard.press("Escape");
       await expect(trigger).toBeFocused();
       await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+  });
+
+  // SLOW(>=2s): the seeded column opened twice, and the account menu with each frame 400 ms late.
+  test("the account menu stays open on a slow screen, by keyboard and by a press", async ({
+    page,
+  }) => {
+    await seedNavColumn(api);
+    for (const how of ["by keyboard", "by a press"] as const) {
+      await open(page);
+      await delayFrames(page, 400);
+      const trigger = page.getByRole("button", { name: "Dispatch", exact: true });
+      if (how === "by keyboard") await trigger.press("Enter");
+      else await trigger.click();
+      const inMenu = page.locator('[role="menu"]:focus, [role="menu"] :focus');
+      await expect(inMenu, `${how}: the focus is in the account menu`).toHaveCount(1);
+      await nextFrames(page);
+      await expect(inMenu, `${how}: two late frames on, it is still there`).toHaveCount(1);
     }
   });
 
@@ -310,7 +361,8 @@ function navigationCases() {
     ]);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
     const plannerAgain = width < 1280 ? [`/api/v1/agents/states?id=${sessionIds.planner}`] : [];
-    const openQuestion = width < 1024 ? [] : ["/api/v1/issues/WEB-1/subscribers"];
+    const openQuestion =
+      width < 1024 ? [] : ["/api/v2/issues/WEB-1/subscribers?limit=200&offset=0&sort=session_id"];
     expect(made.sort()).toEqual(
       [...INBOX_WITH_COLUMN_READS, ...plannerAgain, ...openQuestion].sort()
     );
@@ -438,7 +490,7 @@ test.describe("touch tablet", () => {
         matchMedia("(forced-colors: active)").matches,
       ])
     ).toEqual([1024, true, true, true]);
-    await expectDesignAudits(page, 'div[data-palette="rail"]', "Navigation");
+    await expectDesignAudits(page, `${NAVIGATION} div[data-palette="rail"]`, "Navigation");
   });
 
   // SLOW(>=2s): the seeded drawer, a failed refresh of Projects with its own retries, and a held read.
@@ -559,3 +611,35 @@ test("an account menu whose code cannot load leaves the second Enter on the prof
   await page.getByRole("button", { name: "Dispatch", exact: true }).press("Enter");
   await expect(page.getByRole("menuitem", { name: "alice", exact: true })).toBeFocused();
 });
+
+for (const hasTouch of [true, false]) {
+  test.describe(hasTouch ? "first load by touch" : "first load with a mouse", () => {
+    test.use({ hasTouch, isMobile: false, viewport: { width: 390, height: 844 } });
+    test("the top bar of the first load is as high as the real one, with its word in the same place", async ({
+      page,
+    }) => {
+      const answer = Promise.withResolvers<void>();
+      await page.route("**/auth/whoami", async (route) => {
+        await answer.promise;
+        await route.continue();
+      });
+      const bar = page.locator("header").filter({ hasText: /^Dispatch/ });
+      const drawn = () =>
+        bar.evaluate((node) => {
+          const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+          const range = document.createRange();
+          if (word !== null) range.selectNodeContents(word);
+          const { left, top } = range.getBoundingClientRect();
+          return { height: node.getBoundingClientRect().height, left, top };
+        });
+      const arrival = page.goto("/agents").catch(() => undefined);
+      await expect(page.getByRole("status", { name: "Loading Dispatch" })).toBeVisible();
+      const first = await drawn();
+
+      answer.resolve();
+      await arrival;
+      await expect(bar.getByRole("link", { name: "Dispatch", exact: true })).toBeVisible();
+      expect(await drawn()).toEqual(first);
+    });
+  });
+}

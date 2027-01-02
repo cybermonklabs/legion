@@ -13,6 +13,9 @@ Test prompt, skill and task-agent behavior, not their wording.
   - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
     A run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
   - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
+  - **Envoy vet:** `go -C packages/envoy vet -tags testhooks ./internal/<package>/` for each Envoy package you changed.
+    After each merge of `main`, and before you push it, run it on each package whose code or tests your branch changes, also where Git reported no conflict: `main` can have removed a name that they use.
+    Then search the merged tree for each SQL text, SQL function or column that your branch replaced: `main` can have added a reader of the old one, and vet does not read SQL.
   - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
   - **Script tests:** `bun test scripts/<file>`.
   - **Formatting and diagnostics:** `gofmt -l packages/daemon packages/envoy` and `bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/`.
@@ -33,7 +36,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - A control pull request is not meant to merge. When opening it, state its purpose after `Control:` in the body.
 
-- **CI lanes:** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It neither builds nor tests the other targets that the change reaches, so a green run is no evidence for them, whatever their size. No pull request label changes these filters.
+- **CI lanes:** On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects. It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`) and `ci-ok`.
   - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.

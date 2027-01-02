@@ -152,6 +152,21 @@ describe("adopted follows", () => {
 });
 
 describe("ended follows", () => {
+  test("a new time for a follow leaves a message that was put off, and the end of its topic, as they are", () => {
+    const { delivery, handed } = setup(END);
+    delivery.adoptFollows([ROLE_TOPIC], T0 + MINUTE);
+    delivery.receive(relay(5, ROLE_POST, END - MINUTE));
+    handed.at(-1)?.nak("busy");
+    delivery.endFollowsAt([ROLE_TOPIC], END);
+    delivery.dateFollow(ROLE_TOPIC, T0);
+    const { resume, follows, ended } = delivery.snapshot();
+    expect({ resume, follows, ended }).toEqual({
+      resume: { stream_id: STREAM, seq: 4 },
+      follows: { [ROLE_TOPIC]: T0 },
+      ended: { [ROLE_TOPIC]: END },
+    });
+  });
+
   test("an ended role follow brings its older frames, also where the next registration leaves it out", () => {
     const { delivery, handed, clock, answersTo } = setup();
     delivery.setFollowed([ROLE_TOPIC, OTHER_TOPIC]);

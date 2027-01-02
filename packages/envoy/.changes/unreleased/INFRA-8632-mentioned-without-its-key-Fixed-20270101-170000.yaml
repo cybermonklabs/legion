@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An event that mentions a session no longer says `maybe` in `handled_elsewhere` to that session where
+  the keys of its mentions take more than 16,384 bytes. Envoy stores such a copy without the keys, and
+  the read service now looks for the mention in the event's own text. It still says `maybe` where
+  Envoy's word stands in place of a text that was too large, since that word names no mention.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-8632
