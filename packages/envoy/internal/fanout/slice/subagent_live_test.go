@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -108,6 +109,58 @@ func TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail(t *testing.T
 			gaps := gapsOf(t, rig, parent)
 			if len(gaps) != 1 || gaps[0].LastLostLogSeq != 0 || gaps[0].Since != uint64(note.StoredAt/1e6) {
 				t.Errorf("the gaps are %+v, want one without a number that counts from the first reply", gaps)
+			}
+		})
+	}
+}
+
+func TestAMoveTellsNoGapForItsSubagentsMail(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		before, stops bool
+	}{
+		{name: "mail on both sides of the move's number", before: true},
+		{name: "mail after the move's number alone"},
+		{name: "a new owner before the row tells of the move", before: true, stops: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			parent := rig.name(0)
+			now := rig.identities(0, 0)
+			held := make(chan struct{}, 1)
+			run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+				if row.stops {
+					d.State = heldRows{State: rig.states, held: held, holds: func(_ string, row native.FanoutRow) bool { return row.FromChange == 2 }}
+				}
+			})
+			run.begin()
+			if row.before {
+				rig.publish(childOf(parent), "a reply that the old way delivers")
+			}
+			from := look.Known{LogID: now, Seq: rig.mail(rig.foreign(), "where the session moves")}
+			reply := rig.publish(childOf(parent), "a reply after the move's number")
+			rig.passed(reply)
+			if noted, _ := rig.row(parent); noted.SubagentBeforeList == nil {
+				t.Fatal("the place passed a reply from before the parent's list, and the row notes none")
+			}
+			rig.moved(parent, 2, from)
+			if row.stops {
+				testwait.Receive(t, "the held row of the move", held)
+				run.stop()
+				run = rig.served(rig.take("second"), nil)
+				run.begin()
+			}
+			testwait.Until(t, "the row that tells of the move", func() (native.FanoutRow, bool) {
+				row, _ := rig.row(parent)
+				return row, row.FromChange == 2
+			})
+			rig.passed(rig.moved(parent, 2, from, topic))
+			run.stop()
+			rig.served(rig.take("last"), nil).begin()
+			live := rig.publish(childOf(parent), "a reply after the move")
+			rig.untilEntries(parent, jsonNumber(reply), jsonNumber(live))
+			if row, _ := rig.row(parent); row.SubagentBeforeList != nil {
+				t.Errorf("after the move the row still notes %+v", row.SubagentBeforeList)
 			}
 		})
 	}
