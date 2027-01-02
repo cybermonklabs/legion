@@ -3,6 +3,12 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # gazelle:build_tags envoyrefgen
 # gazelle:build_tags testhooks
+# gazelle:exclude callers_test.go
+# gazelle:exclude callers_cases_test.go
+# gazelle:exclude callers_docker_test.go
+# gazelle:exclude callers_literals_test.go
+# gazelle:exclude callers_reader_test.go
+# gazelle:exclude callers_recipe_test.go
 
 go_library(
     name = "envoy_lib",
@@ -381,6 +387,7 @@ go_test_part(
         anchored(_STRACE),
     ],
     tags = [
+        "requires-userns",
         "x86_64",
     ],
     tools = ["envoy_strace"],
@@ -432,5 +439,37 @@ with_tools_test(
     tools = [
         "go",
         "source_tree",
+    ],
+)
+
+# keep
+go_test(
+    name = "envoy_callers_test",
+    size = "small",
+    srcs = [
+        "callers_cases_test.go",
+        "callers_docker_test.go",
+        "callers_literals_test.go",
+        "callers_reader_test.go",
+        "callers_recipe_test.go",
+        "callers_test.go",
+    ],
+    data = [
+        "//:tree",
+        "@legion_workspace_packages//:tracked-files",
+    ],
+    embed = [":envoy_lib"],
+    env = {"ENVOY_TRACKED_FILES": "$(rlocationpath @legion_workspace_packages//:tracked-files)"},
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/testcheckout",
+        "@cc_mvdan_sh_v3//syntax",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+        "@com_github_yuin_goldmark//:goldmark",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//extension",
+        "@com_github_yuin_goldmark//text",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

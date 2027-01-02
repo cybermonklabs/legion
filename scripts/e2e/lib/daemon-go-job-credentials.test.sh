@@ -271,7 +271,8 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/sleep"
 cat >"$bin/envoy" <<'BASH'
 #!/usr/bin/env bash
 settings=$(jq '.worker.bucket = .bucket' "$LEGION_BUILD_JOB_SETTINGS") && printf '%s\n' "$settings" >"$LEGION_BUILD_JOB_SETTINGS"
-echo '[]'
+[ "$*" = 'session view s --json' ] || exit 2
+echo '{"session_id": "s", "title": "Title from envoy"}'
 BASH
 chmod +x "$bin"/*
 for tool in bash cat chmod dirname find grep mkdir mktemp mv realpath rm rmdir tee timeout wc; do
@@ -352,6 +353,8 @@ check "the worker's account: no call on the shared bucket uses it" "$(is "$(call
 title='' submit changed-settings "$worker"
 check "settings that name the shared bucket for the worker after the client's check: no call on it uses the account" \
   "$([ "$(jq -r .worker.bucket "$work/settings.json")" = example-shared ] && is "$(calls_on example-shared | grep -F -- "$account")" '')"
+check 'no --session-title: the Job carries the session title that Envoy reports' \
+  "$(grep -qF 'example.test/omp-session-title: "Title from envoy"' "$work/out/job.yaml" && echo true || echo false)"
 submit no-account '{"cluster": "worker-a", "bucket": "example-worker"}'
 check 'no account in the settings: no call uses one' "$(is "$(grep -F -- --impersonate-service-account "$GCLOUD_CALLS")" '')"
 

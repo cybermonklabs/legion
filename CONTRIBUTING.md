@@ -51,7 +51,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
 
-- The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
+- The selector also lists `//packages/envoy:edited_migrations`, `//packages/envoy:squawk_migrations` and `//packages/envoy/cmd/envoy:envoy_callers_test` once each on every pull request, even when the changed packages already select them.
+  The last one reads every tracked file for a retired `envoy` form, so a change anywhere in the repository can fail it.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
   GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them on each pull request there; a change in `docs/site` still selects that package's small tests, the typecheck among them, and so does a change in a package whose files that typecheck compiles, by `.github/typecheck-readers.json`.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.

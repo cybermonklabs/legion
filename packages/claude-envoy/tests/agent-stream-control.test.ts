@@ -291,7 +291,7 @@ test("pane Envoy card echoes become one native event before or after ACK", async
 test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
   const send = {
     body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
-    eventId: "envoy-send",
+    eventId: "person-send",
     messageId: "55555555-5555-4555-8555-555555555555",
   }
   const state = userTurnState(join(temp(), "turns.json"), {

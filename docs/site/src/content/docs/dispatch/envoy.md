@@ -2199,7 +2199,7 @@ Your sending is rate limited. This message was not sent. This listener lets one 
 Where a value in the sentence is 1, its noun is singular: `1 message a minute`, `after 1 second`.
 
 Each client shows the agent that sentence: the Oh My Pi tools `envoy_send` and `envoy_publish`
-and the Claude Code tools return it as the tool's error, and `envoy-send` prints it and exits 1.
+and the Claude Code tools return it as the tool's error.
 The transport does not retry this response automatically. Older Legion plugins can retry a
 stuck-call notice after the delay in the response, up to three times. The request log records the
 outcome `sender_rate_limited` and names the session in `sender`. The line
