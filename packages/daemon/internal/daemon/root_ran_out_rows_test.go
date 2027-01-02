@@ -78,6 +78,7 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 		return err == nil && found && o.launches.Load() == 3 && !supervise.IsGone(held.State)
 	})
 	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
 	if held, _, err = r.st.ReadClaim(context.Background(), architect); err != nil || o.launches.Load() != 3 {
 		t.Fatalf("premise: %s's architect after the first daemon stopped: %+v, %v, after %d launches, want 3", o.key, held, err,
 			o.launches.Load())
