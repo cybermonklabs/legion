@@ -399,10 +399,10 @@ test("a supplied table shows a row for each result, with its issues as chips", a
   summaries.mockRestore();
 });
 
-test("an answer that ended citing nothing and drawing no block says it rests on no source", () => {
+test("an answer that ended citing nothing and drawing no block says it names no source", () => {
   draw(answerOf([text("Nothing cites this"), end(0)]));
   expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
-    "This answer rests on no source."
+    "This answer names no source."
   );
 });
 
