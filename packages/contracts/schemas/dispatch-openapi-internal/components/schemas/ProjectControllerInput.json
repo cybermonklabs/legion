@@ -15,17 +15,19 @@
       "type": "integer"
     },
     "session": {
-      "anyOf": [
-        {
-          "minLength": 1,
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
       ]
     },
-    "status_session": {}
+    "status_session": {
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
   },
   "required": [
     "session"

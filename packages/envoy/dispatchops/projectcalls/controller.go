@@ -64,6 +64,6 @@ func (ProjectControllerInput) TransformSchema(_ huma.Registry, schema *huma.Sche
 	for _, name := range []string{"session", "status_session"} {
 		schema.Properties[name] = &huma.Schema{Type: huma.TypeString, MinLength: new(1), Nullable: true}
 	}
-	schema.Properties["revision"] = &huma.Schema{Type: huma.TypeInteger, Minimum: new(0.0)}
+	schema.Properties["revision"] = &huma.Schema{Type: huma.TypeInteger, Minimum: new(0.0), Nullable: true}
 	return schema
 }

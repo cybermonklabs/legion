@@ -258,28 +258,32 @@ func TestDeliveryRankRouteRefusesBadInputAndWrongScope(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/projects/" + key + "/delivery-rank"
 		for _, test := range []struct {
-			name, body, code string
+			name, body, v1, v2 string
 		}{
-			{"malformed JSON", `{"returned":[`, "INVALID_JSON"},
-			{"omitted array", `{"returned":[]}`, "INVALID_BODY"},
-			{"null array", `{"returned":[],"starting":null}`, "INVALID_BODY"},
-			{"non-array", `{"returned":{},"starting":[]}`, "INVALID_JSON"},
-			{"bad key", `{"returned":["no key"],"starting":[]}`, "INVALID_BODY"},
-			{"within one part", fmt.Sprintf(`{"returned":[%q,%q],"starting":[]}`, issue, issue), "INVALID_BODY"},
-			{"across parts", fmt.Sprintf(`{"returned":[%q],"starting":[%q]}`, issue, issue), "INVALID_BODY"},
-			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY"},
-			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY"},
-			{"duplicate holding", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q,%q]}`, issue, issue), "INVALID_BODY"},
-			{"null waiting", `{"returned":[],"starting":[],"waiting":null}`, "INVALID_BODY"},
-			{"null uppercase waiting", `{"returned":[],"starting":[],"WAITING":null}`, "INVALID_BODY"},
-			{"waiting outside the line", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q],"waiting":[%q]}`, issue, issue), "INVALID_BODY"},
-			{"waiting key with no part", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":["no key"]}`, issue), "INVALID_BODY"},
-			{"duplicate waiting", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":[%q,%q]}`, issue, issue, issue), "INVALID_BODY"},
+			{"malformed JSON", `{"returned":[`, "INVALID_JSON", "INVALID_INPUT"},
+			{"omitted array", `{"returned":[]}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"null array", `{"returned":[],"starting":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"non-array", `{"returned":{},"starting":[]}`, "INVALID_JSON", "INVALID_INPUT"},
+			{"bad key", `{"returned":["no key"],"starting":[]}`, "INVALID_BODY", "INVALID_BODY"},
+			{"within one part", fmt.Sprintf(`{"returned":[%q,%q],"starting":[]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
+			{"across parts", fmt.Sprintf(`{"returned":[%q],"starting":[%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
+			{"null holding", `{"returned":[],"starting":[],"holding":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"null uppercase holding", `{"returned":[],"starting":[],"HOLDING":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"duplicate holding", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q,%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
+			{"null waiting", `{"returned":[],"starting":[],"waiting":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"null uppercase waiting", `{"returned":[],"starting":[],"WAITING":null}`, "INVALID_BODY", "INVALID_INPUT"},
+			{"waiting outside the line", fmt.Sprintf(`{"returned":[],"starting":[],"holding":[%q],"waiting":[%q]}`, issue, issue), "INVALID_BODY", "INVALID_BODY"},
+			{"waiting key with no part", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":["no key"]}`, issue), "INVALID_BODY", "INVALID_BODY"},
+			{"duplicate waiting", fmt.Sprintf(`{"returned":[%q],"starting":[],"waiting":[%q,%q]}`, issue, issue, issue), "INVALID_BODY", "INVALID_BODY"},
 		} {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
+				code := test.v1
+				if version == "v2" {
+					code = test.v2
+				}
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
+				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, code)
 			})
 		}
 		valid := issueswire.DeliveryRankRequest{Returned: []string{issue}, Starting: []string{}}

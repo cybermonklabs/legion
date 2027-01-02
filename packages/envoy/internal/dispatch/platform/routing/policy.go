@@ -410,6 +410,7 @@ const (
 const (
 	OnlyV2 Versions = iota + 1
 	OnlyInternal
+	OnlyV1
 )
 
 const (

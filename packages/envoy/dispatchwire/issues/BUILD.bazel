@@ -4,6 +4,7 @@ go_library(
     name = "issues",
     srcs = [
         "delivery_rank.go",
+        "parent_status_conflict.go",
         "patch.go",
         "state.go",
     ],

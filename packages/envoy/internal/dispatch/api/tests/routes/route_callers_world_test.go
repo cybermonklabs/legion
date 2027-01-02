@@ -30,7 +30,7 @@ func callerServerProjectsSetting(s callerfixture.CallerServer) string {
 
 func callerServerSends(s callerfixture.CallerServer, mount callerfixture.CallerMount) bool {
 	return mount.Hook == s.Hooks && (!s.IssueCreateScope || slices.Contains(callerfixture.CallerIssueCreateMounts, mount.Name()) ||
-		mount.Name() == "POST /api/v2/projects/{key}/legion-outages")
+		mount.Name() == "POST /api/v2/projects/{key}/legion-outages" || mount.Name() == "POST /api/internal/projects/{key}/outages")
 }
 
 var _ identity.PrincipalIdentity = (*callerfixture.CallerIdentity)(nil)

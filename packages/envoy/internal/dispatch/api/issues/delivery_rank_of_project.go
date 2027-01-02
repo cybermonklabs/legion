@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -46,14 +45,13 @@ func (s *Server) postDeliveryRankV1(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var request issues.DeliveryRankRequest
-	body, err := core.DecodeJSONBody(r, &request)
-	if err == nil {
-		err = refuseNullRankLists(body, request)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	request := core.V2Body[issues.DeliveryRankRequest](r)
+	decoded, _ := core.DecodedV2(r)
+	for name := range decoded.Members {
+		if strings.EqualFold(name, "holding") && request.Holding == nil || strings.EqualFold(name, "waiting") && request.Waiting == nil {
+			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidBody, "%s must be an array when present", strings.ToLower(name)))
+			return
+		}
 	}
 	answer, err := s.deliveryRankOfProject(r.Context(), actor, r.PathValue("key"), request)
 	if err != nil {
@@ -61,19 +59,6 @@ func (s *Server) postDeliveryRankV1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
-}
-
-func refuseNullRankLists(body []byte, request issues.DeliveryRankRequest) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
-		return core.InvalidJSONBody(err)
-	}
-	for name := range members {
-		if strings.EqualFold(name, "holding") && request.Holding == nil || strings.EqualFold(name, "waiting") && request.Waiting == nil {
-			return core.Errorf(apicode.InvalidBody, "%s must be an array when present", strings.ToLower(name))
-		}
-	}
-	return nil
 }
 
 // deliveryRankOfProject answers an issues.DeliveryRankDecision, or an issues.DeliveryRankUnread where the

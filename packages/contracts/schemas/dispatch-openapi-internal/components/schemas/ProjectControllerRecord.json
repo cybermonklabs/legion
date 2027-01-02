@@ -4,20 +4,20 @@
     "revision": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "session": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "status_session": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "write_recipients": {
@@ -26,8 +26,8 @@
     "written_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     }
   },

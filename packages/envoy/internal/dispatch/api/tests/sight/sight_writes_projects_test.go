@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var sightMachineWrites = regexp.MustCompile(`/runs/|/steps/\{id\}/(rating|experiment)|attestations/|/role-holder|/notice-comments|/tasks/|/workflow/|/legion/fence|/legion-outages|/privacy-state/` +
@@ -64,6 +65,7 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 		} else {
 			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}})
 			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}})
+			ask("the controller cleared at the daemon's address", put, core.InternalPrefix+key+"/controller", core.InternalPrefix+"/projects/"+apitest.SightSeen+"/controller", map[string]any{"session": nil})
 		}
 		ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
 		ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})

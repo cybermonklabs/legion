@@ -11,14 +11,14 @@
     "raised_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "raised_by": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "write_recipients": {

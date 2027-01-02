@@ -69,8 +69,8 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			t.Errorf("%s with the body %s: %v, want it read", name, body, err)
 		}
 		for _, tail := range apitest.JSONBodyTails() {
-			if err := read(body + tail.Text); refusalCodeOf(err) != "INVALID_JSON" {
-				t.Errorf("%s with a %s after its body: %v, want INVALID_JSON", name, tail.Name, err)
+			if err := read(body + tail.Text); err == nil || !route.HumaReads && refusalCodeOf(err) != "INVALID_JSON" {
+				t.Errorf("%s with a %s after its body: %v, want it refused, and INVALID_JSON where the decoder reads it", name, tail.Name, err)
 			}
 		}
 		visits.Add(route)

@@ -9,8 +9,8 @@
     },
     "first": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "hidden_inputs": {

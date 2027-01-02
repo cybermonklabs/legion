@@ -2,7 +2,12 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "projectcalls",
-    srcs = ["projectcalls.go"],
+    srcs = [
+        "controller.go",
+        "fence.go",
+        "outages.go",
+        "projectcalls.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchops/projectcalls",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -10,6 +15,9 @@ go_library(
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/store",

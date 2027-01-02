@@ -490,7 +490,7 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 	{code: apicode.IssueCreateScopeRequired, check: "the outage join's hold of an opening issue to DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS (outageIssueGranted)",
 		why:     "the project-daemon rule admits the project's proven daemon, and the outage handler alone reads whether the deployment grants that project an outage issue when the join opens one",
-		mounts:  []string{"POST /api/v2/projects/{key}/legion-outages"},
+		mounts:  []string{"POST /api/v2/projects/{key}/legion-outages", "POST /api/internal/projects/{key}/outages"},
 		witness: callerMounted{server: callerfixture.CallerServer{IssueCreateScope: true}, mount: "POST /api/v2/projects/{key}/legion-outages"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			key := v.mount.PathValue(v.built.Send.Target, "{key}")

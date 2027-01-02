@@ -137,7 +137,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest && route.Caller.Kind != core.CallerReportDaemonForTest {
+		if !slices.Contains([]core.CallerKindForTest{core.CallerNoticeDaemonForTest, core.CallerReportDaemonForTest, core.CallerFenceRaiserForTest, core.CallerProjectDaemonForTest}, route.Caller.Kind) {
 			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))

@@ -27,7 +27,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	row := core.RouteRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, FullMembersOnly: declaration.FullMembersOnly, OnRequestPool: declaration.OnRequestPool, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description,
-		Scope:       declaration.WriteClass, Kind: declaration.Kind, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		ApproveOnly: declaration.ApproveOnly, ApproveApprovalAsks: declaration.ApproveApprovalAsks, Delegation: declaration.Delegation,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
@@ -94,7 +94,7 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 	if row.Versions != routing.OnlyV2 && row.Versions != routing.OnlyInternal {
 		mount(core.ApiV1, row.Method, core.VersionPrefix(core.ApiV1)+row.Pattern)
 	}
-	if row.Versions != routing.OnlyInternal {
+	if row.Versions != routing.OnlyInternal && row.Versions != routing.OnlyV1 {
 		mount(core.ApiV2, row.Method, core.VersionPrefix(core.ApiV2)+row.Pattern)
 	}
 	if row.Versions == routing.OnlyInternal || row.Internal.Stated() {

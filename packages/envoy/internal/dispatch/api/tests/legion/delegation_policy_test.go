@@ -140,7 +140,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	})
 
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
-	table := apptest.ReadOnlyTable()
+	table := testserver.ServedRoutes(rig.Served)
 	for index, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {

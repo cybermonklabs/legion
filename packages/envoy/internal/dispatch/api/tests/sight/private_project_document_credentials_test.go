@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -164,7 +165,12 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 
 func throughChain(t *testing.T, served *api.ServerForTest, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
-	route := testserver.TableRoute(t, name)
+	routes := testserver.ServedRoutes(served)
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
+	if at < 0 {
+		t.Fatalf("the server mounts no %s", name)
+	}
+	route := routes[at]
 	route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		ran++
 		w.WriteHeader(http.StatusNoContent)

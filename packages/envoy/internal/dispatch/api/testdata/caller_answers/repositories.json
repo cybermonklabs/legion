@@ -1,0 +1,4 @@
+{"mounts": [
+{"method":"GET","pattern":"/api/internal/repositories/{owner}/{repo}","hooks":"off","answers":{}},
+{"method":"GET","pattern":"/api/internal/repositories/{owner}/{repo}","hooks":"off","projects":"public","answers":{}}
+]}

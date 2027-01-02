@@ -90,6 +90,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",

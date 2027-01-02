@@ -154,8 +154,9 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					t.Fatalf("foreign delegated rank = %s; want ordinary refusal %s", delegatedRefusal.Body.String(), namedRefusal.Body.String())
 				}
 				invalid := json.RawMessage(`{"returned":[],"starting":null}`)
-				apitest.RequireRefused(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
-				apitest.RequireRefused(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
+				code := map[string]string{"/api/v1": "INVALID_BODY", "/api/v2": "INVALID_INPUT"}[prefix]
+				apitest.RequireRefused(t, ordinary(t, path, invalid), http.StatusBadRequest, code)
+				apitest.RequireRefused(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, code)
 			})
 			for _, project := range []apitest.ProjectFixture{own, other} {
 				t.Run(prefix+"/dry-run/"+project.Key, func(t *testing.T) {
