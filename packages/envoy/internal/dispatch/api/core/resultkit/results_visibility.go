@@ -1,4 +1,4 @@
-package core
+package resultkit
 
 import (
 	"cmp"
@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,10 +33,10 @@ func SeenResults(ctx context.Context, results []displaymodel.CheckResult) []disp
 
 // WithheldResults are the ids of the results that SeenResults leaves out.
 func WithheldResults(ctx context.Context, results []displaymodel.CheckResult) map[string]bool {
-	if !ViewerHidesRows(ctx) {
+	if !sightkit.ViewerHidesRows(ctx) {
 		return nil
 	}
-	sight := resultSight{results: results, sees: IssueKeySeen(ctx), seen: make(map[string]bool, len(results))}
+	sight := resultSight{results: results, sees: sightkit.IssueKeySeen(ctx), seen: make(map[string]bool, len(results))}
 	withheld := map[string]bool{}
 	for index := range results {
 		if !sight.of(&results[index]) {
@@ -88,7 +90,7 @@ func recordedBefore(earlier, later *displaymodel.CheckResult) bool {
 
 // WithholdUnseenSupersession drops what result says of an earlier result whose issue the request's viewer
 // does not see.
-func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaymodel.CheckResult) error {
+func WithholdUnseenSupersession(ctx context.Context, q wirekit.Queryer, result *displaymodel.CheckResult) error {
 	if result.Supersession == nil {
 		return nil
 	}
@@ -101,11 +103,11 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 
 // SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on. A viewer does not
 // see a result that the row policies hide, nor one that is gone.
-func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
-	if !ViewerHidesRows(ctx) {
+func SeesResult(ctx context.Context, q wirekit.Queryer, id string) (bool, error) {
+	if !sightkit.ViewerHidesRows(ctx) {
 		return true, nil
 	}
-	defer AuthTimeOf(ctx).Span()()
+	defer sightkit.AuthTimeOf(ctx).Span()()
 	var issue string
 	err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -114,12 +116,12 @@ func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return IssueKeySeen(ctx)(issue), nil
+	return sightkit.IssueKeySeen(ctx)(issue), nil
 }
 
 // ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the
 // request's viewer does not see.
-func ProjectKeptResult(ctx context.Context, q Queryer, body []byte) ([]byte, error) {
+func ProjectKeptResult(ctx context.Context, q wirekit.Queryer, body []byte) ([]byte, error) {
 	var result displaymodel.CheckResult
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, fmt.Errorf("decode a kept result: %w", err)

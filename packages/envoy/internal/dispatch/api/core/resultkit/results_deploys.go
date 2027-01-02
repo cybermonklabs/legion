@@ -1,7 +1,8 @@
-package core
+package resultkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -25,14 +26,14 @@ func (rows DeployRecorderRows) allows(actor model.Actor, repo, program string) b
 
 func (rows DeployRecorderRows) Refusal(actor model.Actor, repo, program string) error {
 	if actor.Credential != nil && actor.Credential.DeploysOnly && !rows.allows(actor, repo, program) {
-		return Errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
+		return wirekit.Errorf(apicode.DeploysOnlyToken, "the deploy token cannot record this repository and program")
 	}
 	return nil
 }
 
 func (rows DeployRecorderRows) ReceiptRefusal(actor model.Actor, repo, program string) error {
 	if !rows.allows(actor, repo, program) {
-		return Errorf(apicode.DeployReceiptForbidden,
+		return wirekit.Errorf(apicode.DeployReceiptForbidden,
 			"only this repository and program's configured deploy recorder records an Apply receipt")
 	}
 	return nil

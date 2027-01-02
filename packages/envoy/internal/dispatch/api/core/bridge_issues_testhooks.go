@@ -25,17 +25,6 @@ var CarriesLegionForTest = CarriesLegion
 
 type ClaimAnswerForTest = ClaimAnswer
 
-// CloseDeploySampleForTest is what the read of a close holds of one repository's deploys.
-type CloseDeploySampleForTest struct {
-	Held, Implicit bool
-	Deploys        []model.Deploy
-}
-
-func CloseDeploySampleForTestForAPI(reads CloseDeployReads, repo string) CloseDeploySampleForTest {
-	read, held := reads[repo]
-	return CloseDeploySampleForTest{Held: held, Implicit: read.Implicit, Deploys: read.Before}
-}
-
 func CloseDeploysForTest(read *CloseCheckRead, repo string) CloseDeploySampleForTest {
 	return CloseDeploySampleForTestForAPI(read.Comparisons.Deploys, repo)
 }

@@ -41,32 +41,11 @@ type CiHeadKeyFieldsForTest struct {
 	Repo   string
 }
 
-func CiHeadReadByIDForTest(v *CiHeadRead) map[int64]*CiRun { return v.ByID }
-
-func CiHeadReadErrForTest(v *CiHeadRead) error { return v.Err }
-
 type CiRecordReadFieldsForTest struct {
 	Held   bool
 	Number int
 	State  cistore.State
 }
-
-const CiResultIDPrefixForTest = CiResultIDPrefix
-
-const CiResultRoleForTest = CiResultRole
-
-type CiRunFieldsForTest struct {
-	Conclusion string
-	HtmlURL    string
-	Id         int64
-	Name       string
-	Status     string
-	Summary    string
-}
-
-type CiRunForTest = CiRun
-
-func CiRunNameForTest(v *CiRun) string { return v.Name }
 
 type GateOpenHeadsFieldsForTest struct {
 	Number int
@@ -84,15 +63,9 @@ func NewCheckStatesHooksForTest(f CheckStatesHooksFieldsForTest) *CheckStatesHoo
 	return &CheckStatesHooks{AfterCompute: f.AfterCompute, AfterMarks: f.AfterMarks}
 }
 
-func NewCiRunForTest(f CiRunFieldsForTest) *CiRun {
-	return &CiRun{Conclusion: f.Conclusion, HtmlURL: f.HtmlURL, Id: f.Id, Name: f.Name, Status: f.Status, Summary: f.Summary}
-}
-
 func NewSpecFormForTest(f SpecFormFieldsForTest) *SpecForm {
 	return &SpecForm{Origins: f.Origins, Roots: f.Roots}
 }
-
-type RepositoryAnswerForTest = RepositoryAnswer
 
 const ResultsComputationConcurrencyForTest = resultsComputationConcurrency
 

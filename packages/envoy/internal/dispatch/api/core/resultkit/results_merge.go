@@ -1,4 +1,4 @@
-package core
+package resultkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"

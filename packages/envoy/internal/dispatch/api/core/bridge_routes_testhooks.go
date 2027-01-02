@@ -65,8 +65,6 @@ func CallerKindFactsSocketGateForTest(v *CallerKindFacts) func(s *Server, next h
 	return v.SocketGate
 }
 
-func CloseCheckReadRefusalForTest(v *CloseCheckRead) error { return v.Refusal }
-
 var DeclaredSocketForTest = DeclaredSocket
 
 const DocumentSocketPatternForTest = DocumentSocketPattern

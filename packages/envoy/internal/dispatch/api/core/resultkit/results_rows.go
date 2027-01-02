@@ -1,4 +1,4 @@
-package core
+package resultkit
 
 const CheckResultColumnsBeforeObserved = `select id::text, issue_key, check_issue_key, check_artifact_id::text, check_block_id,
 	check_version, check_sha256, role, surface, run, `
