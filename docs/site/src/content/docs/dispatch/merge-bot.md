@@ -756,6 +756,72 @@ no result and is recorded for the work `start`. A selected run that disappears f
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
+Each staging step of a repository also holds the lease `merge-bot-staging:<repo>` on a connection
+of the lease pool for its whole length. The step takes the lease before the claim, so a process
+whose step skips because another process holds the lease leaves the claim due, and its next step
+tries again. At each eighth of the claim interval, the running step checks that a session holds
+the lease and keeps the claim from coming due before the step ends. It keeps the claim only while
+the claim still holds the time that the step took or last kept. When the step ends, it waits for a
+keep that is still in progress, for at most 5 seconds, and then moves the claim back to the time it
+took it. A process from a release before the staging lease steps under the claim alone, so it
+waits for the step too. If the step's keeps fail until the claim comes due, such a process can take
+the claim and step the repository; the step's next keep then finds the other process's time, and
+the step stops and leaves that claim as it is. Dispatch refuses to start
+when a repository is in `land` mode and its merge bot has no staging lease. A bot in another mode
+without the lease steps under the claim alone, and logs that once.
+
+The writes of a staging step are fenced, the claim's too: each write commits only while the
+lease's generation is the one that the step took. A landing inside the step also takes the merge
+window's lease, and its fenced writes need both generations. If the connection that holds the lease
+dies, PostgreSQL frees the lease while the step still runs, and another process can take the lease
+and step the repository. Once that process advances the lease's generation, each later fenced write
+of the first step is refused, and the first step stops; a write that already holds the earlier
+generation can still commit before the advance. If no process takes the lease, the first step's
+next keep that the database answers finds that no session holds it, and the step stops. The keeps
+run one at a time, one at each eighth of the claim interval, so a slow keep delays the next one, and
+a keep that fails is tried again at the next one. A landing unit that is under way runs on under a
+context of its own: the unit, the handling of its failed merge and the revoke of its success each
+take a new 30-second context, so a unit that fails late runs on for longer than 30 seconds. Once
+another process advances the generation of a lease that the unit holds, each later fenced write of
+the unit is refused. Where a step stops because its keep found that the claim no longer holds the
+time the step last kept, no process may hold the lease, so such a unit's fenced writes still commit.
+The step checks its fence just before it pushes a staging ref, and records the fenced intent of a
+build Job just before it creates the Job.
+
+These writes and effects of a staging step are not fenced. Each is safe when it lands late, except
+two effects of a landing. A late merge call can merge a pull request onto a default branch that
+moved after the test, and the default branch can then hold a tree that no staging tested. The
+landing reads that GitHub merged it on another commit and stops; for a direct squash it records the
+merge and the stop in one write (`ConfirmMergeAndStop`). A late success post of the `merge-bot`
+check can stand on a head that did not merge until the sweep at the next start of a process takes
+it back ([Landing a passed group](#landing-a-passed-group)):
+
+- The notice that tells an issue why a member left a staging. It is told once for each staging and
+  head.
+- What the readiness read records of a task's carry. The read proves it again under the issue's
+  lock.
+- What a landing records of GitHub's answers, since only the process that made the call may know
+  them: that a merge call merged, on the commit that the bot read or on another, or was refused,
+  which layers GitHub merged at their tested heads, that GitHub took a stack merge call
+  (`RecordStackMerge`), that a merge call never reached GitHub, and a confirmed merge together with
+  the stop of its landing and the intent of its main build (`ConfirmMergeAndStop`).
+- The reservation of each check write that a landing sends to GitHub
+  (`mergewindow.ReserveCheckWrite`), and the release of a reservation whose post was not sent.
+- Effects outside the database: a staging push, a build Job create, the target reports that the
+  build tester publishes before it records the result, the deletion of staging refs and build
+  Jobs, and a landing's merge calls and its posts of the `merge-bot` check. An effect that was
+  already sent is not undone: the next step treats it as the work of a process that stopped after
+  it sent it.
+
+The build tester records one result for each run. If two steps read a result of the same run, the
+result that is recorded first stands, and the other step acts on that result. The cause of a failed
+result is the first cause recorded after the run's first result. A process from a release before
+the staging lease does not take the lease and does not record results once: a step of it that
+outlasts its claim can still run beside a step of this release, and it can write a second result
+for a run. A step of this release reads the run's first result again after it records its own, so
+it acts on such a process's result that came in before that read. Only a result of such a process
+that commits after that read, and was numbered before the step's, still stands before the result
+that the step acts on.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -966,9 +1032,9 @@ each unit not merged yet it:
    merge-window lease. If either is so, it posts no further success and ends the step. If the
    database gives no answer, it also tries to post failure on the unit's unmerged heads. That post
    needs the database too, so while the database stays away, a later step posts it. A pass that lost
-   the lease records nothing more of the landing, except what GitHub did with its merges: a refusal,
-   a stack merge's request, that the call was never sent, that a layer merged, that the unit merged,
-   or that it merged on another commit than the one the bot read.
+   the lease records nothing more of the landing, except what GitHub did with its merges, which
+   [Cancelled-group and setup recovery](#cancelled-group-and-setup-recovery) lists among the writes
+   of a staging step that are not fenced.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
    with `merge_method` `squash`, `sha` pinned to the tested head, and a `commit_message` with
    `Train-Run: build:<staging UUID>/<push number>` followed by

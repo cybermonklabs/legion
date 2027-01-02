@@ -13,7 +13,7 @@ func TestMergeBotMarksKeepEachClaimAndEarlierWriter(t *testing.T) {
 	if claimed, err := s.ClaimOutcomeStep(ctx, repo, time.Hour); err != nil || !claimed {
 		t.Fatalf("claim outcome: %t, %v", claimed, err)
 	}
-	if claimed, err := s.ClaimStagingStep(ctx, repo, time.Hour); err != nil || !claimed {
+	if _, claimed, err := s.ClaimStagingStep(ctx, repo, time.Hour); err != nil || !claimed {
 		t.Fatalf("independent staging claim: %t, %v", claimed, err)
 	}
 	var kinds int

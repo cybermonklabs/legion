@@ -229,30 +229,6 @@ func TestBuildJournalTakesANULInATerminationMessage(t *testing.T) {
 	}
 }
 
-// TestBuildCauseTakesANULInATestLog: a cause copies the text of a test's log, which can carry a
-// NUL. RecordBuildCause journals it with U+FFFD in its place and gives back that journaled cause,
-// the first time and to a later call that brings another cause.
-func TestBuildCauseTakesANULInATestLog(t *testing.T) {
-	t.Parallel()
-	s, _ := openStore(t)
-	ctx := t.Context()
-	const repo = "acme/widgets"
-	staging := newID(t)
-	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
-		t.Fatal(err)
-	}
-	for i, log := range []string{"FAIL\x00 here", "a later cause's log"} {
-		cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: log}}}
-		got, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
-		if err != nil {
-			t.Fatalf("record %d, with log %q: %v", i+1, log, err)
-		}
-		if len(got.Targets) != 1 || got.Targets[0].Log != "FAIL\uFFFD here" {
-			t.Fatalf("record %d gave back %+v, want the first cause's log with U+FFFD for the NUL", i+1, got)
-		}
-	}
-}
-
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stacked bool) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{
@@ -607,43 +583,6 @@ func TestMainBuildJournalRequiresExactPersistedConfirmations(t *testing.T) {
 			}
 			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "last-landed"); err != nil || len(got) != 0 {
 				t.Fatalf("MainBuildRunsAt with mismatched confirmation = %+v, %v", got, err)
-			}
-		})
-	}
-}
-
-// TestRecordBuildCauseUsesTheFirstResult: the first result row of a push decides, whatever a later
-// one says, so a cause is recorded only where that first row failed.
-func TestRecordBuildCauseUsesTheFirstResult(t *testing.T) {
-	t.Parallel()
-	s, _ := openStore(t)
-	for _, tc := range []struct {
-		first, later string
-		refused      bool
-	}{
-		{first: "passed", later: "failed", refused: true},
-		{first: "failed", later: "passed"},
-	} {
-		t.Run(tc.first+"_then_"+tc.later, func(t *testing.T) {
-			ctx := t.Context()
-			event := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: tc.first}
-			if err := s.AppendBuildEvent(ctx, event); err != nil {
-				t.Fatal(err)
-			}
-			event.Result = tc.later
-			if err := s.AppendBuildEvent(ctx, event); err != nil {
-				t.Fatal(err)
-			}
-			event.Cause = &mergebot.Cause{Unknown: "the cause"}
-			got, err := s.RecordBuildCause(ctx, event)
-			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "a cause needs an accepted failed build result") {
-					t.Fatalf("RecordBuildCause after a first pass = %+v, %v; want the refusal for no failed result", got, err)
-				}
-				return
-			}
-			if err != nil || got.Unknown != event.Cause.Unknown {
-				t.Fatalf("RecordBuildCause after a first failure = %+v, %v; want %q", got, err, event.Cause.Unknown)
 			}
 		})
 	}

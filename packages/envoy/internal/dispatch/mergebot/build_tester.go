@@ -631,10 +631,11 @@ func (read BuildRead) forDecision() BuildRead {
 	return read
 }
 
-func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main bool) error {
-	result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]
+func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main bool) (BuildRead, error) {
+	results := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}
+	result := results[read.State]
 	if result == "" || read.Replayed {
-		return nil
+		return read, nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
 	if main {
@@ -646,21 +647,21 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 	} else if read.TargetReports != nil && read.State != BuildNoResult {
 		if t.PublishTargetReports == nil {
-			return errors.New("the build tester has no CI publisher for target reports")
+			return BuildRead{}, errors.New("the build tester has no CI publisher for target reports")
 		}
 		body, err := json.Marshal(read.TargetReports)
 		if err != nil {
-			return err
+			return BuildRead{}, err
 		}
 		e.TargetReportsDigest = sha256Hex(body)
 		if err := t.PublishTargetReports(ctx, s.Repo, read.TargetReports.Run, read.TargetReports.Commit, body); err != nil {
-			return fmt.Errorf("publish build target reports: %w", err)
+			return BuildRead{}, fmt.Errorf("publish build target reports: %w", err)
 		}
 	}
 	for _, evidence := range read.Evidence {
 		evidence.At = dbNow
 		if err := t.append(ctx, s, push, evidence); err != nil {
-			return err
+			return BuildRead{}, err
 		}
 	}
 	for _, job := range read.Failures.Jobs {
@@ -670,11 +671,26 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 		e.FailedParts = append(e.FailedParts, part)
 	}
-	if err := t.append(ctx, s, push, e); err != nil {
-		return err
+	e.Repo, e.Staging, e.Push = s.Repo, s.ID, push
+	recorded, err := t.Journal.RecordBuildResult(ctx, e)
+	if err != nil {
+		return BuildRead{}, err
 	}
 	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
-	return nil
+	if recorded {
+		return read, nil
+	}
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
+	if err != nil {
+		return BuildRead{}, err
+	}
+	accepted, found := replayResult(events)
+	if !found {
+		return BuildRead{}, fmt.Errorf("the journal kept another result for %s staging %s push %d, and none of the run's events replays it", s.Repo, s.ID, push)
+	}
+	t.log().Info("merge bot: another step recorded the build run's result first; this step acts on that result",
+		"repo", s.Repo, "staging", s.ID, "push", push, "own_result", result, "accepted_result", results[accepted.State])
+	return accepted.forDecision(), nil
 }
 
 func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string) error {
@@ -704,7 +720,7 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 		}
 	}
 	read = read.forDecision()
-	if err := t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
+	if read, err = t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
 		return err
 	}
 	if read.State == BuildNoResult && !read.Replayed {
@@ -732,7 +748,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		}
 	}
 	read = read.forDecision()
-	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
+	if read, err = t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
 		return false, err
 	}
 	switch read.State {

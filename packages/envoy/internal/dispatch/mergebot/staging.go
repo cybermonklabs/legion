@@ -463,6 +463,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		req.Push = true
 		req.Ref = push.Ref
 		req.ExpectSHA = s.SHA
+		if err := b.Stagings.LeaseStands(ctx); err != nil {
+			return false, err
+		}
 		answer, err := b.Builder.Stage(ctx, req)
 		if err != nil {
 			return b.stagingWorkerError(ctx, s, err)

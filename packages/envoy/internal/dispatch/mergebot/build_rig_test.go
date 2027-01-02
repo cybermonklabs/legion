@@ -297,6 +297,10 @@ type memJournal struct {
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.mu.Lock()
+	return j.appendAndUnlock(e)
+}
+
+func (j *memJournal) appendAndUnlock(e BuildEvent) error {
 	if j.refuseAppend != nil {
 		if err := j.refuseAppend(e); err != nil {
 			j.mu.Unlock()
@@ -311,6 +315,21 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.events = append(j.events, kept)
 	j.mu.Unlock()
 	return nil
+}
+
+func (j *memJournal) RecordBuildResult(_ context.Context, e BuildEvent) (bool, error) {
+	if e.Kind != BuildResult {
+		return false, errors.New("an event that is no build result")
+	}
+	j.mu.Lock()
+	if slices.ContainsFunc(j.events, func(recorded BuildEvent) bool {
+		return recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Kind == BuildResult
+	}) {
+		j.mu.Unlock()
+		return false, nil
+	}
+	err := j.appendAndUnlock(e)
+	return err == nil, err
 }
 
 func journaled(e BuildEvent) (BuildEvent, error) {
@@ -608,12 +627,19 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, recorded := range j.events {
-		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
+	first := slices.IndexFunc(j.events, func(recorded BuildEvent) bool {
+		return recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Kind == BuildResult
+	})
+	if first < 0 || j.events[first].Result != "failed" || e.Cause == nil {
+		return Cause{}, errors.New("a cause needs an accepted failed build result")
+	}
+	for _, recorded := range j.events[first+1:] {
+		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Kind == BuildEvidence &&
+			recorded.Job == "" && recorded.Cause != nil {
 			return *recorded.Cause, nil
 		}
 	}
-	e.Kind = BuildEvidence
+	e.Kind, e.Job = BuildEvidence, ""
 	kept, err := journaled(e)
 	if err != nil {
 		return Cause{}, err

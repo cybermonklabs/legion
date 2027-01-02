@@ -5,9 +5,9 @@ body: |-
   asks and messages, and it held the lease of the block index for its whole run. It now has a lease of
   its own, `object-nodes`, and one pass every ten minutes serves all processes of a build, where each
   `worker` process made its own. Each `worker` process opens one more database connection:
-  `store.ConnectionsPerProcess` is 142, and `dispatchConnectionsPerPod` of the infra component with it.
+  `store.ConnectionsPerProcess` is 142 in this release, and `dispatchConnectionsPerPod` of the infra component with it.
   A `worker` process that sets `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases`, needs at least 52
-  there: with 51 it refuses to start.
+  there in this release: with 51 it refuses to start.
   The log line of a pass that wrote something is `dispatch: object pass`; the line `dispatch: block
   index` no longer holds `object_nodes`, `orphans_gone` and `stale_lenses_gone`. The migration
   `20270101165500_object_pass_finished_at` adds one nullable column.

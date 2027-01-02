@@ -198,6 +198,54 @@ func TestMergeBotStagingNamesTheBaseBuildsInsideTheBuildResult(t *testing.T) {
 	}
 }
 
+// TestMergeBotStagingNamesTheBaseBuildsOfTheFirstCauseAfterTheFirstResult: a push's journal can
+// hold two results and two causes from before results were recorded once. The push answers the
+// first result, with the base builds of the first cause recorded after it.
+func TestMergeBotStagingNamesTheBaseBuildsOfTheFirstCauseAfterTheFirstResult(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	causeOf := func(base uuid.UUID) *mergebot.Cause {
+		var cause mergebot.Cause
+		if err := json.Unmarshal([]byte(`{"Complete":true,"BaseBuilds":[{"staging":"`+base.String()+`","push":2}]}`), &cause); err != nil {
+			t.Fatal(err)
+		}
+		return &cause
+	}
+	first, later := uuid.New(), uuid.New()
+	reads := &buildStagingReads{
+		stagings: []mergebot.Staging{{ID: uuid.New(), Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}}},
+		events: map[int][]mergebot.BuildEvent{1: {
+			{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
+			{Kind: mergebot.BuildResult, Result: "failed", RecordedAt: at},
+			{Kind: mergebot.BuildEvidence, Cause: causeOf(first)},
+			{Kind: mergebot.BuildEvidence, Cause: causeOf(later)},
+		}},
+	}
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(answer.Stagings[0].Pushes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answered struct {
+		Build struct {
+			Result struct {
+				BaseRuns []struct {
+					Staging string `json:"staging"`
+				} `json:"base_runs"`
+			} `json:"result"`
+		} `json:"build"`
+	}
+	if err := json.Unmarshal(data, &answered); err != nil {
+		t.Fatal(err)
+	}
+	if base := answered.Build.Result.BaseRuns; len(base) != 1 || base[0].Staging != first.String() {
+		t.Fatalf("the push answered %s; want the base build %s of the first cause, not %s of the later one", data, first, later)
+	}
+}
+
 func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
