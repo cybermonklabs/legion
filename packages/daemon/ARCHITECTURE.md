@@ -1201,6 +1201,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
+- A repository whose installation or name reads keep failing, unanswered or answered with an error, is read again on the refresher's 30 s to 10 min ladder six times, then parks (`readStreak` in `internal/daemon/repository_parking.go`).
+  A read that another caller starts while the read that parks still waits for GitHub goes out too, so unanswered reads can send one read past the six re-reads for each caller that starts one then.
+  A parked repository is read again once an hour for 24 hours, then once every 24 hours after its last read (`parkedBackstop`), for each new issue, spawn or follow that needs it, once on the first answer GitHub gives the daemon for another repository of its owner, and at the daemon's start; every other read on a timer, in the recovery, the follow and the issue reconcile, takes its stored answer.
+  So with no new work, a parked repository's stored error, and each issue queued behind it, lasts at most one hour past GitHub's recovery during the 24 hourly tries, and at most 24 hours past it after them, plus up to 10 minutes for the recovery, the follow or the issue reconcile to run.
+  A retained listing that admission drops is listed again five minutes later by a wake of the issue reconcile for its issue; that wake retries the listing, so it reads a parked repository from its stored answer (`relistDroppedListings` in `internal/daemon/retained_relist.go`).
+  While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
+  An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
+
 - A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
   A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
