@@ -1,0 +1,15 @@
+Fault: Substitute the next pull request for the original one in the default merge task of an issue opened for a pull request.
+Expect: the default of [A-Z]+-[0-9]+ merges .*want one merge task on example-org/source#[0-9]+
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..2e30f3532883 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4795,7 +4795,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
+ 		}
+ 		if task.MergeOpeningPull {
+ 			definition.Repository = snapshot.OpeningPullRequest.Repository
+-			definition.PullRequest = snapshot.OpeningPullRequest.Number
++			definition.PullRequest = snapshot.OpeningPullRequest.Number + 1
+ 			definition.Merges = new(true)
+ 		}
+ 		tasks = append(tasks, definition)
