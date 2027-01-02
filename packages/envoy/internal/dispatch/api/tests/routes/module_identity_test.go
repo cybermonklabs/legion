@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -63,8 +64,11 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "Dispatch's own account, past the broker's rate", Change: brokerRefuses(http.MethodPost, "/v1/person-signins/{id}/revoke", "RATE_LIMITED", http.StatusTooManyRequests), Code: apicode.RateLimited},
 	},
 	"PATCH /api/internal/session-moves/{session_id}": {
-		{Name: "a reserved move with a generation", Change: refusalBody("generation", "2026-12-21T14:25:00Z"), Code: apicode.InvalidInput},
-		{Name: "a Sandbox that no session moves onto", Change: refusalBody("sandbox_uid", callerNoSandbox), Code: apicode.SessionMoveNotFound},
+		{Name: "a generation that is no time", Change: refusalBody("generation", "yesterday"), Code: apicode.InvalidInput},
+		{Name: "a Sandbox that no session reserved", Change: func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.Body = map[string]any{"state": sessionmoves.Consumed, "sandbox_uid": callerNoSandbox, "person": "alice"}
+			return request
+		}, Code: apicode.SessionMoveNotFound},
 	},
 	"PUT /api/internal/session-moves/{session_id}": {
 		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidInput},
