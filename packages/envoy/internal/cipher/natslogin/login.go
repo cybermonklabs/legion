@@ -34,6 +34,8 @@ type Options struct {
 	Log      *slog.Logger
 	// Program is the name that this program's decisions have in the log.
 	Program string
+	// Programs are the programs that may sign in by themselves, and nil lets none in. The broker leaves it out.
+	Programs *natscallout.Programs
 }
 
 // Login is the login's database with its pools and stores, and what a decision needs of them.

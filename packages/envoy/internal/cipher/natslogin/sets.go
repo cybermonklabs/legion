@@ -65,11 +65,12 @@ func OnNewServers(deps natscallout.Deps) natscallout.Deps {
 	return deps
 }
 
-func calloutSettings(nats config.NATSCallout) natscallout.Settings {
+func calloutSettings(options Options) natscallout.Settings {
+	nats := options.NATS
 	return natscallout.Settings{
 		URLs: nats.URLs, URLsSetting: "BROKER_NATS_URLS", SeedFile: nats.SeedFile, IssuerSeedFile: nats.IssuerSeedFile,
 		XKeySeedFile: nats.XKeySeedFile, Services: nats.Services, Account: nats.Account, Protected: nats.Protected,
-		WakeReaders: nats.WakeReaders,
+		WakeReaders: nats.WakeReaders, Programs: options.Programs,
 	}
 }
 
@@ -79,13 +80,13 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, answering func(), failed func(error)) error {
 	nats := login.options.NATS
 	answering = sync.OnceFunc(answering)
-	service, err := natscallout.Start(ctx, calloutSettings(nats), deps)
+	service, err := natscallout.Start(ctx, calloutSettings(login.options), deps)
 	if err != nil {
 		return err
 	}
 	s.today.Store(service)
 	if nats.NativeURLs != nil {
-		go s.answerNewServers(ctx, nats, OnNewServers(deps), answering)
+		go s.answerNewServers(ctx, login.options, OnNewServers(deps), answering)
 	}
 	go func() {
 		level, err := service.Answering(ctx)
@@ -104,8 +105,8 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 
 // answerNewServers starts the auth service of the new servers and calls answering once it answers there. An error of
 // it ends nothing else: today's set goes on, and the gauges of the new one say that it does not answer.
-func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
-	settings := calloutSettings(nats)
+func (s *Sets) answerNewServers(ctx context.Context, options Options, deps natscallout.Deps, answering func()) {
+	nats, settings := options.NATS, calloutSettings(options)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
 	service, err := natscallout.Start(ctx, settings, deps)
 	if err == nil {

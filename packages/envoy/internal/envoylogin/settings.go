@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 )
 
@@ -35,6 +36,7 @@ type Settings struct {
 	DatabaseID        string
 	HubKeys           HubKeys
 	MetricsListenAddr string
+	Programs          *natscallout.Programs
 }
 
 // HubKeys are the public keys of the login in the hub's file.
@@ -81,6 +83,9 @@ func Load(getenv func(string) string) (Settings, error) {
 		return Settings{}, fmt.Errorf("%s must be <address>:<port>: %w", metricsListenSetting, err)
 	}
 	if settings.Login, err = config.LoadNATSLogin(getenv); err != nil {
+		return Settings{}, err
+	}
+	if settings.Programs, err = loadPrograms(getenv, settings.Login.NATS.ServerNames != nil); err != nil {
 		return Settings{}, err
 	}
 	if err := natslogin.RefuseSettings(settings.Login.NATS.SessionPaths); err != nil {

@@ -6031,6 +6031,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a program needs to decide the hub's sign-ins has one place, `internal/cipher/natslogin`, so that two programs decide them the same way: the login's database with its pools, the paths and lists of the sessions, and the auth services at the sets of servers.
   Who answers what a token stands for is the program's own matter, so the package imports neither the broker's token service nor its API, and `checks/subject-order` refuses such an import.
 
+- `envoy-login` alone lets programs in that follow topics (`natslogin.Options.Programs`), and only where its two settings name the Google Cloud projects that are ours and the accounts that agents' pods run as.
+  The broker leaves the field empty, so it lets none in, whatever its settings.
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Three more tables stand with them.
   `login_database` holds an id that tells one database from another.

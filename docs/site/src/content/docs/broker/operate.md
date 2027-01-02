@@ -6288,6 +6288,18 @@ Where a later release has already changed the database, the command changes noth
 release are there, it warns, prints the id and exits 0, so an older release can come back. If one of
 them is missing, it exits 1 and names it: run the command of the later release.
 
+### Programs that sign in at `envoy-login`
+
+`envoy-login` can let in programs that follow topics of Envoy, each with the token of its own service account.
+Without the two settings below it lets none in. The broker has no such setting and lets none in either.
+
+| Setting | Holds | Required |
+| --- | --- | --- |
+| `ENVOY_LOGIN_PROGRAM_GOOGLE_PROJECTS` | The ids of your Google Cloud projects, parted by spaces. A program that follows topics may sign in as a service account of one of them, such as `billing-watch@example-project.iam.gserviceaccount.com`. Google signs a token for an account of anybody's project, so an account of any other project is refused. An account of a Kubernetes cluster whose tokens the program takes needs no entry here. | only for programs that follow topics |
+| `ENVOY_LOGIN_PROGRAM_AGENT_ACCOUNTS` | The accounts that agents' pods run as, parted by spaces: `system:serviceaccount:<namespace>:<account>`, and `google:<name>@<project>.iam.gserviceaccount.com` for a Google account that such a pod can get a token for. None of them signs in as a program, since each agent of such a pod could then read and confirm that program's messages. | with the one above |
+
+**Neither of the two goes without the other, nor without `BROKER_NATS_SERVER_NAMES`.** The program does not start then, nor with an entry in them that it cannot read: a list of agents' accounts that is missing or misspelled would let each agent's pod in. Set them only once Cipher's own part of the login is off at each copy. Cipher lets no such program in, so while both answer, a program would get in at some tries and not at others.
+
 ## After a restore of the broker's database
 
 Dispatch tells the broker once when a person loses a project or becomes a restricted member, or when a project turns private.
