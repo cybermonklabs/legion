@@ -35,11 +35,12 @@ import (
 // component's review can count at the join's head only through the worker's answer that merges of
 // main alone lead from the component's commit to that head.
 //
-// The component's tasks name no pull request: the daemon confirms each with the repository alone,
-// as it confirms any task that names none. The decision refuses a report whose run names another
-// pull request (namedElsewhere), so a component review placed on the component's own pull request
-// would be refused before its carry counts. This test is about the joined tree and the carry, not
-// that rule.
+// The decision counts an attestation of a task that the delivery task needs also where its run
+// names that task's own pull request (spec R25 (2)), not only where it names none. Both rows prove
+// it with the carry. In one, the component's tasks name no pull request: the daemon confirms each
+// with the repository alone, as it confirms any task that names none. In the other, they run on the
+// component's own pull request, #71, which the decision does not refuse as a run that names another
+// pull request.
 //
 // Two controls guard the pass. The merge gate's reads of the same workflow, with no merge candidate
 // tree, name joined_merge_content as the one missing item: the fixture has a joined scope, and the
@@ -47,8 +48,28 @@ import (
 // conflict worker fails on the component: the pass comes from the worker's carry.
 func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToTheHead(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
+	const joinPull = apitest.SettlementPull
 	contract := testserver.NewTourContract(t)
+	for _, row := range []struct {
+		name string
+		// componentPull is the pull request that api and api-review run on, 0 for none.
+		componentPull int
+	}{
+		{name: "components that name no pull request"},
+		{name: "components on their own pull request", componentPull: joinPull + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testJoinedComponentDecision(t, contract, row.componentPull)
+		})
+	}
+}
+
+// testJoinedComponentDecision builds one row's fixture in its own rig and harness, so the rows run
+// in parallel, and makes the row's checks: api and api-review run on componentPull, 0 for none.
+func testJoinedComponentDecision(t *testing.T, contract *testserver.TourContract, componentPull int) {
+	t.Helper()
+	ctx := t.Context()
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 	h := mergewindowtest.NewHarness(t, f.Database, mergewindowtest.CountGitHub())
 	const (
@@ -58,9 +79,12 @@ func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToThe
 		sinkBranch = "joined-verification-sink"
 		apiPath    = "api-component.txt"
 	)
-	// GitHub's reads of Repo and of the join's pull answer the harness's ids, so the project records
-	// Repo's id and each report on the join confirms its pull as production does.
+	// GitHub's reads of Repo and of each pull a report names answer the harness's ids, so the
+	// project records Repo's id and each report confirms its pull as production does.
 	f.ServeTaskPullIdentity(repo, joinPull)
+	if componentPull != 0 {
+		f.ServeTaskPullIdentity(repo, componentPull)
+	}
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
 	// The decision of a Legion pull request names a design gate that is not open as missing.
 	h.Exec(`insert into design_gate_publications(issue, published_at, open, open_present) values ($1, now(), true, true)
@@ -86,23 +110,26 @@ func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToThe
 		t.Fatalf("the join %s does not keep the reviewed API content", joinHead)
 	}
 
-	push := func(branch, head string) {
+	openPull := func(number int, branch, head string) {
 		t.Helper()
 		ref := "refs/heads/" + branch
 		git("push", "--quiet", "origin", head+":"+ref)
 		if observed := h.Origin.Git(t, h.Origin.Repository(), "rev-parse", ref); observed != head {
 			t.Fatalf("observed %s at %s, want %s", ref, observed, head)
 		}
+		if number == 0 {
+			return
+		}
+		h.Open(number, f.Issue.Key, head, branch, "main")
+		apitest.VerifyFixturePullRepository(t, f.Database, repo, number)
+		h.Exec(`update pull_request_heads
+			set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+			where repo = $1 and number = $2`, repo, number, base)
 	}
 	// The component's commit is pushed to its own branch, so the origin holds it apart from the
-	// join, but no pull request is opened for it.
-	push(apiBranch, apiHead)
-	push(sinkBranch, joinHead)
-	h.Open(joinPull, f.Issue.Key, joinHead, sinkBranch, "main")
-	apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
-	h.Exec(`update pull_request_heads
-		set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
-		where repo = $1 and number = $2`, repo, joinPull, base)
+	// join. Its pull request, where the row has one, is open on main at B, as the join's is.
+	openPull(componentPull, apiBranch, apiHead)
+	openPull(joinPull, sinkBranch, joinHead)
 
 	f.SetPlan(t,
 		map[string]any{"id": "api", "role": "implementer", "merges": false},
@@ -128,8 +155,8 @@ func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToThe
 		response := apitest.WantStatus(t, "confirm "+task,
 			f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, input), http.StatusOK)
 		contract.Hold(t, launchConfirm, response)
-		// Each launch freezes main at B as its review base: a review on the join takes the join's
-		// pull base, and every other launch the window's base. The component's joined scope is then
+		// Each launch freezes main at B as its review base: a review on a pull request takes that
+		// pull's base, and every other launch the window's base. The component's joined scope is then
 		// {B, apiHead}, which the control below names.
 		if got := apitest.DecodeBody[report.Confirmation](t, response); got.ReportWriteRoute != report.DurableWriteRoute || got.ReviewBase != base {
 			t.Fatalf("%s's confirmation has report route %q and review base %s, want %q and main %s",
@@ -137,8 +164,8 @@ func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToThe
 		}
 		return f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: "pass", Commit: commit, Body: body})
 	}
-	apiWork := run("api", f.Worker(t, "session-joined-api"), apiHead, 0, "{}")
-	apiReview := run("api-review", f.Worker(t, "session-joined-api-review"), apiHead, 0, "{}")
+	apiWork := run("api", f.Worker(t, "session-joined-api"), apiHead, componentPull, "{}")
+	apiReview := run("api-review", f.Worker(t, "session-joined-api-review"), apiHead, componentPull, "{}")
 	join := run("join", f.Worker(t, "session-joined-joiner"), joinHead, joinPull, "")
 	finalReview := run("final-review", f.Worker(t, "session-joined-final-review"), joinHead, joinPull, "{}")
 	owner := f.Worker(t, "session-joined-architect")
@@ -174,11 +201,14 @@ func TestTheVerificationDecisionCountsAJoinedComponentThatMergesOfMainCarryToThe
 	if sink := apitest.TaskAttemptIn(t, *w, join.Run); !slices.Equal(sink.Inputs, []workflowstore.AttemptInput{{Attempt: apiWork.Run}}) {
 		t.Fatalf("the join's inputs are %+v, want the API component attempt %s alone", sink.Inputs, apiWork.Run)
 	}
-	// namedElsewhere reads this pull request: the component's reports must name none, or the
-	// decision would refuse the review for that rule and not for its carry.
+	// namedElsewhere reads this pull request: the component's reports must name exactly the row's
+	// pull request, so the row decides the placement the decision sees.
 	for _, receipt := range []report.Receipt{apiWork, apiReview} {
-		if component := apitest.TaskAttemptIn(t, *w, receipt.Run); workflowstore.ResultPullRequest(&component) != nil {
-			t.Fatalf("the component report %s names %+v, want no pull request", receipt.ID, workflowstore.ResultPullRequest(&component))
+		component := apitest.TaskAttemptIn(t, *w, receipt.Run)
+		named := workflowstore.ResultPullRequest(&component)
+		if componentPull == 0 && named != nil ||
+			componentPull != 0 && (named == nil || named.Number != componentPull || !strings.EqualFold(named.Repository, repo)) {
+			t.Fatalf("the component report %s names %+v, want %s#%d (0 for none)", receipt.ID, named, repo, componentPull)
 		}
 	}
 
