@@ -337,7 +337,7 @@ func (p *storedEditionPart) made() int {
 	return p.revisions[0]
 }
 
-func (p *storedEditionPart) changedIn(edition int) time.Time {
+func (p *storedEditionPart) changedIn(edition int, moved bool) time.Time {
 	var at time.Time
 	if p.changedRevision == edition {
 		at = p.changedAt
@@ -345,7 +345,7 @@ func (p *storedEditionPart) changedIn(edition int) time.Time {
 	if len(p.revisions) == 0 {
 		return at
 	}
-	if p.madeAt != nil && !p.unheard && p.revisions[0] == edition && p.madeAt.After(at) {
+	if p.madeAt != nil && !p.unheard && !moved && p.revisions[0] == edition && p.madeAt.After(at) {
 		at = *p.madeAt
 	}
 	if p.removedAt != nil && p.revisions[len(p.revisions)-1] == edition && p.removedAt.After(at) {
@@ -374,7 +374,7 @@ func (c *storedComment) match(awake func() error) (textEditionsMatch, error) {
 			return positions[first.id] - positions[second.id]
 		})
 	}
-	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, awake)
+	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, c.moved, awake)
 }
 
 type editionTime struct {
@@ -408,7 +408,7 @@ func (c *storedComment) times(rows []textEditionRow) []editionTime {
 		}
 		var changed time.Time
 		for _, part := range c.parts {
-			if at := part.changedIn(row.number); at.After(changed) {
+			if at := part.changedIn(row.number, c.moved); at.After(changed) {
 				changed = at
 			}
 		}

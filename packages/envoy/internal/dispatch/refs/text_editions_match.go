@@ -55,8 +55,8 @@ type textEditionsMatch struct {
 	gaveUp int
 }
 
-func matchTextEditions(wordings []*wordingCut, editions [][]editionPart, created *wordingCut, deleted bool, awake func() error) (textEditionsMatch, error) {
-	m := editionMatcher{wordings: wordings, deleted: deleted, awake: awake, gaveUp: map[*wordingCut]bool{}}
+func matchTextEditions(wordings []*wordingCut, editions [][]editionPart, created *wordingCut, deleted, moved bool, awake func() error) (textEditionsMatch, error) {
+	m := editionMatcher{wordings: wordings, deleted: deleted, moved: moved, awake: awake, gaveUp: map[*wordingCut]bool{}}
 	for _, parts := range editions {
 		m.editions = append(m.editions, newEditionTexts(parts))
 	}
@@ -75,6 +75,7 @@ type editionMatcher struct {
 	wordings []*wordingCut
 	editions []editionTexts
 	deleted  bool
+	moved    bool
 	awake    func() error
 	gaveUp   map[*wordingCut]bool
 	match    textEditionsMatch
@@ -92,6 +93,9 @@ func (m *editionMatcher) numbersByOrder() []int {
 		if !m.repeated(index) {
 			earlier = append(earlier, index)
 		}
+	}
+	if m.moved {
+		earlier = earlier[max(len(earlier)-(len(m.editions)-1), 0):]
 	}
 	without := max(len(m.editions)-1-len(earlier), 0)
 	for order, index := range earlier {
