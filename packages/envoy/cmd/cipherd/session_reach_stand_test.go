@@ -61,43 +61,62 @@ type reachStand struct {
 
 func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
+	at(t, `newReachStand: s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)`)
 	s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)
+	at(t, `newReachStand: s.makesReachStores(t)`)
 	s.makesReachStores(t)
+	at(t, `newReachStand: s.letsIn(t, startsOnNative)`)
 	s.letsIn(t, startsOnNative)
+	at(t, `newReachStand: s.startsPrograms(t)`)
 	s.startsPrograms(t)
+	at(t, `newReachStand: return s`)
 	return s
 }
 
 // newReachServers starts the servers, and no program yet. Login is the build of the auth service.
 func newReachServers(t *testing.T, login cmdtest.Command, onNewServers bool) *reachStand {
 	t.Helper()
+	at(t, `newReachServers: keys := testnats.NewCalloutKeys(t)`)
 	keys := testnats.NewCalloutKeys(t)
+	at(t, `newReachServers: seed, key := testnats.User(t)`)
 	seed, key := testnats.User(t)
+	at(t, `newReachServers: binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", `)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", Target: "../../internal/testnats/cmd/hubprocess"})
+	at(t, `newReachServers: hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, add`)
 	hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, address string) string { return address },
 		testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	at(t, `newReachServers: s := &reachStand{`)
 	s := &reachStand{
 		setsStand: &setsStand{pathStand: newPathStandAt(t, storetest.URL(t), login, keys, hubs[0].URL()), makerSeed: seed},
 		makers:    map[string]*nats.Conn{}, passes: make(chan native.RolePassRequest, 8),
 		transports: map[string]string{"TCP": hubs[0].URL(), "WebSocket": hubs[0].WebSocketURL()},
 	}
+	at(t, `newReachServers: for _, hub := range hubs {`)
 	for _, hub := range hubs {
 		s.todays = append(s.todays, hub.URL())
 	}
+	at(t, `newReachServers: s.sessions = s.todays`)
 	s.sessions = s.todays
+	at(t, `newReachServers: s.signsInMaker(t, "", hubs[0].URL(), seed)`)
 	s.signsInMaker(t, "", hubs[0].URL(), seed)
+	at(t, `newReachServers: if onNewServers {`)
 	if onNewServers {
 		s.startsNewServers(t, keys)
 	}
+	at(t, `newReachServers: s.env = slices.DeleteFunc(s.env, func(line string) bool { return strin`)
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
+	at(t, `newReachServers: s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.N`)
 	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
+	at(t, `newReachServers: return s`)
 	return s
 }
 
 // letsIn starts the auth service, one process for each path that it gives a new session.
 func (s *reachStand) letsIn(t *testing.T, newSessions ...string) {
 	t.Helper()
+	at(t, `letsIn: var processes [][]string`)
 	var processes [][]string
+	at(t, `letsIn: for _, starts := range newSessions {`)
 	for _, starts := range newSessions {
 		settings := []string{offersNative, starts}
 		if s.native != nil {
@@ -105,6 +124,7 @@ func (s *reachStand) letsIn(t *testing.T, newSessions ...string) {
 		}
 		processes = append(processes, settings)
 	}
+	at(t, `letsIn: s.start(t, processes...)`)
 	s.start(t, processes...)
 }
 
@@ -172,9 +192,13 @@ func jetStreamOf(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 
 func (s *reachStand) makesReachStores(t *testing.T) {
 	t.Helper()
+	at(t, `makesReachStores: made := []nats.StreamConfig{fanouttest.MailboxStream(64<<20, id.New())`)
 	made := []nats.StreamConfig{fanouttest.MailboxStream(64<<20, id.New()), fanouttest.FanoutBucket(id.New())}
+	at(t, `makesReachStores: wanted := []string{topology.SessionRecordsBucket, topology.PrivateProj`)
 	wanted := []string{topology.SessionRecordsBucket, topology.PrivateProjectsBucket, topology.PresenceBucket, topology.FanoutLivenessBucket, native.TransfersBucket}
+	at(t, `makesReachStores: transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: nativ`)
 	transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}
+	at(t, `makesReachStores: for _, store := range append(topology.Declared(), transfers) {`)
 	for _, store := range append(topology.Declared(), transfers) {
 		if !slices.Contains(wanted, strings.TrimPrefix(store.Name(), "KV_")) {
 			continue
@@ -190,6 +214,7 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		}
 		made = append(made, declared)
 	}
+	at(t, `makesReachStores: for _, stream := range made {`)
 	for _, stream := range made {
 		stream.MaxBytes = -1
 		if _, err := jetStreamOf(t, s.maker(stream.Name)).StreamInfo(stream.Name); errors.Is(err, nats.ErrStreamNotFound) {
@@ -199,29 +224,43 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		}
 	}
 
+	at(t, `makesReachStores: log, err := bus.ConnectOwningStream(s.todays, bus.WithReplicas(3), bus`)
 	log, err := bus.ConnectOwningStream(s.todays, bus.WithReplicas(3), bus.WithCredential(testnats.SeedOption(t, s.makerSeed), nil))
+	at(t, `makesReachStores: if err != nil {`)
 	if err != nil {
 		t.Fatalf("make the log as the listener does: %v", err)
 	}
+	at(t, `makesReachStores: log.Close()`)
 	log.Close()
+	at(t, `makesReachStores: ctx, todays := testwait.Context(t), jetStreamOf(t, s.makers[""])`)
 	ctx, todays := testwait.Context(t), jetStreamOf(t, s.makers[""])
+	at(t, `makesReachStores: info, err := todays.StreamInfo(bus.Stream, nats.Context(ctx))`)
 	info, err := todays.StreamInfo(bus.Stream, nats.Context(ctx))
+	at(t, `makesReachStores: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `makesReachStores: logged := fanouttest.LogStream(info.Config)`)
 	logged := fanouttest.LogStream(info.Config)
+	at(t, `makesReachStores: testnats.UpdateStream(t, todays, logged)`)
 	testnats.UpdateStream(t, todays, logged)
+	at(t, `makesReachStores: for _, reader := range topology.FanoutReaders() {`)
 	for _, reader := range topology.FanoutReaders() {
 		if _, err := jetStreamOf(t, s.maker(reader.Stream)).AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
 			t.Fatalf("make the reader %s: %v", reader.Consumer.Config.Durable, err)
 		}
 	}
+	at(t, `makesReachStores: now := time.Now()`)
 	now := time.Now()
+	at(t, `makesReachStores: record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord`)
 	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
+	at(t, `makesReachStores: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `makesReachStores: s.puts(t, native.PresenceBucket, native.ReadServiceKey, record)`)
 	s.puts(t, native.PresenceBucket, native.ReadServiceKey, record)
+	at(t, `makesReachStores: s.puts(t, topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey`)
 	s.puts(t, topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(now.UTC().Format(time.RFC3339)))
 }
 
@@ -239,23 +278,35 @@ type mailProgram interface {
 
 func (s *reachStand) startsPrograms(t *testing.T) {
 	t.Helper()
+	at(t, `startsPrograms: logs := &logtest.Buffer{}`)
 	logs := &logtest.Buffer{}
+	at(t, `startsPrograms: logger := slog.New(slog.NewJSONHandler(logs, nil))`)
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	at(t, `startsPrograms: t.Cleanup(func() {`)
 	t.Cleanup(func() {
 		if said := logs.String(); t.Failed() {
 			t.Logf("the programs said at last:\n%s", said[max(0, len(said)-20_000):])
 		}
 	})
+	at(t, `startsPrograms: values := service.Values{LogURLs: s.todays, TokenFile: s.tokenOf(t, co`)
 	values := service.Values{LogURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSFanout), QuietCopies: 1}
+	at(t, `startsPrograms: reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tokenOf(t, co`)
 	reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSCatchupStore)}
+	at(t, `startsPrograms: if s.native != nil {`)
 	if s.native != nil {
 		values.NativeURLs, reads.NativeNATSURLs = s.sessions, s.sessions
 	}
+	at(t, `startsPrograms: fanout := service.New(values, logger, clock.Real(), service.Copying(va`)
 	fanout := service.New(values, logger, clock.Real(), service.Copying(values))
+	at(t, `startsPrograms: fanout.Hook(service.Hooks{})`)
 	fanout.Hook(service.Hooks{})
+	at(t, `startsPrograms: runs(t, "fan-out", fanout)`)
 	runs(t, "fan-out", fanout)
+	at(t, `startsPrograms: s.comparesLists(t)`)
 	s.comparesLists(t)
+	at(t, `startsPrograms: runs(t, "the read service", catchup.New(reads, logger, clock.Real()))`)
 	runs(t, "the read service", catchup.New(reads, logger, clock.Real()))
+	at(t, `startsPrograms: s.servesRoles(t, logger)`)
 	s.servesRoles(t, logger)
 }
 
@@ -413,45 +464,64 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 
 func (s *reachStand) joinsAs(t *testing.T, as pathSession, address string, confirms bool) *reachSession {
 	t.Helper()
+	at(t, `joinsAs: name := as.name`)
 	name := as.name
+	at(t, `joinsAs: p := &reachSession{`)
 	p := &reachSession{
 		pathSession: as, confirms: confirms, instance: id.New(),
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
+	at(t, `joinsAs: login := p.client(t, s.brokers[0])`)
 	login := p.client(t, s.brokers[0])
+	at(t, `joinsAs: token, err := login.Token(testwait.Context(t))`)
 	token, err := login.Token(testwait.Context(t))
+	at(t, `joinsAs: if err != nil {`)
 	if err != nil {
 		t.Fatalf("sign in %s: %v", name, err)
 	}
+	at(t, `joinsAs: if token.Path != "native" || token.PathProblem != "" {`)
 	if token.Path != "native" || token.PathProblem != "" {
 		t.Fatalf("the token of %s names the path %q and the problem %q, want native and none", name, token.Path, token.PathProblem)
 	}
+	at(t, `joinsAs: if p.authority, err = token.Authority(); err != nil {`)
 	if p.authority, err = token.Authority(); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: if p.contextID, err = p.authority.ContextID(name); err != nil {`)
 	if p.contextID, err = p.authority.ContextID(name); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: option, _ := natscred.Session(login)`)
 	option, _ := natscred.Session(login)
+	at(t, `joinsAs: if p.rights, err = nativeclient.NewRights(name, p.authority, option); `)
 	if p.rights, err = nativeclient.NewRights(name, p.authority, option); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: p.rights.NATS = append(p.rights.NATS, nats.IgnoreDiscoveredServers())`)
 	p.rights.NATS = append(p.rights.NATS, nats.IgnoreDiscoveredServers())
+	at(t, `joinsAs: if token.PathPlace != nil {`)
 	if token.PathPlace != nil {
 		p.rights.PathChange = new(uint64(*token.PathPlace))
 	}
+	at(t, `joinsAs: presence := native.Presence{Plugin: "example", PluginVersion: "1", Mac`)
 	presence := native.Presence{Plugin: "example", PluginVersion: "1", MachineID: "example", Host: "example", Dir: "/", Title: name}
+	at(t, `joinsAs: p.library, err = nativeclient.Start(nativeclient.Config{`)
 	p.library, err = nativeclient.Start(nativeclient.Config{
 		Session: name, ClientInstanceID: p.instance, Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
 		Dial: nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{address}, Session: name, Name: name}),
 		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: token.PathPlace == nil || *token.PathPlace == 0},
 	})
+	at(t, `joinsAs: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: t.Cleanup(p.library.Close)`)
 	t.Cleanup(p.library.Close)
+	at(t, `joinsAs: testwait.Receive(t, name+" to have a list of topics", p.topics)`)
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
+	at(t, `joinsAs: p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(add`)
 	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
+	at(t, `joinsAs: return p`)
 	return p
 }
 
@@ -522,4 +592,11 @@ func (p *reachSession) asksReadService(t *testing.T, verb, requestID string, bod
 		t.Fatal(err)
 	}
 	return p.asks(t, subject, replies, requestID, body)
+}
+
+var began = time.Now()
+
+func at(t *testing.T, what string) {
+	t.Helper()
+	t.Logf("AT %6.2f %s", time.Since(began).Seconds(), what)
 }

@@ -30,30 +30,45 @@ import (
 // has its program on today's servers alone: it takes one list of servers, and its groups stand beside the log.
 func newWorkStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
+	at(t, `newWorkStand: s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)`)
 	s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)
+	at(t, `newWorkStand: s.makesReachStores(t)`)
 	s.makesReachStores(t)
+	at(t, `newWorkStand: s.letsIn(t, startsOnNative)`)
 	s.letsIn(t, startsOnNative)
+	at(t, `newWorkStand: s.startsMailPrograms(t)`)
 	s.startsMailPrograms(t)
+	at(t, `newWorkStand: if onNewServers {`)
 	if onNewServers {
 		s.servesRoles(t, slog.New(slog.DiscardHandler))
 		return s
 	}
+	at(t, `newWorkStand: s.makesRoleStores(t)`)
 	s.makesRoleStores(t)
+	at(t, `newWorkStand: startsProgram(t, "role-service", "ENVOY_ROLE_LISTEN_ADDR=:", "NATS_URL`)
 	startsProgram(t, "role-service", "ENVOY_ROLE_LISTEN_ADDR=:", "NATS_URLS="+strings.Join(s.todays, ","), "NATS_SERVICE_TOKEN_FILE="+s.tokenOf(t, config.NATSRoleService))
+	at(t, `newWorkStand: return s`)
 	return s
 }
 
 // startsMailPrograms runs the built programs of fan-out and the read service.
 func (s *reachStand) startsMailPrograms(t *testing.T) {
 	t.Helper()
+	at(t, `startsMailPrograms: todays, sessions := strings.Join(s.todays, ","), strings.Join(s.sessio`)
 	todays, sessions := strings.Join(s.todays, ","), strings.Join(s.sessions, ",")
+	at(t, `startsMailPrograms: fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS_TOKEN_FIL`)
 	fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSFanout)}
+	at(t, `startsMailPrograms: reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVOY_CATCHUP_`)
 	reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSCatchupStore)}
+	at(t, `startsMailPrograms: if s.native != nil {`)
 	if s.native != nil {
 		fanout, reads = append(fanout, "NATIVE_NATS_URLS="+sessions), append(reads, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+sessions)
 	}
+	at(t, `startsMailPrograms: startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fanout...)`)
 	startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fanout...)
+	at(t, `startsMailPrograms: s.comparesLists(t)`)
 	s.comparesLists(t)
+	at(t, `startsMailPrograms: startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", reads...)`)
 	startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", reads...)
 }
 
@@ -94,8 +109,11 @@ func startsProgram(t *testing.T, name, listens string, settings ...string) {
 // makesRoleStores makes the stores of the role service that are not there yet, and gives it every role.
 func (s *reachStand) makesRoleStores(t *testing.T) {
 	t.Helper()
+	at(t, `makesRoleStores: maker := s.makers[""]`)
 	maker := s.makers[""]
+	at(t, `makesRoleStores: js, ctx := jetStreamOf(t, maker), testwait.Context(t)`)
 	js, ctx := jetStreamOf(t, maker), testwait.Context(t)
+	at(t, `makesRoleStores: for name, config := range rolestoretest.Configs() {`)
 	for name, config := range rolestoretest.Configs() {
 		switch info, err := js.StreamInfo(name, nats.Context(ctx)); {
 		case errors.Is(err, nats.ErrStreamNotFound):
@@ -110,6 +128,7 @@ func (s *reachStand) makesRoleStores(t *testing.T) {
 			}
 		}
 	}
+	at(t, `makesRoleStores: rolestoretest.Serve(t, maker, roles.Group{Side: roles.GroupService}, r`)
 	rolestoretest.Serve(t, maker, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
 }
 
@@ -131,9 +150,13 @@ func TestEachServiceDoesItsWorkUnderItsOwnLogin(t *testing.T) {
 // them until the session has confirmed them.
 func (s *reachStand) requireMailRound(t *testing.T, p *reachSession) {
 	t.Helper()
+	at(t, `requireMailRound: const topic = "notifications.team.example.round"`)
 	const topic = "notifications.team.example.round"
+	at(t, `requireMailRound: p.follows(t, topic)`)
 	p.follows(t, topic)
+	at(t, `requireMailRound: p.requireGets(t, s.publishes(t, contracts.LegacyAgentSubject(p.name)),`)
 	p.requireGets(t, s.publishes(t, contracts.LegacyAgentSubject(p.name)), s.publishes(t, topic))
+	at(t, `requireMailRound: testwait.Until(t, "the read service to list no mail", func() ([]native`)
 	testwait.Until(t, "the read service to list no mail", func() ([]native.SessionMailCopy, bool) {
 		page := p.readsMail(t, native.SessionMailRequest{})
 		return page.Copies, len(page.Copies) == 0
@@ -143,6 +166,7 @@ func (s *reachStand) requireMailRound(t *testing.T, p *reachSession) {
 // requireRoleRound has one session send to a role that the other holds.
 func (s *reachStand) requireRoleRound(t *testing.T, holder, sender *reachSession) {
 	t.Helper()
+	at(t, `requireRoleRound: if s.native != nil {`)
 	if s.native != nil {
 		if answer := sender.sendsToARole(t, sender.name); answer.Outcome != native.RoleSendOutcomeDelivered {
 			t.Fatalf("the role service answers %+v, want delivered", answer)
@@ -152,10 +176,13 @@ func (s *reachStand) requireRoleRound(t *testing.T, holder, sender *reachSession
 		}
 		return
 	}
+	at(t, `requireRoleRound: claim, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Ro`)
 	claim, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: "reviewer", Project: project, ClientInstanceID: holder.instance, Mode: native.RoleClaimModeSoft})
+	at(t, `requireRoleRound: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `requireRoleRound: held := native.HeldRole{Role: "reviewer", Project: project, HolderEpoc`)
 	held := native.HeldRole{Role: "reviewer", Project: project, HolderEpoch: testwait.Until(t, "the session to hold the role", func() (native.RoleClaimAnswer, bool) {
 		answer, err := native.DecodeRoleClaimAnswer(holder.asksRoleService(t, native.RoleCallVerbClaim, claim))
 		if err != nil {
@@ -163,20 +190,27 @@ func (s *reachStand) requireRoleRound(t *testing.T, holder, sender *reachSession
 		}
 		return answer, answer.Result == native.RoleClaimResultHeld
 	}).HolderEpoch}
+	at(t, `requireRoleRound: if answer := sender.sendsToARole(t, sender.name); answer.Outcome != na`)
 	if answer := sender.sendsToARole(t, sender.name); answer.Outcome != native.RoleSendOutcomeDelivered {
 		t.Fatalf("the role service answers %+v, want delivered", answer)
 	}
+	at(t, `requireRoleRound: request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequ`)
 	request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held})
+	at(t, `requireRoleRound: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `requireRoleRound: page, err := native.DecodeRoleCatchupAnswer(holder.asksRoleService(t, `)
 	page, err := native.DecodeRoleCatchupAnswer(holder.asksRoleService(t, native.RoleCallVerbCatchup, request))
+	at(t, `requireRoleRound: if err != nil || len(page.Copies) != 1 || !strings.Contains(page.Copie`)
 	if err != nil || len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, "read this") {
 		t.Fatalf("the role's mail is %+v (%v), want the one message", page, err)
 	}
+	at(t, `requireRoleRound: if request, err = native.EncodeRoleReceiptRequest(native.RoleReceiptRe`)
 	if request, err = native.EncodeRoleReceiptRequest(native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq}); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `requireRoleRound: if done, err := native.DecodeRoleEndAnswer(holder.asksRoleService(t, n`)
 	if done, err := native.DecodeRoleEndAnswer(holder.asksRoleService(t, native.RoleCallVerbReceipt, request)); err != nil || done.Result != native.RoleEndResultDone {
 		t.Errorf("the role service answers the receipt %+v (%v), want done", done, err)
 	}
@@ -198,6 +232,7 @@ func (p *reachSession) asksRoleService(t *testing.T, verb string, body []byte) [
 
 // requireNoLoginForAPod asks for each program's login with the token of an agent's pod.
 func (s *reachStand) requireNoLoginForAPod(t *testing.T) {
+	at(t, `requireNoLoginForAPod: for _, p := range programsOnNewServers() {`)
 	for _, p := range programsOnNewServers() {
 		if s.native == nil {
 			p.user = userOnTodaysServers(p)

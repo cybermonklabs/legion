@@ -82,22 +82,35 @@ func (p *pathStand) movesSessions(t *testing.T, old oldSide) *moveStand {
 
 func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest.Options) (side oldSide) {
 	t.Helper()
+	at(t, `startOldSide: options.NATSURL, options.MachineID, options.Token, options.Unprovision`)
 	options.NATSURL, options.MachineID, options.Token, options.Unprovisioned = s.hub, livetest.Machine, movesClientToken, true
+	at(t, `startOldSide: options.Env = append(options.Env, bus.NkeySeedEnvVar+"="+seed)`)
 	options.Env = append(options.Env, bus.NkeySeedEnvVar+"="+seed)
+	at(t, `startOldSide: listenertest.Provision(t, s.hub, options.Env)`)
 	listenertest.Provision(t, s.hub, options.Env)
+	at(t, `startOldSide: admin, err := testnats.ConnectSeed(t, s.hub, seed)`)
 	admin, err := testnats.ConnectSeed(t, s.hub, seed)
+	at(t, `startOldSide: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `startOldSide: t.Cleanup(admin.Close)`)
 	t.Cleanup(admin.Close)
+	at(t, `startOldSide: side.admin = admin`)
 	side.admin = admin
+	at(t, `startOldSide: if side.js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {`)
 	if side.js, err = admin.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `startOldSide: transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: nativ`)
 	transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, Storage: nats.MemoryStorage}}.Config()
+	at(t, `startOldSide: transfers.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New`)
 	transfers.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	at(t, `startOldSide: testnats.CreateStreamOn(t, admin, transfers)`)
 	testnats.CreateStreamOn(t, admin, transfers)
+	at(t, `startOldSide: side.listener = listenertest.Start(t, options)`)
 	side.listener = listenertest.Start(t, options)
+	at(t, `startOldSide: testwait.Until(t, "the listener to serve, with its own consumer", func`)
 	testwait.Until(t, "the listener to serve, with its own consumer", func() (string, bool) {
 		answer, err := http.Get(side.listener.URL + "/healthz")
 		if err != nil {
@@ -110,6 +123,7 @@ func (s *pathStand) startOldSide(t *testing.T, seed string, options listenertest
 		}
 		return answer.Status + ", " + health.Role, answer.StatusCode == http.StatusOK && health.Role == listenerwire.RoleActive
 	})
+	at(t, `startOldSide: return side`)
 	return side
 }
 
@@ -211,12 +225,17 @@ func (s *moveStand) newMover(t *testing.T, name string, broker *brokerProcess, p
 
 func (s *moveStand) mover(t *testing.T, name string) *realMover {
 	t.Helper()
+	at(t, `mover: m := s.newMover(t, name, s.brokers[0], "legacy")`)
 	m := s.newMover(t, name, s.brokers[0], "legacy")
+	at(t, `mover: m.oldLogin = m.login.admitted(t, m.oldToken, "legacy")`)
 	m.oldLogin = m.login.admitted(t, m.oldToken, "legacy")
+	at(t, `mover: if answer := m.registers(t); answer.status != http.StatusOK {`)
 	if answer := m.registers(t); answer.status != http.StatusOK {
 		t.Fatalf("the registration of %s answered %d %s", m.id, answer.status, answer.body)
 	}
+	at(t, `mover: m.confirmed = m.mail(t, "first")`)
 	m.confirmed = m.mail(t, "first")
+	at(t, `mover: testwait.Until(t, m.id+" to have confirmed its first message", func() `)
 	testwait.Until(t, m.id+" to have confirmed its first message", func() (string, bool) {
 		info := m.consumer(t)
 		if info == nil {
@@ -224,8 +243,11 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 		}
 		return fmt.Sprintf("confirmed %d", info.AckFloor.Stream), info.AckFloor.Stream >= m.confirmed
 	})
+	at(t, `mover: m.unread = m.mail(t, "unread")`)
 	m.unread = m.mail(t, "unread")
+	at(t, `mover: m.hears(t, "unread")`)
 	m.hears(t, "unread")
+	at(t, `mover: return m`)
 	return m
 }
 
