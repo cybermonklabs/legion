@@ -11,11 +11,11 @@ set -euo pipefail
   exit 2
 }
 if [ "$1" = told ]; then
-  "$AGENT_STAGING" read "$2" published |
+  env "$AGENT_STAGING" read "$2" published |
     jq -c '[.[] | .payload | objects | select(.kind == "volume-near-full") | .volume | objects]'
   exit
 fi
-pod=$("$AGENT_STAGING" read "$2" pod | jq -r '.name // empty')
+pod=$(env "$AGENT_STAGING" read "$2" pod | jq -r '.name // empty')
 [ -n "$pod" ] || { echo "$2 has no pod" >&2; exit 1; }
 kube=(--kubeconfig /dev/null)
 [ -z "${AGENT_STAGING_CONTEXT:-}" ] || kube=(--context "$AGENT_STAGING_CONTEXT")

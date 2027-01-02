@@ -135,6 +135,8 @@ var stepsKeepingTheirAnswer = map[string]string{
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
+// The tour's keyed writes are walked in eight parts, each of every eighth step on a tour of its own: in four
+// parts, a part took up to 59.4 s, near the 60 s case cap.
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
 	repeatHiddenPart(t)
@@ -155,12 +157,36 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 	repeatHiddenPart(t)
 }
 
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
 func repeatHiddenParts() []func(*testing.T) {
 	return []func(*testing.T){
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8,
 	}
 }
 
