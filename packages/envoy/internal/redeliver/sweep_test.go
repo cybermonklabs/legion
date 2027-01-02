@@ -2308,7 +2308,7 @@ func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 // (Limits.PreviewStrike), so a dry run that GitHub rate-limited saved no backoff. A dry run here
 // must save no backoff and no strike. Fails at 7fd6caff, whose dry run strikes the hold as a real
 // run does, and with the control that restores that strike
-// (controls/fb11/fb11-2-dry-run-strike.patch, which controls/round2/d5b.patch was before the strike
+// (controls/fb17/fb11-2-dry-run-strike.patch, which controls/round2/d5b.patch was before the strike
 // moved; controls/d5b.patch, round 1's, does not build).
 func TestADryRunAfterARateRefusalSavesNoBackoff(t *testing.T) {
 	t.Parallel()
