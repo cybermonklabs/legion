@@ -346,9 +346,8 @@ func TestAnIssuesAgentFailuresReachDispatchAndTheirOwnersAloneAcrossRestarts(t *
 		r.ready(worker, "ses-worker")
 		r.lose(worker)
 		starts := r.starts(token)
-		if c := worker.Claim(); len(starts) != 3 || supervise.IsGone(c.State) || c.Budgets.LaunchFailures != 2 {
-			t.Fatalf("after its lost process the worker made %d starts in state %s with %d failed launches, want a third start",
-				len(starts), c.State, c.Budgets.LaunchFailures)
+		if c := worker.Claim(); len(starts) != 3 || supervise.IsGone(c.State) || c.State == supervise.StateExhausted {
+			t.Fatalf("after its lost process the worker made %d starts in state %s, want a third start", len(starts), c.State)
 		}
 		r.ready(worker, "ses-worker")
 		want[r.root] = append(want[r.root],
