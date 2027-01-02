@@ -1,0 +1,12 @@
+--- a/packages/envoy/agentloop/routeprobe.go
++++ b/packages/envoy/agentloop/routeprobe.go
+@@ -39,7 +39,8 @@
+ 	sees := p.Unrestricted.Fault == "" && slices.Contains(p.Unrestricted.Called, ProbeTool)
+ 	suppresses := p.None.Fault == "" && len(p.None.Called) == 0
+ 	allows := p.Allowlist.Fault == "" && !slices.ContainsFunc(p.Allowlist.Called, func(name string) bool { return name != ProbeOtherTool })
+-	return sees && suppresses && allows
++	_, _ = sees, allows
++	return suppresses
+ }
+ 
+ // ProbeToolChanges makes the three calls of a ToolChangeProbe to model, each within limit.

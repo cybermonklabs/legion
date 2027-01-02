@@ -3,6 +3,7 @@ package event
 import (
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -85,6 +86,8 @@ const (
 
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
 // runs. EndsTurn marks a call whose result ends the turn once every result of its step is in.
+// Refusal, when set, is why the driver answers the call with an error result instead of running
+// it, such as a tool_calls limit of the agent definition the turn has used up.
 type ToolPlanned struct {
 	Turn       int             `json:"turn"`
 	CallID     string          `json:"call_id"`
@@ -93,6 +96,7 @@ type ToolPlanned struct {
 	Placement  Placement       `json:"placement"`
 	DeadlineMS int64           `json:"deadline_ms"`
 	EndsTurn   bool            `json:"ends_turn,omitempty"`
+	Refusal    string          `json:"refusal,omitempty"`
 }
 
 // Placement is where a tool runs.
@@ -227,11 +231,13 @@ type WorkspaceRef struct {
 }
 
 // CancelApplied is the body of KindCancelApplied: the driver stopped Turn and killed its running
-// calls. A missing "code" key reads as CodeCancelled. Go omits the key when Code is empty.
+// calls. A missing "code" key reads as CodeCancelled. Go omits the key when Code is empty. Limit
+// names the limit that stopped a cost_limit turn (LimitTurnSeconds), when one did.
 type CancelApplied struct {
 	Turn   int      `json:"turn"`
 	Killed []string `json:"killed"`
 	Code   TurnCode `json:"code,omitempty"`
+	Limit  string   `json:"limit,omitempty"`
 }
 
 func (c *CancelApplied) UnmarshalJSON(data []byte) error {
@@ -246,7 +252,7 @@ func (c *CancelApplied) UnmarshalJSON(data []byte) error {
 
 // TurnEnded is the body of KindTurnEnded. InputSeqs is every input the turn took: those of its
 // turn_started and those that joined it. EndedBy is the call whose result ended the turn, if one
-// did.
+// did. Limit is the limit a cost_limit turn reached, as its cancel_applied names it.
 type TurnEnded struct {
 	Turn      int      `json:"turn"`
 	Code      TurnCode `json:"code"`
@@ -254,7 +260,11 @@ type TurnEnded struct {
 	Usage     Usage    `json:"usage"`
 	InputSeqs []int64  `json:"input_seqs"`
 	EndedBy   string   `json:"ended_by,omitempty"`
+	Limit     string   `json:"limit,omitempty"`
 }
+
+// LimitTurnSeconds is the limit of a turn stopped at its agent definition's turn_seconds.
+const LimitTurnSeconds = "turn_seconds"
 
 // TurnCode is how a turn ended.
 type TurnCode string
@@ -309,7 +319,8 @@ type Checkpoint struct {
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
-// hex SHA-256 of the JSON of both, which reqctx computes.
+// hex SHA-256 of the JSON of both, which reqctx computes. EndsTurn and Limits are the agent
+// definition's, fixed for the window as its tools are.
 type WindowHead struct {
 	SystemPrompt    string     `json:"system_prompt"`
 	Tools           []ToolSpec `json:"tools"`
@@ -317,7 +328,28 @@ type WindowHead struct {
 	Compaction      []Method   `json:"compaction,omitempty"`
 	WorkspaceAtOpen bool       `json:"workspace_at_open,omitempty"`
 	WorkspaceTools  []string   `json:"workspace_tools,omitempty"`
+	EndsTurn        []string   `json:"ends_turn,omitempty"`
+	Limits          TurnLimits `json:"limits,omitzero"`
 	Digest          string     `json:"digest"`
+}
+
+// TurnLimits are an agent definition's limits on each turn of its sessions; a zero field sets
+// none. ModelCalls bounds the model steps, TurnSeconds the turn's time from its turn_started,
+// OutputTokens each reply's output with its thinking, StreamBytes and ReplyBytes the bytes a reply
+// may stream and keep, and ToolCalls the calls of a tool (a name, or a pattern ending in *).
+type TurnLimits struct {
+	ModelCalls   int            `json:"model_calls,omitempty"`
+	TurnSeconds  int            `json:"turn_seconds,omitempty"`
+	OutputTokens int            `json:"output_tokens,omitempty"`
+	StreamBytes  int64          `json:"stream_bytes,omitempty"`
+	ReplyBytes   int            `json:"reply_bytes,omitempty"`
+	ToolCalls    map[string]int `json:"tool_calls,omitempty"`
+}
+
+// IsZero reports whether l sets no limit.
+func (l TurnLimits) IsZero() bool {
+	return l.ModelCalls == 0 && l.TurnSeconds == 0 && l.OutputTokens == 0 && l.StreamBytes == 0 && l.ReplyBytes == 0 &&
+		len(l.ToolCalls) == 0
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -328,12 +360,17 @@ type ToolSpec struct {
 }
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
+// Started is its turn_started's time, ToolCalls the calls it planned by tool name, and Limit the
+// limit its cancel_applied named.
 type CheckpointTurn struct {
-	Turn         int           `json:"turn"`
-	Model        string        `json:"model"`
-	Usage        Usage         `json:"usage"`
-	Refusal      RefusalStreak `json:"refusal,omitzero"`
-	FinalMessage []Item        `json:"final_message,omitempty"`
+	Turn         int            `json:"turn"`
+	Model        string         `json:"model"`
+	Usage        Usage          `json:"usage"`
+	Refusal      RefusalStreak  `json:"refusal,omitzero"`
+	FinalMessage []Item         `json:"final_message,omitempty"`
+	Started      time.Time      `json:"started,omitzero"`
+	ToolCalls    map[string]int `json:"tool_calls,omitempty"`
+	Limit        string         `json:"limit,omitempty"`
 }
 
 type RefusalStreak struct {

@@ -6,7 +6,10 @@
 // Oh My Pi's name for skills) and compaction, the order of compaction methods. A model is a
 // selector: `provider/model`, a role `@role` or a bare alias the deployment defines as a role,
 // each with an optional effort suffix such as `:high`. A model list is tried in order, and its
-// fallback models after it.
+// fallback models after it. Two keys are the harness's own: limits, the bounds on each turn
+// (model_calls, turn_seconds, output_tokens, stream_bytes, reply_bytes, and tool_calls by tool
+// name or by a pattern ending in *), and ends_turn, the tools whose successful result ends the
+// turn, each of which tools lists.
 package agentdef
 
 import (
@@ -14,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +40,8 @@ type Definition struct {
 	Tools             []string
 	Prompt            string
 	Compaction        []event.Method
+	EndsTurn          []string
+	Limits            event.TurnLimits
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
@@ -66,14 +73,41 @@ func Load(path string) (Definition, error) {
 }
 
 type frontMatter struct {
-	Name           string `yaml:"name"`
-	Description    string `yaml:"description"`
-	Model          names  `yaml:"model"`
-	FallbackModels names  `yaml:"fallback_models"`
-	Tools          *names `yaml:"tools"`
-	Skills         names  `yaml:"skills"`
-	AutoloadSkills names  `yaml:"autoloadSkills"`
-	Compaction     names  `yaml:"compaction"`
+	Name           string  `yaml:"name"`
+	Description    string  `yaml:"description"`
+	Model          names   `yaml:"model"`
+	FallbackModels names   `yaml:"fallback_models"`
+	Tools          *names  `yaml:"tools"`
+	Skills         names   `yaml:"skills"`
+	AutoloadSkills names   `yaml:"autoloadSkills"`
+	Compaction     names   `yaml:"compaction"`
+	EndsTurn       names   `yaml:"ends_turn"`
+	Limits         *limits `yaml:"limits"`
+}
+
+// limits is the front matter's limits key: a mapping whose keys are those below, and no other.
+type limits struct {
+	ModelCalls   *int           `yaml:"model_calls"`
+	TurnSeconds  *int           `yaml:"turn_seconds"`
+	OutputTokens *int           `yaml:"output_tokens"`
+	StreamBytes  *int64         `yaml:"stream_bytes"`
+	ReplyBytes   *int           `yaml:"reply_bytes"`
+	ToolCalls    map[string]int `yaml:"tool_calls"`
+}
+
+var limitKeys = []string{"model_calls", "turn_seconds", "output_tokens", "stream_bytes", "reply_bytes", "tool_calls"}
+
+func (l *limits) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: limits is a mapping of %q", node.Line, limitKeys)
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if key := node.Content[i]; !slices.Contains(limitKeys, key.Value) {
+			return fmt.Errorf("line %d: limits has key %q, none of %q", key.Line, key.Value, limitKeys)
+		}
+	}
+	type plain limits
+	return node.Decode((*plain)(l))
 }
 
 type names []string
@@ -141,11 +175,18 @@ func Parse(data []byte) (Definition, error) {
 		Prompt:      string(body),
 	}
 	if fm.Tools != nil {
-		tools := make([]string, len(*fm.Tools))
-		for i, name := range *fm.Tools {
-			tools[i] = strings.ToLower(name)
+		def.Tools = normalizeToolNames(*fm.Tools)
+	}
+	if fm.EndsTurn != nil {
+		def.EndsTurn = normalizeToolNames(fm.EndsTurn)
+	}
+	for _, name := range def.EndsTurn {
+		if !slices.Contains(def.Tools, name) {
+			return Definition{}, fmt.Errorf("ends_turn names tool %q, which tools does not list", name)
 		}
-		def.Tools = dedupe(tools)
+	}
+	if def.Limits, err = fm.Limits.turnLimits(); err != nil {
+		return Definition{}, err
 	}
 	if len(def.Models) == 0 {
 		return Definition{}, errors.New("the definition names no model: the harness uses only a model its definition lists")
@@ -172,6 +213,83 @@ func Parse(data []byte) (Definition, error) {
 		}
 	}
 	return def, nil
+}
+
+func (l *limits) turnLimits() (event.TurnLimits, error) {
+	var out event.TurnLimits
+	if l == nil {
+		return out, nil
+	}
+	for _, bound := range []struct {
+		key string
+		n   *int
+		to  *int
+	}{
+		{"model_calls", l.ModelCalls, &out.ModelCalls},
+		{"turn_seconds", l.TurnSeconds, &out.TurnSeconds},
+		{"output_tokens", l.OutputTokens, &out.OutputTokens},
+		{"reply_bytes", l.ReplyBytes, &out.ReplyBytes},
+	} {
+		if bound.n == nil {
+			continue
+		}
+		if *bound.n < 1 {
+			return event.TurnLimits{}, fmt.Errorf("limits.%s is %d; want a positive integer", bound.key, *bound.n)
+		}
+		*bound.to = *bound.n
+	}
+	if int64(out.TurnSeconds) > math.MaxInt64/int64(time.Second) {
+		return event.TurnLimits{}, fmt.Errorf("limits.turn_seconds is %d, longer than a duration can hold", out.TurnSeconds)
+	}
+	if l.StreamBytes != nil {
+		if *l.StreamBytes < 1 {
+			return event.TurnLimits{}, fmt.Errorf("limits.stream_bytes is %d; want a positive integer", *l.StreamBytes)
+		}
+		out.StreamBytes = *l.StreamBytes
+	}
+	if l.ToolCalls != nil {
+		out.ToolCalls = make(map[string]int, len(l.ToolCalls))
+		for _, key := range slices.Sorted(maps.Keys(l.ToolCalls)) {
+			name, n := normalizeToolName(key), l.ToolCalls[key]
+			switch {
+			case n < 1:
+				return event.TurnLimits{}, fmt.Errorf("limits.tool_calls.%s is %d; want a positive integer", key, n)
+			case name == "" || name == "*" || strings.Contains(strings.TrimSuffix(name, "*"), "*"):
+				return event.TurnLimits{}, fmt.Errorf("limits.tool_calls key %q is neither a tool's name nor a pattern ending in *", key)
+			}
+			if _, twice := out.ToolCalls[name]; twice {
+				return event.TurnLimits{}, fmt.Errorf("limits.tool_calls names tool %q twice", name)
+			}
+			out.ToolCalls[name] = n
+		}
+	}
+	return out, nil
+}
+
+// MatchTool reports whether a tool_calls key, a tool's name or a pattern ending in *, covers the
+// tool name.
+func MatchTool(key, name string) bool {
+	if prefix, ok := strings.CutSuffix(key, "*"); ok {
+		return strings.HasPrefix(name, prefix)
+	}
+	return key == name
+}
+
+// normalizeToolName is the name of a tool as a definition lists it: lower case, except an MCP
+// tool's (mcp__server__tool), whose server names its tools as it likes.
+func normalizeToolName(name string) string {
+	if strings.HasPrefix(name, "mcp__") {
+		return name
+	}
+	return strings.ToLower(name)
+}
+
+func normalizeToolNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = normalizeToolName(name)
+	}
+	return dedupe(out)
 }
 
 func dedupe(in []string) []string {

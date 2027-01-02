@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -157,7 +157,6 @@
+ 		plan.Refusal, plan.EndsTurn = refusal, false
+ 		return plan
+ 	}
+-	plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
+ 	return plan
+ }
+ 

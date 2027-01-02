@@ -1,0 +1,4 @@
+status: 400
+content-type: application/json
+
+{"error":{"message":"litellm.BadRequestError: Invalid tool choice, tool_choice={'type': 'allowed_tools', 'allowed_tools': {'mode': 'auto', 'tools': [{'type': 'function', 'function': {'name': 'get_time'}}]}}. Please ensure tool_choice follows the OpenAI spec\n\nLiteLLM: model group 'kimi-k3.1-pro' failed with the error above. No fallback was attempted.","type":"invalid_request_error","param":null,"code":"400"}}

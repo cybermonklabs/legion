@@ -43,8 +43,8 @@ func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
 	}
-	if e.Step > int64(s.d.cfg.MaxModelSteps) {
-		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", s.d.cfg.MaxModelSteps))
+	if steps := s.modelSteps(); e.Step > int64(steps) {
+		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", steps))
 	}
 	if s.setupErr != nil {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
@@ -72,6 +72,7 @@ func (s *session) callModel(e core.CallModel) error {
 		return s.failReply(e, event.CodeProviderError, s.setupErr)
 	}
 	requestSeq := s.fed
+	limits := s.def.Limits
 	var current event.WindowHead
 	if s.policyHead != nil {
 		current = *s.policyHead
@@ -88,6 +89,10 @@ func (s *session) callModel(e core.CallModel) error {
 		if route.Model.ToolChanges {
 			req.ToolChanges = workspaceChanges(current, req)
 		}
+		if n := limits.OutputTokens; n > 0 && (req.MaxOutputTokens == 0 || n < req.MaxOutputTokens) {
+			req.MaxOutputTokens = n
+		}
+		req.StreamLimit, req.ReplyLimit = limits.StreamBytes, limits.ReplyBytes
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
 			return nil

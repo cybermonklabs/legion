@@ -368,18 +368,22 @@ type model struct {
 }
 
 type request struct {
-	system      string
-	model       string
-	tools       []string
-	toolChanges []agentloop.ToolChange
-	msgs        []agentloop.Message
+	system       string
+	model        string
+	tools        []string
+	toolChanges  []agentloop.ToolChange
+	msgs         []agentloop.Message
+	outputTokens int
+	streamLimit  int64
+	replyLimit   int
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
-	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
+	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges,
+		outputTokens: req.OutputTokens, streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
 	}

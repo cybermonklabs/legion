@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -180,11 +180,6 @@
+ 	if fm.EndsTurn != nil {
+ 		def.EndsTurn = normalizeToolNames(fm.EndsTurn)
+ 	}
+-	for _, name := range def.EndsTurn {
+-		if !slices.Contains(def.Tools, name) {
+-			return Definition{}, fmt.Errorf("ends_turn names tool %q, which tools does not list", name)
+-		}
+-	}
+ 	if def.Limits, err = fm.Limits.turnLimits(); err != nil {
+ 		return Definition{}, err
+ 	}

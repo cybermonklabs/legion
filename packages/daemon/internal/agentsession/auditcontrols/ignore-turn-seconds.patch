@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/limits.go
++++ b/packages/daemon/internal/agentsession/driver/limits.go
+@@ -55,7 +55,7 @@
+ // turn_started, or zero when no such limit can stop it now.
+ func (s *session) turnDeadline() time.Time {
+ 	t, st := s.facts.turn, s.state
+-	if s.def.Limits.TurnSeconds <= 0 || !s.facts.open || t.Started.IsZero() || int64(t.Turn) != st.Turn ||
++	if true || s.def.Limits.TurnSeconds <= 0 || !s.facts.open || t.Started.IsZero() || int64(t.Turn) != st.Turn ||
+ 		st.Phase != core.Running || st.Cancel != core.CancelNone || s.stopping {
+ 		return time.Time{}
+ 	}

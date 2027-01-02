@@ -1,0 +1,41 @@
+status: 200
+content-type: text/event-stream; charset=utf-8
+
+data: {"id":"chatcmpl-dd2f6d19","object":"chat.completion.chunk","created":1798883991,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"I need respond"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" to user asks weather Paris call"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" get_weather. I"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" have tool. I'll"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" call functions"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":".get_weather city Paris."}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" Then likely"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" relay"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" result. Should inspect"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool response. Do"}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" it."}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_f1b093ba6ab848fdae11c5d9","function":{"arguments":"","name":"get_weather"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"{"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\"city\": \"Paris\""},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"}"},"type":"function","index":0}]}}]}
+
+data: {"id":"chatcmpl-dd2f6d19","object":"chat.completion.chunk","created":1798883991,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-dd2f6d19","created":1798883991,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{}}],"usage":{"completion_tokens":89,"prompt_tokens":173,"total_tokens":262,"completion_tokens_details":{"reasoning_tokens":39},"prompt_tokens_details":{"cached_tokens":0},"cost":0.001545}}
+
+data: [DONE]
+
