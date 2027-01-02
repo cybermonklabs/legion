@@ -308,6 +308,8 @@ jobs:
           cache: false
       - name: Run the head's role profile kind proof
         run: |
+          # GitHub runs this step under bash -e; the script's exit status is recorded, not acted on here.
+          set +e
           set -uo pipefail
           store=$RUNNER_TEMP/registry-store
           printf 'command=bash scripts/e2e/role-profile-kind.sh\ncwd=%s\nLEGION_E2E_IMAGE=%s\nROLE_PROFILE_KIND_EVIDENCE_DIR=%s\nstarted=%s\n' \
@@ -353,6 +355,7 @@ jobs:
           docker ps -a --no-trunc > "$EVIDENCE/docker-after.txt"
           docker network ls >> "$EVIDENCE/docker-after.txt"
       - name: Judge the leg
+        if: always()
         env:
           DIGEST: ${{ steps.archive.outputs.digest }}
         run: |
