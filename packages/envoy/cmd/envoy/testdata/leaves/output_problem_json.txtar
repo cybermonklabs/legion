@@ -31,6 +31,7 @@ stderr '"detail":"envoy slack-poster serve was not called: 1 problem"'
 # leaf: slack message send stderr
 env FAKE_BROKER=denied
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
+! stdout .
 ! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'

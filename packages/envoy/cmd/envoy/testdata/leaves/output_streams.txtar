@@ -7,6 +7,7 @@ env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 # leaf: mcp serve stderr
 exits 2 $CLI_BINARY mcp serve --clitest-unknown-flag
+! stdout .
 ! stdout '(?s).'
 stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy mcp serve\n\z'
 exits 2 $CLI_BINARY mcp serve extra
@@ -15,6 +16,7 @@ stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]+\n- Allowed flags: 
 
 # leaf: slack-poster serve stderr
 exits 2 $CLI_BINARY slack-poster serve --clitest-unknown-flag
+! stdout .
 ! stdout '(?s).'
 stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy slack-poster serve\n\z'
 exits 2 $CLI_BINARY slack-poster serve extra
