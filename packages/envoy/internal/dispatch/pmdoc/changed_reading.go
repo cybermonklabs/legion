@@ -83,15 +83,16 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 }
 
 // ReadChanges reads the blocks of after that an edit of d changed, each with the next block on both
-// sides, and answers what a read of the whole text would. Of a table it reads the header and the rows
-// that the edit changed, and of a typed container its first, its last and its changed children.
+// sides, and answers what a read of the whole text would. Of a table it reads the header and the
+// rows that the edit changed, and of a typed container its first, its last and its changed children.
 // Blocks that refer to footnotes are read beside a short definition of each label that they name and
-// the document defines elsewhere; an edit that adds or removes a label says nothing here. runs is what RunsTo
-// answers for the tree of after. kept is what ReadBacksOf answered for the edit, or nil: a part that
-// an operation of the edit has read is not read again. The answer says nothing where kept holds the whole
-// text read back, where the changed blocks cannot decide, where what it would read holds half of d's
-// text or more, where the marker of a kept list turns with the list before it, and where one of them
-// reads back otherwise. Only a read of the whole text answers then.
+// the document defines elsewhere; an edit that adds, removes or repeats a label, or moves one to
+// another changed place, says nothing here. runs is what RunsTo answers for the tree of after. kept
+// is what ReadBacksOf answered for the edit, or nil: a part that an operation of the edit has read
+// is not read again. The answer says nothing where kept holds the whole text read back, where the
+// changed blocks cannot decide, where what it would read holds half of d's text or more, where the
+// marker of a kept list turns with the list before it, and where one of them reads back otherwise.
+// Only a read of the whole text answers then.
 func (d *RenderedDocument) ReadChanges(after *RenderedDocument, runs []BlockRun, kept *WrittenReadBack) TextReading {
 	if d.Layout == nil || after.Layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() || kept.holds(after.Markdown, ServedSchema()) {
 		return TextReading{}
@@ -108,13 +109,14 @@ func (d *RenderedDocument) ReadChanges(after *RenderedDocument, runs []BlockRun,
 	if !keepsFootnoteLabels(from.tree.Children, to.tree.Children, windows) {
 		return TextReading{}
 	}
-	parts, old := make([]changedPart, len(windows)), make([]documentText, len(windows))
+	parts, old, sizes := make([]changedPart, len(windows)), make([]documentText, len(windows)), make([]int, len(windows))
 	for index, window := range windows {
 		parts[index] = changedPartOf(window, from, to)
 		old[index] = parts[index].old
+		sizes[index] = len(old[index].markdown)
 	}
 	marks := footnoteMarks{labels: labels}
-	besides, fits := marks.beside(parts, from.leftBelowHalf(old))
+	besides, fits := marks.beside(parts, from.leftBelowHalf(sizes))
 	if !fits {
 		return TextReading{}
 	}
@@ -177,28 +179,49 @@ func (d laidOut) block(index int) documentText {
 
 func (d laidOut) writes(block int) bool { return d.layout.flags[block]&blockEmptyParagraph == 0 }
 
-func (d laidOut) part(blocks blockSpan, thin map[int]documentText) documentText {
-	part := documentText{doc: documentPart(d.tree, blocks), opens: blocks.first == 0}
-	if len(thin) == 0 {
-		part.markdown = d.text(blocks)
-		return part
+type cutBlock struct {
+	doc    *Node
+	pieces []string
+}
+
+type thinSpan struct {
+	blocks blockSpan
+	thin   map[int]cutBlock
+}
+
+func (d laidOut) part(span thinSpan) documentText {
+	part := documentText{doc: documentPart(d.tree, span.blocks), markdown: strings.Join(d.pieces(span), ""), opens: span.blocks.first == 0}
+	if len(span.thin) > 0 {
+		part.doc.Children = slices.Clone(part.doc.Children)
 	}
-	var markdown strings.Builder
-	part.doc.Children = slices.Clone(part.doc.Children)
-	for index := range part.doc.Children {
-		if index > 0 {
-			markdown.WriteString("\n\n")
-		}
-		block, found := thin[blocks.first+index]
-		if !found {
-			block = d.block(blocks.first + index)
-		}
-		part.doc.Children[index] = block.doc
-		markdown.WriteString(block.markdown)
+	for block, cut := range span.thin {
+		part.doc.Children[block-span.blocks.first] = cut.doc
 	}
-	markdown.WriteByte('\n')
-	part.markdown = markdown.String()
 	return part
+}
+
+func (d laidOut) pieces(span thinSpan) (pieces []string) {
+	if len(span.thin) == 0 {
+		return []string{d.text(span.blocks)}
+	}
+	for block := span.blocks.first; block < span.blocks.end; block++ {
+		if block > span.blocks.first {
+			pieces = append(pieces, "\n\n")
+		}
+		if cut, found := span.thin[block]; found {
+			pieces = append(pieces, cut.pieces...)
+		} else {
+			pieces = append(pieces, d.block(block).markdown)
+		}
+	}
+	return append(pieces, "\n")
+}
+
+func (d laidOut) size(span thinSpan) (bytes int) {
+	for _, piece := range d.pieces(span) {
+		bytes += len(piece)
+	}
+	return bytes
 }
 
 type documentText struct {
@@ -235,7 +258,7 @@ func labelsBut(labels, own []string) []string {
 }
 
 func changedPartOf(window changedWindow, from, to laidOut) changedPart {
-	old, next := map[int]documentText{}, map[int]documentText{}
+	old, next := map[int]cutBlock{}, map[int]cutBlock{}
 	for _, parted := range partedBlocks(window, from.tree.Children, to.tree.Children) {
 		before, left, ok := from.partOf(parted.was, parted.old)
 		if !ok {
@@ -245,7 +268,7 @@ func changedPartOf(window changedWindow, from, to laidOut) changedPart {
 			old[parted.was], next[parted.now] = before, after
 		}
 	}
-	return changedPart{old: from.part(window.old, old), next: to.part(window.next, next)}
+	return changedPart{old: from.part(thinSpan{window.old, old}), next: to.part(thinSpan{window.next, next})}
 }
 
 type partedBlock struct {
@@ -304,7 +327,7 @@ func blockOfParts(block *Node, parts []int) *Node {
 	return containerOfChildren(block, parts)
 }
 
-func (d laidOut) partOf(block int, parts []int) (part documentText, same []string, ok bool) {
+func (d laidOut) partOf(block int, parts []int) (part cutBlock, same []string, ok bool) {
 	if d.tree.Children[block].Type == "table" {
 		return d.block(block).ofRows(parts)
 	}
@@ -368,24 +391,23 @@ func changedWindows(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 	return windows, true
 }
 
-func (d laidOut) leftBelowHalf(parts []documentText) int {
+func (d laidOut) leftBelowHalf(sizes []int) int {
 	left := (len(d.markdown)+1)/2 - 1
-	for _, part := range parts {
-		left -= len(part.markdown)
+	for _, size := range sizes {
+		left -= size
 	}
 	return left
 }
 
-func (d laidOut) changedParts(windows []changedWindow, blocks []*Node) []documentText {
-	parts := make([]documentText, len(windows))
+func (d laidOut) changedParts(windows []changedWindow, blocks []*Node) []thinSpan {
+	parts := make([]thinSpan, len(windows))
 	for index, window := range windows {
-		old := map[int]documentText{}
+		parts[index] = thinSpan{blocks: window.old, thin: map[int]cutBlock{}}
 		for _, parted := range partedBlocks(window, d.tree.Children, blocks) {
 			if part, _, ok := d.partOf(parted.was, parted.old); ok {
-				old[parted.was] = part
+				parts[index].thin[parted.was] = part
 			}
 		}
-		parts[index] = d.part(window.old, old)
 	}
 	return parts
 }

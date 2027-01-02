@@ -148,8 +148,11 @@ func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
 	if !ok || !keepsFootnoteLabels(p.start.Children, doc.Children, sinceStart) {
 		return changedRead{}, false
 	}
-	parts := start.changedParts(sinceStart, doc.Children)
-	free := start.leftBelowHalf(parts)
+	parts, sizes := start.changedParts(sinceStart, doc.Children), make([]int, len(sinceStart))
+	for index, part := range parts {
+		sizes[index] = start.size(part)
+	}
+	free := start.leftBelowHalf(sizes)
 	if free < 0 {
 		return changedRead{}, false
 	}
@@ -167,7 +170,7 @@ func (p *provenBlocks) readChanged(doc *Node) (changedRead, bool) {
 		}
 		written[index].next = source
 		if since, whole := slices.BinarySearchFunc(sinceStart, window.next, compareNext); whole {
-			written[index].old = parts[since]
+			written[index].old = start.part(parts[since])
 		}
 	}
 	sources, fits := p.marks.beside(written, free)
