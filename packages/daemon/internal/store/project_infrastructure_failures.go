@@ -46,9 +46,6 @@ func recordInfrastructureOutcome(ctx context.Context, tx pgx.Tx, c supervise.Cla
 			where token = $1 and infrastructure_failure->>'id' = $2 and infrastructure_failure ? 'pendingStop'`, c.Token, f.ID)
 		return err
 	}
-	if over {
-		return nil
-	}
 	var n int
 	err = tx.QueryRow(ctx, `insert into core_obligation_tables as run (core, project, state)
 		values ('worker-infrastructure', $1, '{"failures":1}'::jsonb)

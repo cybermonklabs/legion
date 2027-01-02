@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -182,11 +185,19 @@ func TestAnExecutionScopeStopIsVisibleInsideItsTransaction(t *testing.T) {
 	}
 }
 
-func TestARetiredClaimRecordsItsExactStopWithoutAdvancingTheProjectStreak(t *testing.T) {
+func TestSixDistinctRetiredStopFailuresNotifyTheProjectControllerOnce(t *testing.T) {
 	t.Parallel()
-	ctx, st := t.Context(), migratedStore(t)
+	ctx, base := t.Context(), migratedStore(t)
+	st, err := OpenGated(ctx, base.Pool().Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	seedTaskCustodyIssue(t, st)
+	seedTaskCustodyIssue(t, base)
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -196,10 +207,10 @@ func TestARetiredClaimRecordsItsExactStopWithoutAdvancingTheProjectStreak(t *tes
 	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `update issues set status = 'done', phase = 'done' where key = $1`, c.Issue); err != nil {
+	if _, err := base.Pool().Exec(ctx, `update issues set status = 'done', phase = 'done' where key = $1`, c.Issue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, `update claims set state = 'queued', locator = null where token = $1`, c.Token); err != nil {
+	if _, err := base.Pool().Exec(ctx, `update claims set state = 'queued', locator = null where token = $1`, c.Token); err != nil {
 		t.Fatal(err)
 	}
 	retired, found, err := st.ReadClaim(ctx, c.Token)
@@ -207,8 +218,8 @@ func TestARetiredClaimRecordsItsExactStopWithoutAdvancingTheProjectStreak(t *tes
 		t.Fatalf("retired claim not found: %+v, %t, %v", retired, found, err)
 	}
 	metadata, err := json.Marshal(map[string]any{
-		"id": "historical-stop", "stage": "stop", "boundary": "runtime", "class": "transient",
-		"code": "ServiceUnavailable", "cause": "stop_refused", "at": at(2),
+		"stage": "stop", "boundary": "runtime", "class": "transient",
+		"code": "ServiceUnavailable", "cause": "stop_refused",
 		"pendingStop": map[string]any{"locator": c.Locator, "generation": c.Generation},
 	})
 	if err != nil {
@@ -218,15 +229,40 @@ func TestARetiredClaimRecordsItsExactStopWithoutAdvancingTheProjectStreak(t *tes
 		t.Fatal(err)
 	}
 	retired.InfrastructureChanged = true
-	if over, err := st.PutClaim(ctx, retired); err != nil || !over {
-		t.Fatalf("record rejected Stop of retired claim: retired %t, %v", over, err)
+	for i := 1; i <= 7; i++ {
+		f := retired.InfrastructureFailure
+		f.ID, f.At = fmt.Sprintf("stop-%d", i), at(i)
+		f.Detail = fmt.Sprintf("refusal %d", i)
+		for range 2 {
+			if over, err := st.PutClaim(ctx, retired); err != nil || !over {
+				t.Fatalf("record %s of retired claim: retired %t, %v", f.ID, over, err)
+			}
+		}
+		notices := controllerNotices(t, base)
+		if i < 6 {
+			if len(notices) != 0 {
+				t.Fatalf("after %d distinct retired Stop failures got %d controller notices, want none", i, len(notices))
+			}
+			continue
+		}
+		if len(notices) != 1 {
+			t.Fatalf("after %d distinct retired Stop failures got %d controller notices, want one", i, len(notices))
+		}
+		payload, err := record.DecodeOutboxPayload(notices[0])
+		notice, ok := payload.(record.ControllerNotice)
+		if err != nil || !ok || notices[0].Issue != c.Issue || notice.Kind != record.InfrastructureFailuresNotice ||
+			!strings.Contains(notice.Reason, string(c.Token)) ||
+			!strings.Contains(notice.Reason, "stop (runtime, transient, ServiceUnavailable, stop_refused): refusal 6") {
+			t.Fatalf("want the sixth Stop failure on %s, got %s: %+v, %v", c.Issue, notices[0].Issue, payload, err)
+		}
 	}
 	retired, found, err = st.ReadClaim(ctx, c.Token)
-	if err != nil || !found || retired.InfrastructureFailure == nil || retired.InfrastructureFailure.PendingStop == nil {
-		t.Fatalf("the exact retired Stop was not recorded: %+v, %t, %v", retired.InfrastructureFailure, found, err)
+	if err != nil || !found || !retired.Over || retired.Generation != c.Generation || retired.Budgets != c.Budgets ||
+		retired.InfrastructureFailure == nil || retired.InfrastructureFailure.ID != "stop-7" || retired.InfrastructureFailure.PendingStop == nil {
+		t.Fatalf("the failed Stop must stay on the retired generation without a retry charge: %+v, %t, %v", retired, found, err)
 	}
 	if err := st.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
-		Claim: scope.Claim, Generation: scope.Generation, Locator: scope.Locator, Kind: runtime.ScopeLocalEnded, At: at(3),
+		Claim: scope.Claim, Generation: scope.Generation, Locator: scope.Locator, Kind: runtime.ScopeLocalEnded, At: at(8),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -239,9 +275,7 @@ func TestARetiredClaimRecordsItsExactStopWithoutAdvancingTheProjectStreak(t *tes
 	if err != nil || !found || !closed.Over || closed.InfrastructureFailure == nil || closed.InfrastructureFailure.PendingStop != nil {
 		t.Fatalf("the retired claim kept an already proven Stop: %+v, %t, %v", closed.InfrastructureFailure, found, err)
 	}
-	var streak int
-	if err := st.Pool().QueryRow(ctx, `select coalesce((select (state->>'failures')::integer from core_obligation_tables
-		where core = 'worker-infrastructure' and project = 'LEGION'), 0)`).Scan(&streak); err != nil || streak != 0 {
-		t.Fatalf("the project failure streak = %d, %v, want 0", streak, err)
+	if notices := controllerNotices(t, base); len(notices) != 1 {
+		t.Fatalf("after confirming the Stop got %d controller notices, want one", len(notices))
 	}
 }
