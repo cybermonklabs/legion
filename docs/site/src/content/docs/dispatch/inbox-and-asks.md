@@ -746,7 +746,8 @@ a later version does to an approval.
 
 On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Reaches N** stands in the card's foot.
 On a card in a document the agent's name opens a panel that holds all three.
-**Reaches N** lists every agent session that receives this ask's answer and replies, in two groups:
+**Reaches N** lists every agent session that you may see and that receives this ask's answer and
+replies, in two groups:
 
 - **Followers.** The session that opened the ask, every session that replied to it, and any session
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
