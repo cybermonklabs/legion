@@ -302,6 +302,15 @@ func (r *writerRig) count(query string, args ...any) int {
 func (r *writerRig) decisions() int {
 	return r.count(`select count(*) from verification_decisions`)
 }
+func (r *writerRig) decisionRevision(number int, head string) int64 {
+	r.t.Helper()
+	var revision int64
+	if err := r.db.Pool.QueryRow(r.t.Context(), `select coalesce(max(revision), 0) from verification_decisions where number = $1 and head_sha = $2`,
+		number, head).Scan(&revision); err != nil {
+		r.t.Fatal(err)
+	}
+	return revision
+}
 
 func (r *writerRig) marks(issue string) int {
 	return r.count(`select count(*) from verification_owed where issue_key = $1`, issue)

@@ -108,16 +108,19 @@ At commit PostgreSQL advances each issue's `verification_owed` generation once i
 An open input transaction can queue marks without locking another open input transaction's issue mark.
 A change to head ownership or membership marks the affected issues, including the issues of other open pull requests at the old and new heads.
 Head branch changes also mark the pull request's own head, and a stacked pull request is marked when its base pull request opens or closes.
+A reopened head with a stored success and no issue owner gets its own owed mark at commit.
 
 The writer records the id and generation of each due mark and settles only that version.
 It deletes a served mark and leaves a superseded post due for another pass.
 When any head of an issue fails, the mark backs off even if another head was superseded.
 The delay begins at one second and doubles to a maximum of five minutes, or until the publisher's retry time if that is later.
 A handed post whose journal lacks a matching confirmed run remains owed.
-`verification_published` reads the journal under the lower-case repository key and counts a confirmed run as posted only while its App and repository match the recorded scope and no mark is owed for the head or its open pull requests' owners.
+`verification_published` reads the journal under the lower-case repository key and checks the recorded App and repository scope.
+It reports a run as owed while the head or a current owner is owed.
+A success is also owed while a former owner whose decision it used is owed.
 
 The writer records each post it hands to the publisher, including the revision for each pull request.
-Once the journal confirms a matching run, the writer emits `dispatch: verification: posted the check run` before it saves the receipt.
+The writer emits `dispatch: verification: posted the check run` before it saves the receipt for a confirmed run or a GitHub-acknowledged update.
 The line records the repository, pull request, head, GitHub check run ID, conclusion and that pull request's decision revision.
 A crash between the log and the receipt can repeat the same lines during recovery.
 The writer recovers earlier lines before replacing their confirmed run, including when their pull requests have moved or closed.

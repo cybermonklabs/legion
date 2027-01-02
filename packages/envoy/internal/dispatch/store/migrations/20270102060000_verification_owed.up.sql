@@ -41,6 +41,7 @@ create table verification_owed_heads (
     repo text not null,
     head_sha text not null,
     gen bigint not null default 1,
+    xact_id xid8 not null default pg_current_xact_id(),
     due_at timestamptz not null default now(),
     -- squawk-ignore prefer-bigint-over-int
     failures integer not null default 0 check (failures >= 0),
@@ -50,7 +51,11 @@ create index verification_owed_heads_due on verification_owed_heads (due_at, id)
 
 create table verification_owed_pending (
     xact_id xid8 not null default pg_current_xact_id(),
-    issue_key text not null
+    issue_key text,
+    repo text,
+    head_sha text,
+    check ((issue_key is not null and repo is null and head_sha is null)
+        or (issue_key is null and repo is not null and head_sha is not null))
 );
 create index verification_owed_pending_xact on verification_owed_pending (xact_id);
 
@@ -91,8 +96,8 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, issue_key, gen, xact_id, due_at, failures) on verification_owed to dispatch_reader;
-    grant select (id, repo, head_sha, gen, due_at, failures) on verification_owed_heads to dispatch_reader;
-    grant select (xact_id, issue_key) on verification_owed_pending to dispatch_reader;
+    grant select (id, repo, head_sha, gen, xact_id, due_at, failures) on verification_owed_heads to dispatch_reader;
+    grant select (xact_id, issue_key, repo, head_sha) on verification_owed_pending to dispatch_reader;
     grant select (id, app_id, repos, origin, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
       on verification_decisions to dispatch_reader;
@@ -133,18 +138,36 @@ $$;
 
 create function verification_flush_owed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  issue_keys text[];
+  repos text[];
+  heads text[];
+  issues_advanced boolean;
 begin
   with pending as (
-    delete from verification_owed_pending where xact_id = new.xact_id returning issue_key
+    delete from verification_owed_pending where xact_id = new.xact_id returning issue_key, repo, head_sha
   )
+  select array_agg(issue_key) filter (where issue_key is not null),
+         array_agg(repo order by repo, head_sha) filter (where repo is not null),
+         array_agg(head_sha order by repo, head_sha) filter (where repo is not null)
+  into issue_keys, repos, heads from pending;
   insert into verification_owed as owed (issue_key, xact_id)
   select issue_key, new.xact_id
-  from verification_owe_keys(array(select issue_key from pending)) keys(issue_key)
+  from verification_owe_keys(issue_keys) keys(issue_key)
   order by issue_key collate "C"
   on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0,
     xact_id = excluded.xact_id
   where owed.xact_id is distinct from excluded.xact_id;
-  if found then
+  issues_advanced := found;
+
+  insert into verification_owed_heads as owed (repo, head_sha, xact_id)
+  select repo, head_sha, new.xact_id
+  from (select distinct repo, head_sha from unnest(repos, heads) h(repo, head_sha)) keys
+  order by repo collate "C", head_sha collate "C"
+  on conflict (repo, head_sha) do update set gen = owed.gen + 1, due_at = now(), failures = 0,
+    xact_id = excluded.xact_id
+  where owed.xact_id is distinct from excluded.xact_id;
+  if issues_advanced or found then
     perform pg_notify('dispatch_verification_owed', '');
   end if;
   return null;
@@ -373,6 +396,13 @@ begin
     if tg_op <> 'DELETE' then
       perform verification_owe(verification_pr_issue(new.repo, new.number));
       perform verification_owe_head(new.repo, new.head_sha);
+      if new.state = 'open' and (tg_op = 'INSERT' or
+          (old.state, old.repo, old.head_sha) is distinct from (new.state, new.repo, new.head_sha))
+        and verification_pr_issue(new.repo, new.number) is null and exists (
+          select from check_run_verdicts v where v.repo = lower(new.repo) and v.head_sha = new.head_sha
+            and v.check_name = 'Dispatch verification' and v.conclusion = 'success') then
+        insert into verification_owed_pending (repo, head_sha) values (lower(new.repo), new.head_sha);
+      end if;
     end if;
   end if;
   if tg_op <> 'UPDATE' or proof_moved
@@ -641,9 +671,9 @@ revoke all on function verification_owe_on_workflow_task_pull_requests() from pu
 -- verification_published answers the confirmed Dispatch verification check run at a head: its run
 -- id, conclusion, the revision of the decision it posted, its GitHub App and when it was posted.
 -- posted is true only where the run is of the GitHub App that the writer's recorded scope names, the
--- repository is in that scope, the head is not owed, and no issue that owns a pull request open
--- at that head holds an owed mark, due or in its backoff. No row where no confirmed run stands at
--- the head under the writer's canonical lower-case repository name.
+-- repository is in that scope, the head is not owed, and no current owner of an open pull request
+-- there holds an owed mark. For a success, a mark of a former owner whose decision contributed to
+-- the run also makes it owed. No row where no confirmed run stands at the canonical repository key.
 create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
@@ -656,6 +686,20 @@ language sql stable as $$
            select from pull_request_heads h
            join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)
            where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')
+         and (v.conclusion <> 'success' or not exists (
+           select from pull_request_heads h
+           join lateral (
+             select d.issue_key from verification_decisions d
+             where lower(d.repo) = v.repo and d.number = h.number and d.head_sha = v.head_sha
+               and d.revision <= v.decision_revision
+             order by d.revision desc limit 1
+           ) decided on true
+           join verification_owed o on o.issue_key = decided.issue_key
+           where lower(h.repo) = v.repo and h.head_sha = v.head_sha and h.state = 'open'
+             and (pull_request_head_in_repo(h.repo, h.number) or not exists (
+               select from pull_request_heads own
+               where lower(own.repo) = v.repo and own.head_sha = v.head_sha and own.state = 'open'
+                 and pull_request_head_in_repo(own.repo, own.number)))))
   from check_run_verdicts v
   where v.repo = lower(p_repo) and v.head_sha = p_head and v.check_name = 'Dispatch verification' and v.confirmed
 $$;

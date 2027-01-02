@@ -26,6 +26,7 @@ create table verification_handed_posts (
     summary_sha256 text not null,
     decision_revision bigint not null,
     pull_revisions jsonb not null,
+    attempt_id bigint,
     unique (repo, head_sha, app_id, conclusion, title, summary_sha256, decision_revision)
 );
 
@@ -35,7 +36,7 @@ begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (repo, head_sha, check_run_id, conclusion, title, summary_sha256, decision_revision)
       on verification_logged_runs to dispatch_reader;
-    grant select (id, repo, head_sha, app_id, conclusion, title, summary_sha256, decision_revision, pull_revisions)
+    grant select (id, repo, head_sha, app_id, conclusion, title, summary_sha256, decision_revision, pull_revisions, attempt_id)
       on verification_handed_posts to dispatch_reader;
   end if;
 end
