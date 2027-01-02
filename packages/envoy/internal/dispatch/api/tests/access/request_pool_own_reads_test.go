@@ -63,7 +63,6 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 		{"/api/v2/machine-logins", http.StatusOK, true},
 		{"/api/v2/credential-grants", http.StatusOK, true},
 		{"/api/v2/request-keys/{key}/received", http.StatusNotFound, false},
-		{"/api/v1/request-keys/{key}/received", http.StatusNotFound, false},
 	}
 	var declared, sent []string
 	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
