@@ -832,11 +832,11 @@ func (r *cipherMailRig) startWithoutToken(t *testing.T, sessionID string, topics
 	return r.services(t)["open loopback"](http.MethodPost, subscribeRoute, consumerRegistration(sessionID, "epoch-1", topics...))
 }
 
-func (r *cipherMailRig) requireNoClaimWithoutToken(t *testing.T, sessionID, when string) {
+func (r *cipherMailRig) requirePublicClaimWithoutToken(t *testing.T, sessionID string, want int, when string) {
 	t.Helper()
 	claim := fmt.Sprintf(`{"session_id":%q,"role":"legion-infra-infra-3-tester"}`, sessionID)
-	if answer := r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim); answer.Code == http.StatusOK {
-		t.Errorf("%s's claim of a public role without a token %s is answered 200 %s, want a refusal", sessionID, when, answer.Body)
+	if answer := r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim); answer.Code != want {
+		t.Errorf("%s's claim of a public role without a token %s is answered %d %s, want %d", sessionID, when, answer.Code, answer.Body, want)
 	}
 }
 
@@ -1002,7 +1002,7 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 			if strings.Contains(answer.Body.String(), privEvent) || strings.Contains(answer.Body.String(), privRole) {
 				t.Errorf("the start without a token is told of the private topic or role: %s", answer.Body)
 			}
-			r.requireNoClaimWithoutToken(t, id, "while no record can be read")
+			r.requirePublicClaimWithoutToken(t, id, http.StatusServiceUnavailable, "while no record can be read")
 			waits("after its start without a token")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "the next registration without a token while no record can be read")
@@ -1013,7 +1013,7 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 			requireMarkerFirst(t, id+" after its start without a token", stand, public)
 
 			open()
-			r.requireNoClaimWithoutToken(t, id, "once its record can be read")
+			r.requirePublicClaimWithoutToken(t, id, http.StatusNotFound, "once its record can be read")
 			waits("once its record can be read")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusForbidden, "a registration without a token once the record can be read")
@@ -1064,6 +1064,7 @@ func TestPrivateMailOfAnAgentThatNeverHadATokenWaitsOnlyUntilItsRecordCanBeRead(
 
 	open()
 	requireStatus(t, r.startWithoutToken(t, id, issueWild), http.StatusOK, "a registration without a token once its record can be read")
+	r.requirePublicClaimWithoutToken(t, id, http.StatusOK, "after that registration")
 	r.awaitWithheld(t, withheldPrivateProject, 1, "the private message that waited")
 	awaitConsumer(t, "the private message to leave "+id+"'s consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
 		return info.AckFloor.Stream >= seq && info.NumAckPending == 0
