@@ -26,6 +26,8 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 	}{
 		{"a 503 with no JSON body, the shape a raw HTML error page from in front of Dispatch takes",
 			&Error{Status: 503, Message: "<html>503 Service Temporarily Unavailable</html>"}, true},
+		{"503 WRITE_CONFLICT: another write met this one at each attempt and nothing was stored",
+			&Error{Status: 503, Code: "WRITE_CONFLICT", Message: "send it again"}, true},
 		{"a codeless 4xx from whatever sits in front of Dispatch, such as a wrong host's own 404 page",
 			&Error{Status: 404, Message: "not found"}, true},
 		{"408 Request Timeout", &Error{Status: 408, Code: "TIMEOUT", Message: "come back later"}, true},

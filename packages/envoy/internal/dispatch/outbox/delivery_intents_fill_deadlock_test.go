@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,7 +83,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 		outbox.Run(workerCtx)
 	}()
 
-	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", store.BackendPID(claimGate), nil)
+	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", storetest.ConnOf(claimGate).PgConn().PID(), nil)
 	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/messages/"+message, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	deleteStarted = true
@@ -111,7 +112,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	}
 	t.Logf("actual relay worker backend %d lost SQLSTATE %s to delete backend %d: %s; %s", workerPID, deadlock.Code, deletePID, deadlock.Detail, deadlock.Where)
 
-	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", store.BackendPID(deleteGate), deleteDone)
+	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", storetest.ConnOf(deleteGate).PgConn().PID(), deleteDone)
 	var attemptAfter string
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select to_jsonb(d)::text from message_deliveries d where message_id = $1 and attempt = 1

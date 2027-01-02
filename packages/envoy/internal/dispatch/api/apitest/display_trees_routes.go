@@ -150,6 +150,11 @@ const (
 
 var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
+// VariantNeeds holds, for a variant that its route refuses alone, the query it goes with.
+var VariantNeeds = map[string]string{
+	"include=task_identities": "include=blocks&version=1",
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
@@ -203,25 +208,25 @@ func (path StoredTextPath) NoReadFills(route string) bool {
 
 const (
 	noDocumentInAConversation = "an agent's conversation holds files and images alone " +
-		"(agent_artifacts.go's agentOwnsFilesOnly, refused by artifacts.go), " +
+		"(documents' agentOwnsFilesOnly, refused by its UploadKind), " +
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
-		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
+		"post it replies to holds (conversations' HydrateThreadReplyBlocks, from in_reply_to_block)"
 	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_thread_target.go)"
 	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
 	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
+		"usecases' openIssueAsksV2 completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
 		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
-		"(newArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
-		"which read no approval, and a markdown and its asks are include=text's (artifactRowsV2)"
+		"(documentkit's NewArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +
+		"which read no approval, and a markdown and its asks are include=text's (ArtifactRowsV2)"
 	noSnippetAcrossProjects = "other_projects holds the answered questions of the other projects alone " +
-		"(relatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
-		"(suggestions.go, suggestionFromResult)"
+		"(searchkit's RelatedOtherProjects reads asks), and an ask suggestion carries its state and no snippet " +
+		"(searchkit's suggestionFromResult)"
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
-		"(v2_issues.go, artifactRowsV2 with artifactV2Include{}), and a markdown and its asks are include=text's"
+		"(ArtifactRowsV2 with an empty ArtifactV2Include), and a markdown and its asks are include=text's"
 	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
@@ -238,7 +243,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
 	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -268,9 +272,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
@@ -315,7 +316,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		return
 	}
 	tree := place.Tree
-	if strings.Contains(read, "/versions/{number}") {
+	if strings.Contains(read, "/versions/{number}") || strings.Contains(read, "&version=") {
 		tree = WithoutBlockIDs(t, tree)
 	}
 	if !bytes.Equal(tree, want) {
@@ -457,7 +458,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		}
 	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
-		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
+		"milestone.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",
 		"workflow.task.changed", "workflow.report.accepted", "workflow.wait.declared":

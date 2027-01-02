@@ -260,7 +260,7 @@ const ROWS: readonly Row[] = [
           warnings: [
             ...[OTHER_AGENT, `notifications.agent.*.${OTHER_SESSION}`, OTHER_CHILD].map(
               (topic) =>
-                `${topic} was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, ${AGENT}, and the notice lane of a project whose controller role it holds`
+                `${topic} was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, ${AGENT}, and the notice lane of a project whose controller role it holds`
             ),
             expect.stringContaining(`${OWN_CHILD} is the old form of `),
           ],

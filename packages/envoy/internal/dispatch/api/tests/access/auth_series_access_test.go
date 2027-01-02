@@ -113,7 +113,7 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 //
 // Controls, each a planted edit: access.Resolve without its hook fails the three viewer rows;
 // callerReadsRoom without its span fails the room row; the live socket observing before its viewer
-// read (liveSocketViewer), or the document socket before its gate, fails that socket's access rows;
+// read (liveSocketViewer), or the document socket before its own (documentSocketViewer), fails that socket's access rows;
 // TimeAuth holding a span open over its handler fails the route's other row; a socket observed only
 // as it ends, with no observeAndClearAuthTime before it is served, fails its other row's count.
 func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
@@ -533,7 +533,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	}
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialBrokerTokenForTest, nil, r)
-		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, rig.Database.Pool, prior); err != nil {
+		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, prior); err != nil {
 			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
 			return
 		}

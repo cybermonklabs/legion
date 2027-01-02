@@ -107,6 +107,12 @@ func (step IssueWriteStep) ChangesStatus() bool {
 	return step.StatusAfter != nil && *step.StatusAfter != step.StatusBefore
 }
 
+// Closes tells whether the step closes its issue. A done issue without a closing time is closed by
+// a step that leaves its status as it is.
+func (step IssueWriteStep) Closes() bool {
+	return step.StatusAfter != nil && *step.StatusAfter == "done"
+}
+
 func (step IssueWriteStep) ChangesParent() bool {
 	return step.Reparent && !StringPointersEqual(step.ParentBefore, step.ParentAfter)
 }
@@ -205,11 +211,4 @@ func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]I
 			}
 		}
 	}
-}
-
-func IssueBelowForComment(commentProject, key string) string {
-	if LegionProjectOf(key) != commentProject {
-		return "an issue"
-	}
-	return key
 }

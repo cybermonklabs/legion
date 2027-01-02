@@ -105,13 +105,13 @@ type stalledOwner struct {
 	entered, released chan struct{}
 }
 
-func (o *stalledOwner) Queried(ctx context.Context, query roombus.Query) (roombus.Answer, bool) {
+func (o *stalledOwner) Queried(ctx context.Context, query roombus.Query, answer func(roombus.Answer)) {
 	if query.ID != stallingQuestion {
-		return o.Service.Queried(ctx, query)
+		o.Service.Queried(ctx, query, answer)
+		return
 	}
 	o.entered <- struct{}{}
 	<-o.released
-	return roombus.Answer{}, false
 }
 
 func (o *stalledOwner) fillQueue(t *testing.T, pair processPair) (empty func()) {
@@ -214,9 +214,10 @@ func TestAHoldsQuestionReleasesAnUnrecordedClaim(t *testing.T) {
 		t.Fatalf("the late take left %+v, want an unrecorded ownership at fence %d", late, before.Fence+1)
 	}
 	question := roombus.Query{ID: "after-the-late-take", Sender: "asker", Room: room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: late.Fence}
-	answer, answered := service.Queried(ctx, question)
-	if !answered || answer.Holds || answer.HearsRemote {
-		t.Fatalf("the unrecorded owner's holds answer = %+v, answered %t, want the empty room", answer, answered)
+	var answers []roombus.Answer
+	service.Queried(ctx, question, func(answer roombus.Answer) { answers = append(answers, answer) })
+	if len(answers) != 1 || answers[0].Holds || answers[0].HearsRemote {
+		t.Fatalf("the unrecorded owner's holds answers = %+v, want one that names the empty room", answers)
 	}
 	if after := queryStanding(t, pair); after.Owner != "" || after.Fence != late.Fence {
 		t.Fatalf("the question left ownership %+v, want fence %d released", after, late.Fence)
@@ -360,7 +361,7 @@ func TestAHoldsQuestionPastTheRememberedBoundReleasesNothing(t *testing.T) {
 			}
 			ask := func(id string, fence int64) roombus.Answer {
 				t.Helper()
-				answer, answered := service.Queried(testwait.Context(t), question(id, fence))
+				answer, answered := service.judgeQuery(testwait.Context(t), question(id, fence))
 				if !answered {
 					t.Fatalf("the owner left question %q unanswered", id)
 				}
@@ -415,7 +416,7 @@ func TestARefusedQuestionThatCanReleaseNothingIsNotRemembered(t *testing.T) {
 	if after := queryStanding(t, owned); after != before || !service.roomOwners.Owns(room) {
 		t.Fatalf("the refused questions changed ownership from %+v to %+v", before, after)
 	}
-	answer, answered := service.Queried(testwait.Context(t), question)
+	answer, answered := service.judgeQuery(testwait.Context(t), question)
 	if !answered || answer.Holds || answer.HearsRemote {
 		t.Fatalf("the first question that can release = %+v, answered %t, want the empty room", answer, answered)
 	}

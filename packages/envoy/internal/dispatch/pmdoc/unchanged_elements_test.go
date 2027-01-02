@@ -311,8 +311,10 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 	wholeErr := d.whole.TransactE(func(txn *crdt.Transaction) error {
 		return UpdateDocument(txn, wholeFragment, valid, before.Node())
 	})
-	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+	var written ValidDocument
+	skippingErr := d.skipping.TransactE(func(txn *crdt.Transaction) (err error) {
+		written, err = UpdateEditedDocument(txn, fragment, before, runs, valid, before.Node())
+		return err
 	})
 	if fmt.Sprint(wholeErr) != fmt.Sprint(skippingErr) {
 		d.t.Errorf("%s: the write that skips ends with %v, the whole compare with %v", name, skippingErr, wholeErr)
@@ -320,7 +322,37 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 	if !bytes.Equal(crdt.EncodeStateAsUpdateV1(d.whole, nil), crdt.EncodeStateAsUpdateV1(d.skipping, nil)) {
 		d.t.Errorf("%s: the write that skips stores another update than the whole compare", name)
 	}
+	if skippingErr == nil {
+		d.compareRead(name, fragment, written)
+	}
 	return want, unchanged
+}
+
+func (d TwinDocuments) compareRead(name string, fragment *crdt.YXmlFragment, written ValidDocument) {
+	d.t.Helper()
+	whole, err := ReadUnshared(fragment)
+	if err != nil || written.Node() == nil {
+		if err == nil || written.Node() != nil {
+			d.t.Errorf("%s: the whole read ends with %v, and the write answers a document: %t", name, err, written.Node() != nil)
+		}
+		return
+	}
+	if !written.Node().EqualWithBlockIDs(whole.Node()) {
+		d.t.Errorf("%s: the write answers another document than a whole read", name)
+	}
+	var compareInexact func(got, want *Node)
+	compareInexact = func(got, want *Node) {
+		if written.inexact.nodes[got] != whole.inexact.nodes[want] {
+			d.t.Errorf("%s: the write calls %s %q inexact: %t, a whole read: %t",
+				name, got.Type, got.ID(), written.inexact.nodes[got], whole.inexact.nodes[want])
+		}
+		for index, child := range want.Children {
+			compareInexact(got.Children[index], child)
+		}
+	}
+	if !d.t.Failed() {
+		compareInexact(written.Node(), whole.Node())
+	}
 }
 
 func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {

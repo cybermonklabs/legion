@@ -27,6 +27,8 @@ providers:
         image_limit: 50
         remote_compaction: true
         context_window: 922000
+        output_tokens: 16000
+        thinking_tokens: 32000
 roles:
   default: [anthropic/claude-opus-5:high]
   review: [openai-codex/gpt-6.1-sol:xhigh]

@@ -2,8 +2,11 @@ package legion
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 
 	"errors"
+	"fmt"
 
 	"net/http"
 	"slices"
@@ -13,12 +16,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +42,10 @@ type workflowAttemptRead struct {
 	report.TaskAttempt
 	Definition legionkit.AttemptPlanTaskRead `json:"definition"`
 	Report     *core.RunReportRead           `json:"report,omitempty"`
+}
+
+func needsLegacyTaskTake(r *http.Request) bool {
+	return r.Header.Get(report.TaskReturnModeHeader) != report.GroupedTaskReturnMode
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +80,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer.TaskWorkflow.ProjectGoalTasks()
 	if !reader.ProvesProjectDaemon(answer.TaskWorkflow.Project) {
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
@@ -84,7 +92,21 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	if reader.ProvesProjectDaemon(project) {
+		answer.TaskWorkflow.ProjectFailureRoundFacts()
+	}
+	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
+	if reader.ProvesProjectDaemon(project) && needsLegacyTaskTake(r) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.Status) {
+		for i := range slots {
+			slot := &slots[i]
+			held := answer.TaskWorkflow.Attempt(slot.Attempt)
+			if held != nil && reader.ProvesProjectDaemon(held.TeamProject) && answer.TaskWorkflow.LegacyTaskRetry(slot) != nil {
+				slot.Ready = true
+			}
+		}
+	}
+	answer.TaskWorkflow.Tasks = slots
+	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
@@ -166,9 +188,6 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	if lock != nil {
-		issuekit.MarkDependencyWrite(ctx)
-	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -243,6 +262,24 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			return
 		}
 		appending = append(appending, event)
+		if returned, ok := answer.(taskReturnGrant); ok {
+			if returned.requestID != "" {
+				if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
+					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id, return_readiness_revision)
+					values ($1, $2, $3, $4, $5, 0, $7, $8, $9, $6)`, key, returned.requestID, returned.Task,
+					returned.TeamRun, writer.CallerProject.Key(), returned.revision, returned.Attempt, returned.digest, event.ID); err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+			}
+			noticeCtx := legionkit.TaskDependencyContext(ctx, writer.CallerProject)
+			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, legionkit.TaskWorkflowActor.After(writer.Actor), returned.noticeBasis)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			appending = append(appending, notices...)
+		}
 	}
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event(writer.Actor), writer.Actor,
@@ -258,12 +295,29 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	switch result := answer.(type) {
+	case taskReturnRefusal:
+		code, ok := apicode.ByName(result.Code)
+		if !ok {
+			s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
+			return
+		}
+		s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+		return
+	case taskReturnGrant:
+		if !changed {
+			events.ObserveCommittedID(ctx, result.eventID)
+		}
+		answer = result.TaskGrant
+	}
 	s.Publish(ctx, appending...)
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[report.TaskTake](r)
+	returning := core.V2Query[taskTakeQuery](r).Return
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
 	team := taskTeam{issue: input.TeamIssue}
 	s.mutateTeamTask(w, r, &team, false, nil, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
@@ -276,6 +330,12 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if input.ReadinessRevision < 1 {
 			return nil, false, core.Errorf(apicode.RunReportInput, "readiness_revision must be positive")
+		}
+		if returning != (input.Retry != nil) {
+			return nil, false, core.Errorf(apicode.RunReportInput, "return=true and retry must be sent together")
+		}
+		if input.Retry != nil {
+			return retryHeldTask(ctx, tx, writer, workflow, task, input)
 		}
 		slot, definition := workflow.MatchTask(task)
 		if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
@@ -301,7 +361,19 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, func() error {
+		var legacyRetry *report.TaskRetry
+		var noticeBasis workflowstore.TaskNoticeBasis
+		legacy := held != nil && writer.ProvesProjectDaemon(held.TeamProject) && needsLegacyTaskTake(r)
+		if legacy {
+			legacyRetry = workflow.LegacyTaskRetry(slot)
+			if legacyRetry != nil {
+				noticeBasis = workflow.TaskNoticeBasis()
+			}
+		}
+		grant, changed, err := workflow.Take(ctx, tx, task, writer.CallerProject.Key(), input, authority, legacy, legacyRetry, func() error {
+			if legacyRetry != nil {
+				return authorizeTaskReturn(ctx, tx, workflow, held, *definition, input.ArchitectSession, true)
+			}
 			if !workflow.Open && held != nil && held.TeamIssue != "" && held.TeamIssue != workflow.Issue {
 				// A closed source can recover a saved outside grant on its executing issue.
 				if latest := held.LatestLaunch(); latest != nil {
@@ -322,8 +394,132 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return taskGrantWithNativePlan{grant}, true, nil
 		}
+		if err == nil && changed && legacyRetry != nil {
+			return taskReturnGrant{TaskGrant: grant, noticeBasis: noticeBasis}, true, nil
+		}
 		return grant, changed, err
 	})
+}
+
+type taskReturnGrant struct {
+	report.TaskGrant
+	requestID   string
+	digest      string
+	revision    int64
+	eventID     int64
+	noticeBasis workflowstore.TaskNoticeBasis
+}
+
+type taskReturnRefusal struct {
+	Code       string `json:"code"`
+	Reason     string `json:"reason,omitempty"`
+	Input      string `json:"input,omitempty"`
+	Status     int    `json:"status,omitempty"`
+	RetryAfter int    `json:"retry_after,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+}
+
+func authorizeTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
+	definition workflowstore.PlanTask, architectSession string, nativeMayOmitArchitect bool,
+) error {
+	if slices.Contains(model.IssueStatusesParked, workflow.Status) {
+		return core.Errorf(apicode.RunReportConflict, "the source issue is stopped")
+	}
+	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		return err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = workflow.Issue
+	}
+	if !nativeMayOmitArchitect || teamIssue != workflow.Issue || architectSession != "" {
+		current, err := core.CurrentTaskArchitect(ctx, tx, teamIssue)
+		if err != nil {
+			return err
+		}
+		if current != architectSession || current == "" && teamIssue != workflow.Issue {
+			return core.Errorf(apicode.RunReportForbidden, "the return needs the executing team's current architect")
+		}
+	}
+	if err := legionkit.RequireTaskSourceApproval(ctx, tx, workflow, definition); err != nil {
+		return err
+	}
+	return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, definition)
+}
+
+func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow,
+	task string, input report.TaskTake,
+) (any, bool, error) {
+	encoded, err := json.Marshal(struct {
+		Task string
+		Body report.TaskTake
+	}{task, input})
+	if err != nil {
+		return nil, false, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	kept := taskReturnGrant{TaskGrant: report.TaskGrant{TeamRun: input.TeamRun}}
+	var storedDigest, previous string
+	var refusal *taskReturnRefusal
+	var matchesTeam bool
+	err = tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.attempt::text, ''),
+			coalesce(f.return_digest, r.return_digest, ''), coalesce(f.refusal, r.refusal),
+			coalesce(r.event_id, 0), coalesce(a.previous_attempt::text, ''),
+			coalesce(f.team_run, r.team_run) = $3::uuid and coalesce(f.team_project, r.team_project) = $4
+		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
+		left join workflow_task_take_requests r using (issue_key, request_id)
+		left join workflow_task_return_refusals f using (issue_key, request_id)
+		left join workflow_task_attempts a on (a.issue_key, a.id) = (r.issue_key, r.attempt)
+		where r.request_id is not null or f.request_id is not null`,
+		workflow.Issue, input.RequestID, input.TeamRun, writer.CallerProject.Key()).
+		Scan(&kept.Task, &kept.Attempt, &storedDigest, &refusal, &kept.eventID, &previous, &matchesTeam)
+	switch {
+	case err == nil:
+		if !matchesTeam || storedDigest != digest || refusal == nil && previous != input.Retry.Attempt {
+			return nil, false, core.Errorf(apicode.RunReportConflict, "the request identifier already names another take")
+		}
+		if refusal != nil {
+			return *refusal, false, nil
+		}
+		return kept, false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, false, err
+	}
+	if input.HeldAttempt != "" || input.Capability != nil || input.Retry.Attempt == "" || input.Retry.Receipt == "" {
+		err = core.Errorf(apicode.RunReportInput, "retry requires a failed attempt and receipt and cannot observe or take another team's grant")
+	} else {
+		noticeBasis := workflow.TaskNoticeBasis()
+		grant, retryErr := workflow.RetryTask(ctx, tx, task, writer.CallerProject.Key(), input, func(attempt *workflowstore.TaskAttempt, definition workflowstore.PlanTask) error {
+			return authorizeTaskReturn(ctx, tx, workflow, attempt, definition, input.ArchitectSession, false)
+		})
+		if retryErr == nil {
+			return taskReturnGrant{TaskGrant: grant, requestID: input.RequestID, digest: digest,
+				revision: input.ReadinessRevision, noticeBasis: noticeBasis}, true, nil
+		}
+		err = retryErr
+	}
+	var refusalError *apicode.Refused
+	if err = legionkit.TaskWriteError(err); !errors.As(err, &refusalError) {
+		return nil, false, err
+	}
+	answer := taskReturnRefusal{Code: refusalError.Code.Name(), Reason: refusalError.Message, Input: refusalError.Input,
+		Status: refusalError.StatusOverride, RetryAfter: refusalError.RetryAfter, Scope: refusalError.Scope}
+	attempt := workflow.Attempt(input.Retry.Attempt)
+	if attempt == nil {
+		if slot, _ := workflow.MatchTask(task); slot != nil {
+			attempt = workflow.Attempt(slot.Attempt)
+		}
+	}
+	if attempt == nil {
+		_, err = tx.Exec(ctx, `insert into workflow_task_return_refusals
+			(issue_key, request_id, team_run, team_project, return_digest, refusal)
+			values ($1, $2, $3, $4, $5, $6)`, workflow.Issue, input.RequestID, input.TeamRun, writer.CallerProject.Key(), digest, answer)
+		return answer, false, err
+	}
+	_, err = tx.Exec(ctx, `insert into workflow_task_take_requests
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, refusal)
+		values ($1, $2, $3, $4, $5, 0, $6, $7, $8)`, workflow.Issue, input.RequestID, task, input.TeamRun, writer.CallerProject.Key(), attempt.ID, digest, answer)
+	return answer, false, err
 }
 
 func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {
@@ -432,6 +628,9 @@ func (s *Server) closeTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := core.V2Body[report.TaskOpenInput](r)
+		if input.HandBack != nil {
+			return handBackTask(ctx, tx, writer, workflow, task, input)
+		}
 		team := ""
 		if input.TeamRun != "" {
 			var err error
@@ -466,10 +665,73 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return opened, changed, err
 		}
-		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID)
+		var ends []report.LaunchEnd
+		if input.VerifiedTeamStop {
+			ends = input.Ended
+		}
+		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID, ends...)
 		if err != nil {
 			return nil, false, err
 		}
 		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
 	})
+}
+
+var taskHandbackMismatchRefusal = apicode.Refusal{Condition: apicode.TaskHandbackCensusDiffers, Code: apicode.TaskHandbackMismatch}
+
+// taskHandback is one hand-back act: the team run, the attempt it holds, the one launch it reserved
+// with that launch's binding ID, and the release ID a retry names.
+type taskHandback struct {
+	team, release string
+	launch        workflowstore.LaunchEnd
+}
+
+// parseTaskHandback reads the five fields of a hand-back act for workflowstore.HandBackTask. The
+// open's hand_back member is read here, and so is any other request that asks for the act.
+func parseTaskHandback(teamRun, attempt string, launch int64, bindingID, releaseID string) (taskHandback, error) {
+	var act taskHandback
+	var err error
+	if act.team, err = core.RunReportUUID("team_run", teamRun); err != nil {
+		return act, err
+	}
+	if act.launch.Attempt, err = core.RunReportUUID("attempt", attempt); err != nil {
+		return act, err
+	}
+	if act.launch.BindingID, err = core.RunReportUUID("binding_id", bindingID); err != nil {
+		return act, err
+	}
+	if act.release, err = core.RunReportUUID("release_id", releaseID); err != nil {
+		return act, err
+	}
+	if launch < 1 {
+		return act, core.Errorf(apicode.RunReportInput, "launch must be positive")
+	}
+	act.launch.Number = launch
+	return act, nil
+}
+
+// handBackTask is the open's hand-back act: it gives a held task back open, in one write, after its
+// team stopped before the one launch it reserved started. Only the executing team's proven daemon
+// may; a signed-in person, who may open the task, is refused the act. A held state that differs
+// refuses with TASK_HANDBACK_MISMATCH and writes nothing; the team then closes the task. A task its
+// plan cancelled is no longer a task of the plan, so heldTaskRelease answers RUN_REPORT_NOT_FOUND.
+// So while the team holds the task, the act never answers RUN_REPORT_CONFLICT, which a Dispatch
+// that ignores hand_back answers to the plain open it reads.
+func handBackTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string, input report.TaskOpenInput) (any, bool, error) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+		return nil, false, legionkit.ErrReportDaemon
+	}
+	if input.VerifiedTeamStop || len(input.Ended) != 0 {
+		return nil, false, core.Errorf(apicode.RunReportInput, "hand_back takes an empty ended list and no verified_team_stop")
+	}
+	act, err := parseTaskHandback(input.TeamRun, input.HandBack.Attempt, input.HandBack.Launch, input.HandBack.BindingID, input.ReleaseID)
+	if err != nil {
+		return nil, false, err
+	}
+	slot, err := heldTaskRelease(writer, workflow, task, act.team)
+	if err != nil {
+		return nil, false, err
+	}
+	// HandBackTask refuses a cancelled slot as stale, but heldTaskRelease finds no plan task for one.
+	return workflow.HandBackTask(ctx, tx, slot, act.release, act.launch)
 }

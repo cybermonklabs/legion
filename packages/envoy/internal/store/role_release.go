@@ -36,13 +36,21 @@ var ErrServedElsewhere = errors.New("another program serves the role")
 // ErrReleaseSuperseded is the answer of a ReleaseElsewhere to a release that states an earlier epoch than the holder's.
 var ErrReleaseSuperseded = errRoleEffectSuperseded
 
-// ErrUnnamedRole is all that a failed release says of a role that its caller did not name and may not know of.
-var ErrUnnamedRole = errors.New("one of the session's roles cannot be released now")
+// ErrUnnamedRole is all that a failed call says of a role that its caller did not name and may not know of.
+var ErrUnnamedRole = errors.New("one of the session's roles cannot be checked or released now")
 
 type unnamedRoleError struct{ cause error }
 
 func (e *unnamedRoleError) Error() string   { return ErrUnnamedRole.Error() }
 func (e *unnamedRoleError) Unwrap() []error { return []error{ErrUnnamedRole, e.cause} }
+
+type laneHolderError struct {
+	role  string
+	cause error
+}
+
+func (e *laneHolderError) Error() string { return e.cause.Error() }
+func (e *laneHolderError) Unwrap() error { return e.cause }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
@@ -69,13 +77,36 @@ func (a RoleReleaseAuthority) statementOf(role, sessionID string) (roleEpochStat
 }
 
 func (a RoleReleaseAuthority) failedAt(role string, err error) error {
-	if !a.all || a.Rule == nil || a.Stated.of(role).named {
+	if !a.all || a.Stated.of(role).named {
 		return err
 	}
-	if holds, unread := a.Rule(role); unread == nil && holds {
+	return a.Rule.failedAt(role, err)
+}
+
+// FailedAtRow is RoleRule.FailedAtRow for a release that names topics, and so the roles of those topics.
+func (a RoleReleaseAuthority) FailedAtRow(topics []string, err error) error {
+	return a.Rule.FailedAtRow(err, append(rolesOfTopics(topics), a.Stated.namedRoles()...)...)
+}
+
+func (rule RoleRule) failedAt(role string, err error) error {
+	if rule == nil {
+		return err
+	}
+	if holds, unread := rule(role); unread == nil && holds {
 		return err
 	}
 	return &unnamedRoleError{cause: err}
+}
+
+// FailedAtRow is err as the caller whom rule judges may hear it. A write of a session's interest row reads who holds
+// each controller's role whose notices the row follows, and can fail there. Where the caller has not named that role
+// and may not know of it, the text is that of ErrUnnamedRole alone.
+func (rule RoleRule) FailedAtRow(err error, named ...string) error {
+	lane, at := errors.AsType[*laneHolderError](err)
+	if !at || slices.Contains(named, lane.role) {
+		return err
+	}
+	return rule.failedAt(lane.role, err)
 }
 
 func releasedInPart(begun bool, err error) error {

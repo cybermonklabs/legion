@@ -159,6 +159,19 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	}), nil
 }
 
+// kept for one release: stored-ask-state
+func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
+	kept := false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
+		return !kept
+	})
+	if !kept {
+		return nil, nil
+	}
+	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
+}
+
 func (s *Service) refuseFailedRoom(room string, state *roomState) error {
 	err := state.failure()
 	if err != nil {

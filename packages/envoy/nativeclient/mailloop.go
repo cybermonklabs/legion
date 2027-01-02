@@ -49,15 +49,16 @@ type ownMail struct {
 	report   mailReport
 	late     lateLists
 
-	core    *mailCore
-	link    *link
-	signed  int
-	lists   map[uint64]context.CancelFunc
-	calls   map[string]context.CancelFunc
-	judged  map[string]*mailFault
-	ending  bool
-	hurried bool
-	dropped uint64
+	core        *mailCore
+	link        *link
+	signed      int
+	lists       map[uint64]context.CancelFunc
+	calls       map[string]context.CancelFunc
+	judged      map[string]*mailFault
+	ending      bool
+	isOnOldPath bool
+	hurried     bool
+	dropped     uint64
 
 	ids      map[uint64]string
 	taken    uint64
@@ -84,7 +85,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	}
 	times := s.times
 	list := newFollows(s.cfg.Session, followLimits{
-		putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
+		putOff: times.PutOff, repeat: times.Repeat, repeatList: times.RepeatList, repeatMost: times.RepeatMost, stalled: times.Still, spread: s.spread,
 	}, mail.IsNew, saved, m.numbered(mail.Changes, 0, m.now()))
 	box := newInbox(s.cfg.Session, boxLimits{open: mostOpen, putOff: times.PutOff, repeat: times.Repeat, repeatMost: times.RepeatMost, spread: s.spread, judge: m.judge})
 	lost := newCoverage(mail.ListConfirmedAt, mail.ProjectRecord)
@@ -214,6 +215,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 		some = true
 		m.saves(due.save)
 	}
+	for _, project := range due.gone {
+		some = true
+		m.s.tell(Word{Kind: WordProjectGone, Project: project})
+	}
 	if due.list.asksHost {
 		some = true
 		m.askAgain = time.Time{}
@@ -221,14 +226,14 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	}
 	if due.list.token {
 		some = true
-		m.log().Info("the session's topics are stored under other rights, so the host has to bring new ones")
+		m.log().Info("the session's rights can be older than what the service says of them, so the host has to bring new ones")
 		m.s.tell(Word{Kind: WordRightsWanted})
 	}
 	if due.list.refused != "" {
 		some = true
 		m.isUnfit(native.SessionCallVerbList)
 	}
-	if len(due.list.waits) > 0 {
+	if len(due.list.waits) > 0 && !m.isOnOldPath {
 		some = true
 		m.topicsWait(due.list.waits)
 	}
@@ -251,6 +256,10 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	for _, r := range due.box.refusals {
 		some = true
 		m.refuses(r)
+	}
+	if due.box.lookup != nil {
+		some = true
+		m.looksUp(*due.box.lookup)
 	}
 	for _, g := range due.box.gives {
 		some = true
@@ -361,6 +370,9 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 						fmt.Errorf("message %s, number %d in the mailbox %s", c.MessageID, c.Seq, p.MailboxID))
 				}
 			}
+			for _, c := range p.GivenAgain {
+				m.pace.reaches(fmt.Sprint("the copies given again at ", c.GivenAt, " of ", c.Session), c.Seq)
+			}
 			for _, g := range p.Gaps {
 				m.pace.brings(gapKey(g.GapID))
 			}
@@ -435,6 +447,36 @@ func (m *ownMail) refuses(r native.SessionRefuseRequest) {
 	}))
 }
 
+func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
+	b := m.core.box
+	number := b.lookup.number
+	r.RequestID = newRequestID()
+	body, err := native.EncodeSessionReadOneRequest(r)
+	body, err = m.paced(native.SessionCallVerbRead, body, err)
+	key := fmt.Sprint(native.SessionCallVerbRead, " ", number)
+	m.goes(key, calls(m, native.SessionCallVerbRead, r.RequestID, false, body, err, m.decodeLookup, func(a *native.SessionCallAnswer[native.SessionReadOneResult]) {
+		delete(m.calls, key)
+		if a == nil {
+			return
+		}
+		if a.Result != nil {
+			try := b.lookup.tries[number]
+			m.pace.brings(fmt.Sprint("the event ", try.key, " of ", try.copy.Session, " at ", try.copy.Seq))
+		}
+		b.lookedUp(number, a, m.now())
+		m.hears(native.SessionCallVerbRead, a.Refusal, b.lookup.beat)
+	}))
+}
+
+func (m *ownMail) decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
+	a, err := native.DecodeSessionReadOneAnswer(raw)
+	if err != nil && a.RequestID != "" {
+		m.log().Warn("the answer with the text of a CI event cannot be read", "error", err)
+		a.Result, err = &native.SessionReadOneResult{Status: native.SessionReadOneStatusEnded}, nil
+	}
+	return a, err
+}
+
 func isAnswer(refusal *native.SessionCallRefusal, named string) bool {
 	return refusal == nil || refusal.Code == native.SessionCallRefusalOtherMailbox && refusal.MailboxID != named
 }
@@ -467,7 +509,9 @@ func (m *ownMail) connected(l *link) {
 	if m.ending {
 		m.core.list.endPause = m.s.pauseOfTheEnds(m.core.list.endPause)
 	}
-	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
+	present, _ := m.s.present()
+	m.core.list.pathChange = present.PathChange
+	m.core.connect(l.rights.Context, l.rights.heldProjects(), l.change != m.signed, m.now())
 	m.signed = l.change
 }
 
@@ -490,8 +534,9 @@ func (m *ownMail) cut(change int) {
 
 func (m *ownMail) renewed(rights Rights) {
 	m.post(func() {
+		m.core.list.pathChange = rights.PathChange
 		if m.core.list.tokenAsked {
-			m.core.list.renewed(rights.Context, m.now())
+			m.core.renewed(rights.Context, m.now())
 		}
 	})
 }
@@ -580,7 +625,7 @@ func (m *ownMail) beaten(l *link, at time.Time, was mailBeat, mail *native.Heart
 			list: list, takenOff: mail.TakenOff, names: mail.ReplacesWanted, answers: was.answers, write: mail.ListWrite, listRead: mail.ListRead,
 			gaps: mail.Gaps, saves: was.saves, sent: at,
 		}, boxBeat{
-			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, receipts: was.receipts,
+			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, again: mail.GivenAgain, receipts: was.receipts,
 		}, m.now())
 	})
 }

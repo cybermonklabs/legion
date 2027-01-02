@@ -5,7 +5,7 @@
 # must fail: TestCatchupsRecordCapturesPassTheFamilyTable
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -192,14 +192,6 @@
+@@ -251,14 +251,6 @@
      "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
    },
    {
@@ -17,6 +17,6 @@
 -    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
 -  },
 -  {
-     "pattern": "notifications.envoy.control.catchup.>",
-     "writers": ["catchup-store"],
+     "pattern": "notifications.envoy.agentinput.cut",
+     "writers": ["held-operator"],
      "except": [],

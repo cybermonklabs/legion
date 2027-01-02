@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) relatedWriteBudget() time.Duration {
@@ -40,7 +41,7 @@ func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *Relate
 	clk := s.Clock()
 	embedCtx, stop := context.WithCancel(ctx)
 	embedding := &RelatedEmbedding{done: make(chan struct{}), stop: stop}
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(store.WithoutAttempt(embedCtx), func() {
 		defer close(embedding.done)
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
@@ -128,7 +129,7 @@ func (s *Server) RelatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		leg = &CrossProjectLeg{started: s.Clock().Now()}
-		if !s.GoReadWorker(func() {
+		if !s.GoReadWorker(ctx, func() {
 			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer, leg)
 			leg.took = s.Clock().Now().Sub(leg.started)
 			if err != nil {

@@ -1,17 +1,13 @@
 package followers
 
-import (
-	"time"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
-)
+import "github.com/sjawhar/envoy/internal/visible"
 
 // Memory is what this process holds of its slices, which the answering connection's goroutine reads.
 //
 // Slices are the slices that it owns and whose lists stand at a place of the log. Owned says whether it
 // still owns one: Server asks once more when the answer is ready to go. Read reads one slice at one
 // place, and can be asked for a slice that was lost since Slices named it: Server sends nothing of what
-// it gives then. PrivateList is the newest read of the list of private projects on the present storing
+// it gives then. PrivateList is the list of private projects that counts now on the present storing
 // connection.
 //
 // Nothing here waits for a store. Read holds the slice's lock for its lookups alone and hands out
@@ -20,7 +16,7 @@ type Memory interface {
 	Slices() []int
 	Owned(slice int) bool
 	Read(slice int, topic string) Reading
-	PrivateList() PrivateList
+	PrivateList() visible.PrivateList
 }
 
 // Reading is one slice at message LogSeq of the log LogID. Followers are the slice's own sessions whose
@@ -39,44 +35,4 @@ type Follower struct {
 	Session  string
 	Topics   []string
 	Projects []string
-}
-
-// PrivateList is one read of Dispatch's list of private projects at its stream's leader. Readable says
-// that the whole read answered and decoded, Synced that Dispatch's mark of a whole list stood in it.
-// ReadStart is the moment before the read began. Nobody changes Projects, the private ones, afterwards.
-type PrivateList struct {
-	Readable  bool
-	Synced    bool
-	ReadStart Instant
-	Projects  map[string]bool
-}
-
-// Instant is one moment on two clocks: the wall clock, which can be set back, and a monotonic one, which
-// can stand while the machine sleeps.
-type Instant struct {
-	Wall      time.Time
-	Monotonic time.Duration
-}
-
-// Now is this moment on the process's own clocks.
-func Now() Instant {
-	now := time.Now()
-	return Instant{Wall: now, Monotonic: now.Sub(started)}
-}
-
-var started = time.Now()
-
-const privateListLife = time.Minute
-
-func (p PrivateList) doubt(now Instant) string {
-	age := max(now.Monotonic-p.ReadStart.Monotonic, now.Wall.Round(0).Sub(p.ReadStart.Wall))
-	switch {
-	case !p.Readable:
-		return native.FanoutIncompletePrivateListUnreadable
-	case !p.Synced:
-		return native.FanoutIncompletePrivateListUnsynced
-	case age > privateListLife:
-		return native.FanoutIncompletePrivateListStale
-	}
-	return ""
 }

@@ -1,3 +1,4 @@
+import type { Comment, MyReplyRow } from "@legion/contracts";
 import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,10 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { Comment, MyReplyRow } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
@@ -296,7 +295,7 @@ export function NewThreadPane({
               { label: MESSAGE_WORDS.comment, value: "comment" },
               { label: MESSAGE_WORDS.message, value: "message" },
             ]}
-            size="compact"
+            size="page"
             value={kind}
           />
           {messageOpened ? (

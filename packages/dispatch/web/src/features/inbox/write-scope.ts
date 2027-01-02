@@ -1,12 +1,12 @@
-import type { InboxThreadKind } from "@legion/contracts";
-import { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
-
 import type {
   InboxReadRequest,
+  InboxThreadKind,
   InboxThreadType,
   MarkInboxReadPriority,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
+
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
   INBOX_PRIORITY_VALUES,

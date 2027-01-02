@@ -198,7 +198,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test` for all remaining maps and to check that no map `main` has merged was edited.
+CI runs it as `//tools/moves/registry:registry_format_test` for every map that sets `bazel_format`, `//tools/moves/registry:registry_fold_test` for every other `module_merge` map, and `//tools/moves/registry:registry_test_shard_1` for all remaining maps and to check that no map `main` has merged was edited.
 
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
@@ -255,16 +255,17 @@ Use `--no-commit` to leave a clean merge for you to commit: staged under git, or
 | 2 | Conflicts left for you: exactly the paths git's merge leaves conflicted, and a companion beside each unresolved patch conflict | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's; at a repaired patch path, stage 3 and the target side hold the target with the patch's change, and at a companion they hold the patch postimage, so reconcile a companion into its real path and remove it ("Patches after a kind transform", above). |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
+`legion-carry: left out, since your branch changed no file that they write ...: <ids>` names file splits that the carry did not apply: the merge takes the target's files there.
+A split that shares a path with a map the carry applies is applied too.
+
 A file split merged whole that conflicts (`legion-carry: MERGED WHOLE [conflict]: map <id>: <shared path>: ...`) leaves one conflicted file at the shared file's path, as the merge before the move does, and none of the map's entry files.
 Resolve that file whole, and under git `git add` it.
-Where both sides added a declaration that the map's table names, put the declarations in the order of the table: the split refuses another order.
+Where both sides added a declaration that the map's table names, put the declarations in the order of the table: the split can refuse another order.
 The last `Next:` line then gives one command that finishes the merge and, for each map merged whole, runs `legion-carry apply <id>` and commits what it writes, so the resolved file is split into the move's layout: `git -C <root> commit --no-edit && legion-carry -C <root> apply <id> && git -C <root> commit --allow-empty -m 'legion-carry apply <id>'`, or in jj `jj -R <root> new && legion-carry -C <root> apply <id> && jj -R <root> describe -m 'legion-carry apply <id>' && jj -R <root> new`.
 Under git that commit may be empty: a resolution that keeps no entry leaves `apply` nothing to write.
 In a Legion merge-forward, run it with `"$bin"` in place of `legion-carry`.
 If an `apply` in that command refuses, do what its `Next:` line says, ending in the same `apply` command, then run the rest of the command after that `apply`.
 Push nothing before it has run: the merge alone holds the shared file whole, as before the move.
-
-`legion-carry: NOT MERGED WHOLE: map <id>: <reason>` names why the carry kept the merge part by part, and asks nothing of you: where those parts do not join, the carry refuses (`parts-apart`) and writes nothing.
 
 For a map with `patches`, this recovery uses `legion-carry apply --kind-only <id>` instead.
 `--kind-only` runs only the map's kind transform, with no patches and no `bazel_format`; normal `apply` is unchanged.
@@ -272,6 +273,11 @@ The resolved whole file already holds the patch choices you kept, and applying t
 If that map also sets `bazel_format`, the `Next:` line finishes the merge but leaves its split and commit as separate commands.
 Run the split command, finish the standard buildozer, native Gazelle and buildifier steps and native dependency/build checks in "Formatting left pending by a patch conflict", then run the commit command.
 Repeat the printed steps in map order, and push nothing until every map is in its moved layout and those checks pass.
+
+`legion-carry: NOT MERGED WHOLE: map <id>: <reason>` names why the carry kept the merge part by part.
+Where the target's own parts join and the merged parts do not, the carry refuses (`parts-apart`) and writes nothing.
+For any other reason the carry may not have checked the merged parts: compare the `//go:build` line of each part with the one of the shared file before you push.
+`legion-carry: PARTS APART: map <id>: <reason>` says why the merged parts did not join where the carry then merged the file whole, and asks nothing of you.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.

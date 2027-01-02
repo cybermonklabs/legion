@@ -1,0 +1,15 @@
+# nats-hub-file-text-changed-after-its-name: the ConfigMap holds another text than the one that its name and the file's entry are made of.
+# package: ./infra/gcp/
+# must fail: TestHubFileAccounts
+# must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -84,7 +84,7 @@
+ 	return corev1.NewConfigMap(ctx, s.name+"-file", &corev1.ConfigMapArgs{
+ 		Metadata:  objectMeta(s.fileConfigMap, s.namespace),
+ 		Immutable: pulumi.Bool(true),
+-		Data:      pulumi.StringMap{clusteredHubAuthConf: pulumi.String(s.authConf)},
++		Data:      pulumi.StringMap{clusteredHubAuthConf: pulumi.String(s.authConf + "\n")},
+ 	}, pulumi.Parent(comp), pulumi.Provider(provider), pulumi.RetainOnDelete(true))
+ }
+ 

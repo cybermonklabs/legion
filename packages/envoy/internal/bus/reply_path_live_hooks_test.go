@@ -76,7 +76,7 @@ func TestAnInboxTheServersRefusalWouldQuoteIsRefusedBeforeAnyDial(t *testing.T) 
 			before := len(server.Connections(t))
 			held := make(chan struct{})
 			t.Cleanup(func() { close(held) })
-			rp, err := DialReplyPath([]string{server.URL()}, inbox, nil, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
+			rp, err := DialReplyPath([]string{server.URL()}, inbox, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
 				WithConnectInBackground(), WithReplyPathHooks(ReplyPathHooks{RefusalsHeld: held}))
 			if err == nil {
 				t.Cleanup(rp.Close)
@@ -212,7 +212,7 @@ func TestDialReplyPathWaitsFiveSecondsAtMostForItsFirstProbe(t *testing.T) {
 	probe := sync.OnceFunc(func() { close(probing); <-held })
 	dialled := make(chan *ReplyPath, 1)
 	go func() {
-		rp, err := DialReplyPath([]string{server.URL()}, liveInbox, nil, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
+		rp, err := DialReplyPath([]string{server.URL()}, liveInbox, WithEnvironment(testnats.SeedOnly(seed)), WithName(t.Name()),
 			WithConnectInBackground(), WithClock(clk), WithReplyPathHooks(ReplyPathHooks{ConfirmationStarts: probe}))
 		assert.NoError(t, err)
 		dialled <- rp

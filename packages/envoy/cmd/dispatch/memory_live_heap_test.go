@@ -63,7 +63,7 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 	if last.gcPercent != liveHeapGCPercent {
 		return 0, errors.Join(operationErr, fmt.Errorf("the final heap was read at GOGC=%d, want %d", last.gcPercent, liveHeapGCPercent))
 	}
-	if err := noBlockIndexPass(p.outputFrom(reported), opened); err != nil {
+	if err := noPassIn(p.outputFrom(reported), opened); err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
 	held, err := liveHeapFromTrace(idle, last, p.outputFrom(asked))
@@ -143,12 +143,12 @@ func TestCollectionsSkipsALogLineInsideATraceLine(t *testing.T) {
 	}
 }
 
-// TestBlockIndexPassInFindsEachLineOfThePass writes the block-index pass's tick, its
-// reconciliation error and a skipped document's error with each handler a build of the server
-// writes them with, at the start of a line and inside a collection's trace line under
-// GODEBUG=gctrace=1: blockIndexPassIn finds each one written after the window opened, and neither
+// TestPassInFindsEachLineOfThePasses writes the block-index pass's tick, its
+// reconciliation error, a skipped document's error and the object pass's line with each handler a
+// build of the server writes them with, at the start of a line and inside a collection's trace line under
+// GODEBUG=gctrace=1: passIn finds each one written after the window opened, and neither
 // a tick written before it nor another line.
-func TestBlockIndexPassInFindsEachLineOfThePass(t *testing.T) {
+func TestPassInFindsEachLineOfThePasses(t *testing.T) {
 	t.Parallel()
 	trace := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->%s9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
 	inside := func(logged string) string { return strings.Replace(trace, "%s", logged, 1) }
@@ -157,6 +157,7 @@ func TestBlockIndexPassInFindsEachLineOfThePass(t *testing.T) {
 		tick := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
 		failed := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index reconciliation", slog.String("error", "context deadline exceeded"))
 		skipped := form.line(t, opened.Add(time.Second), slog.LevelError, "dispatch: block index skipped a document it could not index", slog.String("document", "INFRA-1/spec"), slog.String("error", "unknown node"))
+		objects := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: object pass", slog.Int("object_nodes", 1))
 		before := form.line(t, opened.Add(-time.Second), slog.LevelInfo, "dispatch: block index", slog.Int("documents", 3), slog.Int("items", 7))
 		other := form.line(t, opened.Add(time.Second), slog.LevelInfo, "dispatch: listening", slog.String("addr", "127.0.0.1:8766"))
 		for _, row := range []struct {
@@ -169,11 +170,13 @@ func TestBlockIndexPassInFindsEachLineOfThePass(t *testing.T) {
 			{"the reconciliation error inside a collection's line", inside(failed), true},
 			{"a skipped document", skipped, true},
 			{"a skipped document inside a collection's line", inside(skipped), true},
+			{"the object pass", objects, true},
+			{"the object pass inside a collection's line", inside(objects), true},
 			{"a tick before the window opened", before + inside(before), false},
 			{"another line of the server", other + inside(other), false},
 		} {
-			if line, found := blockIndexPassIn(row.window, opened); found != row.found {
-				t.Errorf("%s, %s: blockIndexPassIn = %q, %v; want found %v\n%s", form.name, row.what, line, found, row.found, row.window)
+			if line, found := passIn(row.window, opened); found != row.found {
+				t.Errorf("%s, %s: passIn = %q, %v; want found %v\n%s", form.name, row.what, line, found, row.found, row.window)
 			}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,10 +24,10 @@ type DesignGatePublication struct {
 	OpenPresent bool        `json:"-" dispatch:"private"`
 }
 
-func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core.IssueDesignGate, publication DesignGatePublication) (*time.Time, *bool, error) {
+func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core.IssueDesignGate, publication DesignGatePublication) (*time.Time, *bool, []string, error) {
 	found, err := legionkit.ReadDesignGateRecord(ctx, tx, issue)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	left := legionkit.DesignGateRecord{Gates: gates, Open: found.Open, OpenPresent: found.OpenPresent}
 	if publication.Daemon {
@@ -43,11 +44,11 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	if _, err := tx.Exec(ctx, `
 		delete from design_gates where issue = $1 and not (step = any($2::text[]))
 	`, issue, steps); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	by, err := core.EncodeJSON(publication.By)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	args := []any{issue}
 	var writes []string
@@ -81,16 +82,29 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 	var publishedAt time.Time
 	var open *bool
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	scopeChanged, err := legionkit.TaskApprovalGateScopeChanged(ctx, tx, issue, found.Gates, gates)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
+	var moved []string
 	if scopeChanged {
-		if err := workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
-			return nil, nil, err
+		if moved, err = workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
+			return nil, nil, nil, err
 		}
 	}
-	return &publishedAt, open, nil
+	return &publishedAt, open, moved, nil
+}
+
+// DesignGateTaskChanges are the events a design-gate write appends for the slots whose readiness it moved
+// (WriteDesignGates): one task change of the issue for each, a generated merger's or retro check's included. A take or launch confirm sent at the old readiness is refused as stale, and the daemon reads an issue
+// again only on an event of that issue.
+func DesignGateTaskChanges(issue string, moved []string) []model.Event {
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	events := make([]model.Event, 0, len(moved))
+	for _, task := range moved {
+		events = append(events, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
+	}
+	return events
 }
