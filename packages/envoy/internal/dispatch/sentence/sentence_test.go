@@ -100,6 +100,11 @@ func TestAfterGivesTheChangedSentence(t *testing.T) {
 		{"a stop inside inline code", "Bo reads. Run `go test ./...` before each merge. Cy writes.", []string{"each"}, "every",
 			"Run go test ./... before every merge."},
 		{"inline code of one space between two words", "Bo reads.` `Ana rests. Cy writes.", []string{"Ana"}, "Di", "Bo reads. Di rests."},
+		{"a whole sentence deleted behind inline code of one space", "Bo reads. ` `Ana rests.", []string{"Ana rests."}, "", ""},
+		{"a whole sentence deleted between inline code of one space and another", "Bo reads. ` `Ana rests. Cy sings.",
+			[]string{"Ana rests."}, "", ""},
+		{"a whole sentence deleted behind inline code of a zero-width space", "Bo reads. `\u200b`Ana rests. Cy sings.",
+			[]string{"Ana rests."}, "", ""},
 		{"a stop after inline code", "Run `go test ./...`. Ana rests on Friday.", []string{"Friday"}, "Monday", "Ana rests on Monday."},
 		{"an abbreviation with stops", "Bo reads. The U.S. office rests on Friday. Cy writes.", []string{"Friday"}, "Monday",
 			"The U.S. office rests on Monday."},
@@ -235,9 +240,9 @@ func TestAfterGivesTheSharedCases(t *testing.T) {
 			from := 1 + text.Units16(test.Text[0])
 			place := pmdoc.Range{From: from, To: from + text.Units16(test.Text[1])}
 			for cut, pieces := range map[string][]string{
-				"in one piece":                {whole},
-				"with a mark on its place":    test.Text[:],
-				"with a mark on every letter": strings.Split(whole, ""),
+				"in one piece":             {whole},
+				"with a mark on its place": test.Text[:],
+				"cut at every letter":      strings.Split(whole, ""),
 			} {
 				before := parsed(t, markdown)
 				before.Children[0].Children = marked(pieces)
@@ -267,6 +272,7 @@ func TestAfterOfSpacesStaysInTheirBlock(t *testing.T) {
 		{"an empty line at the start of a block", "Bo reads.\n\n```\n[\n]go home\n```", "go home"},
 		{"an empty line at the end of a block", "```\ngo home\n[\n]\n```\n\nCy writes.", ""},
 		{"a raw line break at the end of a block", "Bo reads.[" + rawBreak + "]\n\nCy writes.", "Bo reads."},
+		{"one of two spaces of inline code", "Bo reads. `[ ] `", "Bo reads."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

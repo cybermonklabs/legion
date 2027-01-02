@@ -8,6 +8,7 @@ package sentence
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -116,6 +117,7 @@ func (s span) meets(o span) bool { return s.from < o.to && o.from < s.to }
 type line struct {
 	span
 	opens     string
+	code      bool
 	sentences []span
 }
 
@@ -133,14 +135,14 @@ func read(doc *pmdoc.Node) reading {
 	var r reading
 	var written, masked strings.Builder
 	opens := blockBreak
-	add := func(part string, code bool) {
+	add := func(part string, code, unbroken bool) {
 		if opens != "" {
-			r.lines = append(r.lines, line{span: span{written.Len(), written.Len()}, opens: opens})
+			r.lines = append(r.lines, line{span: span{written.Len(), written.Len()}, opens: opens, code: code})
 			opens = ""
 		}
 		written.WriteString(part)
-		if code {
-			part = strings.Repeat("x", len(part))
+		if unbroken {
+			part = asOneWord(part)
 		}
 		masked.WriteString(part)
 		r.lines[len(r.lines)-1].to = written.Len()
@@ -150,17 +152,17 @@ func read(doc *pmdoc.Node) reading {
 		shown, held := words(node)
 		switch {
 		case node.Type == "text":
-			code = code || pmdoc.HasMark(node, "inlineCode")
+			unbroken := pmdoc.HasMark(node, "inlineCode")
 			for index, part := range strings.Split(shown, lineBreak) {
 				if index > 0 {
 					written.WriteString(lineBreak)
 					masked.WriteString(lineBreak)
 					opens = lineBreak
 				}
-				add(part, code)
+				add(part, code, unbroken)
 			}
 		case held:
-			add(shown, node.Type == "html")
+			add(shown, code, node.Type == "html")
 		case node.Type == "hardbreak" && opens == "":
 			opens = lineBreak
 		case len(node.Children) > 0:
@@ -175,11 +177,25 @@ func read(doc *pmdoc.Node) reading {
 	r.text = written.String()
 	codeMasked := masked.String()
 	for index, each := range r.lines {
-		if seen(r.text[each.from:each.to]) {
+		switch {
+		case !seen(r.text[each.from:each.to]):
+		case each.code:
+			r.lines[index].sentences = []span{each.span}
+		default:
 			r.lines[index].sentences = cut(codeMasked, each.span)
 		}
 	}
 	return r
+}
+
+func asOneWord(part string) string {
+	mask := []byte(strings.Repeat("x", len(part)))
+	for at, char := range part {
+		if text.Unseen(char) {
+			clear(mask[at : at+utf8.RuneLen(char)])
+		}
+	}
+	return string(mask)
 }
 
 func (r reading) beside(space span) []span {
