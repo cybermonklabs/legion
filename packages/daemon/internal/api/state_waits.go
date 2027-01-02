@@ -122,5 +122,14 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 			Generation: launch.ProcessGeneration, Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch,
 			WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC()})
 	}
+	var native []*WaitView
+	for _, view := range issue.Waits {
+		if view.Kind == "task" {
+			native = append(native, view)
+		}
+	}
+	if len(native) > 1 {
+		native[0].Claim, native[1].Claim = native[1].Claim, native[0].Claim
+	}
 	return nil
 }
