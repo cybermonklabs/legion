@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "processcmd",
+    srcs = [
+        "envoy_credential.go",
+        "envoy_credential_run.go",
+        "envoy_request_sign.go",
+        "envoy_request_sign_run.go",
+        "processcmd.go",
+        "sign.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/processcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clikit",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "processcmd_test",
+    srcs = [
+        "envoy_credential_test.go",
+        "envoy_request_sign_test.go",
+        "fixtures_test.go",
+    ],
+    deps = [
+        ":processcmd",
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
