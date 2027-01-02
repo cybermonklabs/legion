@@ -1,6 +1,7 @@
 /** @stack real */
 
-import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import type { Ask, AskOption } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
   askNow,
