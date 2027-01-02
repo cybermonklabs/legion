@@ -83,7 +83,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		if rejectedInsert {
 			artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
 			if err == nil {
-				err = documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+				err = documentkit.Of(s.Server).RequirePlanDocumentWrite(r.Context(), tx, artifact, actor)
 			}
 			if err != nil {
 				s.WriteHandlerError(w, r, err)

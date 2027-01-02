@@ -46,7 +46,7 @@ func (s *Server) getReadCheck(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "kind must be message, comment, ask or result")
 		return
 	}
-	admitted, err := s.CallerReadsRow(r, caller, of)
+	admitted, err := s.CallerReadsRow(r.Context(), r, caller, of)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
