@@ -30,12 +30,15 @@ go_test(
         "boundaries_test.go",
         "deps_test.go",
         "relay_test.go",
+        "relay_ts_test.go",
     ],
     embed = [":relay"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoysettings",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
     ],
 )
