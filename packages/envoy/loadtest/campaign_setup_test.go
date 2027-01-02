@@ -51,6 +51,8 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"an SQL file for every copy beside the A' copy's own", func(c *testCampaign) { giveBeforeMultiplySQL(t, c.start, "-prepare-args") }, "whose copy takes it from -aprime-sql"},
+		{"an SQL file before the multiply for every Job", func(c *testCampaign) { giveBeforeMultiplySQL(t, c.start, "-up-args") }, "gives --before-multiply-sql, which the campaign sets itself"},
 		{"no log view", func(c *testCampaign) { c.start = dropFlags(c.start, "-log-view") }, "-log-view is required"},
 		{"a log view that is no view's name", func(c *testCampaign) { c.start = append(c.start, "-log-view", "example-view") }, `-log-view: -view "example-view" is not projects/`},
 		{"no issue", func(c *testCampaign) { c.start = dropFlags(c.start, "-issue") }, "-issue is required"},
@@ -639,6 +641,53 @@ func TestCampaignGivesEachRunTheAuthProxyAndKeepsItAcrossAResume(t *testing.T) {
 	}
 	if st.Outcome == nil || st.Outcome.Named != "prod-32" {
 		t.Errorf("the outcome is %+v, want prod-32 named: each run went through the proxy", st.Outcome)
+	}
+}
+
+const testBeforeMultiplySQL = "create index example on example (id);\n"
+
+func giveBeforeMultiplySQL(t *testing.T, start []string, flag string) {
+	t.Helper()
+	file := argAfter(start, flag)
+	var args []string
+	if err := readJSONFile(file, &args); err != nil {
+		t.Fatal(err)
+	}
+	sql := filepath.Join(t.TempDir(), "before.sql")
+	if err := os.WriteFile(sql, []byte(testBeforeMultiplySQL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIndentedJSON(file, append(args, "--before-multiply-sql", sql)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCampaignGivesEachCopyTheSQLFileOfItsPrepareArgs reads the file that the copy's Job names, which must be
+// the one that the campaign kept: the operator's own can change before the Job is made.
+func TestCampaignGivesEachCopyTheSQLFileOfItsPrepareArgs(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	start := append(dropFlags(testDryRunStart(tc.start), "-aprime-sql"), testShapesNamed(t, "prod-32")...)
+	giveBeforeMultiplySQL(t, start, "-prepare-args")
+	if err := tc.run(start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	copies := 0
+	for name, j := range tc.cluster.jobs {
+		if j.role != campaignRolePrepare {
+			if slices.Contains(j.args, "--before-multiply-sql") {
+				t.Errorf("the Job %s, which prepares no copy, takes the SQL file: %v", name, j.args)
+			}
+			continue
+		}
+		copies++
+		file := argAfter(j.args, "--before-multiply-sql")
+		if b, err := os.ReadFile(file); err != nil || string(b) != testBeforeMultiplySQL || !strings.HasPrefix(file, tc.state) {
+			t.Errorf("the copy's Job %s takes the SQL file %q, which holds %q, %v; want the one kept under %s", name, file, b, err, tc.state)
+		}
+	}
+	if copies == 0 {
+		t.Error("the campaign made no copy")
 	}
 }
 
