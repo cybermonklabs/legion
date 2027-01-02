@@ -850,6 +850,26 @@ class PackageResultsTest(LocalBuildStep):
                 path = f"bazel-out/k8-fastbuild/testlogs/pkg/go_test/{name}"
                 self.assertTrue(any(re.fullmatch(pattern, path) for pattern in patterns))
 
+    def test_every_phase_downloads_the_parity_proof_of_the_typed_block_parity_test_alone(self):
+        runner, ran = self.build_and_test("parity downloads")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        parity = "bazel-out/k8-fastbuild/testlogs/scripts/typed_block_parity_test/test.outputs"
+        attempt = parity.replace("test.outputs", "test_attempts/attempt_1.outputs")
+        wanted = {f"{parity}/record.json": True, f"{parity}/logs/dispatch.log": True, f"{parity}/other.json": False,
+                  f"{attempt}/record.json": True, f"{attempt}/logs/dispatch.log": True,
+                  "bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/record.json": False,
+                  "bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/logs/dispatch.log": False,
+                  f"bazel-out/k8-fastbuild/testlogs/pkg/go_test/test.outputs/{parity}/record.json": False}
+        phases = {}
+        for phase in ("test-build", "test", "build"):
+            arguments = (runner / f"{phase}.args").read_text().splitlines()
+            phases[phase] = sorted(flag for flag in arguments if flag.startswith("--remote_download_regex="))
+            for path, downloaded in wanted.items():
+                with self.subTest(phase=phase, path=path):
+                    self.assertEqual(any(re.fullmatch(flag.split("=", 1)[1], path) for flag in phases[phase]), downloaded)
+        self.assertEqual(phases["test-build"], phases["test"])
+        self.assertEqual(phases["build"], phases["test"])
+
     def test_only_a_complete_empty_selection_can_pass_without_running_bazel(self):
         for marker, expected in ((HEAD, 0), ("", 1), ("e" * 40, 1)):
             runner, ran = self.build_and_test(f"empty-{marker}", labels="", LEGION_PACKAGE_TESTS="required",

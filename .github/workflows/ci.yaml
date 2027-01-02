@@ -924,6 +924,7 @@ jobs:
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" "--keep_going=$keep_going" --build_tests_only --test_tag_filters=-manual \
                 --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$' \
+                '--remote_download_regex=bazel-out/[^/]+/testlogs/scripts/typed_block_parity_test/(test|test_attempts/attempt_[0-9]+)[.]outputs/(record[.]json|logs/dispatch[.]log)$' \
                 --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
               # bazel test repeats this build's events, except a failure that does not come back.
               if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
@@ -933,11 +934,13 @@ jobs:
               bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$' \
+                '--remote_download_regex=bazel-out/[^/]+/testlogs/scripts/typed_block_parity_test/(test|test_attempts/attempt_[0-9]+)[.]outputs/(record[.]json|logs/dispatch[.]log)$' \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
                 '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$' \
+                '--remote_download_regex=bazel-out/[^/]+/testlogs/scripts/typed_block_parity_test/(test|test_attempts/attempt_[0-9]+)[.]outputs/(record[.]json|logs/dispatch[.]log)$' \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
