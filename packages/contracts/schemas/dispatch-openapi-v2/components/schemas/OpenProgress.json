@@ -1,16 +1,16 @@
 {
   "additionalProperties": false,
   "properties": {
-    "issues": {
-      "type": "string"
+    "done": {
+      "type": "integer"
     },
-    "pulls": {
-      "type": "string"
+    "total": {
+      "type": "integer"
     }
   },
   "required": [
-    "issues",
-    "pulls"
+    "done",
+    "total"
   ],
   "type": "object"
 }

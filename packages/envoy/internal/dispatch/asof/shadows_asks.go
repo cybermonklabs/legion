@@ -178,7 +178,19 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn
+		case when a.turn is null and a.author->>'kind' = 'user'
+			and exists (
+				select from (` + askEvents("a.id") + `) opened
+				where opened.type = 'ask.opened' and opened.payload ? 'under' and opened.payload->>'asked_of' is null
+			)
+			and exists (
+				select from (` + askEvents("a.id") + `) handed
+				where handed.type = 'ask.asked_of' and handed.created_at > ` + cut + `
+			)
+			and not exists (
+				select from (` + askEvents("a.id") + `) handed
+				where handed.type = 'ask.asked_of' and handed.created_at <= ` + cut + `
+			) then 'agent' else a.turn end as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev

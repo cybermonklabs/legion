@@ -194,6 +194,13 @@ export const ROUTES = [
     load: "lazy",
   },
   {
+    id: "activity",
+    paths: ["/activity"],
+    module: "features/activity-open/ActivityOpenPage.tsx",
+    component: "ActivityOpenPage",
+    load: "lazy",
+  },
+  {
     id: "not-found",
     paths: ["*"],
     module: "features/shell/NotFoundPage.tsx",

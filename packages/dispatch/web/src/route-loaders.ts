@@ -36,6 +36,8 @@ export const ROUTE_LOADERS = {
     import("./features/activity-detail/ActivitySessionPage").then(
       (module) => module.ActivitySessionPage
     ),
+  activity: () =>
+    import("./features/activity-open/ActivityOpenPage").then((module) => module.ActivityOpenPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
 interface PreloadableRoute {

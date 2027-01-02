@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agents_at_work": {
+      "type": "integer"
+    },
+    "blocked": {
+      "type": "integer"
+    },
+    "close": {
+      "type": "integer"
+    },
+    "dated": {
+      "type": "integer"
+    },
+    "earlier": {
+      "type": "integer"
+    },
+    "finished": {
+      "type": "integer"
+    },
+    "late": {
+      "type": "integer"
+    },
+    "moving": {
+      "type": "integer"
+    },
+    "not_started": {
+      "type": "integer"
+    },
+    "open": {
+      "type": "integer"
+    },
+    "person": {
+      "type": "integer"
+    },
+    "questions": {
+      "type": "integer"
+    },
+    "still": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "open",
+    "dated",
+    "questions",
+    "agents_at_work",
+    "finished",
+    "earlier",
+    "late",
+    "person",
+    "blocked",
+    "moving",
+    "close",
+    "still",
+    "not_started"
+  ],
+  "type": "object"
+}
