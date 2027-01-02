@@ -417,6 +417,30 @@ func TestACopyThatHasEndedComesNotBackAfterTwoRecords(t *testing.T) {
 	}
 }
 
+// TestAVoidCopyStaysVoidAfterTwoRecords has m2 read at the service once its copy for the way back stood. The service knows
+// that end under the id of its own copy alone, so only the place in the records says that the copy in the log is void.
+func TestAVoidCopyStaysVoidAfterTwoRecords(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, manyUnread)
+	s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+	r := s.start(rolelease.SideListener)
+	s.until(r, writes(rolemove.ActionHolder))
+	s.give(rolelease.SideService)
+	s.confirm(s.mail[1])
+	s.finishEnds(rolelease.SideService)
+	s.ends(r, rolemove.EndDone)
+	if void := s.group().Place.Void; len(void) != 1 {
+		s.fail("the record names %v as void", void)
+	}
+	s.differ(rolelease.SideListener)
+	if d := s.runs(s.start(rolelease.SideListener)); d.End != rolemove.EndDone {
+		s.fail("%q, %s", d.End, d.Cause)
+	}
+	if got := s.waiting(rolelease.SideListener); len(got) != manyUnread-1 || slices.Contains(got, "m2") {
+		s.fail("what was read waits again: %v", got)
+	}
+}
+
 // TestTheCopiesOfAnUnfinishedMoveGoWhereBothRecordsNameTheOtherSide has a try that was killed after its copies. The side
 // that both records name goes on, and m2 is read there. What the listeners are done with can also have moved, so from there
 // it comes a second time.

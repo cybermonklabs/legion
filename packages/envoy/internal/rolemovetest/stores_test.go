@@ -79,6 +79,7 @@ func TestAWriteBehindANewerCutoffIsRefused(t *testing.T) {
 		t.Fatalf("a late write stands: %+v, %+v", h, w.Service.Mail())
 	}
 	says(t, "a send behind the old cutoff", w.Service.Send(message, ownMail.Revision), rolemove.WriteRefused)
+	says(t, "a cutoff over the old one", w.Service.WriteCutoff(t.Context(), rolemove.CutoffWrite{Store: mail, Number: 23, Over: ownMail.Revision}), rolemove.WriteRefused)
 }
 
 func TestTheLeasesKeepThreeValuesOfACutoff(t *testing.T) {

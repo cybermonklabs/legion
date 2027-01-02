@@ -5,14 +5,16 @@
 /// The settings of the whole searches. Each part ends within the five minutes of a check.
 module role_move_settings {
   pure val PLAIN = Set(
-    { name: "messages", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1", "m2"), sessions: Set(),
-      acts: Set("send"), begins: 2, moves: 2, loses: Set() },
     { name: "claims", serves: "listener", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b", "c"),
       acts: Set("claim"), begins: 3, moves: 2, loses: Set() },
     { name: "releases and renewals", serves: "listener", holder: "a", client: "new", mail: [], messages: Set(), sessions: Set("b"),
       acts: Set("claim", "release", "renewal"), begins: 3, moves: 2, loses: Set() },
     { name: "a message and a claim", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1"), sessions: Set("b"),
       acts: Set("claim", "release", "send"), begins: 3, moves: 2, loses: Set() },
+  )
+  pure val PLAIN_MAIL = Set(
+    { name: "messages", serves: "listener", holder: "a", client: "new", mail: [], messages: Set("m1", "m2"), sessions: Set(),
+      acts: Set("send"), begins: 2, moves: 2, loses: Set() },
     { name: "a way back", serves: "service", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
       acts: Set("end"), begins: 2, moves: 2, loses: Set() },
     { name: "a way back with a receipt", serves: "service", holder: "a", client: "new", mail: ["m1", "m2"], messages: Set(), sessions: Set(),
@@ -115,7 +117,7 @@ module role_move_settings {
 
 module role_move_ci {
   import role_move_settings.*
-  import role_move(SETTINGS = PLAIN.union(SENDS_ENDS).union(LOST).union(LOST_SENDS).union(LOST_MAIL).union(RECORDS).union(RECORDS_SENDS).union(LARGE).union(LARGE_NOBODY)) as M from "./role_move"
+  import role_move(SETTINGS = PLAIN.union(PLAIN_MAIL).union(SENDS_ENDS).union(LOST).union(LOST_SENDS).union(LOST_MAIL).union(RECORDS).union(RECORDS_SENDS).union(LARGE).union(LARGE_NOBODY)) as M from "./role_move"
   action init = M::init
   action step = M::step
   val noMessageIsLost = M::noMessageIsLost
@@ -134,6 +136,21 @@ module role_move_ci {
 module role_move_plain {
   import role_move_settings.*
   import role_move(SETTINGS = PLAIN) as M from "./role_move"
+  action init = M::init
+  action step = M::step
+  val view = M::view
+  val noMessageIsLost = M::noMessageIsLost
+  val noMessageComesLate = M::noMessageComesLate
+  val oneHolder = M::oneHolder
+  val noMessageAtAFormerHolder = M::noMessageAtAFormerHolder
+  val noMessageEndsAndGoesOn = M::noMessageEndsAndGoesOn
+  val noMessageEndsDuringAMove = M::noMessageEndsDuringAMove
+  val noReadMessageEnds = M::noReadMessageEnds
+}
+
+module role_move_plain_mail {
+  import role_move_settings.*
+  import role_move(SETTINGS = PLAIN_MAIL) as M from "./role_move"
   action init = M::init
   action step = M::step
   val view = M::view

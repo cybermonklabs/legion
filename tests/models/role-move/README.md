@@ -98,14 +98,15 @@ One role stands for the group.
 `SETTINGS` bounds one behaviour: the acts that begin, the tries of a mover, and the stores that can lose their cutoff.
 Give-ups, receipts, and the steps of what has begun have no bound.
 
-Fourteen entries of the [manifest](../manifest.json) share this model, so that each part ends within five minutes.
+Fifteen entries of the [manifest](../manifest.json) share this model, so that each part ends within five minutes.
 An entry claims only the rules for which it finds a planted fault.
 
 | Entry | What `ci` does | Rules that it claims |
 | --- | --- | --- |
 | `role-move` | Takes samples of all settings but those where each message lies on both sides | `noMessageIsLost`, `noMessageAtAFormerHolder`, `noMessageEndsAndGoesOn`, `noMessageEndsDuringAMove` |
 | `role-move-runs` | Takes the scripted runs of `role_move_test.qnt` | All but `noMessageEndsDuringAMove`. The runs find the faults. The few samples that the entry takes too would find none |
-| `role-move-plain` | Visits every state of the settings where nothing is lost | All |
+| `role-move-plain` | Visits every state of the settings where nothing is lost and sessions claim the role | `noMessageIsLost`, `oneHolder`, `noMessageAtAFormerHolder` |
+| `role-move-plain-mail` | Visits every state of the settings where nothing is lost and nobody claims | `noMessageIsLost`, `noMessageComesLate`, `noMessageEndsAndGoesOn`, `noMessageEndsDuringAMove`, `noReadMessageEnds` |
 | `role-move-sends` | Visits every state of a smaller form of the setting where a new message comes beside a claim | `noMessageIsLost`, `noMessageComesLate`, `oneHolder`, `noMessageAtAFormerHolder` |
 | `role-move-sends-ends` | Visits every state of the settings where a new message comes beside an end, and of those where each message lies on both sides | `noMessageIsLost`, `noMessageComesLate`, `noMessageEndsAndGoesOn`, `noMessageEndsDuringAMove` |
 | `role-move-nobody` | Visits every state of smaller forms of the settings where nobody holds the role at first | All but `noReadMessageEnds` |
@@ -245,7 +246,7 @@ After such a start two rules have an exception, and in every other start they ha
 `oneHolder` and `noMessageAtAFormerHolder` need none, since the model says which of two answers counts: the one to the claim with the higher epoch.
 So a session that released the role at the one side still holds it if its claim at the other side is the newer one.
 
-`role-move-plain`, where every start has one record, finds a planted fault for each of these four rules.
+`role-move-plain` and `role-move-plain-mail`, where every start has one record, find a planted fault for each of these four rules.
 
 A send can stand still over a whole move.
 If the cutoff that would refuse it is lost after step 10, its message lies unread at the side that the group has left, until its age ends it there.

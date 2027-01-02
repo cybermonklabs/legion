@@ -463,21 +463,33 @@ With code 7, neither store has a record that counts, or the two hold different o
 Nobody serves the group then, and each call hears "try again".
 The command prints both records.
 
-1. Find out which side served the group last.
-   The last line of the newest Job that moved it says so, and `envoy_role_service_group_side` shows what the records said before they differed.
+**Write no record and start no `move` before you know which side served the group last.**
+The wrong side can cost messages: the next move can delete the only copy of one that nobody has read, and old ones can come again.
+A role can also get two holders.
 
-2. Write the record again, where the role service runs and with its settings:
+1. Find out which side served the group last.
+   The last line of the newest Job that moved it says so as `side=`, where `moving` means the side before that move.
+   `envoy_role_service_group_side` shows what the records said before they differed or were lost.
+   `--status` cannot say it, since it goes by the records.
+   If nothing names the side, do not guess.
+
+2. If a store itself is gone, make it again first ("The two buckets of the groups' records" in the [guide](README.md#the-two-buckets-of-the-groups-records)).
+
+3. Write the record again, where the role service runs and with its settings:
 
    ```sh
    envoy-role-service change-group --group rest --side listener
    ```
 
-   Name the side that served last, `listener` or `service`: with the wrong one a role gets two holders.
+   Name the side that served last, `listener` or `service`.
    The small group needs its list too, as `--roles ACME.reviewer,ACME.tester`.
+   If both stores had lost the record, add `--store-lost`, so that each holder hears that it may have missed something.
    If `change-group` refuses, one of the records comes from a move.
    Then start the last `move` call again, which repairs it.
 
-3. Look at the status, and start the move again if you still want it.
+4. Look at the status, and start the move again if you still want it.
+
+After the loss of both records a message can come a second time even with the right side: only the lost record said which old copies the listeners pass over.
 
 While the records differed, both sides could give out a role.
 If both sides name different holders under one epoch, the number of a role's claim, or one of them says that the role was released, nobody holds the role after the move.

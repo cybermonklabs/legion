@@ -53,6 +53,7 @@ _ROLE_MOVE_LEGS = [
     "role-move-lost-sends",
     "role-move-nobody",
     "role-move-plain",
+    "role-move-plain-mail",
     "role-move-records",
     "role-move-records-sends",
     "role-move-runs",

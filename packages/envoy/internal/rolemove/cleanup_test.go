@@ -129,6 +129,28 @@ func TestACopyThatWasReadAlreadyIsNoLateMessage(t *testing.T) {
 	}
 }
 
+// TestTheCleanUpAsksAlsoForTheCopy has the sender's own m3 at the service. Its leader shows that one at first and then lacks
+// it, so the mover asks about it and copies m3 later. The holder reads the copy, and the service knows its end under the id
+// of the copy alone.
+func TestTheCleanUpAsksAlsoForTheCopy(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 2)
+	s.put(rolelease.SideService, builder, "m3")
+	isCopy := func(e rolemove.Message) bool { return e.ID == "m3" && e.Record.Move > 0 }
+	r := s.start(rolelease.SideService)
+	s.until(r, writes(rolemove.ActionHolder))
+	s.w.Service.Lacks = func(e rolemove.Message) bool { return e.ID == "m3" && !isCopy(e) }
+	s.until(r, atStep(rolemove.StepClean))
+	if !slices.ContainsFunc(s.w.Service.Mail(), isCopy) {
+		s.fail("m3 was not copied")
+	}
+	s.w.Service.Take(isCopy)
+	s.quietly(r)
+	if slices.ContainsFunc(s.w.Service.Mail(), isCopy) {
+		s.fail("m3 comes once more")
+	}
+}
+
 // TestACopyThatWasReadComesNotAgainAfterARestart has a mover that is killed at each write after the opening. The next start
 // has another key, so it cannot ask the role service about the copies of the one before.
 func TestACopyThatWasReadComesNotAgainAfterARestart(t *testing.T) {
@@ -426,14 +448,20 @@ func TestACopyOfTheCleanUpComesBeforeTheDeletes(t *testing.T) {
 	}
 }
 
-// TestACopyOfTheCleanUpIsWrittenOnce has a holder that reads the copy at once, and a service that cannot say so.
+// TestACopyOfTheCleanUpIsWrittenOnce has a holder that reads the copy at once, and a service that cannot say so. The write
+// after the copy gets no answer, so the mover reads both sides again.
 func TestACopyOfTheCleanUpIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 	s, r := lacksInTheStop(t, rolelease.SideListener)
+	s.w.Listener.SetLane(rolemove.Lane{Role: builder, Subject: "a lane", Through: 1})
 	r.Service = &hidesEnds{Side: r.Service}
 	s.until(r, writes(rolemove.ActionCopy))
 	s.act(r)
 	s.w.Service.Take(isID("hidden"))
+	s.until(r, writes(rolemove.ActionLane))
+	s.fate(rolemovetest.Lost)
+	s.act(r)
+	s.w.Fate = nil
 	s.ends(r, rolemove.EndDone)
 	s.has(rolelease.SideService, "m2")
 }
@@ -712,6 +740,63 @@ func TestNobodyHearsOfAnEndAfterTheMessageWasRead(t *testing.T) {
 	s.has(rolelease.SideListener, "m3")
 	if told := s.w.Listener.Told(); len(told) != 0 {
 		s.fail("the senders hear %v", told)
+	}
+}
+
+// TestNoCopyGoesOutOfAnEndedMessage has m2 in the log too, from its sender, and so many unread messages that copies go out
+// before the stop. The service has told of the end of m2 and taken its copy away, so the mover learns of it only if it
+// asks first.
+func TestNoCopyGoesOutOfAnEndedMessage(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideService, manyUnread)
+	s.put(rolelease.SideListener, builder, "m2")
+	s.endsAt(rolelease.SideService, "m2", rolelease.EndExpired, true)
+	s.w.Fate = func(a rolemove.Action) rolemovetest.Fate {
+		if a.Kind == rolemove.ActionCopy && a.Copy.Message.ID == "m2" {
+			s.fail("a copy of m2 goes out")
+		}
+		return rolemovetest.Arrives
+	}
+	s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
+}
+
+// TestNobodyGetsAnEndedMessageThatOnlyTheStopShows has m2 on the side that the group goes to as well, and the leader there
+// lacks it until the stop.
+func TestNobodyGetsAnEndedMessageThatOnlyTheStopShows(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 2)
+		s.put(other(from), builder, "m2")
+		s.endsAt(from, "m2", rolelease.EndExpired, true)
+		s.w.Side(other(from)).Lacks = isID("m2")
+		r := s.start(other(from))
+		s.stops(r)
+		s.w.Side(other(from)).Lacks = nil
+		s.ends(r, rolemove.EndDone)
+		s.goesOnWith(other(from), 1, "m3")
+	}
+}
+
+// TestOneNoticeTellsOfTwoEndedCopies has m2 twice in the log: its sender sent it again once the log had forgotten the id.
+func TestOneNoticeTellsOfTwoEndedCopies(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 2)
+	s.now = s.now.Add(10 * time.Minute)
+	s.put(rolelease.SideListener, builder, "m2")
+	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m3", "m2"}) {
+		s.fail("in the log wait %v", got)
+	}
+	s.mark("m2")
+	notices := 0
+	s.w.Fate = func(a rolemove.Action) rolemovetest.Fate {
+		if a.Kind == rolemove.ActionNotice {
+			notices++
+		}
+		return rolemovetest.Arrives
+	}
+	s.ends(s.start(rolelease.SideService), rolemove.EndDone)
+	if notices != 1 {
+		s.fail("the mover sends %d notices of one end", notices)
 	}
 }
 
