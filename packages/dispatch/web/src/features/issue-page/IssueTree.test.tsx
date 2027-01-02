@@ -8594,7 +8594,10 @@ test("the outline says the issue holds nothing only once the reads its nodes com
       ).toContain(EMPTY_STATE_LINES.conversation)
     );
     await nextFrame();
-    expect(view.getByText(EMPTY_STATE_LINES.conversation)).toHaveFocus();
+    expect(
+      view.getByText(EMPTY_STATE_LINES.conversation),
+      "the empty message took the focus on a page that nobody opened with the chord"
+    ).not.toHaveFocus();
   } finally {
     comments.mockRestore();
     names.mockRestore();

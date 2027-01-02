@@ -828,7 +828,7 @@ export function IssueTree({
       }
       const empty = emptyState.current;
       if (
-        following !== undefined &&
+        held.chord !== undefined &&
         readsHeld &&
         emptyLine !== undefined &&
         empty !== null &&
