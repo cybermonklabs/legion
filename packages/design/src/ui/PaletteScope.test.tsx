@@ -108,6 +108,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
   ],
   ["Skeleton", <Skeleton key="skeleton" />],
   ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
+  [
     "ToolbarButton",
     <span key="toolbar">
       <ToolbarButton label="New thread" tone="filled" />

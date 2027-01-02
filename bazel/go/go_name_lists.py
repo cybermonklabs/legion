@@ -857,6 +857,8 @@ class GoTest(NamedTuple):
 def absolute(label: str, package: str) -> str:
     """A label written in a BUILD file of `package` (`:name`, `name`, `//p`, `//p:name`), as
     //p:name; another repository's label as written."""
+    if label.startswith(("@//", "@@//")):
+        label = label.lstrip("@")
     if label.startswith("@"):
         return label
     if label.startswith("//"):
@@ -911,6 +913,35 @@ def target_args(label: str, args) -> list:
         return list(args)
 
 
+def executable_label(word, package):
+    """Read a runfile expansion used as a shell executable."""
+    variable = LABEL_VARIABLE.fullmatch(word.removeprefix("./"))
+    return absolute(variable.group(1), package) if variable else None
+
+
+def service_executable_index(args, dispatch, package):
+    """Skip the options consumed by the declared runner."""
+    if dispatch:
+        widths = {
+            "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2,
+            "--tagged": 4, "--check": 2, "--test": 2,
+        }
+    else:
+        widths = {"--tagged": 4, "--shard": 3, "--check": 2, "--native": 2}
+    wrapper = not dispatch
+    at = 0
+    while at < len(args) and (option := args[at]) in widths:
+        if option == "--wrapper":
+            wrapper = (at + 1 < len(args)
+                       and executable_label(args[at + 1], package) == "//bazel/go:wrapper.sh")
+        at += widths[option]
+    if not wrapper:
+        return len(args)
+    if dispatch and at < len(args) and args[at] == "--":
+        at += 1
+    return at
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
     """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
@@ -920,8 +951,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
     its args or LEGION_WRAPPED_TEST. A by-hand sh_binary owns its untagged go_test_binary the
     same way. A service_test or timed_service_test holds the inner in data; its args are the Go
     arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
-    service executable before those arguments. Internal service and runner tests are not
-    independent targets.
+    service executable before those arguments. Known Go runners take the inner as their first
+    positional argument. Internal service and runner tests are not independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved, graph=graph)
@@ -1013,36 +1044,70 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
-        if not held:
-            continue
-        if len(held) != 1:
-            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
+        service_label = label
+        if kind == "timed_service_test":
+            declared = attributes_of(rules[label]).get("service", {}).get("stringValue", "")
+            service_label = absolute(declared, package) if declared else ""
+        service = rules.get(service_label, {})
+        service_package = service_label[2:].partition(":")[0]
+        service_attrs = attributes_of(service)
+        runner_ref = service_attrs.get("test", {}).get("stringValue", "")
+        runner_label = absolute(runner_ref, service_package) if runner_ref else ""
+        runner = rules.get(runner_label, {})
+        runner_package = runner_label[2:].partition(":")[0]
+        runner_attrs = attributes_of(runner)
+        sources = {absolute(src, runner_package) for src in strings(runner_attrs, "srcs")}
+        with_tools = "//bazel/tools:with-tools.sh" in sources
+        wrapped = None
+        if with_tools:
+            wrapped = executable_label(env_of(service_attrs).get("LEGION_WRAPPED_TEST", ""), service_package)
+            sources = {wrapped}
+        dispatch = "//packages/envoy/scripts:dispatch-build-test.sh" in sources
+        wraps_go = dispatch or bool(sources & {"//bazel/go:wrapper.sh", "//bazel/go:service-test-run.sh"})
+        if not held and not wraps_go and wrapped not in inners:
             continue
         args = target_args(label, args)
-        service = rules.get(label, {})
         if kind == "timed_service_test":
-            service_label = attributes_of(service).get("service", {}).get("stringValue", "")
-            service = rules.get(absolute(service_label, package), {}) if service_label else {}
-        runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
-        runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
-        if (service.get("ruleClass") not in ("service_test", "service_test_binary")
-                or runner.get("ruleClass") not in ("sh_test", "sh_binary")
-                or held[0] not in strings(attributes_of(runner), "data")):
-            problems.append(f"{label}: its service does not name a runner holding the inner Go test")
-            continue
-        inner = inners[held[0]]
-        if kind == "timed_service_test":
-            if len(args) < 2 or not args[0].isdigit() or not LABEL_VARIABLE.fullmatch(args[1]):
+            if (len(args) < 2 or not re.fullmatch(r"[1-9][0-9]*", args[0])
+                    or not service_label or executable_label(args[1], package) != service_label):
                 problems.append(f"{label}: timed service arguments lack the deadline and service executable")
                 continue
             args = args[2:]
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
+        if (service.get("ruleClass") not in ("service_test", "service_test_binary")
+                or runner.get("ruleClass") not in ("sh_test", "sh_binary")):
+            problems.append(f"{label}: its service does not name a runner holding the inner Go test")
+            continue
+        if wraps_go:
+            at = service_executable_index(args, dispatch, package)
+            selected = executable_label(args[at], package) if at < len(args) else None
+            if selected not in held:
+                problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one named in its args")
+                continue
+            named = [at]
+        elif with_tools and wrapped in held:
+            selected, named = wrapped, []
+        elif len(held) == 1 and (not with_tools or (
+                wrapped and wrapped.endswith(".sh")
+                and wrapped in {absolute(item, runner_package) for item in strings(runner_attrs, "data")})):
+            selected = held[0]
+            if args and args[0] in {"--tagged", "--shard", "--check", "--native"}:
+                at = service_executable_index(args, False, package)
+                if at >= len(args) or executable_label(args[at], package) != selected:
+                    problems.append(f"{label}: its service wrapper arguments do not name the inner Go test")
+                    continue
+                named = [at]
+            else:
+                end, _ = go_terminator(args)
+                named = [at for at, word in enumerate(args[:end]) if executable_label(word, package) == selected]
+        else:
+            problems.append(f"{label}: its service runner does not identify a Go executable in its direct data")
+            continue
+        if selected not in {absolute(item, runner_package) for item in strings(runner_attrs, "data")}:
+            problems.append(f"{label}: its service does not name a runner holding the inner Go test")
+            continue
+        inner = inners[selected]
         if len(named) > 1:
             problems.append(f"{label}: its args name the inner Go test more than once")
-            continue
-        if not named and ("--tagged" in args or "--check" in args):
-            problems.append(f"{label}: its service wrapper arguments do not name the inner Go test")
             continue
         tag = None
         if named:
@@ -1050,7 +1115,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
             before, args = args[:at], args[at + 1:]
             if "--tagged" in before and before.index("--tagged") + 2 < len(before):
                 tag = before[before.index("--tagged") + 2]
-            args = named_test_args(before) + args
+            if dispatch or not wraps_go:
+                args = named_test_args(before) + args
         tests[label] = inner._replace(args=args, tag=tag)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
@@ -1292,18 +1358,37 @@ def go_flag(args, flag: str) -> str | None:
     return None if value is None else value.replace("$$", "$")
 
 
-def read_args(label: str, args) -> list:
-    """The flags of READ_FLAGS `args` give a Go test binary, as args that flag_value reads: Go's
-    reading (go_flag). Where that reading fails, or differs from flag_value's plain scan of the
-    words, the target has a problem, and the scan's reading stands, so that what the scan finds
-    is still checked."""
-    read, found = [], []
+def go_terminator(args):
+    """Locate the first `--` outside a known flag value and record whether its role is ambiguous."""
+    at, unknown_flag = 0, False
+    while at < len(args):
+        word = args[at]
+        if word == "--":
+            return at, unknown_flag
+        name = word.removeprefix("-").removeprefix("-")
+        takes_value = word.startswith("-") and name in GO_TEST_VALUE_FLAGS
+        if word.startswith("-") and name and "=" not in name and not takes_value and name not in GO_TEST_BOOL_FLAGS:
+            unknown_flag = True
+        at += 2 if takes_value else 1
+    return len(args), False
+
+
+def read_args(label: str, args) -> list | None:
+    """Give the Go selectors to the inventory. Keep the plain scan for diagnostics when Go's
+    reading differs. Where a custom flag might consume `--`, withhold the target from coverage
+    if the words beyond it could change the selection."""
+    end, ambiguous = go_terminator(args)
+    primary = args[:end]
+    words = args if ambiguous else primary
+    read, found, refused = [], [], False
     for flag in READ_FLAGS:
-        plain = flag_value(args, flag)
+        plain = flag_value(primary, flag)
         try:
-            value = go_flag(args, flag)
+            value = go_flag(words, flag)
         except ValueError as error:
             found.append(f"{label}: Go cannot read its args: {error}")
+            if ambiguous and any(flag_value(args[end + 1:], spelling) is not None for spelling in (flag, "-" + flag)):
+                refused = True
             value = plain
         if plain is not None and value != plain:
             found.append(f"{label}: Go reads its {flag} as {value!r} and a scan of its words as {plain!r}: give "
@@ -1313,7 +1398,7 @@ def read_args(label: str, args) -> list:
         if value is not None:
             read += [flag, value.replace("$", "$$")]
     problems.extend(dict.fromkeys(found))
-    return read
+    return None if refused else read
 
 
 def model_go_tests() -> list:
@@ -1339,8 +1424,9 @@ def main() -> str | None:
         args = args[2:]
     if args:
         raise SystemExit("usage: go_name_lists.py [--rules FILE] [--findings FILE]")
-    rules = {label: test._replace(args=read_args(label, test.args))
-             for label, test in go_tests(given.get("--rules")).items()}
+    tests = go_tests(given.get("--rules"))
+    rules = {label: test._replace(args=parsed)
+             for label, test in tests.items() if (parsed := read_args(label, test.args)) is not None}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
     # The targets of a package are held against one another, so without one of them the rules below would
@@ -1358,7 +1444,7 @@ def main() -> str | None:
                             f"go_tests {name} ({reason}), so it checks no target of {package}: write the names as "
                             "^(TestA|TestB)$")
             refused.add(package)
-    any_race = any(test.race for test in rules.values())
+    any_race = any(test.race for test in tests.values())
     rules = {label: test for label, test in rules.items() if test.package not in refused}
     model_tests = [test for test in model_tests if test[2] not in refused]
     needed = {test[2] for test in model_tests}
