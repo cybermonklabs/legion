@@ -379,6 +379,11 @@ type SendRequest struct {
 // ReviewSendPath publishes a direct review only through a listener that guards its original key.
 const ReviewSendPath = "/v1/messages/send-review"
 
+// ReviewSendHolderMoved is the reason of the 409 answer of ReviewSendPath when the role's holder
+// changed after the listener read it and before the stream stored the review: nothing is stored,
+// and the sender resolves the holder again.
+const ReviewSendHolderMoved = "holder_moved"
+
 // ReviewSendResponse reports which exact connected recipient and key the listener stored.
 type ReviewSendResponse struct {
 	Recipient      string `json:"recipient"`

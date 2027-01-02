@@ -97,15 +97,24 @@ func (p DirectSendPublication) valid() bool {
 // of authenticated ingress. It refuses a copy that leaves less than native.OriginHeaderRoomBytes free
 // with those headers.
 func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
+	return c.PublishEnrolledDirectSendFenced(ctx, subject, item, msgID, send, epoch, HolderFence{})
+}
+
+// PublishEnrolledDirectSendFenced is PublishEnrolledDirectSend under fence: the stream stores the
+// copy only while fence.Sequence is the last marker of its role, and answers ErrHolderMoved
+// otherwise. A zero fence publishes without one.
+func (c *Client) PublishEnrolledDirectSendFenced(ctx context.Context, subject string, item contracts.Envelope, msgID string, send listenerwire.DirectSend, epoch string, fence HolderFence) (StoredAck, error) {
 	header := nats.Header{}
 	header.Set(FirstHandlingHeader, epoch)
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
+	header = fence.set(header)
 	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
+	ack, err := c.publishAckOnAs(ctx, subject, item, true, header, msgID)
+	return ack, holderMoved(err)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {

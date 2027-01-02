@@ -176,6 +176,18 @@ func (c *Client) PublishAckAsKeptFor(ctx context.Context, subject string, item c
 	return c.publishAckOnAs(ctx, subject, item, c.PublishTakesJetStream(ctx, subject), keep.header(), msgID)
 }
 
+// PublishFencedAsKeptFor is PublishAckAsKeptFor under fence: the stream stores the copy only while
+// fence.Sequence is the last marker of its role, and answers ErrHolderMoved otherwise.
+func (c *Client) PublishFencedAsKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep, fence HolderFence) (StoredAck, error) {
+	if needsOriginRoom(item) {
+		if err := c.FirstCopyTooLarge(item, msgID, keep); err != nil {
+			return StoredAck{}, err
+		}
+	}
+	ack, err := c.publishAckOnAs(ctx, subject, item, c.PublishTakesJetStream(ctx, subject), fence.set(keep.header()), msgID)
+	return ack, holderMoved(err)
+}
+
 func (c *Client) publishAckOnAs(ctx context.Context, subject string, item contracts.Envelope, jetStream bool, header nats.Header, msgID string) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)

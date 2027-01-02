@@ -48,6 +48,7 @@ go_library(
         "handover_notice.go",
         "header_block.go",
         "heard_errors.go",
+        "holder_fence.go",
         "hub_build.go",
         "intake.go",
         "keeper.go",
