@@ -487,10 +487,16 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if part, _, ok := issuePartOf(r); ok {
 			return s.keyedIssuePart(part), true
 		}
-		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
-			return core.KeyedRoute{}, false
+		body := core.V2Body[PatchIssueV2Input](r)
+		recovers, gates := body.IsStatusChange() || body.CheckAdmission, body.DesignGates != nil
+		var keyed core.KeyedRoute
+		if recovers {
+			keyed = pick(r).Keyed
 		}
-		return pick(r).Keyed, true
+		if gates {
+			keyed.ReadsRow = s.repeatsDesignGates
+		}
+		return keyed, recovers || gates
 	}
 	return write, keyedFor
 }

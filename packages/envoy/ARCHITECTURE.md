@@ -4250,6 +4250,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only an issue list that `route_status` narrows, which picks its issues by their holders, asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist (`access.ReadsDelivery`).
+  Only the session that holds such a role reads itself there.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.
@@ -4315,6 +4317,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
   The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  What an agent gets from a full member names an issue by its title and a document by its name, whoever gave them, because that agent can open the item and read all of it.
   The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
   The statement tests this for every agent, also while no project is private, and for no browser.
 
