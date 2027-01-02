@@ -99,6 +99,8 @@ The update fails before starting the listener if an existing bucket has a differ
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
 List in `topology.addLanes` the lanes that the job adds to `ENVOY_NOTIFICATIONS`, but only once the hub's [login level](docs/nats-hub.md#the-login-level) denies them to every login but their writers.
+The login level binds only logins that the auth service admits, not the users of `authorization.users`.
+So name each of these lanes in `authorization.staticPublishDeny` too, and let their writers sign in through the auth service.
 For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
 The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
 On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
