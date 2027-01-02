@@ -84,6 +84,16 @@ The six share one module, which pins their dependency versions, and one image; t
   It stays current with the status it last had and counts as running or queued, so the replacement rules apply to its group, and where a webhook has written the record the listener asks for a read of its result also after the settlement; an unfinished run of a first attempt still holds.
   In the published event's status groups and `check_runs` no pass of its name stands for it, whichever run has the higher id: the name leaves `passed` and its `check_runs` entry omits the conclusion, because an earlier daemon would read either as its result.
 
+- Dispatch's record watch is the one sender of the CI-result message, since it reads each write of the CI record under one hold and no second sender can judge the same head differently.
+  For an open pull request that an issue holds, at its current head, the message is red at the first failed required check and green when every required check passed or was skipped; a cancelled or unfinished required check gives no verdict, and Dispatch's own checks never count.
+  The required checks are the pull request's branch rules (`github_readiness.rules.required`) read for its base branch; without them every check counts and green also needs the record's run-level facts (`check_run_details`).
+  Where the record has those facts, a run counts only when it is current, except that a failed run also counts while it is the one run of its name, so red does not wait for the run census, and a replaced run never counts.
+  It goes as a direct message to the live session of each current task that works on the pull request, and to a session that claims the issue while it holds no role on the issue and is not the Legion daemon.
+  Under the issue owner's lock the teller checks again that the head is open and held by the issue, and a dedupe id for the repository, pull request, head, verdict and session in `delivery_intents` keeps it to one message for each, across replicas and restarts.
+  The watch keeps in memory what it told and the newest write it judged for each record, so a write it reads late changes nothing.
+  A send is held to 5 s, so an issue's lock never holds up the marks; a send that fails or runs out of time is tried again, and at its start the watch judges again the records written in the last hour, so a verdict that a restart interrupted still goes out.
+  A verdict with no session to receive it is not kept as told, so the next write of the record tells it again.
+
 - A record past its bound stores its whole run list compressed (`packed_runs`) and chooses no run to drop, since a further re-run, a skipped job, a higher count or a missing source can make a replaced run current again, with its own result and link.
   A list that takes more than 4 MiB unpacked is never packed or read, so that one record cannot take a reader's memory: its record is refused at the bound.
   It then says `runs_whole` false and holds a suite that never completes, so an earlier listener settles nothing and an earlier Dispatch takes no CI result from a list they cannot read; it is not marked overflowed, since a listener refuses each delivery to such a record and answers it as taken.
