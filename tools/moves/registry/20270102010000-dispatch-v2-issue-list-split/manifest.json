@@ -1,0 +1,43 @@
+{
+  "id": "20270102010000-dispatch-v2-issue-list-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_changed_after.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_filtered.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_plain.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_changed_after.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_filtered.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_plain.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "3a0fe6a3aa13cfa9fa81ad892c0f617520c4a86d"
+}
