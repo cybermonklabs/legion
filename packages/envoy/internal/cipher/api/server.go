@@ -475,8 +475,8 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack or readsForTheHubsLogin spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
+// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
 // past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.
