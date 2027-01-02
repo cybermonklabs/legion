@@ -22,11 +22,12 @@ import (
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 
 type markdownReader struct {
-	md          goldmark.Markdown
-	display     bool
-	stored      bool
-	written     bool
-	definitions *linkDefinitions
+	md           goldmark.Markdown
+	display      bool
+	stored       bool
+	written      bool
+	boundedMarks bool
+	definitions  *linkDefinitions
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -47,7 +48,9 @@ var blockReader = markdownReader{md: goldmark.New(
 	),
 )}
 
-var writtenReader = markdownReader{md: blockReader.md, written: true}
+var writtenReader = markdownReader{md: blockReader.md, written: true, boundedMarks: true}
+
+var boundedReader = markdownReader{md: blockReader.md, boundedMarks: true}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -90,8 +93,18 @@ func ParseWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, NewWriteBudget(), mint)
 }
 
+// ParseBounded is Parse, refusing with ErrOpenMarks text that holds more marks open at one place than a document nests.
+func ParseBounded(markdown string) (*Node, error) {
+	return parseStampedBy(boundedReader, markdown, fromStart, dropLeadingMark, NewWriteBudget(), MintBlockID)
+}
+
 func ParseRendering(markdown string) (*Node, error) {
 	return parseRenderingWithBlockIDs(markdown, MintBlockID)
+}
+
+// ParseBoundedRendering is ParseRendering with the refusal of ParseBounded.
+func ParseBoundedRendering(markdown string) (*Node, error) {
+	return parseStampedBy(boundedReader, markdown, fromStart, dropLeadingMark, readBackBudget(), MintBlockID)
 }
 
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -115,7 +128,7 @@ func ParseVersionRendering(markdown, artifactID string) (*Node, error) {
 
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(blockReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	doc, err := parseMarkdown(boundedReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if err != nil {
@@ -126,7 +139,11 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 }
 
 func parseStampedAt(markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, markdown, at, leading, true, "", budget, nil)
+	return parseStampedBy(blockReader, markdown, at, leading, budget, mint)
+}
+
+func parseStampedBy(reader markdownReader, markdown string, at origin, leading leadingMark, budget *WriteBudget, mint func() string) (*Node, error) {
+	doc, err := parseMarkdown(reader, markdown, at, leading, true, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -573,7 +590,9 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	context := parser.NewContext()
+	context.Set(boundedMarksKey, true)
+	if nodes, err = readInline(markdown, inlineMarkdown.run, context, budget); err != nil {
 		return nil, err
 	}
 	if err := refuseUncreatableFragment(nodes, nil); err != nil {
@@ -724,7 +743,7 @@ func parseTableRows(markdown string, width int, labels []string, budget *WriteBu
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
 	parse := func(rows string, budget *WriteBudget) (*Node, error) {
-		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
+		return parseStampedBy(boundedReader, header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, MintBlockID)
 	}
 	before := *budget
 	parsed, err := parse(markdown[start:end], budget)
@@ -1281,7 +1300,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			if !insideImage(current) {
-				if strings.EqualFold(strings.TrimSpace(value), "</span>") {
+				if closesAnchor(value) {
 					var removed bool
 					active, removed = closeAnchorMark(active)
 					if removed {
@@ -1408,6 +1427,8 @@ func parseAnchorMark(value string) (Mark, bool) {
 	}
 	return Mark{}, false
 }
+
+func closesAnchor(value string) bool { return strings.EqualFold(strings.TrimSpace(value), "</span>") }
 
 func closeAnchorMark(marks []Mark) ([]Mark, bool) {
 	for index := len(marks) - 1; index >= 0; index-- {

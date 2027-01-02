@@ -142,6 +142,9 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
+	if refusal, found := openMarksRefusal(root, body); found {
+		return nil, refusal
+	}
 	doc, err := parseBlock(root, body, footnoteLabels(root), 0)
 	if err != nil {
 		return nil, err

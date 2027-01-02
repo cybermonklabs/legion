@@ -187,6 +187,73 @@ func TestMarkSortingUsesCanonicalAttributesWhenIDsTie(t *testing.T) {
 	}
 }
 
+func TestMarkSortingOrdersEqualMarksByTheirCanonicalAttributes(t *testing.T) {
+	t.Parallel()
+	zero, negativeZero := valued(0.0), valued(math.Copysign(0, -1))
+	bare, null := Mark{Type: "emphasis"}, valued(nil)
+	if !sameMark(zero, negativeZero) || !sameMark(bare, null) {
+		t.Fatal("sameMark tells the marks apart, so their order tests no equal marks")
+	}
+	for _, marks := range [][]Mark{
+		{negativeZero, valued(-1.0), zero}, {negativeZero, zero, valued(-1.0)}, {valued(-1.0), negativeZero, zero},
+		{valued(-1.0), zero, negativeZero}, {zero, negativeZero, valued(-1.0)}, {zero, valued(-1.0), negativeZero},
+	} {
+		sortMarks(marks)
+		got := []string{fmt.Sprint(marks[0].Attrs.carried["x"]), fmt.Sprint(marks[1].Attrs.carried["x"]), fmt.Sprint(marks[2].Attrs.carried["x"])}
+		if want := []string{"-0", "-1", "0"}; !slices.Equal(got, want) {
+			t.Errorf("sort ordered the values %v, want %v", got, want)
+		}
+	}
+	for _, marks := range [][]Mark{{bare, null}, {null, bare}} {
+		sortMarks(marks)
+		if len(marks[0].Attrs.carried) != 0 {
+			t.Error("sort put the mark with a null attribute first, want it after the mark without attributes")
+		}
+	}
+}
+
+type countedEncoding struct{ encodings int }
+
+func (c *countedEncoding) MarshalJSON() ([]byte, error) {
+	c.encodings++
+	return []byte("0"), nil
+}
+
+func TestMarkSortingEncodesEachTiedMarkAtMostOnce(t *testing.T) {
+	t.Parallel()
+	const tied = 99
+	for _, pieces := range []int{10, 20} {
+		counts := make([]countedEncoding, pieces*tied)
+		paragraph := &Node{Type: "paragraph"}
+		for piece := range pieces {
+			marks := make([]Mark, tied)
+			for index := range marks {
+				marks[index] = Mark{Type: "proofComment", Attrs: MarkAttrs{
+					Core:    RecordMarkAttrs{ID: Some("c1"), By: Some(fmt.Sprintf("user:%02d", tied-index))},
+					carried: carriedAttrs{"count": &counts[piece*tied+index]},
+				}}
+			}
+			paragraph.Children = append(paragraph.Children, &Node{Type: "text", Text: "a", Marks: marks})
+		}
+		sortNodeMarks(paragraph)
+		for piece, text := range paragraph.Children {
+			for index, mark := range text.Marks {
+				if got, want := attrsOf[RecordMarkAttrs](mark.Attrs.Core).By.Value(), fmt.Sprintf("user:%02d", index+1); got != want {
+					t.Fatalf("mark %d of piece %d is by %s, want %s", index, piece, got, want)
+				}
+			}
+		}
+		encodings, most := 0, 0
+		for _, count := range counts {
+			encodings += count.encodings
+			most = max(most, count.encodings)
+		}
+		if most > 1 {
+			t.Errorf("one sort of each of %d pieces under %d tied marks made %d encodings, %d of one mark; want at most one of each mark", pieces, tied, encodings, most)
+		}
+	}
+}
+
 func TestWaitingTypeRefusalListsRequiredAndReadableChoices(t *testing.T) {
 	t.Parallel()
 	var store BlockSchema

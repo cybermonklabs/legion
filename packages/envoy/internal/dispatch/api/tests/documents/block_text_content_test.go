@@ -22,6 +22,7 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		quoteLimit
 		codeSpanLimit
 	)
+	const openMark = `<span data-proof="comment">`
 	for _, row := range []struct {
 		name   string
 		kind   kind
@@ -204,6 +205,15 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands two spaces in, over a fenced code line a tab past the fence", item, "",
 			"  :::callout{}\n  ```\n  \tcode\n  ```\n  :::",
 			"```\n  code\n```\n"},
+		{"an item's block with 100 marks open at one place", item, "",
+			":::callout{}\na " + strings.Repeat(openMark, 100) + "b\n:::",
+			"a " + strings.Repeat(openMark, 100) + "b\n"},
+		{"an item's block with 101 marks open at one place, whole", item, "",
+			":::callout{}\na " + strings.Repeat(openMark, 101) + "b\n:::",
+			":::callout{}\na " + strings.Repeat(openMark, 101) + "b\n:::"},
+		{"a document's block with 101 marks open at one place", document, "",
+			":::requirement{#m1}\na " + strings.Repeat(openMark, 101) + "b\n:::",
+			"a " + strings.Repeat(openMark, 101) + "b\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			content := core.BlockTextContentForTest(row.whole, row.kind == document, row.prefix)

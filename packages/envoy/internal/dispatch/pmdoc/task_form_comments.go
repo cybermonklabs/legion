@@ -59,26 +59,31 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 		}
 		return ast.WalkContinue, nil
 	})
+	forms := map[ast.Node]bool{}
 	for _, html := range atoms {
 		place := TaskFormPlace{Start: rest + html.Segments.At(0).Start, Stop: rest + html.Segments.At(html.Segments.Len()-1).Stop}
-		if paragraph, form := taskFormParagraph(html, body); form {
-			place.Form, place.Closed = true, closedWithin(paragraph, body)
+		if paragraph := taskFormFirstParagraph(html); paragraph != nil {
+			form, read := forms[paragraph]
+			if !read {
+				form = holdsOnlyTheTaskForm(paragraph, body)
+				forms[paragraph] = form
+			}
+			if form {
+				place.Form, place.Closed = true, closedWithin(paragraph, body)
+			}
 		}
 		reading.Comments = append(reading.Comments, place)
 	}
 	return reading
 }
 
-func taskFormParagraph(html *ast.RawHTML, source []byte) (ast.Node, bool) {
-	paragraph := taskFormFirstParagraph(html)
-	if paragraph == nil {
-		return nil, false
+func holdsOnlyTheTaskForm(paragraph ast.Node, source []byte) bool {
+	if opensPastMarkBound(paragraph, source, 0, 0) {
+		return false
 	}
 	content, err := parseInline(paragraph, source, nil, nil)
-	if err != nil || len(content) != 1 || content[0].Type != "html" {
-		return nil, false
-	}
-	return paragraph, attrsOf[HTMLAttrs](content[0].Attrs.Core).Value.Value() == TaskFormComment
+	return err == nil && len(content) == 1 && content[0].Type == "html" &&
+		attrsOf[HTMLAttrs](content[0].Attrs.Core).Value.Value() == TaskFormComment
 }
 
 func taskFormFirstParagraph(html *ast.RawHTML) ast.Node {

@@ -89,7 +89,7 @@ func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
 	if !readDifferently {
 		return nil
 	}
-	reread, err := pmdoc.Parse(asTheReaderReadsIt)
+	reread, err := pmdoc.ParseBounded(asTheReaderReadsIt)
 	if err != nil {
 		reread = nil
 	}

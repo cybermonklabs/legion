@@ -27,7 +27,11 @@ func BlockTextContent(whole string, document bool, prefix string) string {
 	if colons := strings.TrimRight(fence, " \t\r"); colons == "" || strings.Trim(colons, ":") != "" {
 		return whole
 	}
-	tree, err := pmdoc.ParseRendering(whole)
+	parse := pmdoc.ParseBoundedRendering
+	if document {
+		parse = pmdoc.ParseRendering
+	}
+	tree, err := parse(whole)
 	if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
 		return whole
 	}

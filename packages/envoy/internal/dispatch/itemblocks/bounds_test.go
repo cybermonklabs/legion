@@ -77,6 +77,24 @@ func TestCheckPassesABodyInsideBothBounds(t *testing.T) {
 	requirePasses(t, "the most blocks a body may hold", paragraphBody(contracts.DispatchItemBlocks, 1))
 }
 
+func TestCheckPassesABlockWithMoreMarksOpenThanTheParseReads(t *testing.T) {
+	want := []string{"a " + strings.Repeat(`<span data-proof="comment">`, 101) + "b", "**after**"}
+	body := strings.Join(want, "\n\n")
+	if _, _, err := pmdoc.ParseWithSourceStarts(body); !errors.Is(err, pmdoc.ErrSchema) {
+		t.Errorf("pmdoc.ParseWithSourceStarts = %v, want ErrSchema", err)
+	}
+	requirePasses(t, "101 marks open at one place", body)
+	blocks := Split(body)
+	if len(blocks) != len(want) || blocks[0].Text != want[0] || blocks[1].Text != want[1] {
+		t.Fatalf("Split = %+v, want the two paragraphs as written", blocks)
+	}
+
+	const callout = ":::callout{kind=\"note\"}\nA note.\n:::"
+	requirePasses(t, "the body and a callout behind a byte-order mark", "\ufeff"+body+"\n\n"+callout)
+	requirePasses(t, "the body and a callout in lone carriage returns", strings.ReplaceAll(body+"\n\n"+callout, "\n", "\r"))
+	requireRefusal(t, "the body and an ask behind a byte-order mark", "\ufeff"+theAsk+"\n\n"+body, decisionRefusal("body", 1, "ask"))
+}
+
 func TestCheckRefusesABlockOverTheBlockBound(t *testing.T) {
 	body := "a\n\n" + strings.Repeat("x", contracts.DispatchBlockUnits+1)
 	err := requireRefusal(t, "a second paragraph one character over", body,

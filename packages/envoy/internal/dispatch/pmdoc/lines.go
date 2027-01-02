@@ -87,6 +87,9 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.written {
 		pc.Set(writtenTextKey, true)
 	}
+	if reader.boundedMarks {
+		pc.Set(boundedMarksKey, true)
+	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
 }

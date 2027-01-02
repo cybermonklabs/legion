@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Document uploads and edits allow at most 100 inline marks open at one place, including annotation spans and nested formatting.
+  Display reads show a block above the limit as its original text and keep the formatting of the other blocks.
+  Sorting inline marks reuses each mark's encoded attributes.
+time: 2027-01-02T10:55:00Z
+custom:
+  Issue: INFRA-8402

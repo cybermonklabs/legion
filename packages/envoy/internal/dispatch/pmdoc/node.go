@@ -52,29 +52,53 @@ func UnknownElements(err error) []string {
 	return nil
 }
 
-func sortMarks(marks []Mark) {
-	slices.SortFunc(marks, func(left, right Mark) int {
-		switch {
-		case markLess(left, right):
-			return -1
-		case markLess(right, left):
-			return 1
-		}
-		return 0
-	})
+type sortedMark struct {
+	mark      Mark
+	canonical string
+	encoded   bool
 }
 
-func markLess(left, right Mark) bool {
-	if left.Type != right.Type {
-		return left.Type < right.Type
+func (s *sortedMark) canonicalAttrs() string {
+	if !s.encoded {
+		encoded, _ := json.Marshal(canonicalAttrs(s.mark.Attrs.asMap(s.mark.Type, false)))
+		s.canonical, s.encoded = string(encoded), true
 	}
-	leftID, rightID := left.Attrs.ID().Value(), right.Attrs.ID().Value()
-	if leftID != rightID {
-		return leftID < rightID
+	return s.canonical
+}
+
+func sortMarks(marks []Mark) {
+	if len(marks) < 2 {
+		return
 	}
-	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.asMap(left.Type, false)))
-	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.asMap(right.Type, false)))
-	return string(leftJSON) < string(rightJSON)
+	held, sorted := make([]sortedMark, len(marks)), make([]*sortedMark, len(marks))
+	for i, mark := range marks {
+		held[i].mark = mark
+		sorted[i] = &held[i]
+	}
+	slices.SortFunc(sorted, compareMarks)
+	for i, s := range sorted {
+		marks[i] = s.mark
+	}
+}
+
+func compareMarks(left, right *sortedMark) int {
+	if byType := strings.Compare(left.mark.Type, right.mark.Type); byType != 0 {
+		return byType
+	}
+	leftAttrs, rightAttrs := left.mark.Attrs, right.mark.Attrs
+	if byID := strings.Compare(leftAttrs.ID().Value(), rightAttrs.ID().Value()); byID != 0 {
+		return byID
+	}
+	if sameRecordMark(leftAttrs, rightAttrs) {
+		return 0
+	}
+	return strings.Compare(left.canonicalAttrs(), right.canonicalAttrs())
+}
+
+func sameRecordMark(left, right MarkAttrs) bool {
+	leftCore, leftIsRecord := left.Core.(RecordMarkAttrs)
+	rightCore, rightIsRecord := right.Core.(RecordMarkAttrs)
+	return leftIsRecord && rightIsRecord && leftCore == rightCore && len(left.carried) == 0 && len(right.carried) == 0
 }
 
 func marksEqual(left, right []Mark) bool {

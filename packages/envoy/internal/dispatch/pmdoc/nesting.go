@@ -72,6 +72,9 @@ func typedNesting(parent ast.Node) int {
 
 const maxInlineNesting = 100
 
+// ErrOpenMarks is matched by the refusal of text that holds more marks open at one place than a document nests.
+var ErrOpenMarks = errors.New("more marks open at one place than a document nests")
+
 func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (refusal nestingError, found bool) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node.Type() != ast.TypeInline {
@@ -84,6 +87,56 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 		return ast.WalkSkipChildren, nil
 	})
 	return refusal, found
+}
+
+func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found bool) {
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		first := node.FirstChild()
+		if !entering || first == nil || first.Type() != ast.TypeInline {
+			return ast.WalkContinue, nil
+		}
+		if opensPastMarkBound(node, source, 0, 0) {
+			refusal, found = nestingError{line: textblockLine(node, source), inline: true, open: true}, true
+			return ast.WalkStop, nil
+		}
+		return ast.WalkSkipChildren, nil
+	})
+	return refusal, found
+}
+
+func opensPastMarkBound(parent ast.Node, source []byte, nesting, anchors int) bool {
+	for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
+		if link, ok := child.(*ast.Link); ok {
+			if _, whole := wholeImage(link); whole {
+				continue
+			}
+		}
+		switch current := child.(type) {
+		case *ast.Image:
+		case *ast.AutoLink:
+			if nesting+1+anchors > maxInlineNesting {
+				return true
+			}
+		case *ast.RawHTML:
+			value := segmentsText(current.Segments, source)
+			if closesAnchor(value) {
+				anchors = max(0, anchors-1)
+			} else if _, opens := parseAnchorMark(value); opens {
+				anchors++
+			}
+			if nesting+anchors > maxInlineNesting {
+				return true
+			}
+		default:
+			if child.FirstChild() == nil {
+				continue
+			}
+			if nesting+1+anchors > maxInlineNesting || opensPastMarkBound(child, source, nesting+1, anchors) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type imageNesting struct {
@@ -198,6 +251,8 @@ func markNesting(root ast.Node, measured map[*ast.Image]int) int {
 
 var displayParseKey = parser.NewContextKey()
 
+var boundedMarksKey = parser.NewContextKey()
+
 func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	if refused, ok := pc.Get(nestingRefusalKey).(nestingError); ok && pc.Get(displayParseKey) == nil {
 		return refused
@@ -205,6 +260,11 @@ func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	measured, _ := pc.Get(imageNestingKey).(map[*ast.Image]int)
 	if found, ok := inlineNesting(root, source, measured); ok {
 		return found
+	}
+	if pc.Get(boundedMarksKey) != nil {
+		if found, ok := openMarksRefusal(root, source); ok {
+			return found
+		}
 	}
 	return nil
 }
@@ -222,6 +282,7 @@ type nestingError struct {
 	line   int
 	inline bool
 	typed  bool
+	open   bool
 }
 
 func (e nestingError) Error() string {
@@ -235,6 +296,8 @@ func (e nestingError) Error() string {
 }
 
 func (nestingError) Unwrap() error { return ErrSchema }
+
+func (e nestingError) Is(target error) bool { return e.open && target == ErrOpenMarks }
 
 var blockBound = fmt.Sprintf("a document nests at most %d blocks (quotes, lists and their items, typed blocks and footnote definitions)", maxNesting)
 

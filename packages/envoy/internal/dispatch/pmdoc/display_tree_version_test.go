@@ -28,6 +28,7 @@ var displayBodyCorpus = []struct{ name, markdown string }{
 	{"containers", "- one\n- <!-- c -->\n\n> <!-- c -->\n\n# Head <!-- c -->\n\n| a | b |\n| - | - |\n| <!-- c --> x | y |"},
 	{"typed-block", ":::ask{#q1 urgency=\"low\" multiple=\"true\" state=\"open\"}\nWhich transport?\n\n* REST\n* gRPC\n\n<!-- legion: {\"session\":\"s1\"} -->\n:::"},
 	{"trimmed", "<div>kept</div>   "},
+	{"more-marks-open-than-the-bound", "a " + openAnchors(expectedMaxInlineNesting+1) + "b\n\n**after**"},
 }
 
 func corpusDisplayTreeHash(t *testing.T) string {
