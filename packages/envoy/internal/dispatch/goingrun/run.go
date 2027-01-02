@@ -239,10 +239,10 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	written, err := scanRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, created_at, conversation_id, words, context, continues, kind, level, mode,
 		  line, state, shape, client, caller_kind, caller_id, asked_by)
-		values ($1::uuid, null, null, null, $2, $3::jsonb, $4::uuid, nullif($5, ''), $6, $7, nullif($8, ''),
-		  'queued', $9, $10, $11, $12, nullif($13, ''))
+		values ($1::uuid, $2, $3, $4::uuid, $5, $6::jsonb, $7::uuid, nullif($8, ''), $9, $10, nullif($11, ''),
+		  'queued', $12, $13, $14, $15, nullif($16, ''))
 		returning `+runColumns,
-		run.ID, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, login, at, conversation, run.Words, chip, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID(), access.WriterMark(run.Asker)))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
