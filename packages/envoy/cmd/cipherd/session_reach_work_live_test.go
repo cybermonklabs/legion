@@ -46,14 +46,28 @@ func newWorkStand(t *testing.T, onNewServers bool) *reachStand {
 // startsMailPrograms runs the built programs of fan-out and the read service.
 func (s *reachStand) startsMailPrograms(t *testing.T) {
 	t.Helper()
+	at(t, `startsMailPrograms: todays, sessions := strings.Join(s.todays, ","), strings.Joi`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: todays, sessions := strings.Join(s.todays, ","), strings.Joi`) })
 	todays, sessions := strings.Join(s.todays, ","), strings.Join(s.sessions, ",")
+	at(t, `startsMailPrograms: fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS`) })
 	fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSFanout)}
+	at(t, `startsMailPrograms: reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVO`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVO`) })
 	reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSCatchupStore)}
+	at(t, `startsMailPrograms: if s.native != nil {`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: if s.native != nil {`) })
 	if s.native != nil {
 		fanout, reads = append(fanout, "NATIVE_NATS_URLS="+sessions), append(reads, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+sessions)
 	}
+	at(t, `startsMailPrograms: startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fano`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fano`) })
 	startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fanout...)
+	at(t, `startsMailPrograms: s.comparesLists(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: s.comparesLists(t)`) })
 	s.comparesLists(t)
+	at(t, `startsMailPrograms: startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", re`)
+	t.Cleanup(func() { at(t, `CLEAN after startsMailPrograms: startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", re`) })
 	startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", reads...)
 }
 

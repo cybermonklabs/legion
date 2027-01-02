@@ -61,43 +61,77 @@ type reachStand struct {
 
 func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
+	at(t, `newReachStand: s := newReachServers(t, cmdtest.Command{Name: "broker"}, onN`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachStand: s := newReachServers(t, cmdtest.Command{Name: "broker"}, onN`) })
 	s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)
+	at(t, `newReachStand: s.makesReachStores(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachStand: s.makesReachStores(t)`) })
 	s.makesReachStores(t)
+	at(t, `newReachStand: s.letsIn(t, startsOnNative)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachStand: s.letsIn(t, startsOnNative)`) })
 	s.letsIn(t, startsOnNative)
+	at(t, `newReachStand: s.startsPrograms(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachStand: s.startsPrograms(t)`) })
 	s.startsPrograms(t)
+	at(t, `newReachStand: return s`)
 	return s
 }
 
 // newReachServers starts the servers, and no program yet. Login is the build of the auth service.
 func newReachServers(t *testing.T, login cmdtest.Command, onNewServers bool) *reachStand {
 	t.Helper()
+	at(t, `newReachServers: keys := testnats.NewCalloutKeys(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: keys := testnats.NewCalloutKeys(t)`) })
 	keys := testnats.NewCalloutKeys(t)
+	at(t, `newReachServers: seed, key := testnats.User(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: seed, key := testnats.User(t)`) })
 	seed, key := testnats.User(t)
+	at(t, `newReachServers: binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hub`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hub`) })
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", Target: "../../internal/testnats/cmd/hubprocess"})
+	at(t, `newReachServers: hubs := testnats.StartCalloutHubProcesses(t, binary, keys, f`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: hubs := testnats.StartCalloutHubProcesses(t, binary, keys, f`) })
 	hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, address string) string { return address },
 		testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	at(t, `newReachServers: s := &reachStand{`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: s := &reachStand{`) })
 	s := &reachStand{
 		setsStand: &setsStand{pathStand: newPathStandAt(t, storetest.URL(t), login, keys, hubs[0].URL()), makerSeed: seed},
 		makers:    map[string]*nats.Conn{}, passes: make(chan native.RolePassRequest, 8),
 		transports: map[string]string{"TCP": hubs[0].URL(), "WebSocket": hubs[0].WebSocketURL()},
 	}
+	at(t, `newReachServers: for _, hub := range hubs {`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: for _, hub := range hubs {`) })
 	for _, hub := range hubs {
 		s.todays = append(s.todays, hub.URL())
 	}
+	at(t, `newReachServers: s.sessions = s.todays`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: s.sessions = s.todays`) })
 	s.sessions = s.todays
+	at(t, `newReachServers: s.signsInMaker(t, "", hubs[0].URL(), seed)`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: s.signsInMaker(t, "", hubs[0].URL(), seed)`) })
 	s.signsInMaker(t, "", hubs[0].URL(), seed)
+	at(t, `newReachServers: if onNewServers {`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: if onNewServers {`) })
 	if onNewServers {
 		s.startsNewServers(t, keys)
 	}
+	at(t, `newReachServers: s.env = slices.DeleteFunc(s.env, func(line string) bool { re`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: s.env = slices.DeleteFunc(s.env, func(line string) bool { re`) })
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
+	at(t, `newReachServers: s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram()`)
+	t.Cleanup(func() { at(t, `CLEAN after newReachServers: s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram()`) })
 	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
+	at(t, `newReachServers: return s`)
 	return s
 }
 
 // letsIn starts the auth service, one process for each path that it gives a new session.
 func (s *reachStand) letsIn(t *testing.T, newSessions ...string) {
 	t.Helper()
+	at(t, `letsIn: var processes [][]string`)
 	var processes [][]string
+	at(t, `letsIn: for _, starts := range newSessions {`)
 	for _, starts := range newSessions {
 		settings := []string{offersNative, starts}
 		if s.native != nil {
@@ -105,6 +139,7 @@ func (s *reachStand) letsIn(t *testing.T, newSessions ...string) {
 		}
 		processes = append(processes, settings)
 	}
+	at(t, `letsIn: s.start(t, processes...)`)
 	s.start(t, processes...)
 }
 
@@ -131,12 +166,17 @@ func (s *reachStand) signsInMaker(t *testing.T, account, url, seed string) {
 
 func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) {
 	t.Helper()
+	at(t, `startsNewServers: hubs := newNativeCluster(t, keys)`)
 	hubs := newNativeCluster(t, keys)
+	at(t, `startsNewServers: seeds, users := map[string]string{}, map[string]string{}`)
 	seeds, users := map[string]string{}, map[string]string{}
+	at(t, `startsNewServers: for _, account := range []string{"MAILBOXES", "STORE", "CLIE`)
 	for _, account := range []string{"MAILBOXES", "STORE", "CLIENTS"} {
 		seeds[account], users[account] = testnats.User(t)
 	}
+	at(t, `startsNewServers: s.sessions = nil`)
 	s.sessions = nil
+	at(t, `startsNewServers: for _, hub := range hubs {`)
 	for _, hub := range hubs {
 		webSocket := reservedAddress(t)
 		hub.cluster += fmt.Sprintf("websocket { listen: %q, no_tls: true }\n", webSocket)
@@ -146,6 +186,7 @@ func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) {
 		hub.startOn(t, withUsers(t, hub.file, users))
 		s.sessions = append(s.sessions, hub.url())
 	}
+	at(t, `startsNewServers: for account, seed := range seeds {`)
 	for account, seed := range seeds {
 		s.signsInMaker(t, account, s.native.url(), seed)
 	}
@@ -239,23 +280,47 @@ type mailProgram interface {
 
 func (s *reachStand) startsPrograms(t *testing.T) {
 	t.Helper()
+	at(t, `startsPrograms: logs := &logtest.Buffer{}`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: logs := &logtest.Buffer{}`) })
 	logs := &logtest.Buffer{}
+	at(t, `startsPrograms: logger := slog.New(slog.NewJSONHandler(logs, nil))`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: logger := slog.New(slog.NewJSONHandler(logs, nil))`) })
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	at(t, `startsPrograms: t.Cleanup(func() {`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: t.Cleanup(func() {`) })
 	t.Cleanup(func() {
 		if said := logs.String(); t.Failed() {
 			t.Logf("the programs said at last:\n%s", said[max(0, len(said)-20_000):])
 		}
 	})
+	at(t, `startsPrograms: values := service.Values{LogURLs: s.todays, TokenFile: s.tok`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: values := service.Values{LogURLs: s.todays, TokenFile: s.tok`) })
 	values := service.Values{LogURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSFanout), QuietCopies: 1}
+	at(t, `startsPrograms: reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tok`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tok`) })
 	reads := catchup.Values{NATSURLs: s.todays, TokenFile: s.tokenOf(t, config.NATSCatchupStore)}
+	at(t, `startsPrograms: if s.native != nil {`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: if s.native != nil {`) })
 	if s.native != nil {
 		values.NativeURLs, reads.NativeNATSURLs = s.sessions, s.sessions
 	}
+	at(t, `startsPrograms: fanout := service.New(values, logger, clock.Real(), service.`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: fanout := service.New(values, logger, clock.Real(), service.`) })
 	fanout := service.New(values, logger, clock.Real(), service.Copying(values))
+	at(t, `startsPrograms: fanout.Hook(service.Hooks{})`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: fanout.Hook(service.Hooks{})`) })
 	fanout.Hook(service.Hooks{})
+	at(t, `startsPrograms: runs(t, "fan-out", fanout)`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: runs(t, "fan-out", fanout)`) })
 	runs(t, "fan-out", fanout)
+	at(t, `startsPrograms: s.comparesLists(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: s.comparesLists(t)`) })
 	s.comparesLists(t)
+	at(t, `startsPrograms: runs(t, "the read service", catchup.New(reads, logger, clock`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: runs(t, "the read service", catchup.New(reads, logger, clock`) })
 	runs(t, "the read service", catchup.New(reads, logger, clock.Real()))
+	at(t, `startsPrograms: s.servesRoles(t, logger)`)
+	t.Cleanup(func() { at(t, `CLEAN after startsPrograms: s.servesRoles(t, logger)`) })
 	s.servesRoles(t, logger)
 }
 
@@ -264,21 +329,37 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 // connection made a request before it.
 func (s *reachStand) servesRoles(t *testing.T, logger *slog.Logger) {
 	t.Helper()
+	at(t, `servesRoles: roles := s.requireIn(t, s.sessions[0], program{kind: config.`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: roles := s.requireIn(t, s.sessions[0], program{kind: config.`) })
 	roles := s.requireIn(t, s.sessions[0], program{kind: config.NATSRoleService, user: natscred.RoleServiceUser, inbox: natsgrant.RoleServiceInbox})
+	at(t, `servesRoles: if _, err := roles.RequestWithContext(testwait.Context(t), n`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: if _, err := roles.RequestWithContext(testwait.Context(t), n`) })
 	if _, err := roles.RequestWithContext(testwait.Context(t), natsgrant.LoginSubject, nil); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `servesRoles: sends := server.NewSends(metrics.New())`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: sends := server.NewSends(metrics.New())`) })
 	sends := server.NewSends(metrics.New())
+	at(t, `servesRoles: endpoint, err := server.Serve(roles, server.NewPass(roles, l`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: endpoint, err := server.Serve(roles, server.NewPass(roles, l`) })
 	endpoint, err := server.Serve(roles, server.NewPass(roles, logger, sends), nil, sends, logger)
+	at(t, `servesRoles: if err != nil {`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: if err != nil {`) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `servesRoles: t.Cleanup(func() {`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: t.Cleanup(func() {`) })
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 		defer cancel()
 		_ = endpoint.Stop(ctx)
 	})
+	at(t, `servesRoles: s.takesPasses(t)`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: s.takesPasses(t)`) })
 	s.takesPasses(t)
+	at(t, `servesRoles: flushAll(t, roles)`)
+	t.Cleanup(func() { at(t, `CLEAN after servesRoles: flushAll(t, roles)`) })
 	flushAll(t, roles)
 }
 
@@ -418,45 +499,64 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 
 func (s *reachStand) joinsAs(t *testing.T, as pathSession, broker *brokerProcess, address string, confirms bool) *reachSession {
 	t.Helper()
+	at(t, `joinsAs: name := as.name`)
 	name := as.name
+	at(t, `joinsAs: p := &reachSession{`)
 	p := &reachSession{
 		pathSession: as, confirms: confirms, instance: id.New(),
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
+	at(t, `joinsAs: login := p.client(t, broker)`)
 	login := p.client(t, broker)
+	at(t, `joinsAs: token, err := login.Token(testwait.Context(t))`)
 	token, err := login.Token(testwait.Context(t))
+	at(t, `joinsAs: if err != nil {`)
 	if err != nil {
 		t.Fatalf("sign in %s: %v", name, err)
 	}
+	at(t, `joinsAs: if token.Path != "native" || token.PathProblem != "" {`)
 	if token.Path != "native" || token.PathProblem != "" {
 		t.Fatalf("the token of %s names the path %q and the problem %q, want native and none", name, token.Path, token.PathProblem)
 	}
+	at(t, `joinsAs: if p.authority, err = token.Authority(); err != nil {`)
 	if p.authority, err = token.Authority(); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: if p.contextID, err = p.authority.ContextID(name); err != ni`)
 	if p.contextID, err = p.authority.ContextID(name); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: option, _ := natscred.Session(login)`)
 	option, _ := natscred.Session(login)
+	at(t, `joinsAs: if p.rights, err = nativeclient.NewRights(name, p.authority,`)
 	if p.rights, err = nativeclient.NewRights(name, p.authority, option); err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: p.rights.NATS = append(p.rights.NATS, nats.IgnoreDiscoveredS`)
 	p.rights.NATS = append(p.rights.NATS, nats.IgnoreDiscoveredServers())
+	at(t, `joinsAs: if token.PathPlace != nil {`)
 	if token.PathPlace != nil {
 		p.rights.PathChange = new(uint64(*token.PathPlace))
 	}
+	at(t, `joinsAs: presence := native.Presence{Plugin: "example", PluginVersion`)
 	presence := native.Presence{Plugin: "example", PluginVersion: "1", MachineID: "example", Host: "example", Dir: "/", Title: name}
+	at(t, `joinsAs: p.library, err = nativeclient.Start(nativeclient.Config{`)
 	p.library, err = nativeclient.Start(nativeclient.Config{
 		Session: name, ClientInstanceID: p.instance, Host: p, Rights: p.rights, Presence: func() native.Presence { return presence },
 		Dial: nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{address}, Session: name, Name: name}),
 		Mail: &nativeclient.SessionMail{ListConfirmedAt: time.Now(), IsNew: token.PathPlace == nil || *token.PathPlace == 0},
 	})
+	at(t, `joinsAs: if err != nil {`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, `joinsAs: t.Cleanup(p.library.Close)`)
 	t.Cleanup(p.library.Close)
+	at(t, `joinsAs: testwait.Receive(t, name+" to have a list of topics", p.topi`)
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
+	at(t, `joinsAs: p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.si`)
 	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
+	at(t, `joinsAs: return p`)
 	return p
 }
 
@@ -527,4 +627,11 @@ func (p *reachSession) asksReadService(t *testing.T, verb, requestID string, bod
 		t.Fatal(err)
 	}
 	return p.asks(t, subject, replies, requestID, body)
+}
+
+var began = time.Now()
+
+func at(t *testing.T, what string) {
+	t.Helper()
+	t.Logf("AT %6.2f %s", time.Since(began).Seconds(), what)
 }
