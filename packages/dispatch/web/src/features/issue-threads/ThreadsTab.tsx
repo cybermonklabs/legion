@@ -35,6 +35,7 @@ import {
   type RowFacts,
 } from "../../components/list-pane/ListPane";
 import type { ReadingItem } from "../../components/list-pane/PhoneReadingView";
+import { useHoldsBothPanes } from "../../components/list-pane/pane-room";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -523,7 +524,8 @@ function ThreadsOfIssue({
   const location = useLocation();
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const columns = !phone;
+  const roomy = useHoldsBothPanes(box);
+  const columns = !phone && roomy;
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
