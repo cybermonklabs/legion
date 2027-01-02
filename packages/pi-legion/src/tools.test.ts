@@ -376,8 +376,8 @@ test("the controller reads state without a grant and mints one for an agent acti
       'read_state does not accept field "to"; it takes issue, issues, phase, settings',
     ],
     [{ op: "read_record", issue: "LEGION-208" }, "not available to a controller session"],
-    [{ op: "handoff_complete", summary: "Done." }, "not available to a controller session"],
-    [{ op: "sign_off", issue: "LEGION-208" }, "not available to a controller session"],
+    [{ op: "escalate", summary: "Done." }, "not available to a controller session"],
+    [{ op: "raise_concern", issue: "LEGION-208" }, "not available to a controller session"],
   ] as const;
   for (const [parameters, message] of refusals) {
     const result = await run(parameters);
@@ -714,7 +714,7 @@ test("the controller asks for the replacement of an issue's pod with its own gra
 test("an op the tool does not have is refused before any grant", async () => {
   const { calls, daemon } = recordingDaemon({});
   const tool = controllerToolOf(daemon);
-  for (const op of ["register_spec", "handoff_complete"]) {
+  for (const op of ["register_spec", "escalate"]) {
     await expect(
       tool.execute("", { op, issue: "LEGION-208" }, undefined, undefined, context("ses_controller"))
     ).resolves.toEqual({
