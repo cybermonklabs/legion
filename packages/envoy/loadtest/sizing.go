@@ -192,7 +192,7 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 type sizingPod struct {
 	sizingPodReading
 	in, good     []cgroupSample
-	cut          []bool
+	prev         []int
 	minutes      []*cgroupMinute
 	began, ended time.Time
 	missing      []time.Time
@@ -209,9 +209,9 @@ func (p *sizingPod) ranIn(from, to time.Time) bool {
 func newSizingPod(name string, rs *roleSamples, inLayout bool, procs []dispatchProcess, ws, we time.Time) sizingPod {
 	p := sizingPod{sizingPodReading: sizingPodReading{Pod: name}, began: ws, ended: we}
 	if rs != nil {
-		p.in, p.good, p.cut = rs.series()
+		p.in, p.good, p.prev = rs.series()
 	}
-	p.minutes = cgroupMinutes(p.good, p.cut, ws, we)
+	p.minutes = cgroupMinutes(p.good, p.prev, ws, we)
 	startKnown, endKnown := !inLayout, !inLayout
 	var seen []time.Time
 	for _, s := range slices.Concat(p.in, p.good) {
@@ -424,7 +424,7 @@ func readRoleThrottling(role *sizingRoleReading, pods []sizingPod, ws, we time.T
 			if p.ended.Before(we) {
 				to = good[len(good)-1].At
 			}
-			if v, ok := counterBetween(good, restartCuts(good), from, to, value); ok {
+			if v, ok := counterBetween(good, counterPrev(good), from, to, value); ok {
 				return new(v)
 			}
 			return nil

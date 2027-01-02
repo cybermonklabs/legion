@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -218,7 +219,7 @@ func TestTheCopyKeepsCopiedDeltaVersionsSearchableAtTheirCut(t *testing.T) {
 		t.Fatalf("the copy's second versions are from %s, not after the cut %s, so no first version is newest at the cut", edited, cut)
 	}
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String(), func() (string, bool) {
-		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
 		var reach *time.Time

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -109,7 +109,7 @@ func TestSeedFinishWaitsUntilTheServersTermRefreshCoversEveryProject(t *testing.
 		waits++
 		*clock = clock.Add(d)
 		if waits == 2 {
-			dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+			search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 		}
 		return true
 	}
@@ -131,7 +131,7 @@ func TestSeedFinishRefusesAProjectTheTermRefreshHasNotReached(t *testing.T) {
 		values ('TRMA', 'Terms A', 'alice'), ('TRMB', 'Terms B', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
-	dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+	search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TRMC', 'Terms C', 'alice')`); err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -577,8 +577,8 @@ func TestTheScrubsSearchOfAnIssueHoldsTheWordsOfItsSpecVersionStoredAsADelta(t *
 		t.FailNow()
 	}
 	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
-		t.Fatalf("FillToHorizon: %v", err)
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("fill the keyword table: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update search_text_versions set search = ''::tsvector where project_key = 'SCRD'`); err != nil {
 		t.Fatalf("empty SCRD's search vectors: %v", err)

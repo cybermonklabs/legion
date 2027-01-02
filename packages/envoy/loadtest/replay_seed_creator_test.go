@@ -102,7 +102,7 @@ func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 			return err
 		}
 		defer seed.Pool.Close()
-		return seed.MigrateThrough(ctx, replaySeedSchema)
+		return storetest.MigrateThrough(ctx, seed, replaySeedSchema)
 	})
 	session, err := json.Marshal(map[string]string{"kind": "session", "id": replaySeedActorID})
 	if err != nil {

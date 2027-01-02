@@ -756,7 +756,7 @@ func readDispatchPodCPU(step string, procs []dispatchProcess, ws, we time.Time) 
 			r.LimitCores = cpuMaxCores(w.good[i].CPUMax)
 		}
 		var cores []float64
-		for _, m := range cgroupMinutes(w.good, w.cut, ws, we) {
+		for _, m := range cgroupMinutes(w.good, w.prev, ws, we) {
 			if m != nil {
 				cores = append(cores, m.Cores)
 			}

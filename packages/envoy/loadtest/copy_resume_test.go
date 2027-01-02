@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -632,8 +632,8 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	})
 	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
 
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
-		t.Fatalf("FillToHorizon before copy: %v", err)
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("fill the keyword table before copy: %v", err)
 	}
 	before := countTable(t, ctx, database.Pool, "search_text_versions")
 	if before == 0 {

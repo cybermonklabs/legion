@@ -311,7 +311,7 @@ func TestTheCountOfLaterPagesStandsBesideItsRow(t *testing.T) {
 			p.rs = append(p.rs, reqRec{route: rt.Name, status: http.StatusOK})
 		}
 		for name, sum := range map[string]requestsSummary{
-			"the step":       st.summarizeSent(p.rs, 0, 1),
+			"the step":       st.summarizeSent(p.rs, requestSendSnapshot{count: len(p.rs)}, 0, 1),
 			"the population": st.populationSummaries(nil, nil, nil, nil, 1)[0].Requests,
 		} {
 			b, err := json.Marshal(sum)
@@ -323,7 +323,8 @@ func TestTheCountOfLaterPagesStandsBesideItsRow(t *testing.T) {
 			}
 		}
 		var md markdown
-		routesTable(&md, []stepData{{name: "one", sum: summary{Requests: st.summarizeSent(p.rs, 0, 1)}}})
+		routesTable(&md, []stepData{{name: "one", sum: summary{Requests: st.summarizeSent(p.rs, requestSendSnapshot{count: len(p.rs)}, 0, 1)}}},
+			tableDefinitions[slices.IndexFunc(tableDefinitions, func(d tableDefinition) bool { return d.columns[0].header == routeHeader })])
 		rows, want := md.String(), "(0/1; later pages "+num(float64(pages), 0)+")"
 		if strings.Count(rows, want) != 2 || strings.Count(rows, "(0/1)") != len(p.routes.Routes)-2 {
 			t.Errorf("TABLES.md holds\n%s\nwant %q at the two rows alone", rows, want)

@@ -83,8 +83,8 @@ func (m told) said(t *testing.T) map[string]any {
 	return fields
 }
 
-// fieldsOf keeps of a value what the other names, field by field.
-func fieldsOf(value, other any) any {
+// fieldsNamedBy keeps of a value what the other names, field by field.
+func fieldsNamedBy(value, other any) any {
 	object, ok := value.(map[string]any)
 	names, named := other.(map[string]any)
 	if !ok || !named {
@@ -93,7 +93,7 @@ func fieldsOf(value, other any) any {
 	kept := map[string]any{}
 	for name := range names {
 		if field, ok := object[name]; ok {
-			kept[name] = fieldsOf(field, names[name])
+			kept[name] = fieldsNamedBy(field, names[name])
 		}
 	}
 	return kept
@@ -232,7 +232,7 @@ func TestGitHubsExampleUnderTheSendersFieldsTellsTheListenerTheSame(t *testing.T
 		for i := range want {
 			ours, example := want[i].said(t), got[i].said(t)
 			if want[i].kind == "lane" {
-				example = fieldsOf(example, ours).(map[string]any)
+				example = fieldsNamedBy(example, ours).(map[string]any)
 			}
 			if got[i].kind != want[i].kind || !reflect.DeepEqual(example, ours) {
 				t.Errorf("of GitHub's example of %s %s the route tells\n%s %v\nwant what it tells of the sender's own fields\n%s %v",

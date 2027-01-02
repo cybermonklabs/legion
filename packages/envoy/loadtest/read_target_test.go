@@ -42,7 +42,7 @@ func wantReadsCriterion(t *testing.T, reads requestsSummary, want verdict) {
 
 func wantReadsJudged(t *testing.T, sent int, target, windowS float64, below bool) {
 	t.Helper()
-	reads := summarizeRequests(slices.Repeat([]reqRec{{route: "GET /api/v1/projects", status: 200}}, sent), 0, nil, target, windowS)
+	reads := summarizeRequests(slices.Repeat([]reqRec{{route: "GET /api/v1/projects", status: 200}}, sent), requestSendSnapshot{count: sent}, 0, nil, target, windowS)
 	if reads.BelowTarget != below {
 		t.Errorf("the step sent %v of %v requests/s and reports below_target %t, want %t", reads.SentPerS, reads.TargetPerS, reads.BelowTarget, below)
 	}

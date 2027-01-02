@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,9 +62,9 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 	}
 	refreshCtx, cancelRefresh := context.WithTimeout(termCtx, time.Minute)
 	defer cancelRefresh()
-	refreshed, err := dispatchapi.RefreshEverySearchTermStats(refreshCtx, termDB.Pool)
+	refreshed, err := search.RefreshEverySearchTermStats(refreshCtx, termDB.Pool, &search.SearchTermStatsSkip{})
 	if err != nil || refreshed.MissingInputs != "" {
-		t.Fatalf("one pass of the term statistics refresh (api.RunSearchTermStatsRefresh) answered %+v, %v", refreshed, err)
+		t.Fatalf("one pass of the term statistics refresh (search.RunSearchTermStatsRefresh) answered %+v, %v", refreshed, err)
 	}
 	checkTermCount := func(table string) func(*testing.T) {
 		return func(t *testing.T) {
@@ -173,8 +174,8 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 		copyTestPost(t, handler, "/api/v1/issues", `{"project":"DRV","title":"Rebuild the keyword rows","spec":"# Spec\n\nKeyword rows come back.\n"}`)
 		copyTestPost(t, handler, "/api/v1/issues/DRV-1/comments", `{"body":"A comment the keyword fill reads."}`)
 	})
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
-		t.Fatalf("FillToHorizon before copy: %v", err)
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
+		t.Fatalf("fill the keyword table before copy: %v", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple:        2,
@@ -233,14 +234,14 @@ func searchTermRows(t *testing.T, ctx context.Context, pool *store.Pool) string 
 func requireServersSearchTerms(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	wrote := searchTermRows(t, ctx, database.Pool)
-	dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+	search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 	if next := searchTermRows(t, ctx, database.Pool); next != wrote {
 		t.Errorf("the server's refresh changed the copy's term statistics from\n%.2000s\nto\n%.2000s", wrote, next)
 	}
 	if _, err := database.Pool.Exec(ctx, `truncate search_term_stats, search_term_totals`); err != nil {
 		t.Fatal(err)
 	}
-	dispatchapi.RefreshEverySearchTermStats(ctx, database.Pool)
+	search.RefreshEverySearchTermStats(ctx, database.Pool, &search.SearchTermStatsSkip{})
 	if server := searchTermRows(t, ctx, database.Pool); server != wrote {
 		t.Errorf("the copy wrote the term statistics\n%.2000s\nthe server's rebuild writes\n%.2000s", wrote, server)
 	}
@@ -1008,7 +1009,7 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 				if err != nil || len(drain) != 1 {
 					t.Fatalf("the live queue holds %v (%v), want the settled comment alone", drain, err)
 				}
-				if indexed, err := refs.ReindexOwed(ctx, database.Pool, drain[0], text.Origins{}); err != nil || !indexed {
+				if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, drain[0], text.Origins{}); err != nil || !indexed {
 					t.Fatalf("the live drain's index of %s: indexed %v, %v", settled, indexed, err)
 				}
 				if got := owed("refs_one_source_seed_owed"); slices.Contains(got, "comment "+settled) {

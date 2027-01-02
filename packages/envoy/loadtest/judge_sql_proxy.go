@@ -70,7 +70,7 @@ func readSQLProxySamples(path string, procs []dispatchProcess, ws, we time.Time,
 		for i := len(w.good) - 1; i >= 0 && r.LimitCores == nil; i-- {
 			r.LimitCores = cpuMaxCores(w.good[i].CPUMax)
 		}
-		if minutes := cgroupMinutes(w.good, w.cut, ws, we); slices.ContainsFunc(minutes, func(m *cgroupMinute) bool { return m != nil }) {
+		if minutes := cgroupMinutes(w.good, w.prev, ws, we); slices.ContainsFunc(minutes, func(m *cgroupMinute) bool { return m != nil }) {
 			r.Minutes = minutes
 		} else {
 			r.Unmeasured = "its samples span no whole minute of the window without a gap"

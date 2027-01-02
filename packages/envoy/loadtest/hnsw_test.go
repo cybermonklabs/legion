@@ -36,16 +36,16 @@ func comparedOf(t *testing.T, c hnswCompare, name, basis string) hnswComparedInd
 // count held and this one does not is refused on both, and one new in this count is not compared.
 func TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple(t *testing.T) {
 	m1 := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
-		counted("public.meaning_vectors_p_infra_hnsw", 10000, 1000),
-		counted("public.meaning_vectors_p_legion_hnsw", 10000, 1000),
-		counted("public.meaning_vectors_p_issue_hnsw", 10000, 1000),
-		counted("public.meaning_vectors_p_msg_hnsw", 5000, 2000),
+		countedIndex("public.meaning_vectors_p_infra_hnsw", 10000, 1000),
+		countedIndex("public.meaning_vectors_p_legion_hnsw", 10000, 1000),
+		countedIndex("public.meaning_vectors_p_issue_hnsw", 10000, 1000),
+		countedIndex("public.meaning_vectors_p_msg_hnsw", 5000, 2000),
 	}}
 	m7 := hnswCountOut{Multiple: 7, Indexes: []hnswIndexCount{
-		counted("public.meaning_vectors_p_infra_hnsw", 63000, 6300),
-		counted("public.meaning_vectors_p_legion_hnsw", 63000, 6200),
-		counted("public.meaning_vectors_p_issue_hnsw", 62000, 6300),
-		counted("public.meaning_vectors_p_new_hnsw", 5, 5),
+		countedIndex("public.meaning_vectors_p_infra_hnsw", 63000, 6300),
+		countedIndex("public.meaning_vectors_p_legion_hnsw", 63000, 6200),
+		countedIndex("public.meaning_vectors_p_issue_hnsw", 62000, 6300),
+		countedIndex("public.meaning_vectors_p_new_hnsw", 5, 5),
 	}}
 	c, err := compareHNSWCounts(m1, m7, "hnsw-m1.json")
 	if math.Abs(c.Factor-6.3) > 1e-9 {
@@ -89,8 +89,8 @@ func TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple(t *testing.T) {
 	}
 
 	m10 := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{
-		counted("public.meaning_vectors_p_infra_hnsw", 90000, 9000),
-		counted("public.meaning_vectors_p_legion_hnsw", 90000, 8999),
+		countedIndex("public.meaning_vectors_p_infra_hnsw", 90000, 9000),
+		countedIndex("public.meaning_vectors_p_legion_hnsw", 90000, 8999),
 	}}
 	c, _ = compareHNSWCounts(hnswCountOut{Multiple: 1, Indexes: m1.Indexes[:2]}, m10, "hnsw-m1.json")
 	if c.Factor != 9 || !comparedOf(t, c, "public.meaning_vectors_p_infra_hnsw", hnswBasisDistinct).Passed ||
@@ -105,10 +105,10 @@ func TestHNSWCompareHoldsBothValuesToNineTenthsOfTheMultiple(t *testing.T) {
 // left it at its size, is refused.
 func TestHNSWCompareGatesOnlyAnIndexOfAThousandDistinctValues(t *testing.T) {
 	small := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
-		counted("public.meaning_vectors_p_doc_hnsw", 50000, 999),
-		counted("public.meaning_vectors_p_comment_hnsw", 30000, 999),
+		countedIndex("public.meaning_vectors_p_doc_hnsw", 50000, 999),
+		countedIndex("public.meaning_vectors_p_comment_hnsw", 30000, 999),
 	}}
-	same := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 999)}}
+	same := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{countedIndex("public.meaning_vectors_p_doc_hnsw", 50000, 999)}}
 	c, err := compareHNSWCounts(small, same, "hnsw-m1.json")
 	if err != nil {
 		t.Errorf("graphs of 999 distinct values at multiple 1, one unchanged and one gone, were refused: %v", err)
@@ -123,8 +123,8 @@ func TestHNSWCompareGatesOnlyAnIndexOfAThousandDistinctValues(t *testing.T) {
 		t.Errorf("the comparison is %+v, want factor 9 and the lost graph of 999 ungated", c)
 	}
 
-	big := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}
-	c, err = compareHNSWCounts(big, hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{counted("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}, "hnsw-m1.json")
+	big := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{countedIndex("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}
+	c, err = compareHNSWCounts(big, hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{countedIndex("public.meaning_vectors_p_doc_hnsw", 50000, 1000)}}, "hnsw-m1.json")
 	if err == nil || !strings.Contains(err.Error(), "public.meaning_vectors_p_doc_hnsw holds 1000 distinct") {
 		t.Errorf("a graph of 1000 distinct values that did not grow was not refused: %v", err)
 	}
@@ -141,11 +141,11 @@ func TestHNSWCompareGatesNoIndexOfEmbeddings(t *testing.T) {
 	m1 := hnswCountOut{Multiple: 1, Indexes: []hnswIndexCount{
 		countedEmbeddings("public.embeddings_cosine_issue", 50000, 5000),
 		countedEmbeddings("public.embeddings_cosine_comment", 50000, 5000),
-		counted("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
+		countedIndex("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
 	}}
 	m10 := hnswCountOut{Multiple: 10, Indexes: []hnswIndexCount{
 		countedEmbeddings("public.embeddings_cosine_issue", 50000, 5000),
-		counted("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
+		countedIndex("public.meaning_vectors_p_issue_hnsw", 50000, 5000),
 	}}
 	c, err := compareHNSWCounts(m1, m10, "hnsw-m1.json")
 	for _, name := range []string{"public.embeddings_cosine_issue", "public.embeddings_cosine_comment"} {

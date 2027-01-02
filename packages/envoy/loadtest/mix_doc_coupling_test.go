@@ -58,7 +58,7 @@ func docPair(req mixRequest) string {
 	return segments[4] + " " + segments[6]
 }
 
-func shareOf(n, of int) float64 { return float64(n) / float64(of) }
+func fractionOf(n, of int) float64 { return float64(n) / float64(of) }
 
 const keptDayDocumentDraws = 40
 
@@ -145,7 +145,7 @@ func TestADocumentCouplingSendsAHeterogeneousFeasibleDayWhole(t *testing.T) {
 			t.Errorf("the coupling sent the pair %s %d times, which no coupling keeping both marginals sends (%v)", pair, n, pairs)
 			continue
 		}
-		if share := shareOf(n, draws); share < w-0.03 || share > w+0.03 {
+		if share := fractionOf(n, draws); share < w-0.03 || share > w+0.03 {
 			t.Errorf("the pair %s took %.3f of the reads, want %.1f (%v)", pair, share, w, pairs)
 		}
 	}
@@ -164,7 +164,7 @@ func TestADocumentCouplingKeepsTheExactResidualOfAnInfeasibleDayUnsent(t *testin
 		weighted("slug", 2, 0, mixKeyWeight{Key: "b-md", Weight: 0.8}, mixKeyWeight{Key: "a-md", Weight: 0.2})))
 	const draws = 8000
 	sent, unsent := drawDocReads(t, s, name, 2, draws)
-	if share := shareOf(len(unsent), draws); share < 0.28 || share > 0.32 {
+	if share := fractionOf(len(unsent), draws); share < 0.28 || share > 0.32 {
 		t.Errorf("%.3f of the arrivals stayed unsent, want the support's exact residual 0.3", share)
 	}
 	offeredOwners, offeredSlugs := map[string]int{}, map[string]int{}
@@ -182,7 +182,7 @@ func TestADocumentCouplingKeepsTheExactResidualOfAnInfeasibleDayUnsent(t *testin
 		offeredSlugs[req.sources[1]]++
 	}
 	for pair, w := range map[string]float64{keys[0] + " b-md": 0.5, keys[1] + " a-md": 0.2} {
-		if share := shareOf(pairs[pair], draws); share < w-0.02 || share > w+0.02 {
+		if share := fractionOf(pairs[pair], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the pair %s took %.3f of the arrivals, want %.1f (%v)", pair, share, w, pairs)
 		}
 	}
@@ -194,7 +194,7 @@ func TestADocumentCouplingKeepsTheExactResidualOfAnInfeasibleDayUnsent(t *testin
 		key    string
 		weight float64
 	}{{offeredOwners, keys[0], 0.5}, {offeredOwners, keys[1], 0.5}, {offeredSlugs, "b-md", 0.8}, {offeredSlugs, "a-md", 0.2}} {
-		if share := shareOf(c.of[c.key], draws); share < c.weight-0.02 || share > c.weight+0.02 {
+		if share := fractionOf(c.of[c.key], draws); share < c.weight-0.02 || share > c.weight+0.02 {
 			t.Errorf("the offered arrivals named %s in %.3f, want the day's %.1f", c.key, share, c.weight)
 		}
 	}
@@ -217,7 +217,7 @@ func TestAFullyEligibleDocumentCouplingDrawsTheIndependentProduct(t *testing.T) 
 		pairs[docPair(req)]++
 	}
 	for pair, w := range map[string]float64{keys[0] + " a-md": 0.42, keys[0] + " b-md": 0.28, keys[1] + " a-md": 0.18, keys[1] + " b-md": 0.12} {
-		if share := shareOf(pairs[pair], draws); share < w-0.02 || share > w+0.02 {
+		if share := fractionOf(pairs[pair], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the pair %s took %.3f of the reads, want the product's %.2f (%v)", pair, share, w, pairs)
 		}
 	}
@@ -249,7 +249,7 @@ func TestUnmappedAndUntailedDocumentIdentitiesStayUnsent(t *testing.T) {
 		unmapped[req.sources[1]]++
 	}
 	for source, w := range map[string]float64{"slug-4": 0.1, "": 0.1} {
-		if share := shareOf(unmapped[source], draws); share < w-0.02 || share > w+0.02 {
+		if share := fractionOf(unmapped[source], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the slug identity %q stayed unsent in %.3f of the arrivals, want %.1f (%v)", source, share, w, unmapped)
 		}
 	}
@@ -288,7 +288,7 @@ func TestUnmappedAndUntailedDocumentIdentitiesStayUnsent(t *testing.T) {
 		owners[req.sources[0]]++
 	}
 	for source, w := range map[string]float64{"ACME-9": 0.1, "": 0.2} {
-		if share := shareOf(owners[source], draws); share < w-0.02 || share > w+0.02 {
+		if share := fractionOf(owners[source], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the owner identity %q stayed unsent in %.3f of the arrivals, want %.1f (%v)", source, share, w, owners)
 		}
 	}
@@ -303,7 +303,7 @@ func TestUnmappedAndUntailedDocumentIdentitiesStayUnsent(t *testing.T) {
 		byKey[req.sources[0]]++
 	}
 	for key, w := range map[string]float64{keys[0]: 0.5, keys[1]: 0.2} {
-		if share := shareOf(byKey[key], draws); share < w-0.02 || share > w+0.02 {
+		if share := fractionOf(byKey[key], draws); share < w-0.02 || share > w+0.02 {
 			t.Errorf("the held owner %s went out in %.3f of the arrivals, want %.1f (%v)", key, share, w, byKey)
 		}
 	}
@@ -352,7 +352,7 @@ func TestTheOwnersOfADaysDocumentsHoldTheirSlugs(t *testing.T) {
 			_, _, plan := docCouplingCopy(t, holdings...)
 			const draws = 4000
 			_, unsent := drawDocReads(t, plan(readRoute(http.MethodGet, docReadRoute, 2*mixRefuseAbove, tc.owner, tc.slugs)), name, 3, draws)
-			if share := shareOf(len(unsent), draws); share > 0.005 {
+			if share := fractionOf(len(unsent), draws); share > 0.005 {
 				t.Errorf("%.3f of the day's reads found no document, though the issues of the copy can carry them all", share)
 			}
 		})

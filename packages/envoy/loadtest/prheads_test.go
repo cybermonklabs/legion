@@ -746,7 +746,7 @@ func TestADeliveryLeavesAPullRequestItsIssueAndItsIDs(t *testing.T) {
 	}
 	readLater := func(number int) bool {
 		t.Helper()
-		stale, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
+		stale, err := staleHeads(ctx, c.database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}

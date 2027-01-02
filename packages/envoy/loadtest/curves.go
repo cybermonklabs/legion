@@ -282,7 +282,7 @@ func (s *curveStep) judge() {
 	if s.cgroup != nil {
 		for _, name := range slices.Sorted(maps.Keys(s.cgroup.Roles)) {
 			r := s.cgroup.Roles[name]
-			if r.CoresMean != nil && r.LimitCores != nil && *r.CoresMean >= cpuLimitShare**r.LimitCores {
+			if _, cores, limit := r.hottest(); cores != nil && limit != nil && *cores >= cpuLimitShare**limit {
 				s.overLimit = append(s.overLimit, name)
 			}
 		}
@@ -506,10 +506,14 @@ func coresPeak(name string) func(*curveStep) (float64, bool) {
 }
 
 func limitShare(r *cgroupRole) (float64, bool) {
-	if r == nil || r.CoresMean == nil || r.LimitCores == nil || *r.LimitCores <= 0 {
+	if r == nil {
 		return 0, false
 	}
-	return *r.CoresMean / *r.LimitCores, true
+	_, cores, limit := r.hottest()
+	if cores == nil || limit == nil || *limit <= 0 {
+		return 0, false
+	}
+	return *cores / *limit, true
 }
 
 func roleShare(name string) func(*curveStep) (float64, bool) {
@@ -611,7 +615,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:  "CPU",
-		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's; so is Dispatch where several of its pods ran at once, with no peak.",
+		about:  "Cores (CPU-seconds per second) over the window from cgroup.json, and each container's mean as a share of its CPU limit. NATS is the sum of the three pods, and its share the highest pod's; so is Dispatch where several of its pods ran at once, with no peak where they have an entry each.",
 		cgroup: true,
 		cols: []curveCol{
 			colDispatchCores,
@@ -631,7 +635,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Memory",
-		about:   fmt.Sprintf("Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples (blank where several of its pods ran at once, whose own figures cgroup.json holds), and its Go heap over the heap reads (every %s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.", heapReadEvery),
+		about:   fmt.Sprintf("Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples (of several pods in one entry, the mean of all their samples and the highest pod's maximum; blank where each has an entry of its own in cgroup.json), and its Go heap over the heap reads (every %s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.", heapReadEvery),
 		cgroup:  true,
 		sampler: true,
 		cols: []curveCol{
@@ -1238,7 +1242,11 @@ func kneeLimit(k knee, c int) string {
 		var roles []string
 		for _, name := range f.overLimit {
 			r := f.cgroup.Roles[name]
-			roles = append(roles, fmt.Sprintf("%s at %s of its %s-core limit", name, num(*r.CoresMean, 2), num(*r.LimitCores, 2)))
+			pod, cores, limit := r.hottest()
+			if pod != "" {
+				name += " pod " + pod
+			}
+			roles = append(roles, fmt.Sprintf("%s at %s of its %s-core limit", name, num(*cores, 2), num(*limit, 2)))
 		}
 		return fmt.Sprintf("cores mean at %s: %s.", f.name, strings.Join(roles, "; "))
 	case critPool:

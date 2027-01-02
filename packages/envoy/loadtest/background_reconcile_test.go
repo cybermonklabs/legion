@@ -319,7 +319,7 @@ func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
 	c.insertDeliveryPullRequests(t, 13, 1, "partial")
 	c.insertDeliveryPullRequests(t, 14, 1, "unfetchable")
 	c.insertDeliveryPullRequests(t, 15, 1, "backing off")
-	stale, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
+	stale, err := staleHeads(ctx, c.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 			t.Errorf("at multiple 3 the delivery reconcile's %s is %d, want 3 × max(B, R) of its own counts, %d (%s)", part, parts[part], n, got.How)
 		}
 	}
-	heads, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
+	heads, err := staleHeads(ctx, c.database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,4 +452,10 @@ func TestTheDeliveryReconcileIsRaisedPartByPart(t *testing.T) {
 	if unread != 1 {
 		t.Errorf("after the refused raise %d heads are unread, want the 1 the copy held: a raise that cannot finish marks nothing", unread)
 	}
+}
+
+// staleHeads is the offer of a pass of the delivery reconcile that starts now.
+func staleHeads(ctx context.Context, pool *store.Pool) ([]delivery.PullRequestHead, error) {
+	now := time.Now()
+	return delivery.StalePullRequestHeads(ctx, pool, delivery.PullRequestHeadBatch, now, now.Add(-delivery.ReconcileInterval/2))
 }

@@ -30,7 +30,7 @@ func at(t *testing.T, s string) time.Time {
 	return v
 }
 
-func counted(name string, bytes, distinct int64) hnswIndexCount {
+func countedIndex(name string, bytes, distinct int64) hnswIndexCount {
 	return hnswIndexCount{Name: name, Meaning: true, Bytes: bytes, Distinct: distinct}
 }
 

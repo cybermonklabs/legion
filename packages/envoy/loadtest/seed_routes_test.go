@@ -51,7 +51,7 @@ func TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder(t *testing.T) {
 	}
 	issues := make([]seedIssue, seeded+1)
 	for n := range issues {
-		is, err := seedIssueWith(ctx, a, "ses-seed-0", "LGA", 0, n, 0)
+		is, err := seedIssueWith(ctx, a, "ses-seed-0", "LGA", 0, n, 0, false)
 		if err != nil {
 			t.Fatal(err)
 		}

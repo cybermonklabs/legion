@@ -68,7 +68,7 @@ func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
 	ctx := context.Background()
 	link := facts.CrossLink
 	comment := replicaUUID(t, ctx, database.Pool, link.Comment, 1)
-	if _, err := refs.ReindexOwed(ctx, database.Pool, refs.Owed{Queue: refs.RefsGrammarOwed, Kind: "comment", ID: comment}, text.Origins{}); err != nil {
+	if _, err := refs.ReindexOwed(ctx, database.Pool.Begin, refs.Owed{Queue: refs.RefsGrammarOwed, Kind: "comment", ID: comment}, text.Origins{}); err != nil {
 		t.Fatalf("re-index replica comment %s: %v", comment, err)
 	}
 	if _, err := refs.RebuildAll(ctx, database.Pool, text.Origins{}); err != nil {

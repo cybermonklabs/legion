@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -241,7 +242,7 @@ func TestEachReplicasNewestTupleIsItsSources(t *testing.T) {
 	mp.db.Pool.Reset()
 	writeReplicas(t, mp, "issues", "graph_tuples")
 	for _, issue := range []string{"WORK-1", "WORK-9", "WORK-10", "WORK-18", "WORK-19", "WORK-27"} {
-		state, _, err := graphstore.CurrentValue(ctx, mp.db.Pool, "issue", issue, "state")
+		state, _, err := graphstoretest.CurrentValue(ctx, mp.db.Pool, "issue", issue, "state")
 		if err != nil {
 			t.Fatal(err)
 		}

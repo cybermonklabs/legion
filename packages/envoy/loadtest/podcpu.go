@@ -144,7 +144,7 @@ func partitionOf(name, disk string) bool {
 }
 
 func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (podCPUFile, error) {
-	_, good, cut := rs.series()
+	_, good, prev := rs.series()
 	var last *cgroupSample
 	for i := range good {
 		if !good[i].At.After(we) {
@@ -172,7 +172,7 @@ func summarizePodCPU(role string, rs *roleSamples, ws, we time.Time) (podCPUFile
 		MemoryPoints:     []cloudsqlMemoryPoint{},
 	}
 	var values []float64
-	for m, minute := range cgroupMinutes(good, cut, ws, we) {
+	for m, minute := range cgroupMinutes(good, prev, ws, we) {
 		if minute == nil {
 			continue
 		}
