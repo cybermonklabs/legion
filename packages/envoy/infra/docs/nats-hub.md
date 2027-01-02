@@ -1075,9 +1075,9 @@ session gets its path at its first connection and keeps it, whatever the setting
 program learns the path from its token answer, and the hub gives the connection the rights of the
 stored path. A session on `legacy` that has not connected for 33 days counts as new. One that had gone
 back from `native` still gets `legacy` then, since only a move gives it `native` again. Envoy forgets a
-session 30 days after its last heartbeat, and the noted use can be almost two days older than that: a
-use is noted again only once it is a day old, and it is also noted when a listener says that it serves
-the session (below).
+session 30 days after its last heartbeat, and the noted use can be up to 25 hours older than that: a
+use is noted again only once the noted one is an hour old, and it is also noted when a listener says
+that it serves the session (below).
 
 A host whose mail comes over a listener's relay never signs in at the hub. So a listener says it when it
 is about to serve a session on the old path: `POST /v1/oauth/introspect` with the session's token,
@@ -1091,7 +1091,7 @@ path can be on both sides.
 | --- | --- | --- |
 | No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
 | No path, and the hub would store `native` or refuse the token, for example because Dispatch holds its person | nothing | `none` and the problem `try_again`: it does not serve |
-| On `legacy` | the day of its last use | `legacy`: it serves |
+| On `legacy` | the time of its last use, where the noted one is an hour old | `legacy`: it serves |
 | On `native` | nothing | `native`: it does not serve |
 | Its old path has ended, and it has no new one ([The end of the old path](#the-end-of-the-old-path)) | nothing | `ended`, and the problem that its program is told: it does not serve |
 | A path that cannot be told, also during a restore | nothing | `unknown` and the problem `try_again` |
@@ -1209,17 +1209,23 @@ that knows the word.** An older one does not start with it. One that still runs 
 for new sessions after the end, and such a session has no mail at the newer copies. Do not roll the auth
 service back below that release while the old path has ended.
 
+**Then wait 25 hours.** They count from the moment when every copy of the auth service runs that release,
+since an older one notes a session's use only once a day. For the same 25 hours every listener of the
+stack has to run Envoy 103.0.0 or later: an older one does not say which sessions it serves. Without that
+wait the end can pass over an agent at work, as if it had been away.
+
 **The start is refused while a session is left on the old path.** The copies that run go on, and nothing
 has ended. The new copy logs one line for each such session, `session mail paths: a session is left on the
 old path`, with the person or service behind it, its last connection and what its program can run. Left is:
 
-- a session on `legacy` that connected in the last 96 hours;
+- a session on `legacy` whose noted use is less than 25 hours old;
 - a session on `legacy` that was ever moved, however long ago it connected;
 - a session whose stored path this release does not know.
 
-The note of a session's last connection is brought up to date once a day. So a session that counts as
-away has not connected for 72 hours at least, and its mail has expired. Its stored path stays, and
-counts as `ended` once the old path has ended. When it comes back, it gets what a new session gets.
+The use of an agent at work is noted every hour, and 15 minutes later at most. So a session that counts
+as away has been away for more than 23 hours. Its stored path stays, and counts as `ended` once the old
+path has ended. When it comes back, it gets what a new session gets, and it hears that mail may be
+missing: what its topics brought before it came back does not reach it.
 
 For each session that is left, do one of these:
 

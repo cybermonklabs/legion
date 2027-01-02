@@ -13,7 +13,7 @@
  			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
  			programs = coalesce($4, programs),
  			actor = actor or $5,
- 			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+ 			used_at = case when $6 and kept.used_at <= clock_timestamp() - ` + renewedAfter + ` then clock_timestamp() else kept.used_at end
 -		from p where session = $1 and link = $2 and ` + counts + ` and not ($6 and p.path = 'legacy' and ` + s.oldPathHasEnded() + `)`
 +		from p where session = $1 and $2 <> '' and ` + counts + ` and not ($6 and p.path = 'legacy' and ` + s.oldPathHasEnded() + `)`
  }

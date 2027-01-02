@@ -4,8 +4,11 @@ body: |-
   of the auth service that starts with it stores that the old path has ended, and every copy judges by
   that from then on. A start is refused while a session is left on the old path, and logs each such
   session with the person or service behind it, its last connection and what its program can run. Set
-  the value only once every copy of the auth service, and every copy that gives out tokens, runs this
-  release or a later one: an older copy does not start with it.
+  the value only once every copy of the auth service, and every copy that gives out tokens, has run this
+  release or a later one for 25 hours, and every listener Envoy 103.0.0 or later for as long. An older
+  copy does not start with it. A session on the old path whose last use was noted 25 hours ago or longer
+  holds nothing up, unless it was ever moved.
+  The auth service now notes the last use of a session on the old path every hour. It was once a day.
   `envoy-admin session end <session> --reason <text>` ends a session that is left on the old path and
   that nobody moves. `envoy-admin old-path resume` takes the end of the old path back.
   A session that had gone back from the native path keeps the old one after 33 days without a

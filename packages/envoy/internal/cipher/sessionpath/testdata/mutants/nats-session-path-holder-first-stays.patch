@@ -23,4 +23,4 @@
 +			holder = coalesce(holder, nullif($3, '')),
  			programs = coalesce($4, programs),
  			actor = actor or $5,
- 			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+ 			used_at = case when $6 and kept.used_at <= clock_timestamp() - ` + renewedAfter + ` then clock_timestamp() else kept.used_at end

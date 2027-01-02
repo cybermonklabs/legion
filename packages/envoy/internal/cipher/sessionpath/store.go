@@ -17,7 +17,8 @@ import (
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
-// can have 25, and in that hour a path that has lapsed would count again.
+// can have 25, and in that hour a path that has lapsed would count again. A use is noted once the noted one
+// is an hour old: by that time EndOldPath tells a session at work from one that has stopped.
 //
 // PoolReadsByKey says that no connection of Pool reads a table in full where it has an index, as in a pool
 // of logindb's OpenPool. Only then what a login or a token request stores goes out with the writes that wait
@@ -35,6 +36,8 @@ var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release
 const (
 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
 	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
+	renewedAfter     = `interval '1 hour'`
+	holdsTheEnd      = `interval '25 hours'`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
@@ -99,7 +102,7 @@ func (f scanFunc) Scan(into ...any) error { return f(into...) }
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
 func (s Store) selectPath(lock string) string {
-	return `select ` + s.pathOfARow() + `, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+	return `select ` + s.pathOfARow() + `, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - ` + renewedAfter + `
 		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
 }
 
@@ -189,7 +192,7 @@ func (n rowAndNewestChange) place() *int64 {
 // selectRowAndNewestChange looks up each replaced session by its name: a plan that was kept for a join while the table was small reads every path.
 func (s Store) selectRowAndNewestChange() string {
 	return `select ` + s.oldPathHasEnded() + `, p.session is not null, coalesce(` + s.pathOfARow() + `, ''), coalesce(p.link, ''), coalesce(p.holder, ''), p.programs,
-			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - interval '1 day', false),
+			coalesce(p.actor, false), coalesce(p.used_at <= clock_timestamp() - ` + renewedAfter + `, false),
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
 			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
 				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
@@ -273,7 +276,7 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 }
 
 // Serves answers what Stored answers, to a listener that is about to serve l's session on Legacy, and
-// keeps a stored Legacy from lapsing: it renews the day of its last use alone. A session without a path
+// keeps a stored Legacy from lapsing: it renews the time of its last use alone. A session without a path
 // gets Legacy where Admit would store Legacy for l, and nothing where the old path has ended for it. Where Admit would store another path or refuse l, or
 // the hub refuses it before (Login.Refused), nothing is stored, and the answer is StoredNone with TryAgain.
 func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, error) {
@@ -369,7 +372,7 @@ func (s Store) updateNote() string {
 			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
 			programs = coalesce($4, programs),
 			actor = actor or $5,
-			used_at = case when $6 and kept.used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else kept.used_at end
+			used_at = case when $6 and kept.used_at <= clock_timestamp() - ` + renewedAfter + ` then clock_timestamp() else kept.used_at end
 		from p where session = $1 and link = $2 and ` + counts + ` and not ($6 and p.path = 'legacy' and ` + s.oldPathHasEnded() + `)`
 }
 

@@ -40,7 +40,7 @@ func onLegacySinceTheEnd(t *testing.T, s Store) (sessions []string) {
 func longAway(t *testing.T, s Store, session string) {
 	t.Helper()
 	connect(t, s, session, Legacy)
-	away(t, s, session, "97 hours")
+	away(t, s, session, "25 hours 30 minutes")
 }
 
 func movedBack(t *testing.T, s Store, session string, id int) {
@@ -261,7 +261,7 @@ func TestTheOldPathDoesNotEndWhileASessionIsOnIt(t *testing.T) {
 	away(t, s, "example-lapsed", "34 days")
 	longAway(t, s, "example-long-away")
 	connect(t, s, "example-almost", Legacy)
-	away(t, s, "example-almost", "95 hours")
+	away(t, s, "example-almost", "24 hours 30 minutes")
 	movedBack(t, s, "example-moved-back", 1)
 	away(t, s, "example-moved-back", "30 days")
 	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at) values ('example-unknown', 'example-later', repeat('ab', 32), now(), now())`)
@@ -304,7 +304,7 @@ func TestWhoKeepsTheOldPathFromEnding(t *testing.T) {
 		"a session that was long away":    {func(t *testing.T, s Store) { longAway(t, s, "example-session") }, false},
 		"a moved-back one that was long away": {func(t *testing.T, s Store) {
 			movedBack(t, s, "example-session", 1)
-			away(t, s, "example-session", "97 hours")
+			away(t, s, "example-session", "25 hours 30 minutes")
 		}, true},
 		"a moved-back one whose row is gone": {func(t *testing.T, s Store) {
 			movedBack(t, s, "example-session", 1)

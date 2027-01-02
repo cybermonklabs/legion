@@ -568,13 +568,15 @@ func TestALegacyPathLapsesAfter33DaysAndANativeOneNever(t *testing.T) {
 			}
 		}
 		stored(t, s, "example-session", "legacy")
-		var before, after time.Time
-		away(t, s, "example-session", "23 hours")
-		scan(t, s, &before, `select used_at from session_paths`)
-		connect(t, s, "example-session", Legacy)
-		scan(t, s, &after, `select used_at from session_paths`)
-		if !after.Equal(before) {
-			t.Fatalf("a connection within a day renewed the time of use from %s to %s", before, after)
+		for old, isRenewed := range map[string]bool{"59 minutes": false, "61 minutes": true} {
+			var before, after time.Time
+			away(t, s, "example-session", old)
+			scan(t, s, &before, `select used_at from session_paths`)
+			connect(t, s, "example-session", Legacy)
+			scan(t, s, &after, `select used_at from session_paths`)
+			if after.After(before) != isRenewed {
+				t.Errorf("a connection %s after the noted use leaves it at %s, which was %s; want it renewed: %t", old, after, before, isRenewed)
+			}
 		}
 	})
 	t.Run("native-away-40-days", func(t *testing.T) {

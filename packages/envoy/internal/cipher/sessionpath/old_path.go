@@ -84,9 +84,10 @@ type Left struct {
 }
 
 // EndOldPath ends Legacy for the whole stack, once and for every copy of the service, or answers the sessions
-// that are left on it and ends nothing. A session without a change that was not seen for 96 hours is not left:
-// its row stays, and reads as Ended from then on. UsedAt is brought up to date once a day, so such a session
-// was away for 72 hours at least. Where the path has ended before, no session is read.
+// that are left on it and ends nothing. A session without a change whose noted use is 25 hours old is not left:
+// its row stays, and reads as Ended from then on. A use is noted every hour, and a session at work signs in or
+// is served every 15 minutes, so such a session was away for more than 23 hours. Where the path has ended
+// before, no session is read.
 //
 // It reads the paths and ends the old one under a lock that each statement which stores or renews a Legacy
 // waits for. Such a statement asks again whether the path has ended, and stores nothing then.
@@ -109,7 +110,7 @@ func (s Store) EndOldPath(ctx context.Context, by string) (left []Left, err erro
 				select p.session, coalesce(p.holder, '') as holder, p.path, p.programs, p.actor, p.used_at,
 					exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
 				from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
-			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - interval '96 hours' order by p.session`)
+			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
 		if err != nil {
 			return false, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)
 		}

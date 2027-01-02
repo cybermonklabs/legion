@@ -9,6 +9,6 @@
  					exists (select from `+s.table("session_path_changes")+` c where c.session = p.session) as moved
 -				from `+s.table("session_paths")+` p where p.path not in ('native', 'ended') and `+counts+`
 +				from `+s.table("session_paths")+` p where p.path = 'legacy' and `+counts+`
- 			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - interval '96 hours' order by p.session`)
+ 			) p where p.path <> 'legacy' or p.moved or p.used_at > clock_timestamp() - `+holdsTheEnd+` order by p.session`)
  		if err != nil {
  			return false, fmt.Errorf("sessionpath: read the sessions on the old path: %w", err)

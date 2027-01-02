@@ -8,7 +8,7 @@
 @@ -100,7 +100,7 @@
  
  func (s Store) selectPath(lock string) string {
- 	return `select ` + s.pathOfARow() + `, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+ 	return `select ` + s.pathOfARow() + `, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - ` + renewedAfter + `
 -		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
 +		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + ` and set_config('synchronous_commit', 'off', true) is not null` + lock
  }

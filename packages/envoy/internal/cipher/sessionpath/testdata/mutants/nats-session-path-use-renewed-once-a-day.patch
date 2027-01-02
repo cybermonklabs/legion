@@ -1,0 +1,14 @@
+# nats-session-path-use-renewed-once-a-day: a use is noted again only a day after the noted one, so an agent that stopped an hour ago can count as away for 25 hours.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALegacyPathLapsesAfter33DaysAndANativeOneNever
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -36,7 +36,7 @@
+ const (
+ 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+ 	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
+-	renewedAfter     = `interval '1 hour'`
++	renewedAfter     = `interval '1 day'`
+ 	holdsTheEnd      = `interval '25 hours'`
+ )
+ 
