@@ -367,6 +367,7 @@ var refusesEveryDaemon = []string{
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",
 	"GET /api/v2/legion/admission-blocks",
+	"GET /api/internal/projects/{key}/admission-block",
 	"GET /api/v2/projects/{key}/exclusion-roster",
 	"GET /api/v2/projects/{key}/issues: a later page by its page_token",
 	"GET /api/v2/projects/{key}/membership",

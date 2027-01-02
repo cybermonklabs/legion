@@ -1,48 +1,42 @@
 package legion
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type outsideTaskGrant struct {
-	Issue     string `json:"issue"`
-	Revision  int64  `json:"revision"`
-	Task      string `json:"task"`
-	Attempt   string `json:"attempt"`
-	TeamRun   string `json:"team_run"`
-	TeamIssue string `json:"team_issue"`
-}
-
 type outsideTaskGrants struct {
-	Grants []outsideTaskGrant `json:"grants" nullable:"false"`
+	Grants []report.OutsideTaskGrant `json:"grants" nullable:"false"`
 }
 
 func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	project := r.PathValue("key")
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	if !writer.ProvesProjectDaemon(project) {
-		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
-		return
-	}
-	_, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project)
+	grants, err := s.outsideTaskGrantsOf(r.Context(), writer, r.PathValue("key"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !found {
-		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
-		return
+	routing.WriteJSON(w, http.StatusOK, outsideTaskGrants{Grants: grants})
+}
+
+func (s *Server) outsideTaskGrantsOf(ctx context.Context, writer core.IssueWriter, project string) ([]report.OutsideTaskGrant, error) {
+	if !writer.ProvesProjectDaemon(project) {
+		return nil, legionkit.ErrReportDaemon
+	}
+	if _, found, err := core.ProjectVisibility(ctx, s.Deps.Store.Pool, project); err != nil {
+		return nil, err
+	} else if !found {
+		return nil, core.ErrProjectNotFound()
 	}
 	credential := core.ListedCredential(ctx, writer.CallerProject)
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
@@ -55,27 +49,21 @@ func (s *Server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 		where a.team_project = $1 and a.task->>'team_issue' <> a.issue_key
 		order by a.issue_key, a.task_key`, project)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
-	answer := outsideTaskGrants{Grants: []outsideTaskGrant{}}
+	grants := []report.OutsideTaskGrant{}
 	for rows.Next() {
-		var grant outsideTaskGrant
+		var grant report.OutsideTaskGrant
 		var sourceProject string
 		var private bool
 		if err := rows.Scan(&grant.Issue, &grant.Revision, &grant.Task, &grant.Attempt, &grant.TeamRun, &grant.TeamIssue,
 			&sourceProject, &private); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
 		}
 		if access.CredentialCovers(credential, sourceProject, private) {
-			answer.Grants = append(answer.Grants, grant)
+			grants = append(grants, grant)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return grants, rows.Err()
 }

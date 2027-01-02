@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -296,6 +297,7 @@ var plainTextFields = []plainTextField{
 	{cipherwire.LauncherCredentialResp{}, "Reason", plainUndrawn},
 	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
+	{legionwire.ProjectAdmissionUnread{}, "Reason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
 	{core.HeldMessages{}, "Reason", plainFixedWord},
