@@ -51,8 +51,13 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 		if migration.NonTransactional {
 			statements = pgmigrate.Statements(migration.SQL)
 		}
-		for _, statement := range statements {
-			execScript(t, t.Context(), st, "apply "+migration.Name, statement)
+		for index, statement := range statements {
+			what := "apply " + migration.Name
+			if index+1 < len(statements) {
+				execScript(t, t.Context(), st, what, statement)
+				continue
+			}
+			execScriptBeforeRightsRead(t, st, what, statement)
 		}
 		unread := readUnreadColumns(t, st.Pool, migration.Name)
 		fresh := slices.DeleteFunc(slices.Clone(unread), func(column string) bool { return slices.Contains(before, column) })
@@ -64,6 +69,20 @@ func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	if !controlled {
 		t.Errorf("no migration is named %s, so the control did not run", control)
 	}
+}
+
+func execScriptBeforeRightsRead(t *testing.T, st *Store, what, script string) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := st.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if _, err := conn.Exec(ctx, script); err != nil {
+		conn.Release()
+		t.Fatalf("%s: %v", what, err)
+	}
+	ReleaseAsNew(ctx, conn)
 }
 
 const unreadColumnCensus = `
