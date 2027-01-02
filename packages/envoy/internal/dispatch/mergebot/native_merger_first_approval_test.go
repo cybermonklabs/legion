@@ -193,7 +193,7 @@ func assertPullWaitsForFirstApprovalInTheProtectedGroup(t *testing.T, branch, so
 	r.step(t)
 	staging, _, staged, err := r.s.InFlightStaging(ctx, stagingRepo)
 	if err != nil || !staged || !slices.EqualFunc(staging.Members, after.Members, sameMember) {
-		t.Fatalf("the approved group did not start staging: staging=%+v found=%t error=%v", staging, staged, err)
+		t.Fatalf("the approved group did not start staging: staging=%+v found=%t error=%v\nthe bot's log:\n%s", staging, staged, err, r.logs.String())
 	}
 	draft := testserver.EditSpec(t, fixture.Handler, issue, []map[string]any{{
 		"op": "insert", "after": "end", "markdown": "Background for the person reading the Done question.",
