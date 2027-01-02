@@ -3,56 +3,23 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"os"
-	"regexp"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	liveCustodyCase          = "task-custody"
-	liveCustodyRefusedLaunch = "Dispatch refused a task launch"
-	liveCustodyStartBound    = 30 * time.Second
-	liveCustodyQuietBound    = 5 * time.Second
-)
-
-var liveCustodyLaunchPath = regexp.MustCompile(`/launches/[0-9]+$`)
-
-// TestComposedTaskCustodyLive proves, on real Dispatch with two project daemons and their fake runtimes,
-// that two teams racing to take one open task of a backlogged issue commit exactly one grant and start
-// exactly one process, the losing daemon starting nothing, and that a take whose required pass is revoked
-// after its claimant read it starts nothing until readiness returns: then the team that holds the task
-// starts it, and where nobody holds it, the other team takes it and starts it. No grant is released.
+// TestComposedTaskCustodyLive proves, on real Dispatch with two project daemons whose runtimes start real
+// processes, that two teams racing to take one open task of a backlogged issue commit exactly one grant
+// and start exactly one process, the losing daemon starting nothing, and that a take whose required pass
+// is revoked after its claimant read it starts nothing until readiness returns: then the team that holds
+// the task starts it, and where nobody holds it, the other team takes it and starts it. No grant is released.
 //
 //nolint:paralleltest // Each case owns its Dispatch, NATS server and evidence directory.
 func TestComposedTaskCustodyLive(t *testing.T) {
-	if os.Getenv(liveNATSURLEnv) == "" && !slices.Contains(strings.Split(os.Getenv("LEGION_E2E_COMPOSED_CASES"), ","), liveCustodyCase) {
-		t.Skip("select the composed workflow case or run scripts/e2e/composed-workflows.sh")
-	}
-	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
-		evidence := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
-		if evidence == "" {
-			evidence = t.TempDir()
-		}
-		t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", evidence)
-	}
+	liveCustodySelected(t)
 	t.Run("race", liveCustodyRace)
 	t.Run("readiness-held", liveCustodyReadinessHeld)
 	t.Run("readiness-unheld", liveCustodyReadinessUnheld)
@@ -61,389 +28,161 @@ func TestComposedTaskCustodyLive(t *testing.T) {
 func liveCustodyRace(t *testing.T) {
 	c := newLiveCustodyRig(t, "custody-race")
 	source, open := c.openTask("Original backlog task that two teams race to take")
-	pool, err := pgxpool.New(t.Context(), c.board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	lock, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Rollback(t.Context())
-	if _, err := lock.Exec(t.Context(), `select pg_advisory_xact_lock(x'4F574E52'::int, hashtext($1))`, "issue:"+source.Key); err != nil {
-		t.Fatal(err)
-	}
+	c.gate.arm(liveCustodyTakeOf(source.Key), liveCustodyHold, 2, 2)
 	teams := []composedTeam{c.first, c.second}
 	answers := make([]<-chan liveCustodyTake, len(teams))
 	for i, team := range teams {
 		answers[i] = c.daemonTake(team, source.Key, open.Key)
 	}
-	testwait.Eventually(t, "both daemons' takes of "+source.Key+" to wait on its issue lock", func() bool {
-		return c.takesInFlight(source.Key) == len(teams) && liveCustodyLockWaiters(t, pool, source.Key) == len(teams)
-	})
-	if err := lock.Commit(t.Context()); err != nil {
-		t.Fatal(err)
+	takes := c.await("both daemons' takes of "+source.Key+" to be answered after the barrier", func(x liveCustodyExchange) bool {
+		return liveCustodyTakeOf(source.Key)(x) && x.Done
+	}, 2)
+	c.gate.disarm()
+	for _, x := range takes {
+		t.Logf("Dispatch answered the take %s of team run %s at readiness %d (%s) with HTTP %d %s",
+			x.RequestID, x.TeamRun, x.Readiness, x.Fate, x.Status, x.Answer)
 	}
-	var winner, loser composedTeam
-	var attempt string
-	var grants []string
+	if takes[0].TeamRun == takes[1].TeamRun || takes[0].Fate != "held, then forwarded" || takes[1].Fate != "held, then forwarded" {
+		t.Fatalf("the barrier did not hold one take of each team (%+v, %+v)", takes[0], takes[1])
+	}
+	replies := map[string]liveCustodyTake{}
 	for i, team := range teams {
-		answer := testwait.Receive(t, "the daemon's answer to the take of "+team.issue, answers[i])
-		if answer.err != nil {
-			t.Fatalf("the daemon of %s answered its take of %s with %v", team.issue, source.Key, answer.err)
+		reply := testwait.Receive(t, "the daemon's answer to the take of "+team.issue, answers[i])
+		t.Logf("the daemon of %s answered its take of %s with HTTP %d %s (%v)", team.issue, source.Key, reply.status, reply.body, reply.err)
+		replies[team.run] = reply
+	}
+	state := c.custody(source.Key, open.Key)
+	var grants []liveCustodyTakeRecord
+	for _, x := range takes {
+		if take, ok := state.takeOf(x.RequestID); ok {
+			grants = append(grants, take)
 		}
-		t.Logf("the daemon of %s answered its take of %s with HTTP %d %s", team.issue, source.Key, answer.status, answer.body)
-		if answer.status == http.StatusOK && answer.taken.Attempt != "" {
-			grants = append(grants, fmt.Sprintf("%s holds attempt %s", team.issue, answer.taken.Attempt))
-			winner, attempt = team, answer.taken.Attempt
-			continue
-		}
-		loser = team
 	}
-	if len(grants) != 1 {
-		t.Fatalf("the race granted %d takes of %s (%v), want exactly one", len(grants), source.Key, grants)
+	if len(grants) != 1 || len(state.Attempts) != 1 || state.Attempt != grants[0].Attempt {
+		t.Fatalf("race: Dispatch committed %d grants of %s for the two raced requests (%+v), want exactly one; custody %+v",
+			len(grants), source.Key, grants, state)
 	}
-	if held := c.workflow("race-custody", source.Key).slot(t, "work"); held.Attempt != attempt || held.TeamRun != winner.run {
-		t.Fatalf("Dispatch holds %s as %+v after the race, want the one grant %s of team run %s", source.Key, held, attempt, winner.run)
+	winner, loser := c.first, c.second
+	if grants[0].TeamRun == c.second.run {
+		winner, loser = c.second, c.first
 	}
-	c.requireOneStart("the race", winner, loser, source.Key, attempt)
+	if reply := replies[winner.run]; reply.status != http.StatusOK || reply.taken.Attempt != grants[0].Attempt {
+		t.Errorf("race: the daemon of %s answered HTTP %d %s, want the committed grant %s", winner.issue, reply.status, reply.body, grants[0].Attempt)
+	}
+	if reply := replies[loser.run]; reply.status == http.StatusOK {
+		t.Errorf("race: the daemon of %s answered HTTP 200 %s, but Dispatch committed the grant to %s", loser.issue, reply.body, winner.issue)
+	}
+	c.requireOneStart("race", winner, loser, source.Key, grants[0].Attempt, grants[0].Readiness)
+	c.requireUnreleased("race", source.Key, open.Key, c.custody(source.Key, open.Key), winner)
 }
 
 func liveCustodyReadinessHeld(t *testing.T) {
 	c := newLiveCustodyRig(t, "custody-readiness-held")
 	source, open := c.openTask("Original task whose holder loses its required pass before the launch")
-	hold := c.hop.arm(func(r *http.Request) bool {
-		return r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+source.Key+"/runs/") &&
-			liveCustodyLaunchPath.MatchString(r.URL.Path)
-	})
+	c.gate.arm(liveCustodyConfirmationOf(source.Key), liveCustodyHold, 1, 0)
 	taken := c.daemonTake(c.first, source.Key, open.Key)
-	testwait.Receive(t, "the first team's launch confirmation to reach the rig's hold", hold.arrived)
-	held := c.workflow("taken", source.Key).slot(t, "work")
-	if held.Attempt == "" || held.TeamRun != c.first.run {
-		t.Fatalf("the first team does not hold %s before its pass is revoked: %+v", source.Key, held)
+	held := c.await("the first team's launch confirmation to reach the rig's hold", liveCustodyConfirmationOf(source.Key), 1)[0]
+	before := c.custody(source.Key, open.Key)
+	if holder, ok := before.attemptOf(before.Attempt); !ok || holder.TeamRun != c.first.run || held.Attempt != before.Attempt {
+		t.Fatalf("readiness-held: the first team does not hold %s before its pass is revoked: %+v, held confirmation %+v", source.Key, before, held)
 	}
 	c.revoke(source)
-	revoked := c.workflow("pass-revoked", source.Key).slot(t, "work")
-	hold.release()
-	refusal := testwait.Receive(t, "Dispatch's answer to the stale launch confirmation", hold.answered)
+	revoked := c.custody(source.Key, open.Key)
+	if revoked.Attempt != before.Attempt || revoked.Readiness <= held.Readiness {
+		t.Fatalf("readiness-held: the revoked pass left %s as %+v, want attempt %s at a readiness after %d", source.Key, revoked, before.Attempt, held.Readiness)
+	}
+	c.gate.disarm()
+	stale := c.await("Dispatch's answer to the held launch confirmation", func(x liveCustodyExchange) bool {
+		return liveCustodyConfirmationOf(source.Key)(x) && x.Attempt == held.Attempt && x.Launch == held.Launch && x.Done
+	}, 1)[0]
 	answer := testwait.Receive(t, "the first team's daemon's answer to its take", taken)
-	t.Logf("the first team's daemon answered its take with HTTP %d %s (%v)", answer.status, answer.body, answer.err)
-	testwait.Holds(liveCustodyStartBound, testwait.Poll, func() bool {
-		return len(c.starts(c.first.rig, source.Key)) != 0 || len(c.refusals(c.first.rig, held.Attempt)) != 0
+	t.Logf("Dispatch answered launch %d of attempt %s confirmed at readiness %d with HTTP %d %s; the daemon answered its take with HTTP %d %s (%v)",
+		stale.Launch, stale.Attempt, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
+	testwait.WithinPolling(t, liveCustodyStartBound, testwait.Poll, "the first team's daemon to settle the stale launch", func() bool {
+		return len(c.refusals(c.first.rig, held.Attempt)) != 0 || len(c.taskExecs(c.first.rig, source.Key)) != 0
 	})
-	testwait.Holds(liveCustodyQuietBound, testwait.Poll, func() bool { return len(c.starts(c.first.rig, source.Key)) != 0 })
-	t.Logf("the first team's daemon logged the refusals %v of attempt %s", c.refusals(c.first.rig, held.Attempt), held.Attempt)
-	if started := append(c.starts(c.first.rig, source.Key), c.starts(c.second.rig, source.Key)...); len(started) != 0 {
-		t.Errorf("the stale take of %s started %d processes before readiness returned (%s)", source.Key, len(started), liveCustodyTrace(started))
+	if started := c.sourceExecs(source.Key); len(started) != 0 {
+		t.Fatalf("readiness-held: the stale take of %s started %d task processes before readiness returned (%s)", source.Key, len(started), liveCustodyTrace(started))
 	}
-	if refusal != http.StatusConflict {
-		t.Errorf("Dispatch answered the stale launch confirmation of %s with HTTP %d, want 409", source.Key, refusal)
+	settled := c.custody(source.Key, open.Key)
+	if holder, ok := settled.attemptOf(held.Attempt); settled.Attempt != held.Attempt || !ok || len(holder.Launches) != 0 {
+		t.Errorf("readiness-held: Dispatch holds %s as %+v after the stale confirmation, want attempt %s with no confirmed launch", source.Key, settled, held.Attempt)
 	}
-	if revoked.Attempt != held.Attempt || revoked.ReadinessRevision == held.ReadinessRevision {
-		t.Errorf("the revoked pass left %s as %+v, want the first team's attempt %s at a readiness other than %d",
-			source.Key, revoked, held.Attempt, held.ReadinessRevision)
-	}
-	c.hop.disarm()
+	c.requireUnreleased("readiness-held: before readiness returned", source.Key, open.Key, settled, c.first)
 	c.home.approve(source.PrimaryArtifactID)
-	c.requireOneStart("after readiness returned to the holder", c.first, c.second, source.Key, held.Attempt)
+	restored := c.readinessReturned(source.Key, open.Key, revoked.Readiness)
+	c.requireOneStart("readiness-held: after readiness returned to the holder", c.first, c.second, source.Key, held.Attempt, restored)
+	c.requireUnreleased("readiness-held: after readiness returned to the holder", source.Key, open.Key, c.custody(source.Key, open.Key), c.first)
 }
 
 func liveCustodyReadinessUnheld(t *testing.T) {
 	c := newLiveCustodyRig(t, "custody-readiness-unheld")
 	source, open := c.openTask("Original task whose required pass is revoked before the first take lands")
-	hold := c.hop.arm(func(r *http.Request) bool {
-		return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+source.Key+"/tasks/") &&
-			strings.HasSuffix(r.URL.Path, "/take")
-	})
-	stale := c.daemonTake(c.first, source.Key, open.Key)
-	testwait.Receive(t, "the first team's take to reach the rig's hold", hold.arrived)
+	c.gate.arm(liveCustodyTakeOf(source.Key), liveCustodyHold, 1, 0)
+	first := c.daemonTake(c.first, source.Key, open.Key)
+	held := c.await("the first team's take to reach the rig's hold", liveCustodyTakeOf(source.Key), 1)[0]
 	c.revoke(source)
-	hold.release()
-	refusal := testwait.Receive(t, "Dispatch's answer to the stale take", hold.answered)
-	answer := testwait.Receive(t, "the first team's daemon's answer to its stale take", stale)
-	c.hop.disarm()
-	after := c.workflow("stale-take", source.Key).slot(t, "work")
-	t.Logf("Dispatch answered the stale take with HTTP %d; the first team's daemon answered HTTP %d %s (%v); custody %+v",
-		refusal, answer.status, answer.body, answer.err, after)
-	if after.Attempt != "" {
-		testwait.Holds(liveCustodyQuietBound, testwait.Poll, func() bool { return len(c.starts(c.first.rig, source.Key)) != 0 })
+	revoked := c.custody(source.Key, open.Key)
+	if revoked.Readiness <= held.Readiness {
+		t.Fatalf("readiness-unheld: the revoked pass left %s at readiness %d, want a readiness after %d", source.Key, revoked.Readiness, held.Readiness)
 	}
-	if started := append(c.starts(c.first.rig, source.Key), c.starts(c.second.rig, source.Key)...); len(started) != 0 {
-		t.Errorf("the stale take of %s started %d processes before readiness returned (%s)", source.Key, len(started), liveCustodyTrace(started))
+	c.gate.disarm()
+	stale := c.await("Dispatch's answer to the held take", func(x liveCustodyExchange) bool {
+		return liveCustodyTakeOf(source.Key)(x) && x.RequestID == held.RequestID && x.Done
+	}, 1)[0]
+	answer := testwait.Receive(t, "the first team's daemon's answer to its stale take", first)
+	t.Logf("Dispatch answered the take %s at readiness %d with HTTP %d %s; the first team's daemon answered HTTP %d %s (%v)",
+		stale.RequestID, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
+	settled := c.custody(source.Key, open.Key)
+	if take, ok := settled.takeOf(held.RequestID); ok || settled.Attempt != "" || len(settled.Attempts) != 0 {
+		t.Fatalf("readiness-unheld: Dispatch granted the stale take of %s (record %+v) or holds it as %+v, want no attempt before readiness returns",
+			source.Key, take, settled)
 	}
+	if started := c.sourceExecs(source.Key); len(started) != 0 {
+		t.Errorf("readiness-unheld: the stale take of %s started %d task processes before readiness returned (%s)", source.Key, len(started), liveCustodyTrace(started))
+	}
+	c.requireUnreleased("readiness-unheld: before readiness returned", source.Key, open.Key, settled)
 	c.home.approve(source.PrimaryArtifactID)
-	if after.Attempt != "" {
-		c.requireOneStart("after readiness returned to the holder", c.first, c.second, source.Key, after.Attempt)
-		return
-	}
-	ready := c.workflow("readiness-returned", source.Key).slot(t, "work")
-	taken := testwait.Receive(t, "the other team's daemon's answer to its take", c.daemonTake(c.second, source.Key, ready.Key))
-	if taken.err != nil || taken.status != http.StatusOK || taken.taken.Attempt == "" {
-		t.Errorf("the other team's take of %s after readiness returned = HTTP %d %s (%v), want its grant", source.Key, taken.status, taken.body, taken.err)
-	}
-	c.requireOneStart("after readiness returned to the other team", c.second, c.first, source.Key, taken.taken.Attempt)
-}
-
-type liveCustodyRig struct {
-	*composedOutside
-	hop           *liveCustodyHop
-	first, second composedTeam
-}
-
-func newLiveCustodyRig(t *testing.T, name string) *liveCustodyRig {
-	t.Helper()
-	f := newComposedOutside(t, name)
-	f.sourceApp(f.home, f.other)
-	hop := newLiveCustodyHop(t, f.board.base)
-	f.proxy.forward(hop.url)
-	f.home.boot()
-	f.other.boot()
-	return &liveCustodyRig{
-		composedOutside: f, hop: hop,
-		first:  f.team(f.other, "First team that wants the original task"),
-		second: f.team(f.home, "Second team that wants the original task"),
-	}
-}
-
-func (c *liveCustodyRig) openTask(title string) (scratchIssue, composedOutsideSlot) {
-	c.t.Helper()
-	source := c.issue(c.home, title, "backlog", "")
-	c.holdSpec(source)
-	c.ownerPlan("plan-"+source.Key, source.Key, c.document(source.Key, "work"), 1, composedOutsideTask("work"))
-	c.home.approve(source.PrimaryArtifactID)
-	open := c.workflow("open-"+source.Key, source.Key).slot(c.t, "work")
-	if !open.Ready || open.Attempt != "" {
-		c.t.Fatalf("the task of the backlogged %s is not open: %+v", source.Key, open)
-	}
-	return source, open
-}
-
-func (c *liveCustodyRig) revoke(source scratchIssue) {
-	c.t.Helper()
-	status, answer := dispatchAnswerWith(c.t, c.board.base, http.MethodPost, "/api/v1/artifacts/"+source.PrimaryArtifactID+"/reviews",
-		map[string]any{"state": "changes_requested", "reason": "Recheck the scope of the original task."}, signedInAsThePerson)
-	if status != http.StatusCreated {
-		c.t.Fatalf("request changes to the spec of %s = HTTP %d %s, want 201", source.Key, status, answer)
-	}
-}
-
-type liveCustodyTake struct {
-	status int
-	body   []byte
-	taken  api.TaskTakeResponse
-	err    error
-}
-
-func (c *liveCustodyRig) daemonTake(team composedTeam, issue, task string) <-chan liveCustodyTake {
-	c.t.Helper()
-	architect, ok := team.rig.architects[team.issue]
-	if !ok || architect.session == "" || architect.secret == "" {
-		c.t.Fatalf("no authenticated architect of %s", team.issue)
-	}
-	body, err := json.Marshal(map[string]any{
-		"grantId": sessionGrants(c.t, team.rig.d, architect.session, architect.secret, team.issue)(),
-		"issue":   issue, "task": task,
+	restored := c.readinessReturned(source.Key, open.Key, revoked.Readiness)
+	taken := testwait.Receive(t, "the other team's daemon's answer to its take", c.daemonTake(c.second, source.Key, open.Key))
+	t.Logf("the other team's daemon answered its take after readiness returned with HTTP %d %s (%v)", taken.status, taken.body, taken.err)
+	takes := c.gate.seen(func(x liveCustodyExchange) bool {
+		return liveCustodyTakeOf(source.Key)(x) && x.TeamRun == c.second.run && x.Done
 	})
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(c.t.Context(), http.MethodPost, team.rig.d.base+"/legion/v1/tasks/take", bytes.NewReader(body))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	client := team.rig.d.client
-	answer := make(chan liveCustodyTake, 1)
-	go func() {
-		var got liveCustodyTake
-		defer func() { answer <- got }()
-		response, err := client.Do(request)
-		if err != nil {
-			got.err = err
-			return
-		}
-		defer response.Body.Close()
-		got.status = response.StatusCode
-		if got.body, got.err = io.ReadAll(response.Body); got.err == nil && got.status == http.StatusOK {
-			got.err = json.Unmarshal(got.body, &got.taken)
-		}
-	}()
-	return answer
-}
-
-func (c *liveCustodyRig) takesInFlight(issue string) int {
-	p := c.proxy
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	waiting := 0
-	for index := range p.inFlight {
-		record := p.records[index]
-		route, _, _ := strings.Cut(record.Route, "?")
-		if record.Method == http.MethodPost && strings.HasPrefix(route, "/api/v2/issues/"+issue+"/tasks/") && strings.HasSuffix(route, "/take") {
-			waiting++
+	after := c.custody(source.Key, open.Key)
+	var granted []liveCustodyTakeRecord
+	for _, x := range takes {
+		if take, ok := after.takeOf(x.RequestID); ok && take.TeamRun == c.second.run && take.Readiness >= restored {
+			granted = append(granted, take)
 		}
 	}
-	return waiting
-}
-
-func liveCustodyLockWaiters(t *testing.T, pool *pgxpool.Pool, issue string) int {
-	t.Helper()
-	var waiting int
-	if err := pool.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and not granted
-		and database = (select oid from pg_database where datname = current_database())
-		and classid = x'4F574E52'::int::oid and objid = hashtext($1)::oid`, "issue:"+issue).Scan(&waiting); err != nil {
-		t.Fatal(err)
+	if len(granted) != 1 || after.Attempt != granted[0].Attempt {
+		t.Errorf("readiness-unheld: the other team's take of %s after readiness returned committed %d grants (%+v) over its requests %+v, want its one grant; custody %+v",
+			source.Key, len(granted), granted, takes, after)
 	}
-	return waiting
+	c.requireOneStart("readiness-unheld: after readiness returned to the other team", c.second, c.first, source.Key, after.Attempt, restored)
+	c.requireUnreleased("readiness-unheld: after readiness returned to the other team", source.Key, open.Key, c.custody(source.Key, open.Key), c.second)
 }
 
-func (c *liveCustodyRig) starts(r *personHandoverRig, issue string) []composedLaunch {
-	var started []composedLaunch
-	for _, launch := range c.workerRuntimes[r].launchesFor(issue) {
-		if launch.spec.Role != claim.RoleArchitect && launch.locator.Incarnation != "" {
-			started = append(started, launch)
-		}
-	}
-	return started
-}
-
-func liveCustodyTrace(launches []composedLaunch) string {
-	var trace []string
-	for _, launch := range launches {
-		trace = append(trace, fmt.Sprintf("%s of %s attempt %s under %s", launch.method, launch.spec.Role, launch.attempt, launch.spec.Claim))
-	}
-	return strings.Join(trace, "; ")
-}
-
-func (c *liveCustodyRig) refusals(r *personHandoverRig, attempt string) []map[string]any {
-	var refused []map[string]any
-	for _, line := range loggedLines(c.t, r.logs.String(), liveCustodyRefusedLaunch) {
-		if line["attempt"] == attempt {
-			refused = append(refused, line)
-		}
-	}
-	return refused
-}
-
-func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTeam, issue, attempt string) {
+func (c *liveCustodyRig) readinessReturned(issue, task string, revoked int64) int64 {
 	c.t.Helper()
-	if attempt != "" {
-		testwait.Holds(liveCustodyStartBound, testwait.Poll, func() bool { return len(c.starts(starter.rig, issue)) != 0 })
-	}
-	if started := c.starts(starter.rig, issue); len(started) != 1 || started[0].attempt != attempt {
-		c.t.Fatalf("%s: the daemon of %s started %d processes for %s (%s), want exactly one of attempt %q",
-			stage, starter.issue, len(started), issue, liveCustodyTrace(started), attempt)
-	}
-	w := c.worker(starter.rig, issue, claim.RoleImplementer)
-	if w.start.Issue != issue || w.start.Attempt != attempt || w.start.PID <= 0 {
-		c.t.Fatalf("%s: the process of %s received %+v, want attempt %s of %s", stage, starter.issue, w.start, attempt, issue)
-	}
-	if other := c.starts(idle.rig, issue); len(other) != 0 {
-		c.t.Fatalf("%s: the daemon of %s started %d processes for %s (%s), want none", stage, idle.issue, len(other), issue, liveCustodyTrace(other))
-	}
-	if again := c.starts(starter.rig, issue); len(again) != 1 {
-		c.t.Fatalf("%s: the daemon of %s started %d processes for %s (%s), want exactly one", stage, starter.issue, len(again), issue, liveCustodyTrace(again))
-	}
-	c.t.Logf("%s: the daemon of %s started %s; the daemon of %s started nothing for %s", stage, starter.issue, liveCustodyTrace(c.starts(starter.rig, issue)), idle.issue, issue)
-	if released := c.releases(issue); len(released) != 0 {
-		c.t.Errorf("%s: the rig saw the release requests %v for %s, want none", stage, released, issue)
-	}
-}
-
-func (c *liveCustodyRig) releases(issue string) []string {
-	p := c.proxy
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var released []string
-	for _, record := range p.records {
-		route, _, _ := strings.Cut(record.Route, "?")
-		if strings.HasPrefix(route, "/api/v2/issues/"+issue+"/") && strings.Contains(route, "/release") {
-			released = append(released, fmt.Sprintf("%s %s: HTTP %d", record.Method, route, record.Status))
+	var slot dispatch.WorkflowTaskSlot
+	returned := func() bool {
+		var snapshot struct {
+			Tasks []dispatch.WorkflowTaskSlot `json:"tasks"`
 		}
+		if err := json.Unmarshal(c.call("readiness-returned", http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK), &snapshot); err != nil {
+			c.t.Fatal(err)
+		}
+		for _, s := range snapshot.Tasks {
+			if s.Key == task {
+				slot = s
+			}
+		}
+		return slot.ReadinessRevision > revoked && (slot.Attempt == "" && slot.Ready || slot.Attempt != "" && slot.LaunchReady)
 	}
-	return released
-}
-
-type liveCustodyHop struct {
-	url     string
-	forward *httputil.ReverseProxy
-	closing chan struct{}
-	mu      sync.Mutex
-	hold    *liveCustodyHold
-}
-
-type liveCustodyHold struct {
-	match    func(*http.Request) bool
-	arrived  chan struct{}
-	open     chan struct{}
-	opened   sync.Once
-	answered chan int
-}
-
-func (h *liveCustodyHold) release() {
-	h.opened.Do(func() { close(h.open) })
-}
-
-func newLiveCustodyHop(t *testing.T, base string) *liveCustodyHop {
-	t.Helper()
-	target, err := url.Parse(base)
-	if err != nil {
-		t.Fatal(err)
+	if !testwait.Holds(liveCustodyStartBound, testwait.Poll, returned) {
+		c.t.Fatalf("the required pass of %s did not return after revision %d: slot %+v", issue, revoked, slot)
 	}
-	hop := &liveCustodyHop{closing: make(chan struct{}), forward: &httputil.ReverseProxy{
-		Rewrite:       func(out *httputil.ProxyRequest) { out.SetURL(target) },
-		FlushInterval: -1,
-	}}
-	server := httptest.NewServer(hop)
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(hop.closing) })
-	hop.url = server.URL
-	return hop
-}
-
-func (h *liveCustodyHop) arm(match func(*http.Request) bool) *liveCustodyHold {
-	hold := &liveCustodyHold{match: match, arrived: make(chan struct{}, 8), open: make(chan struct{}), answered: make(chan int, 8)}
-	h.mu.Lock()
-	h.hold = hold
-	h.mu.Unlock()
-	return hold
-}
-
-func (h *liveCustodyHop) disarm() {
-	h.mu.Lock()
-	h.hold = nil
-	h.mu.Unlock()
-}
-
-func (h *liveCustodyHop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.mu.Lock()
-	hold := h.hold
-	h.mu.Unlock()
-	if hold == nil || !hold.match(r) {
-		h.forward.ServeHTTP(w, r)
-		return
-	}
-	select {
-	case hold.arrived <- struct{}{}:
-	default:
-	}
-	select {
-	case <-hold.open:
-	case <-h.closing:
-		http.Error(w, "the rig closed before it released the held request", http.StatusServiceUnavailable)
-		return
-	case <-r.Context().Done():
-		return
-	}
-	answer := &answerRecorder{ResponseWriter: w}
-	h.forward.ServeHTTP(answer, r)
-	status := answer.status
-	if status == 0 {
-		status = http.StatusOK
-	}
-	select {
-	case hold.answered <- status:
-	default:
-	}
+	return slot.ReadinessRevision
 }
