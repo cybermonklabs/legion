@@ -310,7 +310,7 @@ cluster_of "$context"
 
 evidence=''
 followers=()
-planted='' faulty='' down='' uid='' before='[]' failed='' stopped='' began=''
+others=() planted='' faulty='' down='' uid='' before='[]' failed='' stopped='' began=''
 finish() {
   local status=$?
   trap '' INT TERM HUP
@@ -420,7 +420,8 @@ writers_found() {
   processes >"$evidence/processes-start"
   turn=$(writer_of agent-stop-turn <"$evidence/processes-start")
   job=$(writer_of agent-stop-job <"$evidence/processes-start")
-  [ -n "$turn" ] && [ -n "$job" ] && turn_home=$(home_of "$turn") && job_home=$(home_of "$job")
+  mapfile -t others < <(for ((each = 1; each <= ${AGENT_STOP_MORE:-0}; each++)); do writer_of "agent-stop-more-$each" <"$evidence/processes-start"; done)
+  [ "${#others[@]}" -ge "${AGENT_STOP_MORE:-0}" ] && [ -n "$turn" ] && [ -n "$job" ] && turn_home=$(home_of "$turn") && job_home=$(home_of "$job")
 }
 
 dispatch_reads() { dispatch_as_run api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"; }
@@ -613,6 +614,10 @@ case $kind in daemon-down | back-while-down | pod-cut | envoy-cut | event-lost |
 
 follow turn "$turn"
 follow job "$job"
+for each in "${!others[@]}"; do
+  follow "more-$((each + 1))" "${others[each]}"
+  judged+=("more-$((each + 1))")
+done
 sleep 2
 files_grow || unknown "$quiet_file gets no lines, so the end of its writer would show nothing"
 processes >"$evidence/processes-before"
@@ -629,6 +634,7 @@ if [ -n "$case" ]; then
   keep agents before
   keep work before
   before=$(<"$evidence/agents-before")
+  echo "live at the stop: $(jq -r 'map(select(.pids != [])) | "\(length) agents: \(map("\(.agent) (\(.role))") | join(", "))"' <<<"$before")"
 fi
 if [ "$kind" = one-task ]; then
   stop_task || unknown "Dispatch did not show the task of the job as cancelled, so nothing ordered the stop; see $evidence/work and $evidence/errors"
