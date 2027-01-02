@@ -33,7 +33,7 @@ var candidatesOwnerRoutes = slices.Concat([]string{
 	"GET /api/v1/search",
 	"GET /api/v1/search/results",
 	"GET /api/v2/search-results",
-	"POST /api/v2/going-runs",
+	"POST /api/v2/going-requests",
 }, termsOwnerRoutes)
 
 const (
