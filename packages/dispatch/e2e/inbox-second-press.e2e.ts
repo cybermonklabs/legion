@@ -733,10 +733,8 @@ const boxesOf = (buttons: Locator): Promise<Placed[]> =>
 
 const TOUCH_CLEAR_PX = 24;
 
-async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
-  const foot = within.locator("[data-held-foot]");
-  const frame = (await foot.count()) === 0 ? within : foot;
-  const spot = await frame.evaluate((box, least) => {
+async function freeSpotIn(frame: Locator, clear: number): Promise<Spot | null> {
+  return frame.evaluate((box, least) => {
     const taken = [
       ...document.querySelectorAll(
         'a, button, input, textarea, select, label, summary, [contenteditable], [data-held-press], [data-inbox-row], [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="option"], [role="tab"], [role="textbox"], [role="combobox"]'
@@ -764,10 +762,18 @@ async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
         }
       }
     }
-    return best;
+    return best === null ? null : { x: best.x, y: best.y };
   }, clear);
-  if (spot === null) throw new Error(`no spot ${clear} px or more from every control`);
-  return { x: spot.x, y: spot.y };
+}
+
+async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
+  const foot = within.locator("[data-held-foot]");
+  const frames = (await foot.count()) === 0 ? [within] : [foot, within];
+  for (const frame of frames) {
+    const spot = await freeSpotIn(frame, clear);
+    if (spot !== null) return spot;
+  }
+  throw new Error(`no spot ${clear} px or more from every control`);
 }
 
 interface HeldBoxes {
