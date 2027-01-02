@@ -185,8 +185,7 @@ type DepsInput struct {
 	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
 	Telemetry           *telemetry.Reader
 	ActivityExperiments bool
-	// ExperimentGrades gives the grader's counts of an experiment (DISPATCH_MLFLOW_URL); nil gives none.
-	ExperimentGrades activity.GradeStore
+	ExperimentGrades    activity.GradeStore
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
