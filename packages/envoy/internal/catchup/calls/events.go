@@ -50,7 +50,7 @@ func (r *readCall) readEvents(ctx context.Context, read func(context.Context, ui
 	}
 	reader := &eventReader{readCall: r, read: read, page: page}
 	gone := reader.readEach(ctx, named)
-	if len(gone) == 0 || reader.silent {
+	if len(gone) == 0 || reader.silent || ctx.Err() != nil {
 		return reader.page
 	}
 	if r.settings.Clock.Sleep(ctx, goneAgain) != nil {

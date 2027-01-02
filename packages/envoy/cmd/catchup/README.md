@@ -346,7 +346,7 @@ Where the log stores nothing under any name that the topic matches, it says `not
 A page goes out only on the connections on which it was judged, as [one of `mail`](#the-mail-of-a-session) does.
 
 Only a topic that names the CI events of a repository brings them. Each comes with the text that the webhook keeps of it, although the log holds only a reference.
-The log has that reference only where somebody followed the event's topic when GitHub sent it, or where the listener could not rule that out, since it could not read an entry of `envoy_interests`. So a page brings no other events, and does not say so.
+The log has that reference only where somebody followed the event's topic when GitHub sent it, or where the listener could not rule that out. So a page brings no other events, and does not say so.
 Where its text cannot be had, `body` is that reference, and `ci_event` says why: `ended`, `too_large` or `unavailable`.
 The store of these events has 5 seconds for each answer, and the wait behind other pages of the same replica counts toward them. So `unavailable` can also mean that another page was reading. After the first question without an answer a page asks the store no more, and each further event comes with `unavailable`, so an outage holds a page up once.
 For the texts that the store lacks, a page asks once more a second later, and only then says `ended`. Where its 15 seconds end before that, such an event comes with `unavailable`. So does an event on a former name that `ENVOY_GITHUB_REPOSITORY_RENAMES` lacks.
@@ -720,5 +720,5 @@ A session that follows the CI events of a repository comes to this service only 
 2. Each replica of this service runs the release that takes such a topic. Until the last replica is new, no session follows CI events here: an older one takes the topic off again at the session's next heartbeat, and says so.
 3. The [command that moves sessions](../../deploy/session-move.md#before-a-move) is of that release too.
 
-A listener stores the reference to a CI event only where it knows of a follower.
-Without the first step a session here gets only those events that somebody on the old path follows too, and nothing says so. So CI events that arrive do not show that this step is done.
+A listener stores the reference to a CI event only where it knows of a follower, or cannot rule one out.
+Without the first step a session here gets only the events that the listener stores for the old path, and nothing says so. So CI events that arrive do not show that this step is done.

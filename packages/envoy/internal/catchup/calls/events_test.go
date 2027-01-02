@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const ciSubject = "notifications.github.acme.widgets.ci.workflow_job.completed"
@@ -76,6 +77,32 @@ func TestTheTextsOfTheSecondQuestionCountTowardThePagesLimit(t *testing.T) {
 		require.Equal(t, []uint64{1, 2, 3, 2}, asked)
 		require.Equal(t, uint64(2), page.Reached)
 		require.True(t, page.More)
+	})
+}
+
+func TestAPageWaitsFiveSecondsBehindAnotherOneAndThenAsksForNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first := readCallOf(topics.EveryTopic)
+		first.settings.Clock = clock.Real()
+		second := &readCall{Calls: first.Calls, caller: first.caller, request: first.request}
+		held := make(chan struct{})
+		go first.readEvents(t.Context(), func(context.Context, uint64) (bus.StreamValue, error) {
+			<-held
+			return bus.StreamValue{}, nil
+		}, time.Now().Add(search.PageFor), pageOfReferences(t, ciSubject, 1))
+		synctest.Wait()
+		began, asked := time.Now(), 0
+		page := second.readEvents(t.Context(), func(context.Context, uint64) (bus.StreamValue, error) {
+			asked++
+			return bus.StreamValue{}, nil
+		}, time.Now().Add(search.PageFor), pageOfReferences(t, ciSubject, 2))
+		close(held)
+		require.Equal(t, 5*time.Second, time.Since(began))
+		require.Zero(t, asked)
+		require.Len(t, page.Messages, 2)
+		require.Equal(t, native.SessionReadCIEventUnavailable, second.events[1].missing)
+		require.Equal(t, native.SessionReadCIEventUnavailable, second.events[2].missing)
 	})
 }
 
