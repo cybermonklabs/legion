@@ -898,7 +898,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Dispatch's server (`internal/dispatch/pmdoc`) and the browser's editor (`packages/proof-editor`) each read and write Markdown with code of their own, and both must make the same document of a text: where they differ, a save changes words or marks that nobody touched.
   `internal/dispatch/pmdoc/gen/differential.sh` compares them on the fixed texts of `testdata` and on new texts, which it makes from a seed that the compared builds give, so that the same builds always get the same texts.
-  It builds the editor for production, as the page ships it: a development build of micromark stops at its own assertions on texts that the page reads.
+  It builds the editor for production, as the page ships it: a development build of micromark can stop at an assertion on a text that the page reads.
   It compares what each side reads, what a page that only shows the text and a stored version hold, and what each side reads from the Markdown that each of the two writes.
   The new texts hold the form of each difference that was found before, and documents that a page can make and no Markdown gives: both sides write such a document, and both texts must make the same document again.
   The headless engine writes for the editor, and the page's own editor writes each text beside it, so a change to the page alone does not pass unseen.
