@@ -762,18 +762,6 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 		}
 		return e.tellChangesOnce(ctx, tx, gate.Step, fact, false)
 	}
-	if fact.Kind == intake.DispatchArtifactVersion && readsVerdict(fact) && fact.Ask != "" &&
-		fact.Latest == gate.LatestVersion && record.GateOpen(gate) {
-		approval := gate.ApprovedByPerson()
-		if approval != nil && !approval.Mark.At.IsZero() {
-			withdrawn, err := e.store.KeptApprovalWithdrawn(ctx, tx, record.KeptApproval{
-				Artifact: gate.ArtifactID, Approved: approval.Version, AnswerAt: approval.Mark.At, Ask: fact.Ask,
-			})
-			if err != nil || withdrawn {
-				return err
-			}
-		}
-	}
 	result := classify.ApplyGateFact(gate, gateFactOf(fact))
 	updated := result.Gate
 	if carried {

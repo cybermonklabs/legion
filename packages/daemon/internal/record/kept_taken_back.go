@@ -98,11 +98,7 @@ func TellTakenBackOfCatchUp(ctx context.Context, tx pgx.Tx, store Store, root, k
 	now time.Time) (KeptDecisions, error) {
 	named := make([]keptToldTo, 0, len(kept.Decisions)+1)
 	for _, mark := range kept.Decisions {
-		subject := DecisionTakeBackSubject(mark.Ref)
-		if mark.Decision == DecisionDesignApproved && mark.Artifact != "" {
-			subject = ApprovalTakeBackSubject(mark.Artifact)
-		}
-		named = append(named, keptToldTo{Subject: subject, Key: key, Root: root, Architect: architect,
+		named = append(named, keptToldTo{Subject: DecisionTakeBackSubject(mark.Ref), Key: key, Root: root, Architect: architect,
 			Session: session, Decision: &mark})
 	}
 	if kept.Approved > 0 {
@@ -220,7 +216,7 @@ func (t keptToldTo) tellOnce(ctx context.Context, tx pgx.Tx, store Store) (bool,
 	var err error
 	switch {
 	case t.Decision != nil:
-		taken, err = KeptDecisionTakenBack(ctx, tx, store, *t.Decision)
+		taken, err = store.KeptAskReopened(ctx, tx, *t.Decision)
 		told = forgottenDecision(t.Key, *t.Decision)
 	case t.Approval != nil:
 		taken, err = store.KeptApprovalWithdrawn(ctx, tx, *t.Approval)
