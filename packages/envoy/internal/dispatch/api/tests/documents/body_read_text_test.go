@@ -12,12 +12,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -78,7 +78,7 @@ func TestAProblemFormRouteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfAFailedBodyRead"
 	logged := apitest.CaptureDebugLog(t)
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	served := app.MountForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v2/markdown-round-trips", &bodyCutMidway{

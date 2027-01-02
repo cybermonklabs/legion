@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -186,7 +187,7 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 	}
 	var declared []api.MountedRoute
 	handler, _ := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		background := api.Register(mux, lifetime, deps)
+		background := app.MountAPI(mux, lifetime, deps)
 		declared = background.DeclaredRoutes
 		return background
 	}, func(options *AppContextOptions) {

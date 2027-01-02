@@ -15,10 +15,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -52,7 +52,7 @@ func searchRecordsInEachStateOfRowSecurity(t *testing.T, hiddenPrivate bool) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	owner := served.Deps
 	owner.Requests = owner.Store

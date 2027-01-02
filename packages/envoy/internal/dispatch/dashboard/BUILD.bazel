@@ -37,7 +37,7 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/dispatchsettings/roles",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",

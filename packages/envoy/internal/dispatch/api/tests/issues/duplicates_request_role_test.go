@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -172,7 +173,7 @@ func TestTheNearCopyCheckReadsTheClosedSearchTablesOnTheRequestRole(t *testing.T
 	var roles storetest.RequestRoles
 	options := testserver.NearCopyVerdictOptions(t)
 	options.SearchItemsWorkerRuns = true
-	options.Register = testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest)
+	options.Register = testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	const project = "NEAR"
 	apitest.CreateDuplicateTestProject(t, handler, project)
@@ -248,7 +249,7 @@ func TestTheNearCopyCheckOfACutCountReadsTheClosedSearchTablesOnTheRequestRole(t
 	options := testserver.NearCopyVerdictOptions(t)
 	options.Store = apitest.ReopenForCutCounts(t, storetest.Open(t))
 	options.SearchItemsWorkerRuns = true
-	options.Register = testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest)
+	options.Register = testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	const project = "CUT"
 	apitest.CreateDuplicateTestProject(t, handler, project)

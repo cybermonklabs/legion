@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -35,7 +35,7 @@ func TestPushSubscriptionsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	tracer := &testserver.PoolTracer{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		PushPublicKey: apitest.PushTestPublicKey, Tracer: tracer,
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	for _, person := range []string{stranger, limited} {
 		testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", apitest.BrokerTestProject)

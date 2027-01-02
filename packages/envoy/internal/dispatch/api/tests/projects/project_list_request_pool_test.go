@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -37,7 +37,7 @@ func TestTheProjectListAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	ask := func(on, question string) {
 		t.Helper()
@@ -216,7 +216,7 @@ func TestTheProjectListReadsWhatItsCallerSeesBesideTheProjects(t *testing.T) {
 	hook := &apitest.AfterTheViewerRead{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Tracer:   hook,
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	rig.MakePrivate(t)
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, func() {

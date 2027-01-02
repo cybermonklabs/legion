@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ func TestAgentTokenWritesAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	roles.Store(&storetest.RequestRoles{})
 	tracer := &testserver.PoolTracer{}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Tracer: tracer, Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Tracer: tracer, Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "full", apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "close the token tables to requests", `revoke all on agent_tokens, agent_read_tokens from dispatch_app`)

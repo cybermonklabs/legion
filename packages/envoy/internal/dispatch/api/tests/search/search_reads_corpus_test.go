@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -344,7 +345,7 @@ func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.E
 		t.Fatalf("create corpus API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
 	return mux
 }
 

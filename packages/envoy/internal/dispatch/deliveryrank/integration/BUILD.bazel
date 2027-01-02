@@ -15,6 +15,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",

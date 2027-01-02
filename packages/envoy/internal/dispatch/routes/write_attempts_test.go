@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchsettings/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -96,7 +96,7 @@ func signOut(t *testing.T, database *store.Store, sessions *peoplestore.PgSessio
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, api.Register, roles.All)
+	handler, background := New(ctx, app.MountAPI, roles.All)
 	cleanupRouterBackground(t, background)
 	request := httptest.NewRequest(http.MethodPost, linkOrigin+"/auth/logout", nil)
 	request.Header.Set("Origin", linkOrigin)

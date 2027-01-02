@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchsettings/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -24,7 +24,7 @@ func TestVerifiedSignInNamesReachThePeopleDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, background := New(ctx, api.Register, roles.All)
+	handler, background := New(ctx, app.MountAPI, roles.All)
 	cleanupRouterBackground(t, background)
 
 	for _, person := range []struct{ email, name, subject string }{

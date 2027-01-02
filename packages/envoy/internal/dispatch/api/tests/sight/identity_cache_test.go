@@ -184,7 +184,7 @@ func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheP
 		deps.IdentityCache = nil
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, app.MountAPI(mux, t.Context(), deps).Wait)
 	process.handler = mux
 	return process
 }

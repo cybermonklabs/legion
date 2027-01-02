@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -41,7 +42,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
 	}
-	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
+	background := app.MountAPI(http.NewServeMux(), t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
 	deps.Undelivered, deps.PostIssueMessage = background.Undelivered, background.PostSystemMessage
 	return deps

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -108,7 +109,7 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 	}
 	register := func(deps core.Deps) (http.Handler, api.Background) {
 		mux := http.NewServeMux()
-		background := api.Register(mux, t.Context(), deps)
+		background := app.MountAPI(mux, t.Context(), deps)
 		t.Cleanup(background.Wait)
 		return mux, background
 	}
