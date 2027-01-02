@@ -16,7 +16,6 @@ import (
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
@@ -72,29 +71,49 @@ var verificationPullRequestRead = `
 	from pull_request_heads h
 	where lower(h.repo) = $1 and h.number = $2 and ` + delivery.HeadWinsItsSpellings
 
-// verificationStoredRead is the newest decision the writer stored of a pull request, or the one of
-// the revision $3 names where $3 is not null.
-const verificationStoredRead = `
-	select revision, head_sha, issue_key, pass, legion_pr, counted, missing
-	from verification_decisions
-	where lower(repo) = $1 and number = $2 and ($3::bigint is null or revision = $3)
-	order by revision desc
-	limit 1`
+var verificationStoredRead = `
+	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg)
+	select d.revision, d.head_sha, d.issue_key, d.pass, d.legion_pr, d.counted, d.missing, can_read.issue,
+		case when can_read.issue then array(
+			select entry.ordinality
+			from jsonb_array_elements(nullif(d.counted, 'null'::jsonb)) with ordinality as entry(value, ordinality)
+			cross join lateral (select substring(entry.value->>'id' from '/([^/]+)$') as id) ref
+			where entry.value->>'kind' = 'check'
+				and not starts_with(coalesce(entry.value->>'source', ''), 'ci job ')
+				and not starts_with(coalesce(entry.value->>'detail', ''), 'task ')
+				and not exists (
+					select from check_results result
+					where result.id = case when pg_input_is_valid(ref.id, 'uuid') then ref.id::uuid end
+						and ` + access.ResultClause("result", "current_viewer.arg") + `
+				)
+		) end
+	from (
+		select revision, head_sha, issue_key, pass, legion_pr, counted, missing
+		from verification_decisions
+		where lower(repo) = $1 and number = $2 and ($3::bigint is null or revision = $3)
+		order by revision desc
+		limit 1
+	) d
+	cross join current_viewer
+	cross join lateral (select ` + access.IssueProjectClause("d.issue_key", "current_viewer.arg") + ` as issue) can_read`
 
 // verificationStored is a row of verification_decisions.
 type verificationStored struct {
 	revision int64
 	head     string
 	issue    string
+	visible  bool
 	decision verification.Decision
 }
 
 // readStoredVerification reads the stored decision the query asks for; found is false where the
 // writer stored none.
-func readStoredVerification(ctx context.Context, pool *store.Pool, pr verification.PR, revision *int64) (stored verificationStored, found bool, err error) {
+func readStoredVerification(ctx context.Context, pool *store.Pool, pr verification.PR, revision *int64, credential []byte) (stored verificationStored, found bool, err error) {
 	var counted, missing []byte
-	err = pool.QueryRow(ctx, verificationStoredRead, pr.Repo, pr.Number, revision).Scan(
-		&stored.revision, &stored.head, &stored.issue, &stored.decision.Pass, &stored.decision.LegionPR, &counted, &missing)
+	var hiddenSourcePositions []int64
+	err = pool.QueryRow(ctx, verificationStoredRead, pr.Repo, pr.Number, revision, credential).Scan(
+		&stored.revision, &stored.head, &stored.issue, &stored.decision.Pass, &stored.decision.LegionPR,
+		&counted, &missing, &stored.visible, &hiddenSourcePositions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return verificationStored{}, false, nil
 	}
@@ -106,6 +125,9 @@ func readStoredVerification(ctx context.Context, pool *store.Pool, pr verificati
 	}
 	if err := json.Unmarshal(missing, &stored.decision.Missing); err != nil {
 		return verificationStored{}, false, fmt.Errorf("read the missing items of %s#%d at revision %d: %w", pr.Repo, pr.Number, stored.revision, err)
+	}
+	for _, position := range hiddenSourcePositions {
+		stored.decision.Counted[position-1].Source = ""
 	}
 	return stored, true, nil
 }
@@ -138,7 +160,7 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	credential, err := access.CredentialArgument(caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -147,7 +169,7 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 	if query.Revision != nil {
 		// A stored decision stays readable by its revision whatever became of the pull request since,
 		// so the link a posted check run gives to it answers after the pull request closes.
-		stored, found, err := readStoredVerification(r.Context(), pool, pr, query.Revision)
+		stored, found, err := readStoredVerification(r.Context(), pool, pr, query.Revision, credential)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -156,7 +178,7 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, r, apicode.NotFound, fmt.Sprintf("Dispatch stores no decision of %s#%d at revision %d", pr.Repo, pr.Number, *query.Revision))
 			return
 		}
-		s.writeStoredVerification(w, r, pool, pr, stored, viewer)
+		core.WriteJSON(w, http.StatusOK, stored.answer(pr))
 		return
 	}
 	var state string
@@ -171,54 +193,50 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !query.Live {
-		stored, found, err := readStoredVerification(r.Context(), pool, pr, nil)
+		stored, found, err := readStoredVerification(r.Context(), pool, pr, nil, credential)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if found {
-			s.writeStoredVerification(w, r, pool, pr, stored, viewer)
+			core.WriteJSON(w, http.StatusOK, stored.answer(pr))
 			return
 		}
 	}
-	visible, err := verificationIssueVisible(r.Context(), pool, *issue, viewer)
+	reader := apidelivery.NewVerificationReaderForCaller(s.Deps, credential)
+	decision, decideErr := verification.Decide(r.Context(), reader, *issue, pr)
+	visible, err := verificationIssueVisible(r.Context(), pool, *issue, credential)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	decision, err := verification.Decide(r.Context(), apidelivery.NewVerificationReader(s.Deps), *issue, pr)
-	if err != nil && !visible {
-		s.Log().Error("dispatch: verification decision failed", "repo", pr.Repo, "number", pr.Number, "issue", *issue, "error", docs.LoggedFault(err))
+	if decideErr != nil && !visible {
+		s.Log().Error("dispatch: verification decision failed", "repo", pr.Repo, "number", pr.Number, "issue", *issue, "error", docs.LoggedFault(decideErr))
 		core.WriteError(w, r, apicode.InternalError, "internal server error")
 		return
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	if decideErr != nil {
+		s.WriteHandlerError(w, r, decideErr)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, verificationV2Of(pr, *issue, 0, decision, visible))
 }
 
-// writeStoredVerification answers the stored decision at the head it was decided at, shown as the
-// viewer may see the stored decision's own issue.
-func (s *server) writeStoredVerification(w http.ResponseWriter, r *http.Request, pool *store.Pool, pr verification.PR, stored verificationStored, viewer model.Viewer) {
-	visible, err := verificationIssueVisible(r.Context(), pool, stored.issue, viewer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	answered := verification.PR{Repo: pr.Repo, Number: pr.Number, Head: stored.head}
-	core.WriteJSON(w, http.StatusOK, verificationV2Of(answered, stored.issue, stored.revision, stored.decision, visible))
+func (stored verificationStored) answer(pr verification.PR) verificationV2 {
+	pr.Head = stored.head
+	return verificationV2Of(pr, stored.issue, stored.revision, stored.decision, stored.visible)
 }
 
 // verificationIssueVisible reports whether the viewer can see the issue's project.
-func verificationIssueVisible(ctx context.Context, pool *store.Pool, issue string, viewer model.Viewer) (bool, error) {
-	statement := `select (select ` + access.ProjectClause("i.project_key", "$2") + ` from issues i where i.key = $1::text)`
-	var visible *bool
-	if err := pool.QueryRow(ctx, statement, issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+func verificationIssueVisible(ctx context.Context, pool *store.Pool, issue string, credential []byte) (bool, error) {
+	statement := `
+		with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+		select ` + access.IssueProjectClause("$1::text", "current_viewer.arg") + ` from current_viewer`
+	var visible bool
+	if err := pool.QueryRow(ctx, statement, issue, credential).Scan(&visible); err != nil {
 		return false, fmt.Errorf("read the visibility of %s: %w", issue, err)
 	}
-	return visible != nil && *visible, nil
+	return visible, nil
 }
 
 // verificationV2Of answers a decision of the pull request at pr.Head, stored at revision (0 for a
@@ -234,6 +252,11 @@ func verificationV2Of(pr verification.PR, issue string, revision int64, decision
 		item := verificationRecordV2{Kind: record.Kind, Commit: record.Commit}
 		if visible {
 			item.ID, item.Source, item.Detail = record.ID, record.Source, record.Detail
+			if record.Kind == verification.KindCheck && record.Source == "" {
+				if slash := strings.LastIndexByte(item.ID, '/'); slash >= 0 {
+					item.ID = item.ID[:slash]
+				}
+			}
 			if record.Carried != nil {
 				item.Carried = &verificationCarryV2{From: record.Carried.From}
 			}

@@ -64,6 +64,8 @@ On any other pull request, the assignee's acceptance step record must accept the
 Each counted record names its source: a check result its recording session and role, or its CI job, run, result and repository, and the App where one run made the result; an attestation its task, step and session, or a task's report its session, attempt and report; the acceptance its writer and the session it acted through, or an acceptance task's report its session, attempt and report.
 Each missing item names what is missing, such as `the plan records no attesters for task a` or `no acceptance names #12`.
 To a caller who cannot see the project of the decision's issue, `issue` is null, each item gives its kind alone, and a counted item also its commit; for a stored decision, that issue is the one it was stored with.
+The route shows a manual result's ID, recording session and role only to a caller who can see both the issue that owns the check and the issue that recorded the result.
+Stored decisions without a reference to the recorded result omit its provenance.
 A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
 
 ## The verification writer
@@ -104,7 +106,8 @@ When a check finds a change, the head waits for a retry.
 A confirmed run carrying the same conclusion, title, summary and revision needs no new post.
 Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<origin>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
 The link opens the route's answer for that stored decision; Dispatch's web app has no page of its own for it.
-For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
+For a pull request whose issue is in a private project, the run and the link omit the issue and its items.
+The route checks the caller's access in the same database statement that reads the stored decision.
 An input write queues each affected issue in its transaction.
 At commit PostgreSQL advances each issue's `verification_owed` generation once in issue-key order and notifies the writer.
 An open input transaction can queue marks without locking another open input transaction's issue mark.

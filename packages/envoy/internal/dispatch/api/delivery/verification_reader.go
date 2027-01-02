@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,12 +20,20 @@ import (
 // the merge gate's own rules at the head, with no carry of a manual check's pass, reads the task
 // workflow as the merge gate reads it, and makes no conflict worker read and no write.
 type VerificationReader struct {
-	gate *GateReader
+	gate       *GateReader
+	credential []byte
 }
 
 // NewVerificationReader reads through deps.
 func NewVerificationReader(deps core.Deps) *VerificationReader {
 	return &VerificationReader{gate: NewGateReader(deps, nil)}
+}
+
+// NewVerificationReaderForCaller limits recording provenance to results the caller can read.
+func NewVerificationReaderForCaller(deps core.Deps, credential []byte) *VerificationReader {
+	reader := NewVerificationReader(deps)
+	reader.credential = credential
+	return reader
 }
 
 // DesignGateOpen applies the merge bot's design gate rule (mergebot.DesignGateOpen) to the stored
@@ -71,7 +80,51 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 		}
 		checks = append(checks, check)
 	}
+	if v.credential != nil {
+		if err := v.hideResultSources(ctx, checks); err != nil {
+			return nil, err
+		}
+	}
 	return checks, nil
+}
+
+var visibleVerificationResults = `
+	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$1") + ` as arg)
+	select array(
+		select result.id::text
+		from check_results result cross join current_viewer
+		where result.id = any(array(select id::uuid from unnest($2::text[]) as source(id)))
+			and ` + access.ResultClause("result", "current_viewer.arg") + `
+	)`
+
+func (v *VerificationReader) hideResultSources(ctx context.Context, checks []verification.Check) error {
+	var ids []string
+	for _, check := range checks {
+		for _, result := range check.Results {
+			if !strings.HasPrefix(result.ID, core.CiResultIDPrefix) {
+				ids = append(ids, result.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var seen []string
+	if err := v.gate.S.Deps.Store.Pool.QueryRow(ctx, visibleVerificationResults, v.credential, ids).Scan(&seen); err != nil {
+		return fmt.Errorf("read check result visibility: %w", err)
+	}
+	visible := make(map[string]bool, len(seen))
+	for _, id := range seen {
+		visible[id] = true
+	}
+	for _, check := range checks {
+		for index, result := range check.Results {
+			if !visible[result.ID] && !strings.HasPrefix(result.ID, core.CiResultIDPrefix) {
+				check.Results[index].Source = ""
+			}
+		}
+	}
+	return nil
 }
 
 func orNoHead(sha string) string {
