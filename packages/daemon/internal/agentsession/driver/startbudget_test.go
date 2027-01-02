@@ -36,6 +36,7 @@ type startWindow struct {
 type startEnd struct {
 	call  string
 	seq   int64
+	from  int64
 	bytes int64
 	calls []string
 }
@@ -58,7 +59,7 @@ func (w *startWindow) close(call string, seq int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.call == call {
-		w.ends = append(w.ends, startEnd{call: call, seq: seq, bytes: w.received.Load() - w.from, calls: w.calls})
+		w.ends = append(w.ends, startEnd{call: call, seq: seq, from: w.from, bytes: w.received.Load() - w.from, calls: w.calls})
 	}
 	w.call = ""
 }
@@ -140,6 +141,8 @@ func TestToolStartWireBudget(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{})
 	ctx := testwait.Context(t)
+	tape := &wireTape{}
+	testdb.WireTap = tape.tap
 	proxy, received := testdb.Counted(t, r.dsn)
 	// The driver and the executor each get one pooled connection through the proxy, as two
 	// processes do. The first step then prepares on that connection every statement the second
@@ -202,6 +205,11 @@ func TestToolStartWireBudget(t *testing.T) {
   from events where session_id = $1 and seq = $2`, sid, got.seq).Scan(&xid); err != nil {
 		t.Fatal(err)
 	}
+	for _, line := range tape.report(got.from, got.from+got.bytes) {
+		t.Log(line)
+	}
+	t.Errorf("wire probe: %s's window is %d bytes from %d in log calls [%s]; transaction %s; the first window was %d bytes in [%s]",
+		got.call, got.bytes, got.from, strings.Join(got.calls, ", "), xid, windows[0].bytes, strings.Join(windows[0].calls, ", "))
 	if want := []string{"driver Range", "executor Write"}; !slices.Equal(got.calls, want) || got.bytes != startWindowBytes+int64(len(xid)) {
 		t.Fatalf("%s's start read %d PostgreSQL response bytes in log calls [%s]; want %d (%d and the %d digits of transaction %s) in [%s]",
 			got.call, got.bytes, strings.Join(got.calls, ", "), startWindowBytes+int64(len(xid)), startWindowBytes, len(xid), xid, strings.Join(want, ", "))

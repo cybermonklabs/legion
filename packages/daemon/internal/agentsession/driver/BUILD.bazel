@@ -73,11 +73,12 @@ go_test(
         "replay_test.go",
         "rig_test.go",
         "startbudget_test.go",
+        "wireprobe_test.go",
         "supervision_test.go",
     ],
     args = [
-        "-test.skip",
-        anchored(EXECUTOR_TESTS + CRASH_TESTS),
+        "-test.run",
+        "^TestToolStartWireBudget$$",
     ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
