@@ -1911,16 +1911,6 @@ SCRATCH_LOG_WHY="no statement, parameter or row of the copy may be in Cloud SQL'
 SCRATCH_LOG_SAMPLES=(log_min_duration_sample=-1 log_transaction_sample_rate=0)
 mapfile -t SCRATCH_LOG_CREATE < <(printf -- '--flag\n%s\n' "${SCRATCH_LOG_FLAGS[@]}")
 
-# scratch_workers_named: the max_worker_processes that a run or a move names with --flag for its own clone. No other
-# command may name one, since each clone of a copy would have the copy's.
-scratch_workers_named() {
-  local arg
-  [ "$CMD" = shape ] || [ "$CMD" = derive ] || return 0
-  for arg in ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}; do
-    [[ $arg != max_worker_processes=* ]] || printf '%s\n' "${arg#*=}"
-  done
-}
-
 # scratch_log_flags NAME: the tool's answer for an instance, before anything connects to it.
 scratch_log_flags() {
   local name=$1 file=$SCRATCH_SQL_DIR/instance-$1.json open
@@ -1930,8 +1920,7 @@ scratch_log_flags() {
       + [$held | to_entries[] | select((.key == "cloudsql.enable_auto_explain" or .key == "cloudsql.enable_pgaudit") and .value == "on") | "\(.key) on, not off"]
     | join("; ")' --args "${SCRATCH_LOG_FLAGS[@]}" <"$file") || die "$CMD: reading $name's log flags from the tool's answer $file failed"
   [ -z "$open" ] || die "$CMD: nothing connects to $name, since $SCRATCH_LOG_WHY: $open"
-  # shellcheck disable=SC2016
-  open=$(jq -r --arg workers "$(scratch_workers_named)" '[.databaseFlags | to_entries[] | select(.key == "deadlock_timeout" or .key == "max_worker_processes" and .value != $workers) | "\(.key) is \(.value)"] | join(" and ")' "$file") ||
+  open=$(jq -r '[.databaseFlags | to_entries[] | select(.key == "deadlock_timeout" or .key == "max_worker_processes") | "\(.key) is \(.value)"] | join(" and ")' "$file") ||
     die "$CMD: reading the flags of $name's multiply from the tool's answer $file failed"
   [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag $open, which a prepared copy has only while it is built"
 }
@@ -1953,14 +1942,11 @@ scratch_deadlock() {
     "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2$also")"
 }
 
-# scratch_workers_check NAME: NAME's server runs with as many worker processes as production's, or as the run names.
+# scratch_workers_check NAME: NAME's server runs with as many worker processes as production's.
 scratch_workers_check() {
-  local want
-  want=$(scratch_workers_named)
-  want=${want:-8}
-  runner_check "$CMD: checking that $1 runs with max_worker_processes $want (loadgen copy -check-target -max-worker-processes $want)" \
-    "$CMD: the target guard of $1 with max_worker_processes $want refused it" "; its message is above" \
-    "$(copy_script "" dispatch -check-target "-max-worker-processes $want")"
+  runner_check "$CMD: checking that $1 runs with max_worker_processes 8 (loadgen copy -check-target -max-worker-processes 8)" \
+    "$CMD: the target guard of $1 with max_worker_processes 8 refused it" "; its message is above" \
+    "$(copy_script "" dispatch -check-target "-max-worker-processes 8")"
 }
 
 # prepare_workers_back NAME: after the last index build and before a clone, which has its source's flags. The
