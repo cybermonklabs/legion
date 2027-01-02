@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `GET /api/v2/going-actions` names `PATCH /api/v2/asks/{id}` for `dispatch_resolve_ask`, in place of
+  `PUT /api/v2/asks/{id}/state`. The fixed part of its body, `state`, stays.
+time: 2027-01-02T11:35:00Z
+custom:
+  Issue: INFRA-10469

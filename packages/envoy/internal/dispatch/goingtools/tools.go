@@ -202,12 +202,12 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	"dispatch_resolve_ask": {
 		{
-			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
+			Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
 			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved{},
 			State: StateResolved,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
+			Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
 			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted{},
 			State: StateRetracted,
 		},

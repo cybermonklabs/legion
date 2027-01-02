@@ -169,7 +169,7 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 	}
 	for action, wanted := range map[string]string{
 		"dispatch_claim":       "DELETE /api/v2/issues/{key}/claim needs issue with release true",
-		"dispatch_resolve_ask": "PUT /api/v2/asks/{id}/state needs ask with kind resolved; PUT /api/v2/asks/{id}/state needs ask with kind retracted",
+		"dispatch_resolve_ask": "PATCH /api/v2/asks/{id} needs ask with kind resolved; PATCH /api/v2/asks/{id} needs ask with kind retracted",
 	} {
 		entry, _ := catalogue.Lookup(action)
 		if reason := going.GoingNoRouteReason(entry); !strings.Contains(reason, wanted) {
@@ -353,11 +353,11 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 		t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
 	}
 	resolve := actions["dispatch_resolve_ask"].Routes
-	if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
-		resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
+	if len(resolve) != 2 || resolve[0].Method != http.MethodPatch || resolve[0].Pattern != "/api/v2/asks/{id}" ||
+		resolve[1].Method != http.MethodPatch || resolve[1].Pattern != "/api/v2/asks/{id}" ||
 		!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
 		!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
-		t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
+		t.Fatalf("the ask resolve names the routes %+v, want PATCH /api/v2/asks/{id} carrying state resolved, then retracted", resolve)
 	}
 }
 

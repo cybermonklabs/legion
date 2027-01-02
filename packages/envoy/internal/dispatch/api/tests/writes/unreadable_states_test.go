@@ -374,7 +374,7 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 				"body": "A remark " + setter.name + " resolves twice.",
 			})}, nil
 		}},
-	{tool: "dispatch_resolve_ask", route: "PUT /api/v2/asks/{id}/state",
+	{tool: "dispatch_resolve_ask", route: "PATCH /api/v2/asks/{id}",
 		seed: func(t *testing.T, rig *testserver.BrokerTokenRig, issue string, setter unreadableStateCaller) (map[string]string, map[string]any) {
 			return map[string]string{"ask": testserver.SeededID(t, rig, "ask", "/api/v1/issues/"+issue+"/asks", map[string]any{
 				"question": "Which way, as " + setter.name + " resolves it twice?",

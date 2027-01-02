@@ -3,6 +3,7 @@
 package writes_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -134,6 +135,8 @@ type writeBodyTarget struct {
 }
 
 type writeTargetDrive struct {
+	// route is the address, where two tools write at one and the drive has a name of its own.
+	route           string
 	tool            string
 	pathArgs        map[string]any
 	refused         map[string]any
@@ -157,7 +160,7 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 			for _, routeName := range slices.Sorted(maps.Keys(drives)) {
 				drive := drives[routeName]
 				t.Run(routeName, func(t *testing.T) {
-					mounted := apptest.TableRoute(t, routeName)
+					mounted := apptest.TableRoute(t, cmp.Or(drive.route, routeName))
 					route := &mounted
 					pathKinds := routePathObjectKinds(route)
 					if drive.noTargetReason != "" {
@@ -420,7 +423,8 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			pathArgs: map[string]any{"question": "Reworded question?"},
 			refused:  map[string]any{"question": "   "},
 		},
-		"PUT /api/v2/asks/{id}/state": {
+		"PATCH /api/v2/asks/{id} closes": {
+			route:    "PATCH /api/v2/asks/{id}",
 			tool:     "dispatch_resolve_ask",
 			pathArgs: map[string]any{"kind": "resolved", "reason": "Settled."},
 			refused:  map[string]any{"kind": "resolved", "reason": "   "},

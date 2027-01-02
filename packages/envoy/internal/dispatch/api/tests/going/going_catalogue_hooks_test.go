@@ -26,7 +26,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	contract := testserver.NewTourContract(t)
 	issue := tour.Issue(t)
-	ask := tour.Ask(t, issue)
+	ask, settled := tour.Ask(t, issue), tour.Ask(t, issue)
 	comment := tour.Comment(t, issue)
 	for _, call := range []struct {
 		action    string
@@ -46,7 +46,9 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 		{"dispatch_unfollow", map[string]any{"comment": comment}, "DELETE /api/v2/comments/{id}/followers/{session_id}",
 			"/api/v2/comments/" + comment + "/followers/" + apitest.TourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
-			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},
+			"PATCH /api/v2/asks/{id}", "/api/v2/asks/" + ask, http.StatusOK},
+		{"dispatch_resolve_ask", map[string]any{"ask": settled, "kind": "resolved", "reason": "The tour settled it."},
+			"PATCH /api/v2/asks/{id}", "/api/v2/asks/" + settled, http.StatusOK},
 	} {
 		method, pattern, _ := strings.Cut(call.route, " ")
 		route := tour.RequireMounted(t, method, strings.TrimPrefix(pattern, "/api/v2"))
@@ -67,12 +69,14 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 			}
 		}
 	}
-	var kind string
-	if err := tour.Database.Pool.QueryRow(t.Context(), `select resolution->>'kind' from asks where id = $1`, ask).Scan(&kind); err != nil {
-		t.Fatalf("read the ask: %v", err)
-	}
-	if kind != "retracted" {
-		t.Fatalf("the ask's resolution is %q, want retracted by the resolve sent with kind retracted", kind)
+	for id, want := range map[string]string{ask: "retracted", settled: "resolved"} {
+		var kind string
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select resolution->>'kind' from asks where id = $1`, id).Scan(&kind); err != nil {
+			t.Fatalf("read the ask: %v", err)
+		}
+		if kind != want {
+			t.Errorf("the ask's resolution is %q, want %s by the resolve sent with that kind", kind, want)
+		}
 	}
 }
 
