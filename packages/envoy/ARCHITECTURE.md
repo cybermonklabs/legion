@@ -1587,6 +1587,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Each transaction of the fill checks before its commit that it changed nothing but keys, and one that did stops the whole fill (`key_fill_guard.go`).
   The fill also stops itself before a batch while a server runs that does not record each session's use, because such a server stores an agent's words behind it without the agent's project.
   The server runs the fill under an operator's pause and at a pace; `store.FillKeys`, which only tests call, has neither.
+  Once the fill has ended, an operator has PostgreSQL itself refuse a row without complete keys (`envoy-dispatch key-fill add-checks`); no server and no migration does, because a check before that would fail the save of each row whose source has no keys yet.
   A row takes its keys from a parent that stands already, and a later change of the parent's keys reaches the row.
   A row that copies words keeps their keys as of the copy (`RowSecurityParent.Copy`).
   A row that names a parent that nobody stores is saved, and it is closed until a write of it finds the parent (`RowSecurityParent.Required`).

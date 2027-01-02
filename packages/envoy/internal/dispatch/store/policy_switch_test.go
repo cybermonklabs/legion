@@ -182,7 +182,11 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
-	checks := "the database has no validated checks of the stored keys"
+	unchecked, err := KeyTablesWithoutRule(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := "the database has no validated checks of the stored keys of " + strings.Join(slices.Sorted(slices.Values(append(unchecked, KeyCountTables()...))), ", ")
 	for _, row := range []struct {
 		change string
 		want   []string

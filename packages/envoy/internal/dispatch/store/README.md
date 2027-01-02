@@ -14,6 +14,8 @@ Where an open pull request already adds the index that you need, carry its migra
 Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
 `TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds outside PostgreSQL's own schemas and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
+`TestANewTableBringsTheRuleOfItsKeys` refuses a new table that needs keys and lacks the rule for them.
+In the same pull request, either bring the columns of its keys, a step of the key fill and its triggers, or say in its class why the table is the server's own (`RowSecurityServer`, with `Holds`).
 The triggers of a table are made from its entry.
 After a change of an entry, write them with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 A file that `main` holds stays as it is: the changed function goes into a new migration.
@@ -23,6 +25,11 @@ A check of the entries on neither list runs only in the medium `store_test`, whi
 It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
+
+**A change of an entry can change the check of the table's keys.**
+`envoy-dispatch key-fill add-checks` has PostgreSQL hold each table to the rule that its entry gives (`KeyCheck` in [`key_checks.go`](key_checks.go)), and a check that stands keeps its rule until an operator runs that command again.
+So where a change lets a row through that the standing check refuses, its migration also drops the check, with `alter table … drop constraint if exists <table>_row_security_key_check`.
+Otherwise every save of such a row fails from the first new server on.
 
 **A new migration runs the checks of the migration set in the required `ci`.**
 `store_migration_files_test` (`_MIGRATION_FILES` in [`BUILD.bazel`](BUILD.bazel)) runs the checks of the set of migrations in `migrations/` that need no database, such as `TestNoMigrationWritesAgainWhatAnotherWrote`.
@@ -959,9 +966,10 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
      Three kinds do not count: a table of class `RowSecurityNone`, a view that reads with its reader's rights, and a table of the server's own work that requests use (`Requests` without `ClosedLater`), whose rows hold no words of an item.
 
-   - The database has no validated checks of the stored keys.
+   - A table has no validated check of its stored keys.
+     `envoy-dispatch key-fill add-checks` adds them ([Having PostgreSQL refuse a row without keys](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#having-postgresql-refuse-a-row-without-keys)).
+     A check says that a row has its keys and not that they are right, so that command first counts the wrong keys, and adds none while there is one.
 
-   No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
 4. Before the first limited person, read the status until Dispatch finds nothing open.

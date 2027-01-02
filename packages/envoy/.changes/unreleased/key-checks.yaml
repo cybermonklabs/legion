@@ -1,0 +1,12 @@
+kind: Added
+body: >-
+  `envoy-dispatch key-fill add-checks` has PostgreSQL refuse a row without complete keys. An operator starts it by hand
+  in each database once the key fill has ended, while every server runs the program's own build. It counts the keys as
+  `key-fill count` does and changes nothing where one is wrong. Then it adds a check to each table and validates it. Reads
+  and writes go on, but for half a second at most while a check is added. It ends at the first table with a row that lacks
+  its keys, and names the table and the number of such rows. What is validated stays, and the next start goes on from there.
+  `envoy-dispatch key-fill checks` shows which tables have their check, and with which one the next start begins.
+  `envoy-dispatch row-security on` names the tables whose check is not validated, and no longer refuses for the lack of
+  checks once all of them are. The guide to backfills has the exit codes, the repair of a row, and the statement that takes
+  a check off.
+time: 2027-01-02T02:30:00Z

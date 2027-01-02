@@ -1054,13 +1054,8 @@ var waitForTheirRule = map[string][]string{
 // stays off.
 func TestANewTableBringsTheRuleOfItsKeys(t *testing.T) {
 	t.Parallel()
-	judged := KeyCountTables()
-	var without, waiting []string
-	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
-		if table := RowSecurityClasses[name]; table.Keyed() && !table.View && table.PartitionOf == "" && !slices.Contains(judged, name) {
-			without = append(without, name)
-		}
-	}
+	without := classesWithoutRule()
+	var waiting []string
 	for who, tables := range waitForTheirRule {
 		waiting = append(waiting, tables...)
 		for _, table := range tables {

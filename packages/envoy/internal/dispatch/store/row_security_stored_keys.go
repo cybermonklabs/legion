@@ -178,14 +178,16 @@ func (l RowSecurityList) KeysOwedSQL(name string) (string, error) {
 	return "exists (select from (" + keys + ") k where " + stale + ")", nil
 }
 
-// RowSecurityKeyCheck describes the later-release completeness check without installing it.
+const keyCheckSuffix = "_row_security_key_check"
+
+// RowSecurityKeyCheck gives the check that a row of the table has complete keys. KeyCheck adds it.
 func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expression string, ok bool) {
 	table, found := classes[name]
 	if !found || !table.Keyed() || table.TargetOnly && !table.sourceRuled() || len(table.CustomKeyColumns) != 0 {
 		return "", "", false
 	}
 	if table.sourceRuled() {
-		return name + "_row_security_key_check", sourceRuleKeyCheck(table), true
+		return name + keyCheckSuffix, sourceRuleKeyCheck(table), true
 	}
 	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
 	expression = key + " is not null and " + key + " <> ''"
@@ -206,7 +208,7 @@ func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expre
 	if table.SourceRuleFor != "" {
 		expression = "(" + expression + ") and not (" + classes.lacksSourceRule(name, bareColumn) + ")"
 	}
-	return name + "_row_security_key_check", expression, true
+	return name + keyCheckSuffix, expression, true
 }
 
 // RowSecurityExpectedKeys returns a SELECT of key_<column> values for the source row aliased t.
