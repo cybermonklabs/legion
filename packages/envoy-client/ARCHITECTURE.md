@@ -433,11 +433,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   An unfollow of the agent and a person's removal forget it, also while the list lacks the topic.
 
 - At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
-  Four orders with a wrong clock still end wrongly.
+  Five orders with a wrong clock still end wrongly.
   On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
   On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
   After a follow on the relay with a clock that ran ahead, requests are passed over until the clock has caught up, also after a start on the native path.
   On the relay, a request from between two follows ends the topic after a start with a clock that is behind that request.
+  Where the clock goes back by more than the time since a follow, a topic that one of two processes leaves comes back through the other one.
 
 - Some orders are still judged wrongly, and each keeps a topic too long or ends it where no time is known.
   An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
