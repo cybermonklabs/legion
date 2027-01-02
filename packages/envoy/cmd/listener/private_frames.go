@@ -29,23 +29,35 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
-	return m.private.frameVerdict(sessionID, origin, frame, func() mailAccess { return m.privateScope(sessionID) })
+	return m.private.frameVerdict(sessionID, origin, frame, func() (mailAccess, visible.PrivateList) { return m.privateScope(sessionID) })
 }
 
-func (p *privateProjects) frameVerdict(sessionID, origin string, frame copyrules.StoredFrame, access func() mailAccess) frameVerdict {
+func (p *privateProjects) frameVerdict(sessionID, origin string, frame copyrules.StoredFrame, access func() (mailAccess, visible.PrivateList)) frameVerdict {
 	if refusal := frame.Refusal(); refusal != "" {
 		return frameDrops(refusal)
 	}
 	if p == nil && !visible.HasPrivateName(frame.Subject(), origin) && frame.Text().Login == "" {
 		return framePasses()
 	}
-	held, private := p.against(access())
+	held, private := access()
 	verdict := privateFrameVerdict(held, private, checkedCopyScope(sessionID, origin, frame))
 	verdict.unnamedRole = verdict.reason == withheldPrivateProject && unnamedPrivateRole(held, private, frame.Role())
 	return verdict
 }
 
-func (p *privateProjects) mailAccessOf(entry session.SessionEntry) mailAccess {
+func (p *privateProjects) mailAccessOf(entry session.SessionEntry) (mailAccess, visible.PrivateList) {
+	return p.against(p.unsettled(entry))
+}
+
+func (t sendTarget) mailAccess(p *privateProjects) (mailAccess, visible.PrivateList) {
+	held := p.unsettled(t.entry)
+	if t.away.last != nil {
+		held.checkedAt = t.away.last.at
+	}
+	return p.against(held)
+}
+
+func (p *privateProjects) unsettled(entry session.SessionEntry) mailAccess {
 	now := time.Now
 	if p != nil {
 		now = p.now
@@ -70,7 +82,7 @@ func (p *privateProjects) withholdsPost(target sendTarget, subject string, item 
 	if err != nil {
 		return false, err
 	}
-	verdict := p.frameVerdict(target.sessionID, subject, frame, func() mailAccess { return p.mailAccessOf(target.entry) })
+	verdict := p.frameVerdict(target.sessionID, subject, frame, func() (mailAccess, visible.PrivateList) { return target.mailAccess(p) })
 	return verdict.reason == withheldPrivateProject, nil
 }
 
@@ -128,13 +140,13 @@ func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
 	return privateAnswerVerdict(visible.JudgeHandOff(scope.reader, private, scope.copied))
 }
 
-func (m *sessionRelays) privateScope(sessionID string) mailAccess {
+func (m *sessionRelays) privateScope(sessionID string) (mailAccess, visible.PrivateList) {
 	if m.sessions == nil {
-		return mailAccess{}
+		return m.private.against(mailAccess{})
 	}
 	entry, err := m.sessions.Get(sessionID)
 	if err != nil {
-		return mailAccess{}
+		return m.private.against(mailAccess{})
 	}
 	return m.private.mailAccessOf(entry)
 }

@@ -386,7 +386,15 @@ func (p *privateProjects) directReaders(recipient session.SessionEntry) []string
 	if p == nil {
 		return nil
 	}
-	held, _ := p.against(mailScope(recipient, p.now()))
+	held, _ := p.mailAccessOf(recipient)
+	return held.receives
+}
+
+func (t sendTarget) directReaders(p *privateProjects) []string {
+	if p == nil {
+		return nil
+	}
+	held, _ := t.mailAccess(p)
 	return held.receives
 }
 
@@ -718,7 +726,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if aliasSource {
 			stampSession = senderSession
 		}
-		readers := d.privateProjects.directReaders(target.entry)
+		readers := target.directReaders(d.privateProjects)
 		if item.Role != "" {
 			readers = contracts.SubjectProjects(contracts.RoleTopicPrefix + item.Role)
 		}

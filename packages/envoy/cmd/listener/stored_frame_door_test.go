@@ -474,7 +474,7 @@ func TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList(t *testing.T) {
 	t.Parallel()
 	rules := newRulesBothWays(t, "ses_pre_upgrade")
 	list := newPrivateProjects(nil, logging.New("test"))
-	list.recordAbsent(errPrivateProjectsUnsynced, list.now())
+	list.recordAbsent(errPrivateProjectsUnsynced, list.now(), list.login())
 	if state := list.visibilityList().State; state != visible.ListAbsent {
 		t.Fatalf("UNKNOWN: the list has state %d, not that none was ever written", state)
 	}

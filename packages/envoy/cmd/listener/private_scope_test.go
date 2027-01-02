@@ -35,7 +35,11 @@ func listedCopy(projects ...string) *privateProjects {
 }
 
 func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
-	p.recordView(&privateProjectsView{projects: projects, readAt: asked, known: true}, none)
+	switched := make(map[string]time.Time, len(projects))
+	for _, project := range projects {
+		switched[project] = asked.Add(-time.Hour)
+	}
+	p.recordView(&privateProjectsView{projects: projects, switched: switched, readAt: asked, login: p.login(), known: true}, none)
 }
 
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {

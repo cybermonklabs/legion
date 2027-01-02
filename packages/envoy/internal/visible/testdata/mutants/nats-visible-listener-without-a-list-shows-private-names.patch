@@ -14,4 +14,4 @@
 +	if p == nil && frame.Text().Login == "" {
  		return framePasses()
  	}
- 	held, private := p.against(access())
+ 	held, private := access()

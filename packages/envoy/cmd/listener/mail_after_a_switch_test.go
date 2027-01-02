@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const otherPrivEvent = "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
@@ -304,4 +310,99 @@ func TestADirectMessageNamesItsPrivateSenderOnlyOnceTheReadersCheckCountsAfterTh
 	r.at(t, switched.Add(90*time.Second))
 	r.checkedNow(t, reader, func() { r.register(t, reader, readerToken) })
 	requireSender("after the reader's next registration", cipherSender(sender, cipherSenderRole))
+}
+
+func TestADirectMessageToAnAgentOnTheNewPathGoesByTheTimeOfItsLastList(t *testing.T) {
+	t.Parallel()
+	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := followMoves(t, relay.sessionConsumerRig)
+	rig := newPrivateRigWith(t, privateRigOptions{relay: relay})
+	rig.readsListEntries(t)
+	const reader, sender = "ses_new_path_reader", "ses_new_path_sender"
+	records.put(t, reader, moveEnded(native.SideNative, false))
+	records.look(t)
+	rig.putListEntry(t, reader, "PRIV", nil)
+	rig.rebuildRoutes()
+	token := rig.namedToken(sender, "PRIV")
+	rig.registerSender(t, sender, token, cipherSenderRole)
+	listed, err := rig.harness.client.LastStoredMessage(testwait.Context(t), native.SessionListPrefix+reader)
+	if err != nil {
+		t.Fatalf("read the list entry of %s: %v", reader, err)
+	}
+	for _, switched := range []struct {
+		when string
+		at   time.Time
+		want *contracts.EnvelopeSender
+	}{
+		{"after the list", listed.Time.Add(time.Millisecond), &contracts.EnvelopeSender{SessionID: sender}},
+		{"9 seconds before the list", listed.Time.Add(-9 * time.Second), &contracts.EnvelopeSender{SessionID: sender}},
+		{"11 seconds before the list", listed.Time.Add(-11 * time.Second), cipherSender(sender, cipherSenderRole)},
+	} {
+		rig.switchPrivate(t, "PRIV", switched.at)
+		what := "the direct message after a switch " + switched.when
+		sent := rig.sendMail(t, token, sendRoute, marshalled(t, map[string]any{
+			"target_session": reader, "source_session": sender, "message": "from PRIV's agent",
+		}), what)
+		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(reader))
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		requireCipherSender(t, what, stored.Data, sent, switched.want)
+	}
+}
+
+// The messages that waited while the listener was cut off come at once when it is connected again. A
+// project can have turned private in the meantime, so the list from before the cut judges none of them.
+func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *testing.T) {
+	t.Parallel()
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	client := relayRigClient(t, proxy.URL())
+	direct := testnats.Connect(t, testnats.URL(t))
+	js, err := direct.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := createSyncedBucket(t, js)
+	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
+	private := privateProjectsFor(config.Service{}, false, client, logging.New("test"), func(string) (string, bool) { return "", false })
+	private.refresh(t.Context())
+	r := &switchRig{privateRig: rig, clock: clocktest.New(time.Now()), relays: &sessionRelays{sessions: rig.deps.sessions, private: private}}
+	const id = "ses_mail_reconnect"
+	r.checkedAt(t, id, time.Now(), "INFRA")
+	r.requireJudged(t, "with the list read", id, privEvent, framePass)
+	r.requireJudged(t, "with the list read", id, infraEvent, framePass)
+
+	before := client.Connection().Stats().Reconnects
+	proxy.Cut()
+	if _, err := bucket.Put("PRIV", fmt.Appendf(nil, "%d committed", time.Now().Add(-20*time.Second).UnixMicro())); err != nil {
+		t.Fatal(err)
+	}
+	r.requireJudged(t, "while the listener is cut off", id, infraEvent, framePass)
+	proxy.Restore()
+	testwait.Eventually(t, "the listener to be connected again", func() bool {
+		return client.Connection().IsConnected() && client.Connection().Stats().Reconnects > before
+	})
+	for _, subject := range []string{privEvent, infraEvent} {
+		r.requireJudged(t, "connected again, with the list from before the cut", id, subject, frameGiveBack)
+	}
+	if projects, known := private.current(); !known || len(projects) != 0 {
+		t.Errorf("connected again, a request goes by the list %v (known: %t), want the one from before the cut", projects, known)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		private.run(ctx, nil)
+	}()
+	defer func() {
+		stop()
+		testwait.Receive(t, "the reads of the list to stop", done)
+	}()
+	testwait.Eventually(t, "the reconnect alone to have the list read again", func() bool {
+		projects, _ := private.current()
+		return slices.Contains(projects, "PRIV")
+	})
+	r.requireJudged(t, "with the list read again", id, privEvent, frameDrop)
+	r.requireJudged(t, "with the list read again", id, infraEvent, framePass)
 }

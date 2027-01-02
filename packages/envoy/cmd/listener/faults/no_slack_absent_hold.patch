@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/private_projects.go
 +++ b/packages/envoy/cmd/listener/private_projects.go
 @@ -549,7 +549,7 @@
- 	case !p.counts(view):
+ 	case !p.counts(view), view.login != p.login():
  		return visible.PrivateList{State: visible.ListUnread}, view.switched
  	case view.absent:
 -		return visible.PrivateList{State: visible.ListAbsent}, nil
