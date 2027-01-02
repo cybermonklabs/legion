@@ -43,41 +43,6 @@ func (h keptCountHooks) runBeforeCommit(asks []string) {
 	}
 }
 
-type staleExcerptsSeams struct {
-	batch   int
-	locked  func(tx pgx.Tx, documents []string)
-	between func(documents []string)
-}
-
-type staleExcerptsSeamsKey struct{}
-
-func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
-	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
-}
-
-func staleExcerptsSeamsOf(ctx context.Context) staleExcerptsSeams {
-	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
-	return seams
-}
-
-func (s staleExcerptsSeams) runBeforeFirstBatch(size *int) {
-	if s.batch > 0 {
-		*size = s.batch
-	}
-}
-
-func (s staleExcerptsSeams) runAfterOwnersLocked(tx pgx.Tx, documents []string) {
-	if s.locked != nil {
-		s.locked(tx, documents)
-	}
-}
-
-func (s staleExcerptsSeams) runAfterBatch(documents []string) {
-	if len(documents) > 0 && s.between != nil {
-		s.between(documents)
-	}
-}
-
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
