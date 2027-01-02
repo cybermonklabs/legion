@@ -65,3 +65,8 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - #22220: approved, green, CLEAN, in no queue. I asked the controller at 08:30Z to have it merged.
 - #22472: approved, `ci` red since 06:33Z at `TestTheLogLacksTheNewestList/the_log_is_lost_twice_within_the_hour` (94 s where 60 s is allowed). Told the controller.
 - Next: give the third trial merge to PR A's reviewer (`01a29eba-3aaf-75d6-88a3-2db9cb261c38`) to read ahead, once those tests are green.
+
+## 08:40Z
+- At 58a657c7a the five tests pass (`builds/legion-rt-b4cxp`). PR A's reviewer has that commit to read ahead, as `git diff 49dbaab53 58a657c7a`. When the real merge is made, name them the new head and its difference from 58a657c7a.
+- The controller (08:26Z): #22220 goes with the merge train's group 4, on `main` about 10:00Z to 11:00Z, and the controller sends me the merge commit. The controller repairs #22472 itself, and keeps early morning of 3 January for it.
+- The real merge, also from a new pod: check out `legion/INFRA-8524-daemon`, merge `main`, take the four settled files from 58a657c7a (store.go, the two guides, auth_service_grant_test.go) unless `main` changed them since, compare `git diff <main> <merge>` with `git diff 49dbaab53 58a657c7a`, push once, run the whole suite with `run.sh`.
