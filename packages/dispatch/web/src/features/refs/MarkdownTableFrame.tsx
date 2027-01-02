@@ -101,7 +101,14 @@ function TableColumnsMenu({
   const [atFloor, setAtFloor] = useState<readonly boolean[]>([]);
 
   useLayoutEffect(() => {
+    const wasFocused = columnsButton.ownerDocument.activeElement === columnsButton;
     columnsButton.hidden = true;
+    if (wasFocused) {
+      const replacement = columns.querySelector<HTMLButtonElement>(
+        `button[data-control="${CONTROL.columnsMenu}"]`
+      );
+      replacement?.focus({ preventScroll: true });
+    }
     return () => {
       const restoreFocus = columns.contains(columns.ownerDocument.activeElement);
       columnsButton.hidden = false;
