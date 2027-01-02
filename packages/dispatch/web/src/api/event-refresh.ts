@@ -23,6 +23,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
   IssueTimeline,
+  MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -2222,8 +2223,25 @@ export function newVersionTargets(
   );
 }
 
+function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
+  const key = event.issue_key;
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
+        ),
+    },
+  ];
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...milestoneMemberTargets(event));
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);

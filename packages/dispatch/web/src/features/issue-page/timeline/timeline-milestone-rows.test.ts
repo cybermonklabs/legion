@@ -73,7 +73,7 @@ test("the milestone open at first is the first unfinished one with a started tas
   expect(firstOpenMilestone(itemsOf(tasks, [milestone("waiting", 0, ["a"])]), NOW)).toBeUndefined();
 });
 
-test("a milestone's bar is worked from its first run to now, or to the day it was marked done, then expected up to its finish; one not started is expected from its first forecast start", () => {
+test("a milestone's bar is worked from its first run to now, or to the day it was marked done, then outlined from now to the owner's expected time; one not started that waits for another starts at that one's expected time, and one with no expected time has no outline", () => {
   const a = timelineTask("a", {
     estimate_minutes: 10 * 60,
     runs: [timelineRun("plan", -9, -8), timelineRun("implement", -6, null)],
@@ -83,20 +83,46 @@ test("a milestone's bar is worked from its first run to now, or to the day it wa
     done_at: hoursFromNow(-3),
     runs: [timelineRun("implement", -5, -3)],
   });
-  const [done, started, waiting] = itemsOf(
-    [a, b, c],
+  const e = timelineTask("e", { estimate_minutes: 60 });
+  const items = itemsOf(
+    [a, b, c, e],
     [
-      milestone("started", 1, ["a"]),
-      milestone("waiting", 2, ["b"]),
+      milestone("started", 1, ["a"], { expected_at: hoursFromNow(10) } as Partial<MilestoneRead>),
+      milestone("waiting", 2, ["b"], { expected_at: hoursFromNow(30) } as Partial<MilestoneRead>),
       milestone("done", 0, ["c"], { done_at: hoursFromNow(-2) }),
+      milestone("unsized", 3, ["e"]),
+      milestone("members", 4, [], {
+        expected_at: hoursFromNow(40),
+        waits_for: { issues: ["OTHER-9"], milestones: ["started"], omitted_issues: 2 },
+      } as Partial<MilestoneRead>),
     ]
   );
-  expect(started?.spans).toEqual({
-    expected: { from: NOW, to: at(4) },
+  const byId = new Map(items.map((item) => [item.milestone.id, item]));
+  expect(byId.get("started")?.spans).toEqual({
+    expected: { from: NOW, to: at(10) },
     worked: { from: at(-6), to: NOW },
   });
-  expect(waiting?.spans).toEqual({ expected: { from: at(4), to: at(6) }, worked: undefined });
-  expect(done?.spans).toEqual({ expected: undefined, worked: { from: at(-5), to: at(-2) } });
+  expect(byId.get("waiting")?.spans).toEqual({
+    expected: { from: at(10), to: at(30) },
+    worked: undefined,
+  });
+  expect(byId.get("done")?.spans).toEqual({
+    expected: undefined,
+    worked: { from: at(-5), to: at(-2) },
+  });
+  expect(byId.get("unsized")?.spans).toEqual({ expected: undefined, worked: undefined });
+  expect(byId.get("members")?.spans).toEqual({
+    expected: { from: at(10), to: at(40) },
+    worked: undefined,
+  });
+  expect(byId.get("members")?.waitsFor).toEqual(["started", "OTHER-9"]);
+  expect(byId.get("members")?.waitsMore).toBe(2);
+  expect(
+    milestoneArrows(items).map((arrow) => [arrow.from, arrow.to, arrow.fromAt, arrow.toAt])
+  ).toEqual([
+    ["milestone:started", "milestone:waiting", at(10), at(10)],
+    ["milestone:started", "milestone:members", at(10), at(10)],
+  ]);
 });
 
 test("one arrow joins two milestones where a task of one waits for an unfinished task of the other, from the end of the first bar to the start of the second", () => {
@@ -108,11 +134,12 @@ test("one arrow joins two milestones where a task of one waits for an unfinished
     timelineTask("d", { done_at: hoursFromNow(-1), runs: [timelineRun("implement", -2, -1)] }),
     timelineTask("c1", { estimate_minutes: 60, needs: ["d"] }),
   ];
+  const dated = (hours: number) => ({ expected_at: hoursFromNow(hours) }) as Partial<MilestoneRead>;
   const items = itemsOf(tasks, [
-    milestone("A", 0, ["a1", "a2"]),
-    milestone("B", 1, ["b1", "b2"]),
-    milestone("D", 2, ["d"]),
-    milestone("C", 3, ["c1"]),
+    milestone("A", 0, ["a1", "a2"], dated(5)),
+    milestone("B", 1, ["b1", "b2"], dated(10)),
+    milestone("D", 2, ["d"], dated(5)),
+    milestone("C", 3, ["c1"], dated(10)),
   ]);
   const byId = new Map(items.map((item) => [item.milestone.id, item]));
   expect(milestoneArrows(items)).toEqual([
@@ -138,13 +165,14 @@ test("no arrow joins two milestones where the waiting one has started or where t
     timelineTask("e1", { estimate_minutes: 60 }),
     timelineTask("f1", { estimate_minutes: 60, needs: ["e1"] }),
   ];
+  const dated = (hours: number) => ({ expected_at: hoursFromNow(hours) }) as Partial<MilestoneRead>;
   const items = itemsOf(tasks, [
-    milestone("A", 0, ["a1"]),
-    milestone("B", 1, ["b1", "b2"]),
-    milestone("C", 2, ["c1", "c2"]),
-    milestone("D", 3, ["d1", "d2"]),
-    milestone("E", 4, ["e1"]),
-    milestone("F", 5, ["f1"]),
+    milestone("A", 0, ["a1"], dated(5)),
+    milestone("B", 1, ["b1", "b2"], dated(10)),
+    milestone("C", 2, ["c1", "c2"], dated(5)),
+    milestone("D", 3, ["d1", "d2"], dated(5)),
+    milestone("E", 4, ["e1"], dated(5)),
+    milestone("F", 5, ["f1"], dated(10)),
   ]);
   expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
     "milestone:E milestone:F",

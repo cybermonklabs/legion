@@ -108,6 +108,19 @@ export const TIMELINE_WORDS = {
   milestone_due: (due: string) => `Due ${due}.`,
   milestone_no_due: "No due day.",
   milestone_expected: (day: string) => ` Expected ${day}.`,
+  milestone_expected_moved: (day: string) => ` Expected ${day},`,
+  milestone_first_said: (day: string) => ` first said ${day}.`,
+  milestone_expected_passed: (day: string) => ` Expected ${day}, not done.`,
+  milestone_no_estimate: " No estimate.",
+  milestone_tasks_point: (day: string) => `Its tasks point to ${day}.`,
+  milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
+  milestone_waits_more: (names: readonly string[], more: number) =>
+    more > 0
+      ? `Waits for ${names.join(", ")} and ${more} more.`
+      : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
+  milestone_issues: "Issues:",
+  milestone_issues_more: (more: number) => `and ${more} more`,
+  milestone_member_closed: (day: string) => `closed ${day}`,
   milestone_no_end: (unseen: number) =>
     unseen > 0
       ? ` No expected end: ${unseen} of its tasks ${unseen === 1 ? "is" : "are"} not on this timeline.`
@@ -124,8 +137,6 @@ export const TIMELINE_WORDS = {
     `, ${count} ${count === 1 ? "task" : "tasks"} without an estimate`,
   milestone_range: (early: string, last: string) => `Expected between ${early} and ${last}.`,
   milestone_set_by: (who: string, day: string) => `Due day set by ${who} on ${day}.`,
-  milestone_waits_for: (names: readonly string[]) =>
-    `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
   milestone_diamond: (name: string, due: string) => `${name}: due ${due}`,
   milestone_phone_due: (due: string) => `Due ${due}`,
   milestone_due_key: "Milestone due day",

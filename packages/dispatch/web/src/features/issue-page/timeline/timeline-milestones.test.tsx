@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
+import { statusText } from "../../project/board-model";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
@@ -91,11 +92,11 @@ const TASKS = [
   timelineTask("c", { estimate_minutes: 60 }),
 ];
 
-test("a milestone is a group row at the top that holds its tasks, says first that it is late, and opens to its tasks, hours and who set its due day", async () => {
+test("a milestone is a group row at the top that holds its tasks, says first that it is late once its due day has passed, and opens to its tasks, hours, where its tasks point and who set its due day", async () => {
   const user = userEvent.setup();
   const view = renderWith(timelineRead(TASKS), [
     milestone({
-      due_date: "2026-11-24",
+      due_date: "2026-11-23",
       due_date_by: { id: "lead@example.test", kind: "user" },
       due_date_set_at: new Date(TIMELINE_NOW - 24 * HOUR).toISOString(),
       tasks: ["b"],
@@ -108,10 +109,9 @@ test("a milestone is a group row at the top that holds its tasks, says first tha
     const group = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:m1"]');
     expect(group?.getAttribute("aria-expanded")).toBe("false");
     const facts = view.container.querySelector("[data-timeline-milestone-facts]");
-    const due = day(Date.parse("2026-11-24T12:00:00"));
-    expect(facts?.textContent).toBe(`Late: due ${due}. Expected ${day(TIMELINE_NOW + 20 * HOUR)}.`);
+    const due = day(Date.parse("2026-11-23T12:00:00"));
+    expect(facts?.textContent).toBe(`Late: due ${due}. No estimate.`);
     expect(facts?.querySelector(".text-page-failed")?.textContent).toBe(`Late: due ${due}.`);
-    expect(view.container.querySelector("[data-timeline-milestone-due]")).not.toBeNull();
     expect(view.container.querySelector("[data-timeline-milestone-details]")).toBeNull();
     const button = group?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
     if (button === null || button === undefined) throw new Error("no disclosure button");
@@ -122,6 +122,7 @@ test("a milestone is a group row at the top that holds its tasks, says first tha
     expect(details).toContain("0 of 1 tasks finished.");
     expect(details).toContain("0m used of 10h expected.");
     expect(details).toContain("Due day set by ");
+    expect(details).toContain(`Its tasks point to ${day(TIMELINE_NOW + 20 * HOUR)}.`);
   } finally {
     view.unmount();
   }
@@ -132,7 +133,7 @@ test("a milestone with no due day draws no diamond and says so first, and a page
   try {
     expect(view.container.querySelector("[data-timeline-milestone-due]")).toBeNull();
     expect(view.container.querySelector("[data-timeline-milestone-facts]")?.textContent).toBe(
-      `No due day. Expected ${day(TIMELINE_NOW + 11 * HOUR)}.`
+      "No due day. No estimate."
     );
   } finally {
     view.unmount();
@@ -173,7 +174,13 @@ test("a milestone past its due day is red after it, solid up to now and outlined
     timelineTask("x", { estimate_minutes: 60 }),
   ];
   const view = renderWith(timelineRead(tasks), [
-    milestone({ due_date: dueDate, id: "late", order: 1, tasks: ["a"] }),
+    milestone({
+      due_date: dueDate,
+      expected_at: iso(20),
+      id: "late",
+      order: 1,
+      tasks: ["a"],
+    } as Partial<MilestoneRead>),
     milestone({
       done_at: new Date(TIMELINE_NOW - 20 * HOUR).toISOString(),
       due_date: "2026-11-01",
@@ -256,7 +263,7 @@ test("a milestone heads its tasks: a band whose day lines and edge stay seen, th
   }
 });
 
-test("a milestone's opened details name the milestones it waits for", async () => {
+test("a milestone's opened details name the milestones and issues it waits for, and its issues with their state", async () => {
   const user = userEvent.setup();
   const tasks = [
     timelineTask("a", { estimate_minutes: 60 }),
@@ -264,7 +271,31 @@ test("a milestone's opened details name the milestones it waits for", async () =
   ];
   const view = renderWith(timelineRead(tasks), [
     milestone({ id: "m1", name: "First part", order: 0, tasks: ["a"] }),
-    milestone({ id: "m2", name: "Second part", order: 1, tasks: ["b"] }),
+    milestone({
+      id: "m2",
+      issue_details: [
+        {
+          closed_at: null,
+          due_date: null,
+          key: "OTHER-2",
+          status: "in_progress",
+          title: "Sign the build",
+        },
+        {
+          closed_at: new Date(TIMELINE_NOW - 24 * HOUR).toISOString(),
+          due_date: null,
+          key: "OTHER-3",
+          status: "done",
+          title: "Ship the image",
+        },
+      ],
+      issues: ["OTHER-2", "OTHER-3"],
+      name: "Second part",
+      omitted_issues: 1,
+      order: 1,
+      tasks: ["b"],
+      waits_for: { issues: ["OTHER-9"], milestones: [], omitted_issues: 2 },
+    }),
   ]);
   try {
     const row = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:m2"]');
@@ -273,7 +304,98 @@ test("a milestone's opened details name the milestones it waits for", async () =
     await user.click(button);
     await waitFor(() =>
       expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
-        "Waits for First part."
+        "Waits for First part, OTHER-9 and 2 more."
+      )
+    );
+    const members = [...(row?.querySelectorAll("[data-timeline-milestone-member]") ?? [])];
+    expect(members.map((member) => member.textContent)).toEqual([
+      `OTHER-2 Sign the build · ${statusText("in_progress")}`,
+      `OTHER-3 Ship the image · closed ${day(TIMELINE_NOW - 24 * HOUR)}`,
+    ]);
+    expect(members[0]?.querySelector("a")?.getAttribute("href")).toContain("OTHER-2");
+    expect(row?.querySelector("[data-timeline-milestone-members]")?.textContent).toContain(
+      "and 1 more"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a milestone says the owner's expected day: late in red after its due day, the first day in quiet words when it moved, and red when the day has passed and it is not done; its details name who set it", async () => {
+  const user = userEvent.setup();
+  const today = new Date(TIMELINE_NOW);
+  const dueDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 10 * 60 }),
+    timelineTask("b", { estimate_minutes: 10 * 60 }),
+    timelineTask("c", { estimate_minutes: 10 * 60 }),
+  ];
+  const at = (hours: number) => new Date(TIMELINE_NOW + hours * HOUR).toISOString();
+  const view = renderWith(timelineRead(tasks), [
+    milestone({
+      due_date: dueDate,
+      expected_at: at(48),
+      expected_first_at: at(48),
+      expected_set_at: at(-24),
+      expected_set_by: { id: "lead@example.test", kind: "user" },
+      id: "late",
+      name: "Late part",
+      order: 0,
+      tasks: ["a"],
+    } as Partial<MilestoneRead>),
+    milestone({
+      expected_at: at(72),
+      expected_first_at: at(24),
+      id: "moved",
+      name: "Moved part",
+      order: 1,
+      tasks: ["b"],
+    } as Partial<MilestoneRead>),
+    milestone({
+      expected_at: at(-24),
+      id: "passed",
+      name: "Passed part",
+      order: 2,
+      tasks: ["c"],
+    } as Partial<MilestoneRead>),
+  ]);
+  try {
+    const facts = (id: string) =>
+      view.container.querySelector(
+        `[data-timeline-task="milestone:${id}"] [data-timeline-milestone-facts]`
+      );
+    const tone = (id: string, look: string) =>
+      [...(facts(id)?.querySelectorAll(`.${look}`) ?? [])].map((part) => part.textContent);
+    const todayWords = day(Date.parse(`${dueDate}T12:00:00`));
+    expect(facts("late")?.textContent).toBe(
+      `Late: due ${todayWords}. Expected ${day(TIMELINE_NOW + 48 * HOUR)}.`
+    );
+    expect(tone("late", "text-page-failed")).toEqual([`Late: due ${todayWords}.`]);
+    expect(
+      view.container.querySelector(
+        '[data-timeline-task="milestone:late"] [data-timeline-milestone-due]'
+      )
+    ).not.toBeNull();
+    expect(facts("moved")?.textContent).toBe(
+      `No due day. Expected ${day(TIMELINE_NOW + 72 * HOUR)}, first said ${day(TIMELINE_NOW + 24 * HOUR)}.`
+    );
+    expect(tone("moved", "text-page-failed")).toEqual([]);
+    expect(tone("moved", "text-page-quiet")).toEqual([
+      ` first said ${day(TIMELINE_NOW + 24 * HOUR)}.`,
+    ]);
+    expect(facts("passed")?.textContent).toBe(
+      `No due day. Expected ${day(TIMELINE_NOW - 24 * HOUR)}, not done.`
+    );
+    expect(tone("passed", "text-page-failed")).toEqual([
+      ` Expected ${day(TIMELINE_NOW - 24 * HOUR)}, not done.`,
+    ]);
+    const row = view.container.querySelector<HTMLElement>('[data-timeline-task="milestone:late"]');
+    const button = row?.querySelector<HTMLElement>("[data-timeline-milestone-name] button");
+    if (button === null || button === undefined) throw new Error("no disclosure button");
+    if (row?.getAttribute("aria-expanded") !== "true") await user.click(button);
+    await waitFor(() =>
+      expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
+        `Estimate set by lead@example.test on ${day(TIMELINE_NOW - 24 * HOUR)}.`
       )
     );
   } finally {

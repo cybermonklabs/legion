@@ -20,14 +20,29 @@ export interface MilestoneSpans {
   readonly worked: Span | undefined;
 }
 
+type Actor = MilestoneRead["updated_by"];
+
+export interface MilestoneEstimate {
+  readonly at: number;
+  readonly firstAt: number | undefined;
+  readonly setAt: number | undefined;
+  readonly setBy: Actor | undefined;
+}
+
+export type MilestoneMember = MilestoneRead["issue_details"][number];
+
 export interface MilestoneItem {
+  readonly estimate: MilestoneEstimate | undefined;
   readonly key: string;
+  readonly members: readonly MilestoneMember[];
+  readonly membersMore: number;
   readonly milestone: MilestoneRead;
   readonly sign: TaskState;
   readonly spans: MilestoneSpans;
   readonly standing: MilestoneStanding;
   readonly tasks: readonly TimelineTask[];
   readonly waitsFor: readonly string[];
+  readonly waitsMore: number;
 }
 
 export type MilestoneRank =
@@ -65,37 +80,40 @@ function signOf(standing: MilestoneStanding, now: number): TaskState {
     : "not_started";
 }
 
-interface Waiting {
-  readonly key: string;
-  readonly standing: MilestoneStanding;
+function timeOf(milestone: MilestoneRead, field: string): number | undefined {
+  const value: unknown = Reflect.get(milestone, field);
+  return typeof value === "string" ? instant(value) : undefined;
 }
 
-function waitPairs<T extends Waiting>(items: readonly T[]): readonly (readonly [T, T])[] {
-  const owner = new Map<string, T>();
-  for (const item of items) {
-    for (const task of item.standing.found) owner.set(task.key, item);
-  }
-  const pairs = new Map<string, readonly [T, T]>();
-  for (const item of items) {
-    for (const task of item.standing.found) {
-      if (isDone(task)) continue;
-      for (const need of task.needs) {
-        const from = owner.get(need);
-        if (from === undefined || from === item) continue;
-        const needed = from.standing.found.find((one) => one.key === need);
-        if (needed === undefined || isDone(needed)) continue;
-        pairs.set(`${from.key} ${item.key}`, [from, item]);
-      }
-    }
-  }
-  return [...pairs.values()];
+function actorOf(milestone: MilestoneRead, field: string): Actor | undefined {
+  const value: unknown = Reflect.get(milestone, field);
+  if (typeof value !== "object" || value === null) return undefined;
+  const id: unknown = Reflect.get(value, "id");
+  const kind: unknown = Reflect.get(value, "kind");
+  return typeof id === "string" && typeof kind === "string" ? (value as Actor) : undefined;
 }
 
-export function milestoneSpans(
-  standing: MilestoneStanding,
-  planned: ReadonlyMap<string, Span>,
-  now: number
-): MilestoneSpans {
+export function milestoneEstimate(milestone: MilestoneRead): MilestoneEstimate | undefined {
+  const at = timeOf(milestone, "expected_at");
+  if (at === undefined) return undefined;
+  return {
+    at,
+    firstAt: timeOf(milestone, "expected_first_at"),
+    setAt: timeOf(milestone, "expected_set_at"),
+    setBy: actorOf(milestone, "expected_set_by"),
+  };
+}
+
+function waitsOf(milestone: MilestoneRead) {
+  const waits: Partial<MilestoneRead["waits_for"]> | undefined = milestone.waits_for;
+  return {
+    issues: waits?.issues ?? [],
+    milestones: waits?.milestones ?? [],
+    more: waits?.omitted_issues ?? 0,
+  };
+}
+
+function workedSpan(standing: MilestoneStanding, now: number): Span | undefined {
   const starts = standing.found.flatMap((task) =>
     task.runs.flatMap((run) => {
       if (run.role === "plan" || run.retrospective) return [];
@@ -110,14 +128,40 @@ export function milestoneSpans(
     ...starts.map((span) => span.to)
   );
   const to = state.kind === "done" ? state.at : state.kind === "finished" ? lastDone : now;
-  const worked = from === undefined || to < from ? undefined : { from, to };
-  if (state.kind !== "open" || state.finish === undefined) return { expected: undefined, worked };
-  const waiting = standing.found.flatMap((task) =>
-    isDone(task) ? [] : (planned.get(task.key)?.from ?? [])
-  );
-  const start = worked !== undefined ? now : waiting.length === 0 ? now : Math.min(...waiting);
-  const end = state.finish.at;
-  return { expected: end > start ? { from: start, to: end } : undefined, worked };
+  return from === undefined || to < from ? undefined : { from, to };
+}
+
+interface Waiting {
+  readonly key: string;
+  readonly milestone: MilestoneRead;
+  readonly standing: MilestoneStanding;
+}
+
+function waitPairs<T extends Waiting>(items: readonly T[]): readonly (readonly [T, T])[] {
+  const owner = new Map<string, T>();
+  for (const item of items) {
+    for (const task of item.standing.found) owner.set(task.key, item);
+  }
+  const byId = new Map(items.map((item) => [item.milestone.id, item]));
+  const pairs = new Map<string, readonly [T, T]>();
+  for (const item of items) {
+    for (const task of item.standing.found) {
+      if (isDone(task)) continue;
+      for (const need of task.needs) {
+        const from = owner.get(need);
+        if (from === undefined || from === item) continue;
+        const needed = from.standing.found.find((one) => one.key === need);
+        if (needed === undefined || isDone(needed)) continue;
+        pairs.set(`${from.key} ${item.key}`, [from, item]);
+      }
+    }
+    for (const id of waitsOf(item.milestone).milestones) {
+      const from = byId.get(id);
+      if (from === undefined || from === item || finished(from.standing)) continue;
+      pairs.set(`${from.key} ${item.key}`, [from, item]);
+    }
+  }
+  return [...pairs.values()];
 }
 
 export function milestoneItems(
@@ -133,13 +177,17 @@ export function milestoneItems(
     .map((milestone) => {
       const standing = milestoneStanding(milestone, all, planned, now, clock, ratio);
       const found = new Set(standing.found.map((task) => task.key));
+      const read: Partial<MilestoneRead> = milestone;
       return {
+        estimate: milestoneEstimate(milestone),
         key: milestoneRowKey(milestone.id),
+        members: read.issue_details ?? [],
+        membersMore: read.omitted_issues ?? 0,
         milestone,
         sign: signOf(standing, now),
-        spans: milestoneSpans(standing, planned, now),
         standing,
         tasks: own.filter((task) => found.has(task.key)),
+        worked: workedSpan(standing, now),
       };
     })
     .sort(
@@ -150,12 +198,24 @@ export function milestoneItems(
         one.milestone.id.localeCompare(other.milestone.id)
     );
   const pairs = waitPairs(items);
-  return items.map((item) => ({
-    ...item,
-    waitsFor: items
-      .filter((from) => pairs.some(([one, to]) => one === from && to === item))
-      .map((from) => from.milestone.name),
-  }));
+  return items.map((whole) => {
+    const { worked, ...item } = whole;
+    const waited = items.filter((from) => pairs.some(([one, to]) => one === from && to === whole));
+    const at = item.estimate?.at;
+    const after = Math.max(now, ...waited.flatMap((from) => from.estimate?.at ?? []));
+    const from = item.sign === "not_started" && at !== undefined && after < at ? after : now;
+    const waits = waitsOf(item.milestone);
+    return {
+      ...item,
+      spans: {
+        expected:
+          !finished(item.standing) && at !== undefined && at > from ? { from, to: at } : undefined,
+        worked,
+      },
+      waitsFor: [...waited.map((one) => one.milestone.name), ...waits.issues],
+      waitsMore: waits.more,
+    };
+  });
 }
 
 export function milestoneRanks(
