@@ -751,8 +751,6 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			counts[sql]++
 		}
 		matches := make(map[string][]int)
-		// PostgreSQL skips the rest of a pipeline after a statement fails, so a call whose wire
-		// shows a failure can have fewer wire statements than pgx statements.
 		stopped := false
 		for i := call.first; i < call.end; i++ {
 			if sql := statements[i].SQL; counts[sql] != 0 {
@@ -801,8 +799,6 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 	)
 	open := make(map[*pgx.Conn]phase)
 	lifted := make(map[*pgx.Conn]bool)
-	// storetest records one wire statement for each statement of a simple query, each with the
-	// query's whole text, so a lift of two statements shows twice.
 	type owed struct {
 		sql  string
 		left int
@@ -877,9 +873,6 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 				t.Errorf("%q without a recorded BEGIN", sql)
 			}
 			delete(open, conn)
-		// advisorystore.Batch sends this read of the server's clock first in each part that holds
-		// a take, so a room transaction that begins in that part has the read ahead of its BEGIN,
-		// in the same pipeline. The read takes no lock.
 		case open[conn] == outside && sql == backgroundBatchClock && !statement.Failed:
 			clocked[conn] = true
 		case open[conn] == outside:

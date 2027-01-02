@@ -36,8 +36,6 @@ func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
 	waiter := settlementFixtureWithin(t, 4*time.Second)
 	storetest.WaitForLockWaiters(waiter, holder, 1)
-	// The wait queues in slices of lock_timeout, so it can be between two slices when the
-	// cancel reads pg_locks.
 	cancelling := testwait.Context(settlementFixtureWithin(t, 4*time.Second))
 	testwait.Until(t, "the cancel of the wake's settlement wait", func() (bool, bool) {
 		var canceled bool

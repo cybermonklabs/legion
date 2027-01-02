@@ -407,7 +407,6 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 			}
 			client, proxy := net.Pipe()
 			relays.Go(func() { relayBackgroundPG(t, lifetime, proxy, server) })
-			// The wire observer admits only a connection that reached the fixture's own address.
 			return relayedBackgroundConn{Conn: client, remote: server.RemoteAddr()}, nil
 		}
 	})

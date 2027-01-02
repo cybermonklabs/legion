@@ -152,7 +152,6 @@ func withoutDeleteOffUnknownTo(before, now string) string {
 	if json.Unmarshal([]byte(before), &was) != nil || json.Unmarshal([]byte(now), &is) != nil {
 		return now
 	}
-	// A build that serves no document delete writes no document_delete; false says the same.
 	if _, held := was["document_delete"]; held || is["document_delete"] != false {
 		return now
 	}
