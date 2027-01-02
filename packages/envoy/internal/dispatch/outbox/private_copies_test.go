@@ -105,7 +105,7 @@ func TestAPrivateCopyAsksBeforeItIsSent(t *testing.T) {
 		execAll(t, database, `insert into projects (key, name, default_assignee, owner, visibility) values ('OTHER', 'Other', 'alice', 'alice', 'private')`)
 		execAll(t, database, after...)
 		publisher := &recordingPublisher{}
-		deps := Deps{Store: database, Publisher: batchingPublisher{publisher, stored}, PrivateCopyRefusal: envoy.refusal}
+		deps := Deps{Store: database, Publisher: batchingPublisher{publisher, stored}, PrivateCopyRefusal: envoy.refusal, OwnSubjectEvents: wholeOwnSubjects}
 		holder := holding(t, deps).instance
 		return rig{database: database, replies: replies, publisher: publisher, scan: func() {
 			t.Helper()
