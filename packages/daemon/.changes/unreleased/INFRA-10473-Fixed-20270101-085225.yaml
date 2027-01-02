@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  The tester role prompt no longer says that a deployment containing the required merge is enough
+  for a live check. It now says that the program must run a commit on the branch the check is
+  compared with that contains any merge the check requires. The architect role prompt adds that a
+  check that reads production needs its pass to stand at the current deployment, which needs that
+  deployment to run a commit on that branch. Dispatch counts no result at a deployment off that
+  branch, such as a hotfix build, even when the build contains the merge.
+time: 2027-01-01T08:52:25Z
+custom:
+    Issue: INFRA-10473

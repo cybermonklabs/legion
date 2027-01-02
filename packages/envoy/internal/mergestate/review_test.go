@@ -29,7 +29,8 @@ func confirmedRecord(now time.Time) Record {
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}
 	r.Apply(a, now)
 	r.Apply(a, now.Add(ConfirmWait))
-	r.Published("h", []string{"s1"})
+	r.Published("h")
+	r.recordDelivery("h", "s1")
 	return r
 }
 
@@ -60,7 +61,8 @@ func TestReviewReturningSHAKeepsDeliveryHistory(t *testing.T) {
 		at := now.Add(time.Duration(2*i+2) * ConfirmWait)
 		r.Apply(a, at)
 		r.Apply(a, at.Add(ConfirmWait))
-		r.Published(a.Head, []string{"s1"})
+		r.Published(a.Head)
+		r.recordDelivery(a.Head, "s1")
 	}
 	r.Owe("")
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}
@@ -122,7 +124,7 @@ type clockedGitHub struct {
 	t     *testing.T
 }
 
-func (g *clockedGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *clockedGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
 	if g.calls > 1 {
 		for _, p := range pulls {
@@ -145,7 +147,7 @@ func TestReviewLaterChunksHaveFreshClaims(t *testing.T) {
 		}
 	}
 	gh := &clockedGitHub{b: b, now: &now, t: t}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }}
+	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }}
 	for range 2 {
 		reader.Pass(context.Background())
 	}

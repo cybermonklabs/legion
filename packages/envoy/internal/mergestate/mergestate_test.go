@@ -2,7 +2,9 @@ package mergestate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"maps"
 	"slices"
@@ -11,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var testPR = PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
@@ -41,7 +45,7 @@ func pullRequestBody(action, state, base string) map[string]any {
 	}
 }
 
-func readRecord(t *testing.T, b *memBucket, p PullRequest) (Record, bool) {
+func readRecord(t testing.TB, b *memBucket, p PullRequest) (Record, bool) {
 	t.Helper()
 	value, _, err := b.Get(Key(p))
 	if err != nil {
@@ -106,6 +110,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	if err := l.Observe(context.Background(), "push", push); err != nil {
 		t.Fatal(err)
 	}
+	if err := l.WorkPushes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
 		if due := r.Due(l.now()); due != want {
@@ -137,7 +144,8 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	if !r.Apply(answer("h1", Conflicting, 1), t0.Add(140*time.Second)) || r.Pending == nil || r.Standing == nil {
 		t.Fatalf("two CONFLICTING reads a minute apart decided no event: %+v", r)
 	}
-	r.Published("h1", []string{"s1"})
+	r.Published("h1")
+	r.recordDelivery("h1", "s1")
 	r.Owe("")
 	if r.Apply(answer("h1", Conflicting, 2), t0.Add(10*time.Minute)) || r.Pending != nil {
 		t.Fatalf("a told head was decided again: %+v", r)
@@ -226,6 +234,19 @@ func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
 	if answers, err := ParseAnswer(pulls, []byte(`{"data":null,"errors":[{"message":"Something went wrong"}]}`)); err == nil || answers != nil || !strings.Contains(err.Error(), "Something went wrong") {
 		t.Errorf("a refused query answered %v, %v; want GitHub's error and no answers", answers, err)
 	}
+	for name, tc := range map[string]struct {
+		errors  string
+		refused bool
+	}{
+		"each does not exist": {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r0","p2147483647"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, false},
+		"one is refused":      {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"RESOURCE_LIMITS_EXCEEDED","path":["r0","p2147483647"],"message":"too much"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+		"one has no error":    {`{"type":"NOT_FOUND","path":["r0","p6932"],"message":"no such"},{"type":"NOT_FOUND","path":["r1"],"message":"no such"}`, true},
+	} {
+		answers, err := ParseAnswer(pulls, []byte(`{"data":{"r0":{"p6932":null,"p2147483647":null},"r1":null},"errors":[`+tc.errors+`]}`))
+		if refused := err != nil && answers == nil; refused != tc.refused || !refused && len(answers) != len(pulls) {
+			t.Errorf("no pull request can be read and %s: %v, %v; want the query to fail: %t", name, answers, err, tc.refused)
+		}
+	}
 
 	tooMany := make([]PullRequest, QueryChunk+1)
 	for i := range tooMany {
@@ -263,7 +284,7 @@ func TestTheReaderReadsDueRecordsAHundredToAQuery(t *testing.T) {
 	}
 	unanswered := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "1"}
 	gh := &countingGitHub{fail: unanswered}
-	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	reader := &Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
 	for range 4 {
 		now = now.Add(PassInterval)
 		reader.Pass(context.Background())
@@ -296,7 +317,7 @@ type countingGitHub struct {
 	fail  PullRequest
 }
 
-func (g *countingGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *countingGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	if err := CheckPulls(pulls); err != nil {
 		return Read{}, err
 	}
@@ -305,6 +326,14 @@ func (g *countingGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Re
 	delete(read.Answers, g.fail)
 	return read, nil
 }
+
+func ownerID(owner string) int64 {
+	sum := fnv.New32a()
+	_, _ = sum.Write([]byte(strings.ToLower(owner)))
+	return int64(sum.Sum32()) + 1
+}
+
+func byOwner(_ context.Context, owner, _ string) (int64, error) { return ownerID(owner), nil }
 
 func readEach(pulls []PullRequest, answer Answer) Read {
 	read := Read{Answers: make(map[PullRequest]Answer, len(pulls)), Sent: true}
@@ -350,6 +379,7 @@ func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 		"notifications.github.>":                                        false,
 		"notifications.github.cybermonklabs.legion.pr.06058.>":          false,
 		"notifications.github.*.legion.pr.6058.>":                       false,
+		"notifications.github.cybermonklabs.legion\x01.pr.6058.>":       false,
 	} {
 		p, ok := NamesPullRequest(pattern)
 		if ok != want || (ok && p != testPR) {
@@ -404,26 +434,241 @@ func TestALateSubscriberGetsOneCopy(t *testing.T) {
 	}
 }
 
-func TestAFailedPublishKeepsTheEventPending(t *testing.T) {
-	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
-	l.Publisher = failingPublisher{}
-	if _, _, err := update(b, testPR, true, func(r *Record) error {
-		r.Pending = &Event{Head: "h", Base: "main", ConfirmedAt: 1}
+func pendingConflict(t *testing.T, b *memBucket, p PullRequest) Event {
+	t.Helper()
+	event := Event{Head: "h", Base: "main", ConfirmedAt: 1}
+	if _, _, err := update(b, p, true, func(r *Record) error {
+		r.Pending = &event
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.PublishPending(context.Background()); err == nil {
-		t.Fatal("a failed publish answered no error")
-	}
-	if r, _ := readRecord(t, b, testPR); r.Pending == nil {
-		t.Fatal("a failed publish cleared the pending event")
+	return event
+}
+
+func TestAFailedPublishKeepsTheEventPending(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(*Listener)
+	}{
+		{"on the agent subject", func(l *Listener) { l.Publisher = failingPublisher{} }},
+		{"on the merge-state form", func(l *Listener) { l.Forms = failingPublisher{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+			tc.fail(l)
+			pendingConflict(t, b, testPR)
+			if err := l.PublishPending(context.Background()); err == nil {
+				t.Fatal("a failed publish answered no error")
+			}
+			if r, _ := readRecord(t, b, testPR); r.Pending == nil {
+				t.Fatal("a failed publish cleared the pending event")
+			}
+		})
 	}
 }
 
 type failingPublisher struct{}
 
 func (failingPublisher) Publish(contracts.Envelope) error { return errors.New("the bus refused it") }
+
+func (failingPublisher) PublishStoredAs(context.Context, string, contracts.Envelope, string) error {
+	return errors.New("the bus refused it")
+}
+
+type formCopy struct {
+	subject, msgID string
+	item           contracts.Envelope
+}
+
+type formStream struct{ stored []formCopy }
+
+func (s *formStream) PublishStoredAs(_ context.Context, subject string, item contracts.Envelope, msgID string) error {
+	s.stored = append(s.stored, formCopy{subject: subject, msgID: msgID, item: item})
+	return nil
+}
+
+// TestACopyOnItsFormIsTheAgentSubjectsCopy proves that a copy on the merge-state form keeps the topic,
+// the payload and the message id of the copy on the agent subject. The stream therefore stores one of
+// the two copies.
+func TestACopyOnItsFormIsTheAgentSubjectsCopy(t *testing.T) {
+	t.Parallel()
+	dotted := PullRequest{Owner: "acme", Repo: "widgets.js", Number: "7"}
+	l, b, agent := newTestListener(staticSubscribers{dotted: {"ses_dotted"}})
+	forms := &formStream{}
+	l.Forms = forms
+	event := pendingConflict(t, b, dotted)
+
+	if err := l.PublishPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(forms.stored) != 1 || len(agent.stored) != 0 {
+		t.Fatalf("stored %d copies on the form and %d on the agent subject, want one on the form alone", len(forms.stored), len(agent.stored))
+	}
+	got, today := forms.stored[0], Copy(dotted, event, "ses_dotted")
+	if want := "notifications.github._._.merge_state.ses_dotted.acme.widgets_js.7"; got.subject != want {
+		t.Errorf("the copy lies on %s, want %s", got.subject, want)
+	}
+	if want := bus.KeyedMsgID(today, contracts.LegacyAgentSubject("ses_dotted")); got.msgID != want {
+		t.Errorf("the copy's message id is %q, want the agent subject's copy's %q", got.msgID, want)
+	}
+	if got.item.Topic != contracts.LegacyAgentSubject("ses_dotted") || got.item.DedupeKey != today.DedupeKey || got.item.Payload != today.Payload {
+		t.Errorf("the copy is %+v, want the topic, dedupe key and payload of %+v", got.item, today)
+	}
+	var payload Payload
+	if err := json.Unmarshal([]byte(got.item.Payload), &payload); err != nil || payload.Repo != "acme/widgets.js" {
+		t.Errorf("the payload names the repository %q (%v), want GitHub's own name acme/widgets.js", payload.Repo, err)
+	}
+}
+
+// TestTheQueueGoesOnBehindACopyItsFormCannotName proves that a copy whose subject cannot be built ends
+// in one ERROR line and leaves the queue, so the copies behind it are stored, each once.
+func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
+	t.Parallel()
+	unnamed := PullRequest{Owner: "acme", Repo: "widgets", Number: "07"}
+	const session = "ses:unnameable"
+	l, b, agent := newTestListener(staticSubscribers{testPR: {"s1", session, "s3"}, unnamed: {"s4"}})
+	logs, forms := &logtest.Buffer{}, &formStream{}
+	l.Log, l.Forms = slog.New(slog.NewJSONHandler(logs, nil)), forms
+	pendingConflict(t, b, testPR)
+	pendingConflict(t, b, unnamed)
+
+	for range 2 {
+		if err := l.PublishPending(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var subjects []string
+	for _, stored := range forms.stored {
+		subjects = append(subjects, stored.subject)
+	}
+	if want := []string{
+		"notifications.github._._.merge_state.s1.cybermonklabs.legion.6058",
+		"notifications.github._._.merge_state.s3.cybermonklabs.legion.6058",
+	}; !slices.Equal(subjects, want) || len(agent.stored) != 0 {
+		t.Errorf("stored %q and %d copies on agent subjects, want %q alone", subjects, len(agent.stored), want)
+	}
+	ended := map[[2]any]int{}
+	for line := range strings.Lines(logs.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode the line %q: %v", line, err)
+		}
+		if record["level"] == slog.LevelError.String() {
+			ended[[2]any{record["pull_request"], record["session_id"]}]++
+		}
+	}
+	if want := map[[2]any]int{{"cybermonklabs/legion#6058", session}: 1, {"acme/widgets#07", "s4"}: 1}; !maps.Equal(ended, want) {
+		t.Errorf("the ERROR lines name %v, want %v:\n%s", ended, want, logs.String())
+	}
+	for _, p := range []PullRequest{testPR, unnamed} {
+		if r, _ := readRecord(t, b, p); r.Pending != nil || len(r.Queued) != 0 {
+			t.Errorf("%s/%s still owes %+v and queues %+v, want nothing left", p.Owner, p.Repo, r.Pending, r.Queued)
+		}
+	}
+}
+
+func TestAnUnnameableCopyLogsOneErrorOnceRemovedFromTheQueue(t *testing.T) {
+	t.Parallel()
+	const session = "ses:unnameable"
+	b := &failMarkBucket{memBucket: newMemBucket()}
+	logs, forms := &logtest.Buffer{}, &formStream{}
+	l := &Listener{
+		Bucket:      b,
+		Subscribers: staticSubscribers{testPR: {session}},
+		Publisher:   &memStream{stored: map[string]contracts.Envelope{}},
+		Forms:       forms,
+		Log:         slog.New(slog.NewJSONHandler(logs, nil)),
+	}
+	event := pendingConflict(t, b.memBucket, testPR)
+	if _, err := l.queueCopies(testPR, event, []string{session}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := update(b, testPR, false, func(r *Record) error {
+		r.Pending = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	countErrors := func() int {
+		n := 0
+		for line := range strings.Lines(logs.String()) {
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("decode line %q: %v", line, err)
+			}
+			if record["level"] == slog.LevelError.String() {
+				n++
+			}
+		}
+		return n
+	}
+
+	queued, _ := readRecord(t, b.memBucket, testPR)
+	b.fail = true
+	for range 2 {
+		if err := l.PublishPending(context.Background()); err == nil {
+			t.Fatal("PublishPending succeeded while bucket Update failed, want an error")
+		}
+	}
+	if got := countErrors(); got != 0 {
+		t.Errorf("failed removals logged %d ERROR lines, want 0:\n%s", got, logs.String())
+	}
+
+	b.fail = false
+	for range 2 {
+		if err := l.PublishPending(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countErrors(); got != 1 {
+		t.Errorf("removal logged %d ERROR lines, want 1:\n%s", got, logs.String())
+	}
+	_, revision, err := b.Get(Key(testPR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.publishQueued(queued); err != nil {
+		t.Fatal(err)
+	}
+	if got := countErrors(); got != 1 {
+		t.Errorf("another listener that read the queue before the removal took the lines to %d, want 1:\n%s", got, logs.String())
+	}
+	if _, after, err := b.Get(Key(testPR)); err != nil || after != revision {
+		t.Errorf("that listener took the record from revision %d to %d (%v), want no write", revision, after, err)
+	}
+	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
+		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)
+	}
+	t.Run("another listener removes the record before the write", func(t *testing.T) {
+		if _, _, err := update(b, testPR, true, func(r *Record) error {
+			*r = queued
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		l.Bucket = &raceBucket{Bucket: b, key: Key(testPR), before: func() {
+			if err := l.publishQueued(queued); err != nil {
+				t.Fatal(err)
+			}
+			_, revision, err := b.Get(Key(testPR))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Delete(Key(testPR), revision); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		if err := l.publishQueued(queued); err != nil {
+			t.Fatal(err)
+		}
+		if got := countErrors(); got != 2 {
+			t.Errorf("the removal and losing writer logged %d ERROR lines, want 2 total:\n%s", got, logs.String())
+		}
+	})
+}
 
 func TestTheRecordKeyIsItsOwn(t *testing.T) {
 	key := Key(PullRequest{Owner: "a.b", Repo: "c", Number: "7"})

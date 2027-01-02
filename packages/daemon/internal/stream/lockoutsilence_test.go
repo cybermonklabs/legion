@@ -141,7 +141,7 @@ func TestAnOlderConnectionThatSendsAnyFrameIsNotEnded(t *testing.T) {
 			older.writeRaw(line)
 			if line == "not json\n" {
 				awaitRecord(t, h.logs, "worker-stream: ignoring a line that is not a JSON object")
-			} else if event := h.next(); event != (TurnEnd{Claim: testClaim}) {
+			} else if event := h.next(); event != (TurnEnd{Claim: testClaim, Generation: 3}) {
 				t.Fatalf("event = %#v, want turn end", event)
 			}
 			clock.advance(olderSilence)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A claim's current process takes its worker stream from an older process, which is told to stop.
 # The driver, packages/daemon/internal/daemon/lockout_live_test.go, runs the whole daemon on the
-# rig (packages/daemon/internal/daemon/RIG.md), three real Oh My Pi implementers and the daemon's
+# rig (startRig in rig_live_test.go beside it), three real Oh My Pi implementers and the daemon's
 # controller, each under legion worker-shim, on the model gateway:
 #   step1  A reported gone while running: shutdown at B's first hello, A ends within its grace,
 #          B binds after A closes and answers get_state, A's stale close causes no process probe.

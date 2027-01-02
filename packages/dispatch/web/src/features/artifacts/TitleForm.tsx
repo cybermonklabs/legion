@@ -1,3 +1,4 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import {
   type FormEvent,
   type ReactNode,
@@ -8,12 +9,14 @@ import {
   useState,
 } from "react";
 
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
+import { dangerText, pressClearance } from "../../theme/shell-classes";
+import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
+  readonly checking?: boolean;
   readonly formLabel: string;
   readonly onCancel: () => void;
   readonly pending: boolean;
@@ -39,6 +42,7 @@ type TitleControl =
 
 function TitleFields({
   busyLabel,
+  checking = false,
   formLabel,
   onCancel,
   onSubmit,
@@ -58,10 +62,11 @@ function TitleFields({
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
   const [draft, setDraft] = useState("");
+  const busy = pending || checking;
   return (
     <form
       aria-label={formLabel}
-      className="flex w-full min-w-0 flex-wrap items-center gap-2"
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={
         onSubmit ??
         ((event) => {
@@ -71,39 +76,37 @@ function TitleFields({
       }
       ref={formRef}
     >
-      <label className="block min-w-48 flex-1">
-        <span className="sr-only">Title</span>
-        <input
-          aria-label="Title"
-          className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
-          onChange={(event) => {
-            const typed = event.target.value;
-            if (onTitleSubmit !== undefined) setDraft(typed);
-            onTitleChange?.(typed);
-          }}
-          placeholder="Title"
-          ref={titleBox}
-          required
-          value={title ?? draft}
-        />
-      </label>
-      <RefusableButton
-        busy={pending ? busyLabel : undefined}
-        className="min-h-11 shrink-0"
-        refusal={refusal}
-        refusalShownBy={refusalShownBy}
+      <div className="min-w-48 flex-1">
+        <Field label="Title" labelHidden>
+          <Input
+            onChange={(event) => {
+              const typed = event.target.value;
+              if (onTitleSubmit !== undefined) setDraft(typed);
+              onTitleChange?.(typed);
+            }}
+            placeholder="Title"
+            ref={titleBox}
+            required
+            value={title ?? draft}
+          />
+        </Field>
+      </div>
+      <Button
+        onClick={armHeldClick}
+        pending={busy}
+        refused={
+          refusal !== null && refusalShownBy !== undefined
+            ? { id: refusalShownBy, words: refusal }
+            : (refusal ?? undefined)
+        }
         type="submit"
+        variant="primary"
       >
-        {submitLabel}
-      </RefusableButton>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        disabled={pending}
-        onClick={onCancel}
-        type="button"
-      >
+        {busy ? busyLabel : submitLabel}
+      </Button>
+      <Button onClick={onCancel} pending={pending} variant="link">
         Cancel
-      </button>
+      </Button>
       {problem === undefined ? null : (
         <p className={`w-full text-sm ${dangerText}`} role="alert">
           {problem}
@@ -115,15 +118,15 @@ function TitleFields({
 
 export function TitleForm({
   children,
-  idle,
   open,
   opener,
+  unanswered,
   ...fields
 }: {
   readonly children?: ReactNode;
-  readonly idle: ReactNode;
   readonly open: boolean;
   readonly opener?: () => HTMLElement | null;
+  readonly unanswered?: string;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
@@ -141,8 +144,12 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
-      {children}
+      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : children}
+      {unanswered === undefined ? null : (
+        <div className="w-full">
+          <LandedWithoutAnswer what={unanswered} />
+        </div>
+      )}
     </div>
   );
 }

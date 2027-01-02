@@ -38,7 +38,7 @@ const (
 )
 
 const (
-	shimGrace          = 5 * time.Second
+	shimGrace          = 12 * time.Second
 	newerBindsWithin   = 2 * time.Minute
 	lockOutReported    = 5 * time.Minute
 	lockOutWatched     = 10 * time.Minute

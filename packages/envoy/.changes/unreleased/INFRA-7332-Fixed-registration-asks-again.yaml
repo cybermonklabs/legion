@@ -1,0 +1,8 @@
+kind: Fixed
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-7332
+body: |-
+  A registration that is refused for a topic of a private project is now also answered 503, and asks
+  again, where the listener cannot read the list of private projects to judge the roles that the
+  session holds.

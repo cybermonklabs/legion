@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/mergestate dispatch://INFRA-7349
 package main
 
 import (
@@ -30,13 +28,11 @@ const (
 type mergeStateReads struct {
 	reader   *mergestate.Reader
 	takeHold func(context.Context) (mergestate.Hold, error)
-}
-
-func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
-	return m.reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
+	watch    func(context.Context)
 }
 
 func (m *mergeStateReads) Run(ctx context.Context) {
+	go m.watch(ctx)
 	m.reader.Run(githubrate.WithCaller(ctx, mergeStateCaller), m.takeHold)
 }
 
@@ -52,6 +48,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}
 	logger := slog.Default().With(slog.String("loop", "merge-state"))
 	bucket := &mergestate.Bound{Client: natsClient, Log: logger}
+	writes := &mergestate.Writes{}
 	reader := &mergestate.Reader{
 		Bucket: func() (mergestate.Bucket, error) {
 			if !natsClient.Connected() {
@@ -65,8 +62,11 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		NewResolver: func() mergestate.RepositoryResolver {
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
+		Wake: writes.Changed,
 	}
-	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger)}, nil
+	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger), watch: func(ctx context.Context) {
+		mergestate.WatchWrites(ctx, natsClient, logger, writes.Wrote)
+	}}, nil
 }
 
 func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context) (mergestate.Hold, error) {
@@ -83,13 +83,21 @@ func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context
 
 type appMergeStates struct{ client *githubapp.Client }
 
-func (g appMergeStates) MergeStates(ctx context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+func (g appMergeStates) MergeStates(ctx context.Context, installation int64, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	if err := mergestate.CheckPulls(pulls); err != nil {
 		return mergestate.Read{}, err
 	}
-	token, err := g.client.RepositoryToken(ctx, pulls[0].Owner, pulls[0].Repo)
+	owner, repo := pulls[0].Owner, pulls[0].Repo
+	token, err := g.client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return mergestate.Read{}, mergeStateError(err)
+	}
+	covers, err := g.Installation(ctx, owner, repo)
+	if err != nil {
+		return mergestate.Read{}, err
+	}
+	if covers != installation {
+		return mergestate.Read{}, fmt.Errorf("installation %d now covers %s/%s, and no longer installation %d", covers, owner, repo, installation)
 	}
 	query, variables := mergestate.Query(pulls)
 	body, status, _, times, err := g.client.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)

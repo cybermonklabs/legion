@@ -2,7 +2,7 @@
 
 The current process of a claim takes its worker stream from an older process, which the daemon tells to stop.
 The driver is `TestTheCurrentProcessWinsItsWorkerStreamLive` in `packages/daemon/internal/daemon/lockout_live_test.go`, behind the `e2e` build tag.
-It uses [the daemon's live-proof rig](../../../packages/daemon/internal/daemon/RIG.md): the whole daemon, a loopback PostgreSQL, the pinned Envoy listener, NATS with production's grants, three implementer claims and a controller the daemon launches.
+It uses the daemon's live-proof rig (`startRig` in `packages/daemon/internal/daemon/rig_live_test.go`): the whole daemon, a loopback PostgreSQL, the pinned Envoy listener, NATS with production's grants, three implementer claims and a controller the daemon launches.
 Each claim runs a real `legion worker-shim` around the pinned Oh My Pi, with this checkout's plugins and turns on the model gateway.
 The implementers answer their initial task and stand idle before the steps run.
 
@@ -20,7 +20,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 `LEGION_E2E_MODEL_BASE_URL` defaults to `ANTHROPIC_BASE_URL`.
 A gateway and a key are required; this proof takes no scripted model stand-in.
 It needs no tmux, container or Kubernetes context.
-Its `elsewhere` row in `.github/e2e-scripts.json` keeps it off the hosted runner, which has no gateway key.
+No CI job runs it: the hosted runner has no gateway key.
 In an issue pod, use a clone under `$TMPDIR` and the pod's own `LEGION_TEST_PG_DSN`, never the sessions database that `OMP_SESSION_SQL_DSN_FILE` names.
 
 ## The six steps

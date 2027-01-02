@@ -1,6 +1,5 @@
-import type { SearchResultKind } from "../../api/types";
-
-import { statusText } from "../project/board-model";
+import type { Query } from "../../api/paths";
+import { statusText } from "../../lib/issue-status";
 
 export interface SearchBarFilters {
   readonly project?: string;
@@ -16,16 +15,7 @@ export interface SearchFilterChip {
   readonly label: string;
 }
 
-export interface SearchRequest {
-  readonly project?: string;
-  readonly number_project?: string;
-  readonly status?: string;
-  readonly author?: string;
-  readonly updated_since?: string;
-  readonly keywords_only?: boolean;
-  readonly kind?: SearchResultKind[];
-  readonly limit?: number;
-}
+export type SearchRequest = Omit<Query<"/api/v2/search-results", "get">, "q">;
 
 function pickedDay(day: string): Date | undefined {
   const [year, month, date] = day.split("-").map(Number);
@@ -74,10 +64,10 @@ export function searchFilterChips(
 export function searchRequest(filters: SearchBarFilters, numberProject?: string): SearchRequest {
   const since = filters.updatedSince === undefined ? undefined : pickedDay(filters.updatedSince);
   return {
-    ...(filters.project === undefined ? {} : { project: filters.project }),
+    ...(filters.project === undefined ? {} : { project: [filters.project] }),
     ...(numberProject === undefined ? {} : { number_project: numberProject }),
     ...(filters.status === undefined ? {} : { status: filters.status }),
     ...(filters.author === undefined ? {} : { author: filters.author }),
-    ...(since === undefined ? {} : { updated_since: since.toISOString() }),
+    ...(since === undefined ? {} : { from: since.toISOString() }),
   };
 }

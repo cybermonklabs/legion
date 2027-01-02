@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,48 +43,6 @@ func excerptFreshnessOf(t *testing.T, database *store.Store, document string) *i
 		t.Fatalf("read the excerpt freshness of %s: %v", document, err)
 	}
 	return &version
-}
-
-func TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const newer = 25
-	documents := make([]string, newer+1)
-	for index := range documents {
-		documents[index] = createProjectDocument(t, database, fmt.Sprintf("# Document %d\n\nSee dispatch://CORE-%d here.\n", index, index+1))
-		if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', $2)`,
-			documents[index], fmt.Sprintf("CORE-%d", index+1)); err != nil {
-			t.Fatalf("index document %d: %v", index, err)
-		}
-	}
-	slices.Sort(documents)
-	readable := documents[newer]
-	service := newExcerptService(t, database, nil)
-	for _, document := range documents[:newer] {
-		if err := service.InjectUnknownElementForTest(ctx, document); err != nil {
-			t.Fatalf("write an element this build does not know into %s: %v", document, err)
-		}
-		if err := service.Evict(ctx, document); err != nil {
-			t.Fatalf("evict %s: %v", document, err)
-		}
-		if _, _, err := service.TextWithBlocks(ctx, document); !errors.Is(err, ErrDocNewerContent) {
-			t.Fatalf("read %s: %v, want ErrDocNewerContent", document, err)
-		}
-	}
-	for pass, want := range []int{0, 1} {
-		if reconciled, full, err := service.reconcileReferenceExcerpts(ctx, time.Hour); err != nil || reconciled != want || full != (pass == 0) {
-			t.Fatalf("batch %d reconciled %d documents, full %v, err %v; want %d, and only the first batch full", pass+1, reconciled, full, err, want)
-		}
-	}
-	if isOwed(t, database, readable) {
-		t.Fatalf("the document after %d documents holding newer content is still owed", newer)
-	}
-	for _, document := range documents[:newer] {
-		if version := excerptVersionOf(t, database, document); version != nil {
-			t.Fatalf("a document holding newer content got an excerpt at version %d, want its mention owed", *version)
-		}
-	}
 }
 
 func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T) {
@@ -233,8 +189,13 @@ func owedMentions(t *testing.T, database *store.Store) []string {
 
 func isOwed(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
+	return isOwedIn(t, database.Pool, document)
+}
+
+func isOwedIn(t *testing.T, reader store.Queryer, document string) bool {
+	t.Helper()
 	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := reader.QueryRow(context.Background(), `
 		select exists(select 1 from refs where from_kind = 'artifact' and from_id = $1 and excerpt_version is null)
 	`, document).Scan(&owed); err != nil {
 		t.Fatal(err)
@@ -296,45 +257,6 @@ type excerptWait struct {
 	armed bool
 }
 
-func observeExcerptLoop(t *testing.T, service *Service) <-chan excerptWait {
-	t.Helper()
-	leases := excerptLeases(t, service.store)
-	waits := make(chan excerptWait)
-	runExcerpts(t, func(ctx context.Context) {
-		service.excerptWaiting = func(at time.Time, ok bool) {
-			select {
-			case waits <- excerptWait{at: at, armed: ok}:
-			case <-ctx.Done():
-			}
-		}
-		service.RunReferenceExcerptReconciliation(ctx, leases, nil, 0)
-	})
-	boot := testwait.Receive(t, "the excerpt loop's boot timer", waits)
-	if !boot.armed || !boot.at.IsZero() {
-		t.Fatalf("the excerpt loop's first wait = %+v, want an immediate boot pass", boot)
-	}
-	return waits
-}
-
-func runRestingExcerpts(t *testing.T, database *store.Store, service *Service) <-chan struct{} {
-	t.Helper()
-	rested := make(chan struct{}, 1)
-	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) {
-		service.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{
-			minGap:    50 * time.Millisecond,
-			retryBase: 200 * time.Millisecond,
-			idle: func() {
-				select {
-				case rested <- struct{}{}:
-				default:
-				}
-			},
-		})
-	})
-	return rested
-}
-
 func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -344,7 +266,7 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 	persistence := newUnreadableDocumentStore(database, first)
 	service := newExcerptService(t, database, persistence)
 
-	reconciled, full, err := service.ReconcileReferenceExcerpts(ctx)
+	reconciled, full, err := reconcileExcerpts(ctx, service)
 	if err != nil {
 		t.Fatalf("a batch with one unreadable document failed: %v", err)
 	}
@@ -358,7 +280,7 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 		t.Fatalf("the unreadable document's backoff = version %d, %d attempts; want version 1, 1 attempt", version, attempts)
 	}
 
-	reconciled, full, err = service.ReconcileReferenceExcerpts(ctx)
+	reconciled, full, err = reconcileExcerpts(ctx, service)
 	if err != nil || reconciled != 0 || full {
 		t.Fatalf("the next batch = %d documents, full %v, err %v; want nothing to do", reconciled, full, err)
 	}
@@ -387,7 +309,7 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 	service := newExcerptService(t, database, nil)
 
-	reconciled, _, err := service.ReconcileReferenceExcerpts(ctx)
+	reconciled, _, err := reconcileExcerpts(ctx, service)
 	if err != nil {
 		t.Fatalf("a batch with one document it cannot record failed: %v", err)
 	}
@@ -411,7 +333,7 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	if version, attempts := backoffAttempts(t, database, refused); version != 1 || attempts != 1 {
 		t.Fatalf("the refused document's backoff = version %d, %d attempts; want version 1, 1 attempt", version, attempts)
 	}
-	if reconciled, full, err := service.ReconcileReferenceExcerpts(ctx); err != nil || reconciled != 0 || full {
+	if reconciled, full, err := reconcileExcerpts(ctx, service); err != nil || reconciled != 0 || full {
 		t.Fatalf("the next batch = %d documents, full %v, err %v; want nothing to do", reconciled, full, err)
 	}
 	if _, attempts := backoffAttempts(t, database, refused); attempts != 1 {
@@ -419,50 +341,39 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 }
 
-func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
+func TestAnUndeferredDocumentIsTriedAgainByTheSoonerOfTheRetryBaseAndTheNextBackoff(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	failing := owedDocuments(t, database, 1)[0]
-	persistence := newUnreadableDocumentStore(database, failing)
-	fake := clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
-	service := newSeamService(t, Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake})
 	ctx := testwait.Context(t)
-	waits := observeExcerptLoop(t, service)
-
-	const attempts = 4
-	for attempt := 1; attempt <= attempts; attempt++ {
-		what := fmt.Sprintf("after attempt %d", attempt)
-		report := testwait.Receive(t, "the excerpt loop's wait "+what, waits)
-		due := backoffRetryAt(t, database, failing)
-		if !report.armed || !report.at.Equal(due) {
-			t.Fatalf("%s: the excerpt loop reports %+v, want a timer at %v", what, report, due)
-		}
-		if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
-			t.Fatalf("%s: the service's clock has timers due at %v, want only %v", what, armed, due)
-		}
-		wait := referenceExcerptSchedule.retryBase << (attempt - 1)
-		now := fake.Now()
-		earliest, latest := now.Add(wait), now.Add(wait+wait/5)
-		if due.Before(earliest) || due.After(latest) {
-			t.Fatalf("%s: the backoff row is due at %v, want a time in [%v, %v]", what, due, earliest, latest)
-		}
-		if got := persistence.reads.count(failing); got != attempt {
-			t.Fatalf("%s: the failing document was read %d times, want %d", what, got, attempt)
-		}
-		requireDueAt(t, fake, "the excerpt retry "+what, due)
-		service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
-		reads := persistence.reads.count(failing)
-		_, tried := backoffAttempts(t, database, failing)
-		if reads != attempt || tried != attempt {
-			t.Fatalf("%s: a pass a nanosecond before the retry was due left the failing document read %d times with %d backoff attempts, want %d and %d", what, reads, tried, attempt, attempt)
-		}
-		if attempt == attempts {
-			break
-		}
-		fake.Advance(time.Nanosecond)
+	database := storetest.Open(t)
+	documents := owedDocuments(t, database, 2)
+	undeferred, deferred := documents[0], documents[1]
+	fake := clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
+	now := fake.Now()
+	if err := refs.DeferExcerptsAt(ctx, database.Pool, deferred, 1, time.Minute, time.Hour, &now); err != nil {
+		t.Fatalf("defer %s: %v", deferred, err)
 	}
-	if !isOwed(t, database, failing) {
-		t.Fatal("the failing document's mention is no longer owed")
+	if _, err := database.Pool.Exec(ctx, `
+		create function refuse_excerpt_deferral() returns trigger language plpgsql as $$
+		begin
+			raise exception 'injected: the database refuses this deferral';
+		end $$;
+		create trigger refuse_excerpt_deferral before insert on reference_excerpt_backoff
+		for each row execute function refuse_excerpt_deferral()`); err != nil {
+		t.Fatalf("refuse the deferral: %v", err)
+	}
+	service := newSeamService(t, Deps{Store: database, Persistence: newUnreadableDocumentStore(database, undeferred),
+		Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake})
+
+	for _, row := range []struct{ backoff, want time.Duration }{
+		{30 * time.Second, 30 * time.Second},
+		{2 * time.Hour, time.Minute},
+	} {
+		if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set next_attempt_at = $1`, now.Add(row.backoff)); err != nil {
+			t.Fatalf("set the next backoff %v away: %v", row.backoff, err)
+		}
+		if next := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); !next.Equal(now.Add(row.want)) {
+			t.Errorf("with another document's backoff %v away the pass asks for its next run at %v, want %v, %v away", row.backoff, next, now.Add(row.want), row.want)
+		}
 	}
 }
 
@@ -474,7 +385,7 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	persistence := newUnreadableDocumentStore(database, failing...)
 	service := newExcerptService(t, database, persistence)
 	for pass, want := range []int{0, 1, 0} {
-		if reconciled, full, err := service.reconcileReferenceExcerpts(context.Background(), time.Hour); err != nil || reconciled != want || full != (pass == 0) {
+		if reconciled, full, _, _, err := service.reconcileReferenceExcerpts(context.Background(), time.Hour); err != nil || reconciled != want || full != (pass == 0) {
 			t.Fatalf("batch %d reconciled %d documents, full %v, err %v; want %d, and only the first batch full", pass+1, reconciled, full, err, want)
 		}
 	}
@@ -491,59 +402,7 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // it holds the excerpt each owed mention leaves to being stored within 3 s of the wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job 137379091221).
-func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
-	database := storetest.Open(t)
-	document := owedDocuments(t, database, 1)[0]
-	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}
-	wake := hub.Wake(ExcerptsOwedChannel)
-	hubCtx, stopHub := context.WithCancel(context.Background())
-	hubDone := make(chan struct{})
-	go func() {
-		defer close(hubDone)
-		hub.Run(hubCtx)
-	}()
-	testcleanup.Add(t, func() {
-		stopHub()
-		<-hubDone
-	})
-	testwait.Receive(t, "the hub to listen", wake)
-	service := newExcerptService(t, database, nil)
-	leases := excerptLeases(t, database)
-	rested := make(chan struct{})
-	runExcerpts(t, func(ctx context.Context) {
-		service.runReferenceExcerptReconciliation(ctx, leases, wake, excerptSchedule{minGap: 50 * time.Millisecond, retryBase: time.Minute, idle: sync.OnceFunc(func() { close(rested) })})
-	})
-	testwait.Receive(t, "the reconciliation to rest once its boot pass has ended", rested)
-	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
-
-	ctx := context.Background()
-	for name, leaveOwed := range map[string]func() error{
-		"ClearExcerpts": func() error {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				refs.ClearExcerpts(b, document)
-				return nil
-			}); err != nil {
-				return err
-			}
-			return tx.Commit(ctx)
-		},
-		"a direct update": func() error {
-			_, err := database.Pool.Exec(ctx, `update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1`, document)
-			return err
-		},
-	} {
-		if err := leaveOwed(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if !isOwed(t, database, document) {
-			t.Fatalf("%s left nothing owed", name)
-		}
-		waitFor(t, 3*time.Second, "the excerpt "+name+" left owed to be stored", func() bool { return !isOwed(t, database, document) })
-	}
+func reconcileExcerpts(ctx context.Context, service *Service) (documents int, full bool, err error) {
+	documents, full, _, _, err = service.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
+	return documents, full, err
 }

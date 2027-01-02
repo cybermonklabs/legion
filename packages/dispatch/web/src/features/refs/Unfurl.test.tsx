@@ -1,10 +1,17 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AskRead,
+  CommentRead,
+  IssueAskRow,
+  IssueReferenceSummary,
+  MessageRead,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
@@ -13,14 +20,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
-import type {
-  AskRead,
-  CommentRead,
-  IssueAskRow,
-  IssueReferenceSummary,
-  MessageRead,
-  ReferenceQuestions,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
 
@@ -80,6 +79,55 @@ for (const { value, address } of GITHUB_ADDRESSES) {
       expect(githubRest.mock.calls).toEqual([[path]]);
     } finally {
       view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
+
+for (const { bodies, reads } of [
+  {
+    bodies: ["https://github.com/AcMe/WeB/issues/9", "https://github.com/ACME/WEB/issues/9"],
+    reads: 1,
+  },
+  {
+    bodies: ["https://github.com/acme/web/issues/9", "https://github.com/acme/api/issues/9"],
+    reads: 2,
+  },
+  {
+    bodies: ["https://github.com/acme/web/issues/9", "https://github.com/acme/web/issues/10"],
+    reads: 2,
+  },
+]) {
+  test(`GitHub cards of ${bodies.join(" and ")} make ${reads} read(s), each in its link's spelling`, async () => {
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async () => new Response(JSON.stringify({ title: "The issue" }))
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        {bodies.map((body) => (
+          <Unfurl body={body} key={body} />
+        ))}
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => {
+        expect(within(view.container).getAllByRole("link", { name: "The issue" })).toHaveLength(
+          bodies.length
+        );
+      });
+      const cards = within(view.container).getAllByRole("link");
+      expect(cards.map((card) => card.getAttribute("href"))).toEqual(bodies);
+      const written = bodies.map((body) => `/repos${new URL(body).pathname}`);
+      const asked = githubRest.mock.calls.map(([path]) => path);
+      expect(asked).toHaveLength(reads);
+      expect(new Set(asked).size).toBe(reads);
+      for (const path of asked) {
+        expect(written).toContain(path);
+      }
+    } finally {
+      view.unmount();
+      queryClient.clear();
       githubRest.mockRestore();
     }
   });
@@ -567,6 +615,7 @@ test("Unfurl cards a reference that ends in the punctuation the grammar trims", 
   const address = renderUnfurl("dispatch://CORE-1.");
   const key = renderUnfurl("CORE-1,");
   const question = renderUnfurl("#q1.", {
+    authorKind: undefined,
     document: "artifact-1",
     id: "message-1",
     issue: "CORE-1",
@@ -615,6 +664,7 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
   );
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
   const view = renderUnfurl("#q1", {
+    authorKind: undefined,
     document: "artifact-1",
     id: "message-1",
     issue: "CORE-1",

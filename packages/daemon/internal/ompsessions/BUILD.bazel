@@ -4,9 +4,12 @@ go_library(
     name = "ompsessions",
     srcs = [
         "evidence.go",
+        "keeper.go",
+        "keeper_sources.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
+        "rds.go",
         "scan.go",
         "store.go",
     ],
@@ -17,6 +20,9 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -30,6 +36,8 @@ go_test(
         "bound_test.go",
         "child_linux_test.go",
         "child_other_test.go",
+        "keeper_sources_test.go",
+        "keeper_test.go",
         "keys_test.go",
         "left_test.go",
         "leftlog_test.go",
@@ -40,6 +48,7 @@ go_test(
         "opening_test.go",
         "order_test.go",
         "planted_test.go",
+        "rds_test.go",
         "readdsn_test.go",
         "repair_test.go",
         "scan_test.go",
@@ -67,6 +76,7 @@ go_test(
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -75,6 +85,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

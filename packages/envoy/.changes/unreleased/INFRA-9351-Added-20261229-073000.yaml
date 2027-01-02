@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The NATS auth service cuts a connection at the hub within 10 seconds once its right has ended: when a
+  session's mail path changes or gets a new link, or when the operator ends a pod of a service or a Google service account's
+  tokens with the new route `POST /v1/nats/ends`. The hub then refuses each token of that pod, and each
+  token of that account that was made before. The broker's routes for the operator and for the move tool
+  refuse them too, as `service_ended`. While the ends cannot be read, these routes answer 503, and a
+  login of the operator lasts one minute at most. A move's `from_path_ended` is true as soon as the
+  connections by the old path are cut.
+  `BROKER_NATS_SERVER_NAMES` names every server of the hub. It and a `connection-cut` entry in
+  `BROKER_NATS_SERVICES` belong together: the broker refuses to start with one of them alone, or with
+  both and no `NATS_SERVICE_TOKEN_FILE`. The entry admits the broker's own login in the hub's system
+  account, which may send the `CONNZ` and `KICK` requests alone and is refused while the writer hold is
+  held. Without both, no connection is cut, no pod or account can be ended, and the start says so in one
+  log line.
+  New metrics tell of an end that is not carried out in time (`broker_nats_cut_overdue_total`), of a look
+  that is late (`broker_nats_cut_looks_late_total`, `broker_nats_cut_last_look_timestamp_seconds`) and of
+  connections without a label (`broker_nats_cut_unlabelled_total`).
+  Deploy a broker that knows the kind before you add an entry: an older broker refuses to start.
+time: 2026-12-29T07:30:00Z
+custom:
+    Issue: INFRA-9351

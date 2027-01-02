@@ -1,0 +1,13 @@
+# nats-native-lease-watch-missing: the watch of the leases does not cross to the role service.
+# package: ./natslayout/
+# must fail: TestNativeLayoutIsTheReviewedOne/crossings
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -157,7 +157,6 @@
+ 	}
+ 	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)
+ 	n.service(MoveToolAccount, ClientsAccount, natsgrant.CatchupSessionMoveInbox+".>", Response{})
+-	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
+ 	for _, account := range nativeStoreAccounts {
+ 		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))
+ 	}

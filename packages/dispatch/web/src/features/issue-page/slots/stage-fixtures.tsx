@@ -1,4 +1,5 @@
 import { expect, type Mock, spyOn } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -11,9 +12,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { ApiError, api } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
@@ -75,7 +74,7 @@ export function ViewRowAndStage({
   if (route === undefined) throw new Error(`${pathname} names no route`);
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot issue={issue} route={route} />
+      <ViewRowSlot contentsPaned issue={issue} route={route} />
       <StageSlot issue={issue} route={route} views={views} />
       {children}
     </ProvidersSlot>

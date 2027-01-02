@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// claimBootTokensVersion is the version of 20261228195652_claim_boot_tokens.
-const claimBootTokensVersion = 20261228195652
+// claimBootTokensVersion is the version of 20270101220351_claim_boot_tokens.
+const claimBootTokensVersion = 20270101220351
 
 // claimBootTokensRelease names the release whose way back the boot tokens migration's header
 // carries, as a failure to read that block names it.

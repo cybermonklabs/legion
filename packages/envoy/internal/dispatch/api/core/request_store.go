@@ -1,0 +1,51 @@
+package core
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type requestPoolKey struct{}
+
+// StoreOf is the store for the statements that a request's handler makes for its caller: the request pool's on a route that
+// sets OnRequestPool, and the tables' owner's on every other. What the server does for no single caller asks Deps.Store.
+func (s *Server) StoreOf(ctx context.Context) *store.Store {
+	if onRequestPool, _ := ctx.Value(requestPoolKey{}).(bool); onRequestPool {
+		return s.Deps.Requests
+	}
+	return s.Deps.Store
+}
+
+// OnRequestPool gives next a context whose store is the request pool's (StoreOf), and whose viewer is the one that the server's
+// own checks judge the request by, with the one project that the caller's token writes to.
+func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.RequestViewerOf(r)
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		tie, err := s.CallerProject(r)
+		if err != nil {
+			s.WriteAuthenticationError(w, r, err)
+			return
+		}
+		held, _ := ViewerFrom(r.Context())
+		viewer := StoreViewerOf(held)
+		viewer.HeldTo = tie.Key()
+		next(w, r.WithContext(context.WithValue(store.WithViewer(r.Context(), viewer), requestPoolKey{}, true)))
+	}
+}
+
+// OffRequestPool gives next a context whose store is the tables' owner's, also where a route on the request pool serves next
+// inside its own request.
+func (s *Server) OffRequestPool(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if onRequestPool, _ := r.Context().Value(requestPoolKey{}).(bool); onRequestPool {
+			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, false))
+		}
+		next(w, r)
+	}
+}

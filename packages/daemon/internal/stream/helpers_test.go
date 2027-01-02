@@ -101,14 +101,15 @@ type harness struct {
 }
 
 type harnessOptions struct {
-	addr         string
-	resolver     *resolver
-	rpcTimeout   time.Duration
-	launcherWait time.Duration
-	listen       func(network, address string) (net.Listener, error)
-	clock        Clock
-	alerts       *fleetalert.Writer
-	pipe         bool
+	addr                          string
+	resolver                      *resolver
+	rpcTimeout                    time.Duration
+	launcherWait                  time.Duration
+	listen                        func(network, address string) (net.Listener, error)
+	clock                         Clock
+	alerts                        *fleetalert.Writer
+	pipe                          bool
+	negotiateModelTotalsOnConnect bool
 }
 
 func startListener(t *testing.T, options harnessOptions) *harness {
@@ -131,12 +132,13 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
-		RPCTimeout:   options.rpcTimeout,
-		LauncherWait: options.launcherWait,
-		Listen:       listen,
-		Log:          slog.New(logs),
-		Clock:        options.clock,
-		Alerts:       options.alerts,
+		RPCTimeout:                    options.rpcTimeout,
+		LauncherWait:                  options.launcherWait,
+		Listen:                        listen,
+		Log:                           slog.New(logs),
+		Clock:                         options.clock,
+		Alerts:                        options.alerts,
+		NegotiateModelTotalsOnConnect: options.negotiateModelTotalsOnConnect,
 	})
 	if err != nil {
 		cancel()

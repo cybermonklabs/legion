@@ -47,6 +47,9 @@ type Options struct {
 	Clock        Clock
 	Alerts       *fleetalert.Writer
 	Modes        paneuser.Modes
+
+	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	NegotiateModelTotalsOnConnect bool
 }
 
 type Listener struct {
@@ -62,6 +65,7 @@ type Listener struct {
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
+	shut              chan struct{}
 	launcherInstalled chan struct{}
 	launcherWait      time.Duration
 	launcherWaits     uint64
@@ -72,6 +76,9 @@ type Listener struct {
 	lockOutEnds       map[claim.Token]lockOutEnd
 	clock             Clock
 	alerts            *fleetalert.Writer
+
+	recordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
+	negotiateModelTotalsOnConnect bool
 
 	wg sync.WaitGroup
 }
@@ -125,6 +132,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		conns:             map[claim.Token]*Conn{},
 		accepted:          map[net.Conn]struct{}{},
 		registered:        make(chan struct{}),
+		shut:              make(chan struct{}),
 		launcherInstalled: make(chan struct{}),
 		launcherWait:      launcherWait,
 		started:           time.Now(),
@@ -132,6 +140,9 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		lockOutEnds:       map[claim.Token]lockOutEnd{},
 		clock:             clock,
 		alerts:            opts.Alerts,
+
+		recordTaskScopeEnd:            opts.RecordTaskScopeEnd,
+		negotiateModelTotalsOnConnect: opts.NegotiateModelTotalsOnConnect,
 	}
 	if opts.Alerts != nil {
 		opts.Alerts.CloseEnded(fleetalert.NewerProcessRefused, func(string) bool { return false })
@@ -145,6 +156,9 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 }
 
 func (l *Listener) Addr() string { return l.addr }
+
+// Closed is closed once the listener has shut down: from then on no worker and no launcher can connect through it.
+func (l *Listener) Closed() <-chan struct{} { return l.shut }
 
 func (l *Listener) Events() <-chan Event { return l.events.out }
 
@@ -324,6 +338,15 @@ func (l *Listener) serve(nc net.Conn) {
 		launcher.ServeLauncher(nc, src, shimwire.NewWriter(nc))
 		return
 	}
+	if l.negotiateModelTotalsOnConnect && conn.modelTotals {
+		l.wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
+			defer cancel()
+			if err := conn.Negotiate(ctx); err != nil {
+				l.log.Debug("worker-stream: initial model totals negotiation did not finish", "claim", conn.claim, "error", err)
+			}
+		})
+	}
 	conn.read(src)
 	conn.finish()
 	l.mu.Lock()
@@ -493,13 +516,14 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
 	conn := newConn(nc, token, generation, l.timeout, l.log, l.events)
+	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.modelTotals = l.registrations, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{}); err != nil {
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
 		return nil, because("connection closed before hello_ack", "claim", token, "generation", generation)
 	}
 	l.conns[token] = conn
-	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
+	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
 	close(l.registered)
 	l.registered = make(chan struct{})
 	return conn, refusal{}
@@ -539,6 +563,7 @@ func (l *Listener) shutdown() {
 	for nc := range l.accepted {
 		nc.Close()
 	}
+	close(l.shut)
 	l.mu.Unlock()
 	l.wg.Wait()
 	l.events.close()

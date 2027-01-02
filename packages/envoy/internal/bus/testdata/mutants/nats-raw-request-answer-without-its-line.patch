@@ -1,0 +1,22 @@
+# nats-raw-request-answer-without-its-line: an answer that a raw request passes over writes no line of the API error.
+# package: ./internal/bus/
+# must fail: TestARawRequestIsAskedAgainWhileAnotherServerThanTheLeaderAnswers/a_server_without_a_leader_is_asked_for_a_message
+# must fail: TestARequestThatNoLeaderAnswersEndsAfterASecond/a_message
+--- a/packages/envoy/internal/bus/leader_request.go
++++ b/packages/envoy/internal/bus/leader_request.go
+@@ -9,7 +9,6 @@
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+-	"github.com/sjawhar/envoy/eventline"
+ )
+ 
+ const streamInfoFamily = "STREAM.INFO"
+@@ -29,7 +28,6 @@
+ 			return nil, err
+ 		}
+ 		if err := saidByAnother(family, reply.Data); err != nil {
+-			eventline.APIError("LeaderAsks.Request", family, err)
+ 			return nil, err
+ 		}
+ 		return reply, nil

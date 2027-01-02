@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import type { Comment, MyReplyRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur, and the narrow page's history Back is a bare click with no pointer press, as the browser's own Back is to the page.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -12,7 +13,6 @@ import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
-import type { Comment, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
@@ -283,6 +283,14 @@ describe("the Dismissed window", () => {
   test("a row another tab restores stays drawn in its place while it stays the row under the hand, the focus inside it and nothing scrolled, and once it is not the view draws it no more", async () => {
     let held = dismissedThreads(30);
     const view = openDismissed(() => [held]);
+    const restored: Comment = {
+      ...postedComment("CORE-1", "", "The retry budget is too small."),
+      ask_id: null,
+      author: { id: "bob", kind: "user" },
+      id: "d3",
+      turn: null,
+    };
+    const stillReadable = mockCommentThreadReads([{ comment: restored, replies: [] }]);
     const user = userEvent.setup();
     try {
       const id = dismissedId(3);
@@ -309,6 +317,7 @@ describe("the Dismissed window", () => {
         held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`)
       );
     } finally {
+      stillReadable.mockRestore();
       view.close();
     }
   });

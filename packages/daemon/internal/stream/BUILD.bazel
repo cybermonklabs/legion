@@ -10,6 +10,7 @@ go_library(
         "keepalive_other.go",
         "listener.go",
         "lockout.go",
+        "task_scope_linux.go",
         "unpushed.go",
         "wss.go",
     ],
@@ -47,6 +48,7 @@ go_test(
         "lockoutalert_test.go",
         "lockoutreport_test.go",
         "lockoutsilence_test.go",
+        "omp_test.go",
         "outcome_test.go",
         "paneuser_test.go",
         "wss_test.go",
@@ -57,7 +59,10 @@ go_test(
     embed = [":stream"],
     env = {"LEGION_TEST_BUILT_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)"},  # keep
     tags = ["x86_64"],  # keep
-    tools = ["jj"],  # keep
+    tools = [
+        "jj",
+        "omp",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/claim",
@@ -65,13 +70,16 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",

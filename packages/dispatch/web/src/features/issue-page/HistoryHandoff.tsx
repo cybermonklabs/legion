@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   memo,
@@ -12,18 +13,19 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { LoadingLine } from "../../components/LoadingLine";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageMarkBg, pageRowAct } from "../../theme/classes";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { pageMarkBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { DetailsErrorLine, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
 
 const handoffBox = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs ${pageMarkBg} ${pageMutedText}`;
@@ -103,16 +105,19 @@ export function HistoryHandoff({
   }, [expanded, handoffId, watch]);
   return (
     <span className="min-w-0 basis-full" ref={place}>
-      <button
-        aria-controls={expanded ? fieldsId : undefined}
-        aria-expanded={expanded}
-        className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
-        onClick={() => onFold(expanded)}
-        type="button"
-        {...pageChrome}
-      >
-        {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
-      </button>
+      <PaletteScope name="page">
+        <span className={pressLine}>
+          <Button
+            aria-controls={expanded ? fieldsId : undefined}
+            aria-expanded={expanded}
+            onClick={() => onFold(expanded)}
+            variant="link"
+            {...pageChrome}
+          >
+            {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
+          </Button>
+        </span>
+      </PaletteScope>
       {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
     </span>
   );
@@ -158,16 +163,16 @@ function HandoffFields({
   }
   if (body === undefined) {
     return (
-      <span
-        className={`mt-1 block text-xs outline-none ${pageQuietText}`}
+      <LoadingLine
+        className="mt-1 text-xs outline-none"
         id={id}
         ref={loadingLeft}
-        role="status"
         tabIndex={-1}
+        tone="quiet"
         {...pageChrome}
       >
         {ANSWER_LINES.loading_handoff}
-      </span>
+      </LoadingLine>
     );
   }
   const trees = body.field_trees;
@@ -276,7 +281,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
   }
   if (Array.isArray(value)) {
     return (
-      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-5" data-handoff-list="">
+      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-6" data-handoff-list="">
         {value.map((item, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: a list can hold one value twice, so an item's place is its identity
           <li className="min-w-0" key={index}>

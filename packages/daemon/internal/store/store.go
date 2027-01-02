@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -12,20 +11,40 @@ import (
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type Store struct {
-	pool                    *Pool
-	roleHoldersQueued       atomic.Pointer[func(issue string)]
-	controllerPublish       atomic.Pointer[controllerPublication]
-	leftSessionsQueued      atomic.Pointer[func(issue string)]
-	stateQueued             atomic.Pointer[statePublication]
-	workerEvents            atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
-	afterConfirmationClaims func(ctx context.Context)
-	releasing               sync.Map
+	pool               *Pool
+	roleHoldersQueued  atomic.Pointer[func(issue string)]
+	controllerPublish  atomic.Pointer[controllerPublication]
+	leftSessionsQueued atomic.Pointer[func(issue string)]
+	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
+	architectFailures  atomic.Pointer[architectFailurePublication]
+	newsLooks          atomic.Pointer[func(context.Context, pgx.Tx, string) error]
+	stoppedSteps       atomic.Pointer[func(context.Context, pgx.Tx, string, claim.Token) error]
+	releasing          sync.Map
+	// plannedAgents holds, by issue, the slots of the open tasks of its selected plan (ExpectPlanAgents).
+	plannedAgents sync.Map
+	plannedRoles  sync.Map
+	// afterIssueHomeRead, set only by tests, runs inside ReadIssueHome after its read of the issue's home and
+	// before its other reads.
+	afterIssueHomeRead atomic.Pointer[func()]
+}
+
+type architectFailurePublication struct {
+	limit int
+	queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error
+}
+
+// PublishArchitectFailures queues a notice in the transaction that records a crossing of the launch failure limit
+// by an architect's failed launches, or by its deaths with work outstanding (deaths), once per crossing.
+func (s *Store) PublishArchitectFailures(limit int, queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error) {
+	s.architectFailures.Store(&architectFailurePublication{limit: limit, queue: queue})
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -50,13 +69,51 @@ func (s *Store) Pool() *Pool {
 	return s.pool
 }
 
+const (
+	admissionTimerNoticesDroppedVersion = 20261228153529
+	quietTreeNoticeRecoveryVersion      = 20261229215009
+)
+
 func (s *Store) Migrate(ctx context.Context) (int, error) {
-	all, err := migrations.All()
+	all, err := Migrations()
 	if err != nil {
 		return 0, err
 	}
 	return s.pool.pg.Migrate(ctx, all)
 }
+
+// Migrations are the migrations as Migrate runs them. A program that rehearses or judges the daemon's
+// migration takes them from here: Migrate changes the SQL of one, which migrations.All does not show.
+func Migrations() ([]migrations.Migration, error) {
+	all, err := migrations.All()
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if all[i].Version == admissionTimerNoticesDroppedVersion {
+			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
+			all[i].SatisfiesVersion = quietTreeNoticeRecoveryVersion
+			break
+		}
+	}
+	return all, nil
+}
+
+const preserveQuietTreeNoticesBeforeRetirement = `
+lock table outbox in share row exclusive mode;
+create temporary table preserved_quiet_tree_notices on commit drop as
+  with hidden as (
+    update outbox set payload = payload - 'kind'
+      where kind = 'controller_notice' and payload->>'kind' = 'tree-stalled'
+      returning id
+  )
+  select id from hidden;
+`
+
+const restoreQuietTreeNoticesAfterRetirement = `
+update outbox o set payload = o.payload || '{"kind":"tree-stalled"}'::jsonb
+  from pg_temp.preserved_quiet_tree_notices p where o.id = p.id;
+`
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return ReadOnly(ctx, s.pool, "read schema_version", schemaVersion)
@@ -120,32 +177,6 @@ func insertBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) (i
 	}
 	_, err := tx.Exec(ctx, "update leader set boot = $1 where project = $2", id, project)
 	return id, err
-}
-
-func RecordBootRelease(ctx context.Context, tx pgx.Tx, id int64, release string) error {
-	tag, err := tx.Exec(ctx, "update daemon_boot set release = nullif($2, '') where id = $1", id, release)
-	if err != nil {
-		return fmt.Errorf("record the release of boot %d: %w", id, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("record the release of boot %d: no such boot", id)
-	}
-	return nil
-}
-
-func PreviousBootRelease(ctx context.Context, tx pgx.Tx, project string, boot int64) (release string, known bool, err error) {
-	var stored *string
-	err = tx.QueryRow(ctx, "select release from daemon_boot where project = $1 and id < $2 order by id desc limit 1", project, boot).Scan(&stored)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read the release of the boot of %s before boot %d: %w", project, boot, err)
-	}
-	if stored == nil {
-		return "", false, nil
-	}
-	return *stored, true, nil
 }
 
 func (s *Store) StopBoot(ctx context.Context, id int64, at time.Time) error {

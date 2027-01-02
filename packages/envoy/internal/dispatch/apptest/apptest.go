@@ -1,6 +1,10 @@
-// Package apptest composes Dispatch's router over the module list of package app for a test: with
-// no database, an in-memory people store, header identity and the test hooks on, mounted on a
-// recording mux, so a test reads every route the server registers from the mounting itself.
+//go:build testhooks
+
+// Package apptest composes Dispatch's router over the module list of package app for a test. New
+// mounts it on a recording mux, with no database, an in-memory people store, header identity and
+// the test hooks on, so a test reads every route the server registers from the mounting itself.
+// RegisterModules mounts a test's own server over the list, Table is the composed routes, and
+// VisitsOf holds a walk to each route of its class.
 package apptest
 
 import (
@@ -9,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -26,7 +30,6 @@ import (
 // composition composed.
 type Server struct {
 	Mux      *routing.RecordingMux
-	Modules  []app.Module
 	Composed []app.ComposedRoute
 }
 
@@ -57,17 +60,17 @@ func New(t testing.TB, options ...Option) Server {
 	for _, option := range options {
 		option(&set)
 	}
-	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
+	composed, faults := app.Compose(set.modules, core.Deps{TestHooks: core.TestHooks{Enabled: !set.noTestHooks}})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
 	mux := &routing.RecordingMux{}
 	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
-	return Server{Mux: mux, Modules: set.modules, Composed: composed}
+	return Server{Mux: mux, Composed: composed}
 }
 
-func appContext(t testing.TB, testHooks bool) *routes.AppContext {
+func appContext(t testing.TB, hooked bool) *routes.AppContext {
 	t.Helper()
 	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
 	who := identity.HeaderIdentity{People: people}
@@ -78,12 +81,12 @@ func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 		}
 	})
 	ctx, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey:       auth.SingleSigningKey("apptest-signing-key"),
-		People:           people,
-		Identity:         who,
-		Docs:             documents,
-		Lifetime:         t.Context(),
-		TestHooksEnabled: testHooks,
+		SigningKey: auth.SingleSigningKey("apptest-signing-key"),
+		People:     people,
+		Identity:   who,
+		Docs:       documents,
+		Lifetime:   t.Context(),
+		TestHooks:  core.TestHooks{Enabled: hooked},
 	})
 	if err != nil {
 		t.Fatalf("build the application context: %v", err)
@@ -120,22 +123,23 @@ func (s *memoryPeople) Membership(_ context.Context, email string) (auth.PersonM
 	return membership, found, nil
 }
 
-func (s *memoryPeople) Confirm(_ context.Context, email, refreshToken string) error {
-	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true})
+func (s *memoryPeople) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
+	return s.replaceJudged(email, judged, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: judged.Subject})
 }
 
-func (s *memoryPeople) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	return s.set(email, auth.PersonMembership{RefreshToken: refreshToken, Confirmed: true, Subject: subject})
+func (s *memoryPeople) EndJudged(_ context.Context, email string, judged auth.PersonMembership) (bool, error) {
+	return s.replaceJudged(email, judged, auth.PersonMembership{Subject: judged.Subject})
 }
 
-func (s *memoryPeople) EndSubject(_ context.Context, email, subject string) (bool, error) {
+func (s *memoryPeople) replaceJudged(email string, judged, replacement auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if membership, found := s.people[email]; found && membership.Subject == subject {
-		s.people[email] = auth.PersonMembership{}
-		return true, nil
+	stored := s.people[email]
+	if stored.RefreshToken == "" || stored.RefreshToken != judged.RefreshToken || stored.Subject != judged.Subject {
+		return false, nil
 	}
-	return false, nil
+	s.people[email] = replacement
+	return true, nil
 }
 
 func (s *memoryPeople) End(_ context.Context, email string) error {

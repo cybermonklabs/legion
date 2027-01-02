@@ -201,9 +201,9 @@ module dispatch_intake {
     intake' = intake, records' = records, owed' = owed, watch' = watch,
   }
 
-  /// Dispatch's publisher puts the next event of its log on the stream, once or, under its two
-  /// subject forms, twice (dispatch://INFRA-3862; consume.go's logDuplicate says both copies reach
-  /// the Dispatch durable).
+  /// Dispatch's publisher puts the next event of its log on the stream, once, or twice where it
+  /// sends an event again because it could not record the first send, and the stream's duplicate
+  /// window has ended (consume.go's logDuplicate logs the second copy).
   action publish(twice: bool): bool = all {
     published < log.length(),
     twice implies spent.copies < BUDGET.copies,
@@ -372,7 +372,7 @@ module dispatch_intake {
   /// One pass of the issue reconcile over what it owes (reconcileOwed, issue_reconcile.go):
   /// it reads each owed issue's row from Dispatch, or every issue's, and applies each row past the
   /// copy through the listing (reconcileListing, workflow.go). Admission applies a row at once
-  /// where the consumer has caught up to the stream's last message (DispatchTarget). Otherwise it
+  /// where the consumer has caught up to the last message of its own (DispatchTarget). Otherwise it
   /// applies a level row at once and holds a row that moves the copy's status until the consumer
   /// catches up (admit's applySummary with hold set, and summaryLevel), so the events the stream
   /// holds of that issue apply first. The daemon has read every row it read, held or not.

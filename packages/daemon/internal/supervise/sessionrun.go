@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -22,7 +21,7 @@ const controllerSessionEnds = 2
 const (
 	sessionReplacedLine    = "supervise: the controller's session ended two launches in a row before it finished a turn; this launch starts a fresh session in its place"
 	sessionAgedOutLine     = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	sessionUnagedLine      = "supervise: the controller's session id is no UUIDv7 and no start of it is recorded, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 	sessionNotReplacedLine = "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced, and the keeper retries it with its waits"
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
@@ -34,9 +33,14 @@ type SessionRun struct {
 	WorkerImage   string          `json:"workerImage,omitempty"`
 	Backend       runtime.Backend `json:"backend,omitempty"`
 	Role          claim.Role      `json:"role,omitempty"`
-	Ends          int             `json:"ends,omitempty"`
-	Endings       []string        `json:"endings,omitempty"`
-	TurnFinished  bool            `json:"turnFinished,omitempty"`
+	RoleType      string          `json:"roleType,omitempty"`
+	// ServesAs is runtime.SpawnSpec.ServesAs of the last start.
+	ServesAs       claim.Role `json:"servesAs,omitempty"`
+	Ends           int        `json:"ends,omitempty"`
+	Endings        []string   `json:"endings,omitempty"`
+	TurnFinished   bool       `json:"turnFinished,omitempty"`
+	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
+	Began          time.Time  `json:"began,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
@@ -45,6 +49,17 @@ type SessionRun struct {
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
 	s.CodexHomeGeneration = 0
+}
+
+func (m *Machine) sessionBegins(session string) {
+	if m.claim.Role != claim.RoleController {
+		return
+	}
+	if _, told := sessionStarted(session); told {
+		m.claim.SessionRun.Began = time.Time{}
+	} else if session != m.claim.Session {
+		m.claim.SessionRun.Began = m.deps.Clock.Now()
+	}
 }
 
 func (c *Claim) authorizeFreshCodexLaunch() bool {
@@ -106,6 +121,12 @@ type leavingSession struct {
 	epoch     uint64
 	line      string
 	attrs     []any
+	task      *taskSessionReplacement
+}
+
+type taskSessionReplacement struct {
+	role   claim.Role
+	detail string
 }
 
 func (m *Machine) replacedSession(ctx context.Context, exempt bool) *leavingSession {
@@ -122,6 +143,14 @@ func (m *Machine) sessionLeft() {
 	}
 	m.leaving = nil
 	m.forget(leaving.abandoned)
+	if task := leaving.task; task != nil {
+		m.claim.Role, m.claim.AnsweredModel = task.role, ""
+		m.lostCause = SessionLossTaskModelChanged
+		if m.deps.SessionLost != nil {
+			m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: m.lostCause, detail: task.detail}})
+		}
+		return
+	}
 	m.log.Warn(leaving.line, leaving.attrs...)
 }
 
@@ -149,6 +178,9 @@ func (m *Machine) agedSession(ctx context.Context, exempt bool) *leavingSession 
 		return nil
 	}
 	started, ok := sessionStarted(old)
+	if began := m.claim.SessionRun.Began; !ok && !began.IsZero() {
+		started, ok = began, true
+	}
 	if !ok {
 		if m.unagedSession != old {
 			m.unagedSession = old
@@ -179,35 +211,4 @@ func sessionStarted(id string) (time.Time, bool) {
 	}
 	sec, nsec := parsed.Time().UnixTime()
 	return time.Unix(sec, nsec), true
-}
-
-func turnPastBound(m *Machine, ctx context.Context, ev Event) error {
-	return m.endTurnPastBound(ctx, ev.(TurnPastBound))
-}
-
-func (m *Machine) endTurnPastBound(ctx context.Context, ev TurnPastBound) error {
-	start, open := m.claim.OpenTurn()
-	now := m.deps.Clock.Now()
-	if m.endState() != StateWorking || !open || !start.Equal(ev.TurnStart) || !start.Add(ev.Bound).Before(now) {
-		m.log.Info("supervise: the controller turn the keeper read open past its bound has ended, or another began; it is left alone",
-			"turnStartedAt", start, "read", ev.TurnStart, "bound", ev.Bound)
-		return nil
-	}
-	m.log.Warn("supervise: the controller's turn stayed open past its bound; the daemon ends the launch, and the task it was serving stays owed",
-		"turnStartedAt", start, "bound", ev.Bound, "open", now.Sub(start).Round(time.Second))
-	counted, ended := m.claim.SessionRun, m.claim.LastTurnEnd
-	reached := m.countEnd(fmt.Sprintf("its turn stayed open longer than %s, from %s", ev.Bound, start.UTC().Format(time.RFC3339)))
-	session, endings, oldSession := m.claim.Session, m.claim.SessionRun.Endings, m.claim.Abandoned.Session
-	m.clearTurnUndo()
-	m.claim.LastTurnEnd = now
-	end, err := m.replaceProcess(ctx, "the daemon ended a controller turn that stayed open past its bound", ordinaryEnd, endedPastBound(ev.Bound))
-	switch {
-	case end == EndNotMade:
-		m.claim.SessionRun, m.claim.LastTurnEnd = counted, ended
-		err = errors.Join(err, m.persist(ctx))
-	case reached:
-		m.reportNotReplaced(session, endings, oldSession)
-	}
-	m.log.Info("supervise: the end of the controller turn open past its bound", "end", end)
-	return err
 }

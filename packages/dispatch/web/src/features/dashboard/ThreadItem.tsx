@@ -1,15 +1,3 @@
-import {
-  type MutationKey,
-  type QueryKey,
-  type QueryKeyWithDataTag,
-  type UseQueryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo } from "react";
-import { Link } from "react-router-dom";
-
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   AskRead,
@@ -19,7 +7,18 @@ import type {
   MessageRead,
   MessageWithTrees,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import {
+  type MutationKey,
+  type QueryKey,
+  type QueryKeyWithDataTag,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useContext, useId, useMemo } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -30,6 +29,8 @@ import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
+import { threadPath, useDrawsThreads } from "../issue/conversation-switch";
+import type { ItemRoute } from "../issue/useItemLanding";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -38,12 +39,14 @@ import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
 import { DashboardAskBody } from "./DashboardAskBody";
+import { DashboardReplyFocus, ReplyBox, ReplyRowBody, readableReply } from "./reply-focus";
 
 function threadTexts(
   root: string,
@@ -118,21 +121,22 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   );
 }
 
-function ThreadLink({ to }: { to: string }): ReactNode {
+function ThreadLink({
+  id,
+  issueKey,
+  kind,
+}: {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly kind: ItemRoute["kind"];
+}): ReactNode {
   const [page] = useIssuePageChoice();
-  const own = /^\/issues\/([^/]+)\/(?:asks|comments|messages)\/([^/?#]+)$/.exec(to);
-  if (page === "outline" && own !== null) {
-    const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
-    return (
-      <Link
-        className={`text-xs font-medium underline ${pageMutedText}`}
-        to={record}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.thread_link}
-      </Link>
-    );
-  }
+  const { pathname, search } = useLocation();
+  const threads = useDrawsThreads(pathname, search);
+  const to =
+    page === "outline" || threads
+      ? threadPath(issueKey, id, search)
+      : buildIssuePath({ id, key: issueKey, kind });
   return (
     <Link className={`text-xs font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
@@ -143,8 +147,6 @@ function ThreadLink({ to }: { to: string }): ReactNode {
 export function replySendKey(threadId: string): readonly unknown[] {
   return ["dashboard-thread-reply", threadId];
 }
-
-const noReturn = (): void => {};
 
 function ReplyThread({
   closed,
@@ -166,16 +168,23 @@ function ReplyThread({
   thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
+  const focus = useContext(DashboardReplyFocus);
   const { sending } = useSending(replySendKey(root.id));
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf(parentKind, post.id, post.issue_key, post.question_document)}
+      source={textSourceOf(
+        parentKind,
+        post.id,
+        post.issue_key,
+        post.question_document,
+        post.author.kind
+      )}
     />
   );
   return (
-    <div className="space-y-2" {...authorText}>
+    <ReplyRowBody>
       <QuotableText
         onQuote={
           postDeletion(root) !== null || sending
@@ -196,35 +205,40 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        <MentionComposer
-          agentNames="cache"
-          box="inbox-thread-reply"
-          closed={closed}
-          inline
-          mutationKey={replySendKey(root.id)}
-          onClose={noReturn}
-          onSent={() =>
-            Promise.all([
-              queryClient.invalidateQueries({ queryKey: readQuery.queryKey }),
-              queryClient.invalidateQueries({ queryKey: myRepliesKey }),
-            ])
-          }
-          owner={{ issueKey, kind: "issue" }}
-          palette={palette}
-          replyParent={root}
-          replyTo={{
-            actor: root.author,
-            excerpt: "",
-            id: root.id,
-            parentKind,
-            questionDocument: root.question_document,
-            ...(thread === undefined ? {} : { thread }),
-          }}
-          standing
-        />
+        <ReplyBox>
+          <MentionComposer
+            agentNames="cache"
+            box="inbox-thread-reply"
+            closed={closed}
+            inline
+            mutationKey={replySendKey(root.id)}
+            onClose={(byReader) => {
+              if (byReader) focus?.finish();
+            }}
+            onSent={(_answer, byReader) => {
+              if (byReader) focus?.finish();
+              return Promise.all([
+                queryClient.invalidateQueries({ queryKey: readQuery.queryKey }),
+                queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+              ]);
+            }}
+            owner={{ issueKey, kind: "issue" }}
+            palette={palette}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind,
+              questionDocument: root.question_document,
+              ...(thread === undefined ? {} : { thread }),
+            }}
+            standing
+          />
+        </ReplyBox>
       )}
-      <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
-    </div>
+      <ThreadLink id={root.id} issueKey={issueKey} kind={parentKind} />
+    </ReplyRowBody>
   );
 }
 
@@ -241,7 +255,7 @@ function CommentThread({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
+  const read = readableReply(useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }));
   if (read === undefined) return null;
   const root = read.comment;
   return (
@@ -270,7 +284,9 @@ function MessageThread({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  const read = useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH }).data;
+  const read = readableReply(
+    useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH })
+  );
   if (read === undefined) return null;
   const root = read.message;
   const all = read.replies ?? [];
@@ -305,6 +321,7 @@ function AskThreadItem({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
+  const focus = useContext(DashboardReplyFocus);
   const quoteInstance = useId();
   const answerQuoteKey = useMemo<MutationKey>(
     () => ["ask-answer-quote", row.thread_id, quoteInstance],
@@ -315,7 +332,7 @@ function AskThreadItem({
     [quoteInstance, row.thread_id]
   );
   const { sending: replySending } = useSending(["ask-reply", row.thread_id]);
-  const read = useQuery(askThreadQuery(row.thread_id)).data;
+  const read = readableReply(useQuery(askThreadQuery(row.thread_id)));
   const open = read?.ask.state === "open";
   const takesQuote = read !== undefined && !open && takesReply(read.ask) && !replySending;
   const recordQuoteRef = useQuoteTargetRef(
@@ -325,7 +342,7 @@ function AskThreadItem({
   const ask = read.ask;
   const replies = unreadEntries(row, read.replies ?? [], viewer);
   return (
-    <div className="space-y-2" {...authorText}>
+    <ReplyRowBody>
       <DashboardAskBody
         ask={ask}
         palette={palette}
@@ -353,10 +370,17 @@ function AskThreadItem({
         </QuotableText>
       )}
       {takesReply(ask) ? (
-        <AskReplyComposer ask={ask} quoteKey={replyQuoteKey} uploadOwner={{ issue: issueKey }} />
+        <ReplyBox>
+          <AskReplyComposer
+            ask={ask}
+            onSent={focus?.finish}
+            quoteKey={replyQuoteKey}
+            uploadOwner={{ issue: issueKey }}
+          />
+        </ReplyBox>
       ) : null}
-      <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
-    </div>
+      <ThreadLink id={ask.id} issueKey={issueKey} kind="ask" />
+    </ReplyRowBody>
   );
 }
 

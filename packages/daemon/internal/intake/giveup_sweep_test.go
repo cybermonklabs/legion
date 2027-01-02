@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -13,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -70,6 +70,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			recordCaptureIssue(t, pool, "CAPTURE-3")
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
 			clock := newSweepClock()
@@ -147,10 +148,11 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 //nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 	spec := consumerSpec(&lockedBuffer{})
-	spec.NakDelay, spec.NakDelayCap, spec.RetentionMargin = 500*time.Millisecond, 500*time.Millisecond, time.Nanosecond
+	spec.NakDelay, spec.NakDelayCap = 500*time.Millisecond, 500*time.Millisecond
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
 	sent := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
@@ -174,6 +176,49 @@ func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	}
 }
 
+func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
+	stop := startConsume(t, js, spec, pool, alwaysFails)
+	notice := expiredKeptNotice()
+	ready := envelopeJSON(t, "listener-ready-sweep", "envoy", fmt.Sprintf(`{"kind":%q,"session":"session-sweep","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli()))
+	failing := map[string]uint64{
+		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
+		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
+		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
+	}
+	for name, seq := range failing {
+		waitOpenFailures(t, pool, name, seq)
+	}
+	stop()
+	for name, seq := range failing {
+		config := consumerInfo(t, stream, name).Config
+		if err := stream.DeleteConsumer(ctx, name); err != nil {
+			t.Fatalf("delete %s: %v", name, err)
+		}
+		config.DeliverPolicy = jetstream.DeliverNewPolicy
+		if _, err := stream.CreateConsumer(ctx, config); err != nil {
+			t.Fatalf("make %s again at the next message: %v", name, err)
+		}
+		waitAckFloor(t, stream, name, seq)
+	}
+	consumers := openIntake(t, js, pool, spec)
+	consumers.sweepEvery = 100 * time.Millisecond
+	defer runConsumers(t, consumers, alwaysFails)()
+	for name, seq := range failing {
+		t.Run(name, func(t *testing.T) {
+			if given := waitGivenUp(t, pool, name, seq); given.GiveUpReason != record.GiveUpConsumerMovedPast {
+				t.Fatalf("the record of %s's message %d = %+v, want it given up because its consumer moved past it", name, seq, given)
+			}
+		})
+	}
+}
+
 func TestTheSweepGivesUpWithinFiveMinutesOfTheConsumerMovingPast(t *testing.T) {
 	t.Parallel()
 	if within := 2*failureSweepEvery + consumerLagBound; within >= 5*time.Minute {
@@ -192,17 +237,31 @@ func TestAFilterChangeDeliversAPendingMessageAgainAndLeavesNoOpenFailure(t *test
 			spec := consumerSpec(&lockedBuffer{})
 			spec.NakDelay = time.Second
 			spec.Scoped = scoped
-			consumers := openIntake(t, js, pool, spec)
-			defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
-			sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-			github := githubConsumerName(spec.Project)
-			waitOpenFailures(t, pool, github, sent.Sequence)
-			if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}); err != nil {
-				t.Fatalf("SetRepositories: %v", err)
+			subject, envelope := capturedProjectEnvelope(t)
+			var event envoyEnvelope
+			if err := json.Unmarshal(envelope, &event); err != nil {
+				t.Fatal(err)
 			}
-			assertAcknowledgedThrough(t, stream, github, sent)
+			spec.ReadDispatchProjectEvent = func(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+				return json.RawMessage(event.Payload), project == "ACME" && id == 5, nil
+			}
+			consumers := openIntake(t, js, pool, spec)
+			if err := consumers.SetRankProjects(t.Context(), []string{"ACME"}); err != nil {
+				t.Fatal(err)
+			}
+			defer runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))()
+			sent := publish(t, js, subject, envelope)
+			lane := dispatchConsumerName(spec.Project)
+			if scoped {
+				lane = "legion-go-CAPTURE-project"
+			}
+			waitOpenFailures(t, pool, lane, sent.Sequence)
+			if err := consumers.SetRankProjects(t.Context(), nil); err != nil {
+				t.Fatalf("SetRankProjects: %v", err)
+			}
+			assertAcknowledgedThrough(t, stream, lane, sent)
 			testwait.Eventually(t, "the open failure deleted", func() bool {
-				_, found := intakeRecordOf(t, pool, github, sent.Sequence)
+				_, found := intakeRecordOf(t, pool, lane, sent.Sequence)
 				return !found
 			})
 		})

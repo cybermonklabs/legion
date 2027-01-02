@@ -51,14 +51,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -290,9 +293,13 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
+	waiting         map[string]bool
+	homeRead        func()
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
+	openRetros      []claim.Token
+	retrosErr       error
 	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
@@ -424,6 +431,15 @@ func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string
 	return nil, nil
 }
 
+func (s *fakeStore) OpenRetroClaims(context.Context, string) ([]claim.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retrosErr != nil {
+		return nil, s.retrosErr
+	}
+	return slices.Clone(s.openRetros), nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -517,8 +533,40 @@ func (s *fakeStore) forget(token claim.Token) {
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
 	s.mu.Lock()
+	home := s.homes[issue]
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+	s.mu.Lock()
+	tree := s.homes[issue]
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
+	if c, ok := s.running[issue]; ok && c.tree != tree {
+		home.RunsElsewhere = c.claim
+	}
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) takeHomeRead() func() {
+	read := s.homeRead
+	s.homeRead = nil
+	return read
+}
+
+func (s *fakeStore) afterHomeRead(read func()) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.homes[issue], nil
+	s.homeRead = read
 }
 
 func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
@@ -540,6 +588,17 @@ func (s *fakeStore) close(tree string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed[tree] = true
+}
+
+// rootWaits sets whether the root of tree waits for its slot: its tree is not live, and it opens again when the
+// root is admitted.
+func (s *fakeStore) rootWaits(tree string, waits bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting == nil {
+		s.waiting = map[string]bool{}
+	}
+	s.waiting[tree] = waits
 }
 
 func testSpec(t *testing.T, token claim.Token, role claim.Role, issue string) runtime.SpawnSpec {
@@ -589,7 +648,7 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return rolestart.ClaudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
@@ -646,6 +705,8 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	eventWrites     func(ctx context.Context) error
+	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
 	clients         runtimeClients
@@ -658,6 +719,7 @@ type rig struct {
 	wanted                map[claim.Token]bool
 	holdStart             <-chan struct{}
 	adoptions             map[string][]shimwire.LauncherAdopt
+	poolRefuses           atomic.Bool
 	legacyCredentialHello bool
 	leakCheckTag          string
 	leakCheckInstalled    bool
@@ -665,18 +727,29 @@ type rig struct {
 	silentLeakCheck       bool
 	causelessLeakCheck    bool
 	deafLauncher          bool
+	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
 	resumesBySession      bool
 	readsWorkspace        bool
+	taskWorktrees         bool
+	agentPrograms         []string
+	givesReports          bool
+	lacksTaskStart        bool
+	refuseTaskCheckout    bool
+	checkoutDisposition   shimwire.StartDisposition
+	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	startClock            clock.Clock
 }
 
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+func withStartClock(c clock.Clock) rigOption { return func(g *rig, _ *Options) { g.startClock = c } }
 
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
@@ -986,6 +1059,12 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
 	}
+	if g.eventWrites != nil {
+		kube = heldEventsKube{kube, g.eventWrites}
+	}
+	if g.podLogs != nil {
+		kube = probeLogKube{kube, g.podLogs}
+	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
 	opened := g.openedWatches()
@@ -1004,10 +1083,16 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
+		if g.startClock != nil {
+			r.clock = g.startClock
+		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
 		g.r = r
+	}
+	if g.startClock == nil {
+		g.r.keptSettledAfter = time.Time{}
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
@@ -1474,12 +1559,6 @@ func (g *rig) wantedRolesOf(name string) []claim.Token {
 	return reconnect
 }
 
-// connectPool is a fake pool launcher's connection from the warm pod name's pod uid, as the
-// launcher's --pool mode makes it: it records each launcher_adopt it reads as an action of the
-// rig's one sequence (verb "launcher_adopt", resource "pool", the issue as its patch), keeps the
-// frames under adoptions, answers each as the launcher does (the first issue it was adopted for
-// alone), and once it has first answered OK connects every role launcher the rig wants in that
-// pod, as the launcher builds its managers from the tokens it wrote.
 func (g *rig) connectPool(name string, uid types.UID) {
 	server, client := net.Pipe()
 	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true})
@@ -1518,6 +1597,8 @@ func (g *rig) connectPool(name string, uid types.UID) {
 				answer.Error = err.Error()
 			case adoptedFor != "" && adoptedFor != adopt.Issue:
 				answer.Error = "adopted for " + adoptedFor
+			case g.poolRefuses.Load():
+				answer.Error = "the workspace could not be provisioned"
 			default:
 				first = adoptedFor == ""
 				adoptedFor, answer.Issue, answer.OK = adopt.Issue, adopt.Issue, true
@@ -1534,7 +1615,6 @@ func (g *rig) connectPool(name string, uid types.UID) {
 	}()
 }
 
-// adoptionsOf are the launcher_adopt frames the fake pool launcher of the warm pod name read.
 func (g *rig) adoptionsOf(name string) []shimwire.LauncherAdopt {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()
@@ -1554,7 +1634,7 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 	}
 	for _, c := range spec.Containers {
 		status.ContainerStatuses = append(status.ContainerStatuses, corev1.ContainerStatus{
-			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow)}},
 		})
 	}
 	return status
@@ -1562,15 +1642,14 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 
 func (g *rig) reportLauncher(token claim.Token, state shimwire.LauncherState) {
 	g.t.Helper()
-	pod := g.pod(SandboxName(token))
+	pod := g.pod(g.r.sandboxOf(token))
 	if pod == nil {
 		g.t.Fatal("cannot report launcher state without its pod")
 	}
-	s := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
-	s.mu.Lock()
-	s.state = state
-	close(s.ready)
-	s.mu.Unlock()
+	s := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{LauncherID: "test-" + string(token), PodUID: string(pod.UID)})
+	launcher, _ := serveLauncherPipe(g.t, s)
+	sendFrame(g.t, launcher, state)
+	g.eventually("the launcher's state to be read", s.Ready)
 }
 
 func (g *rig) pod(name string) *corev1.Pod {
@@ -1706,7 +1785,7 @@ func (g *rig) recreatePod(name, bound string) string {
 	})
 	g.eventually(fmt.Sprintf("a ready, open launcher session from the recreated pod %s for each of %v", recreated, reconnect), func() bool {
 		for _, token := range reconnect {
-			if _, ready := g.r.launchers.state(token, recreated); !ready {
+			if _, ready := g.r.launchers.State(token, recreated); !ready {
 				return false
 			}
 		}
@@ -1729,10 +1808,13 @@ func (g *rig) launcher(token claim.Token) {
 	g.connect(token)
 }
 
-func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+func launcherSessionOf(g *rig, token claim.Token) *launcherconn.Session {
+	for _, session := range g.r.launchers.Sessions() {
+		if session.Token == token {
+			return session
+		}
+	}
+	return nil
 }
 
 func launcherFirstState(running uint64) shimwire.LauncherState {
@@ -1774,12 +1856,17 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
+	if g.wrapLauncherConn != nil {
+		server = g.wrapLauncherConn(token, server)
+	}
 	pod := g.pod(g.r.sandboxOf(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
-		CredentialWait: !g.legacyCredentialHello,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
+		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		DispatchTaskStart: !g.lacksTaskStart,
+		CredentialWait:    !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
@@ -1828,6 +1915,12 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
 					g.launcherStops(token, stop)
 				}
+				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
+					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable",
+						CheckoutUnavailable: true, Disposition: g.checkoutDisposition})
+					continue
+				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
 					_ = writer.WriteFrame(answer)
@@ -1859,12 +1952,17 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	}()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	select {
-	case <-session.ready:
-	case <-served:
-	case <-timer.C:
-		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
+	for !session.Ready() {
+		select {
+		case <-time.After(testwait.Poll):
+		case <-served:
+			return
+		case <-timer.C:
+			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
+			return
+		}
 	}
+
 }
 
 func (g *rig) keptSince(token claim.Token) time.Time {

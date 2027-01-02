@@ -1,0 +1,582 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+type HubRig struct {
+	Handler  http.Handler
+	Database *store.Store
+	Deps     core.Deps
+	Hub      *core.DeliveryHubForTest
+	Relay    *events.EventStreamRelay
+	Notices  *apitest.NoticeHub
+	Clock    *FakeHubClock
+
+	mu    sync.Mutex
+	notes []core.DeliveryHubNoteForTest
+	noted chan struct{}
+	Stop  func()
+	Join  func()
+}
+
+func NewHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	handler, database, deps := NewTestServer(t, TestServerOptions{})
+	return HubOn(t, handler, database, deps, NewNoonHubClock(), configure)
+}
+
+func NewStillHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	handler, database, deps := NewTestServer(t, TestServerOptions{})
+	return HubOn(t, handler, database, deps, NewStillHubClock(), configure)
+}
+
+type FakeHubClock struct {
+	On   clock.Clock
+	Fake *clocktest.Fake
+	mu   sync.Mutex
+}
+
+func NoonToday() time.Time { return time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour) }
+
+func NewNoonHubClock() *FakeHubClock {
+	offset := time.Until(NoonToday())
+	return &FakeHubClock{On: clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(offset) })}
+}
+
+func NewStillHubClock() *FakeHubClock {
+	fake := clocktest.New(NoonToday())
+	return &FakeHubClock{On: fake, Fake: fake}
+}
+
+// Now reads the clock under mu, which a move holds whole (Advance, Set). A clocktest.Fake stands
+// at each timer's deadline as that timer fires, and the worker a timer woke can read the clock
+// while the move is still on its way to its target: a recompute would then answer the timer's
+// deadline, a moment the test never moved the clock to. Under mu that read waits for the move, so
+// the hub reads the moment the test moved the clock to, as a real clock past its timer reads a
+// moment past the timer.
+func (c *FakeHubClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.On.Now().UTC()
+}
+
+func (c *FakeHubClock) StandsStill() bool { return c.Fake != nil }
+
+func (c *FakeHubClock) At(at time.Time, f func()) core.HubTimerForTest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.On.AfterFunc(at.Sub(c.On.Now()), f)
+}
+
+// Advance moves the clock d forward and fires every timer due by then, returning once each has
+// returned (clocktest.Fake.Advance).
+func (c *FakeHubClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Fake.Advance(d)
+}
+
+// Set moves the clock to at, firing every timer due by then (clocktest.Fake.Set).
+func (c *FakeHubClock) Set(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Fake.Set(at)
+}
+
+// AwaitArmedAt waits until a timer the hub armed for at is pending, and returns every deadline
+// pending then (clocktest.Fake.AwaitArmedAt): it reads them again at each arm, so it returns at
+// the arm itself.
+func (c *FakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []time.Time {
+	t.Helper()
+	return c.Fake.AwaitArmedAt(t, what, at)
+}
+
+func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	return HubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+}
+
+func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
+	t.Helper()
+	rig := &HubRig{Handler: handler, Database: database, Deps: deps, Notices: apitest.NewNoticeHub(database), Clock: clock}
+	lifetime, cancel := context.WithCancel(context.Background())
+	served := DirectServer(deps)
+	rig.Relay = api.NewEventStreamRelayForTest(served, lifetime)
+	(*api.ServerEventRelayForTest(served)) = rig.Relay
+	hubDeps := deps
+	hubDeps.Store = hubStore
+	hubServed := DirectServer(hubDeps)
+	(*api.ServerEventRelayForTest(hubServed)) = rig.Relay
+	rig.Hub = api.NewDeliveryHubForTest(hubServed, lifetime, clock)
+	hubServed.DeliveryHub = rig.Hub
+	rig.Join = JoinOf(hubServed)
+	rig.Hub.Listen(rig.Notices.Hub)
+	rig.observeHub()
+	if configure != nil {
+		configure(rig.Hub)
+	}
+	rig.Stop = func() {
+		cancel()
+		testwait.Returns(t, "the goroutines of the hub (each generation's intake, worker and access check) and of the relay to return once their lifetime ended", rig.Join)
+	}
+	testcleanup.Add(t, rig.Stop)
+	rig.Notices.Run(t)
+	return rig
+}
+
+func (r *HubRig) observeHub() {
+	(*core.DeliveryHubObserveForTest(r.Hub)) = func(note core.DeliveryHubNoteForTest) {
+		r.mu.Lock()
+		r.notes = append(r.notes, note)
+		if r.noted != nil {
+			close(r.noted)
+			r.noted = nil
+		}
+		r.mu.Unlock()
+	}
+}
+
+func (r *HubRig) Settle(t *testing.T) {
+	t.Helper()
+	r.WaitForEventCursor(t, apitest.EventHead(t, r.Database), "the log's head before the measurement")
+	r.waitNothingOwed(t)
+}
+
+func (r *HubRig) PassQuiet(t *testing.T) {
+	t.Helper()
+	r.Settle(t)
+	r.Clock.Advance(core.ViewQuietForTest)
+}
+
+func (r *HubRig) SettlePastQuiet(t *testing.T) {
+	t.Helper()
+	r.PassQuiet(t)
+	r.Settle(t)
+}
+
+func (r *HubRig) RequireNothingSentPastQuiet(t *testing.T, conn *FakeLiveConn, after string) {
+	t.Helper()
+	r.PassQuiet(t)
+	r.RequireNothingSent(t, conn, after)
+}
+
+func (r *HubRig) waitNothingOwed(t *testing.T) {
+	t.Helper()
+	owed := func() []string {
+		now, still := r.Clock.Now(), r.Clock.StandsStill()
+		core.DeliveryHubMuForTest(r.Hub).Lock()
+		defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+		generation := core.DeliveryHubGenerationForTest(r.Hub)
+		var busy []string
+		for key, view := range core.HubGenerationViewsForTest(generation) {
+			if what := viewOwes(view, now, still); what != "" {
+				busy = append(busy, key+"("+what+")")
+			}
+		}
+		slices.Sort(busy)
+		return busy
+	}
+	testwait.Until(t, "the hub to owe nothing (what it still owed)", func() (string, bool) {
+		intake := r.IntakeOwes()
+		core.DeliveryHubCatchUpNowForTest(r.Hub)
+		busy := owed()
+		return fmt.Sprintf("views owing work %v, the intake owes %q", busy, intake), intake == "" && len(busy) == 0
+	})
+}
+
+func viewOwes(view *core.DeliveryViewForTest, now time.Time, still bool) string {
+	if core.DeliveryViewComputingForTest(view) {
+		return "computing"
+	}
+	at, _, dirty := core.DeliveryViewDueAtForTest(view)
+	if !dirty || still && at.After(now) {
+		return ""
+	}
+	return "dirty"
+}
+
+func (r *HubRig) RequireNothingSent(t *testing.T, conn *FakeLiveConn, after string) {
+	t.Helper()
+	r.Settle(t)
+	conn.Empty(t, after)
+}
+
+func (r *HubRig) inboxHeard() core.HubHeardForTest {
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	generation := core.DeliveryHubGenerationForTest(r.Hub)
+	core.DeliveryHubMuForTest(r.Hub).Unlock()
+	inbox := core.HubGenerationInboxForTest(generation)
+	core.HubInboxMuForTest(inbox).Lock()
+	defer core.HubInboxMuForTest(inbox).Unlock()
+	return *core.HubInboxHeardForTest(inbox)
+}
+
+func (r *HubRig) IntakeOwes() string {
+	heard := r.inboxHeard()
+	switch {
+	case core.HubHeardConnectedForTest(&heard):
+		return "the catch-up a connected listener is owed"
+	case core.HubHeardEventsForTest(&heard):
+		return "a read of the event log"
+	case r.Count(0, NoteIs("events seeded")) == 0:
+		return "its start"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
+	}
+	return ""
+}
+
+func (r *HubRig) EventsThrough() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var highest int64
+	for _, note := range r.notes {
+		if core.DeliveryHubNoteWhatForTest(&note) == "events seeded" || core.DeliveryHubNoteWhatForTest(&note) == "event" {
+			highest = max(highest, core.DeliveryHubNoteEventIDForTest(&note))
+		}
+	}
+	return highest
+}
+
+func (r *HubRig) EventsApplied(since int) []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var applied []int64
+	for _, note := range r.notes[since:] {
+		if core.DeliveryHubNoteWhatForTest(&note) == "event" {
+			applied = append(applied, core.DeliveryHubNoteEventIDForTest(&note))
+		}
+	}
+	return applied
+}
+
+func (r *HubRig) WaitForEventCursor(t *testing.T, want int64, what string) {
+	t.Helper()
+	horizontest.PollInProcess(t, fmt.Sprintf("the hub's event log through %d (%s)", want, what), r.Database, func() bool {
+		return r.EventsThrough() >= want
+	})
+}
+
+func (r *HubRig) Mark() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.notes)
+}
+
+func (r *HubRig) Count(since int, match func(core.DeliveryHubNoteForTest) bool) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, note := range r.notes[since:] {
+		if match(note) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *HubRig) WaitFor(t *testing.T, since int, what string, match func(core.DeliveryHubNoteForTest) bool) {
+	t.Helper()
+	testwait.UntilChanged(t, what+" (a note of the hub's)", func() (string, bool, <-chan struct{}) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.noted == nil {
+			r.noted = make(chan struct{})
+		}
+		for _, note := range r.notes[since:] {
+			if match(note) {
+				return "", true, r.noted
+			}
+		}
+		return notesSince(r.notes[since:]), false, r.noted
+	})
+}
+
+func notesSince(notes []core.DeliveryHubNoteForTest) string {
+	const shown = 12
+	from := max(0, len(notes)-shown)
+	described := make([]string, 0, len(notes)-from)
+	for _, note := range notes[from:] {
+		described = append(described, fmt.Sprintf("%q view=%q cause=%q", core.DeliveryHubNoteWhatForTest(&note), core.DeliveryHubNoteViewForTest(&note), core.DeliveryHubNoteCauseForTest(&note)))
+	}
+	return fmt.Sprintf("%d notes since the mark, none matching; the last %d: %s", len(notes), len(described), strings.Join(described, "; "))
+}
+
+func (r *HubRig) WaitForEvent(t *testing.T, since int, what string, match func(core.DeliveryHubNoteForTest) bool) {
+	t.Helper()
+	horizontest.PollInProcess(t, what, r.Database, func() bool { return r.Count(since, match) > 0 })
+}
+
+// LoseNextAccessCheck closes the connection of the next read of what a reader sees, as it starts, and
+// closes lost then.
+func LoseNextAccessCheck(gate *storetest.StatementGate) (lost chan struct{}) {
+	lost = make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool { return query.SQL == access.VisibleProjectsSQL }, func(ctx context.Context, conn *pgx.Conn) {
+		_ = conn.Close(ctx)
+		close(lost)
+	})
+	return lost
+}
+
+func RecomputeBegin(cause string) func(core.DeliveryHubNoteForTest) bool {
+	return func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && (cause == "" || core.DeliveryHubNoteCauseForTest(&note) == cause)
+	}
+}
+
+type FakeLiveConn struct {
+	Frames chan apitest.SentFrame
+	full   atomic.Bool
+}
+
+func NewFakeLiveConn() *FakeLiveConn { return &FakeLiveConn{Frames: make(chan apitest.SentFrame, 256)} }
+
+func (c *FakeLiveConn) Send(frame any) bool {
+	if c.full.Load() {
+		return false
+	}
+	select {
+	case c.Frames <- apitest.SentFrame{Frame: frame, At: time.Now()}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *FakeLiveConn) Next(t *testing.T, what string) any {
+	t.Helper()
+	return testwait.Receive(t, what, c.Frames).Frame
+}
+
+func (c *FakeLiveConn) EventNext(t *testing.T, database *store.Store, what string) any {
+	t.Helper()
+	return horizontest.WaitInProcess(t, what, c.Frames, database).Frame
+}
+
+func (c *FakeLiveConn) Empty(t *testing.T, after string) {
+	t.Helper()
+	select {
+	case sent := <-c.Frames:
+		raw, _ := json.Marshal(sent.Frame)
+		t.Fatalf("after %s, a frame nobody should be sent: %s", after, raw)
+	default:
+	}
+}
+
+func (c *FakeLiveConn) Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot {
+	t.Helper()
+	frame := c.Next(t, "the snapshot of "+sub)
+	snapshot, ok := frame.(core.DeliveryLiveSnapshot)
+	if !ok || snapshot.Sub != sub {
+		raw, _ := json.Marshal(frame)
+		t.Fatalf("frame = %s, want the snapshot of %s", raw, sub)
+	}
+	return snapshot
+}
+
+func (c *FakeLiveConn) Delta(t *testing.T, sub string) core.DeliveryLiveDelta {
+	t.Helper()
+	delta, _ := c.DeltaSent(t, sub)
+	return delta
+}
+
+func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (core.DeliveryLiveDelta, time.Time) {
+	t.Helper()
+	sent := testwait.Receive(t, "a delta of "+sub, c.Frames)
+	delta, ok := sent.Frame.(core.DeliveryLiveDelta)
+	if !ok || delta.Sub != sub {
+		raw, _ := json.Marshal(sent.Frame)
+		t.Fatalf("frame = %s, want a delta of %s", raw, sub)
+	}
+	return delta, sent.At
+}
+
+func (c *FakeLiveConn) DeltasQueued(t *testing.T) map[string][]core.DeliveryLiveDelta {
+	t.Helper()
+	deltas := map[string][]core.DeliveryLiveDelta{}
+	for {
+		select {
+		case sent := <-c.Frames:
+			delta, ok := sent.Frame.(core.DeliveryLiveDelta)
+			if !ok {
+				t.Fatalf("frame %+v, want a delta", sent.Frame)
+			}
+			deltas[delta.Sub] = append(deltas[delta.Sub], delta)
+		default:
+			return deltas
+		}
+	}
+}
+
+func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub string) core.DeliveryLiveDelta {
+	t.Helper()
+	frame := c.EventNext(t, database, "a delta of "+sub)
+	delta, ok := frame.(core.DeliveryLiveDelta)
+	if !ok || delta.Sub != sub {
+		raw, _ := json.Marshal(frame)
+		t.Fatalf("frame = %s, want a delta of %s", raw, sub)
+	}
+	return delta
+}
+
+func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
+	t.Helper()
+	frame := c.Next(t, code+" for "+sub)
+	refusal, ok := frame.(dispatchwire.LiveError)
+	if !ok || refusal.Sub != sub || refusal.Code != code {
+		raw, _ := json.Marshal(frame)
+		t.Fatalf("frame = %s, want %s for %s", raw, code, sub)
+	}
+	return refusal
+}
+
+func (c *FakeLiveConn) FirstSnapshots(t *testing.T, subs ...string) map[string]core.DeliveryLiveSnapshot {
+	t.Helper()
+	snapshots := map[string]core.DeliveryLiveSnapshot{}
+	for len(snapshots) < len(subs) {
+		frame := c.Next(t, "each view's snapshot")
+		snapshot, ok := frame.(core.DeliveryLiveSnapshot)
+		if _, twice := snapshots[snapshot.Sub]; !ok || twice || !slices.Contains(subs, snapshot.Sub) {
+			raw, _ := json.Marshal(frame)
+			t.Fatalf("frame = %s, want the first snapshot of one of %v", raw, subs)
+		}
+		snapshots[snapshot.Sub] = snapshot
+	}
+	return snapshots
+}
+
+func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
+	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
+	switch {
+	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
+		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
+	case view.Kind == core.LegionIssueViewForTest:
+		frame.Caller = model.BrowserActor("alice")
+	}
+	return frame
+}
+
+func FreshViewBody(t *testing.T, handler http.Handler, kind string, body json.RawMessage) json.RawMessage {
+	t.Helper()
+	var shape struct {
+		Issue   string `json:"issue"`
+		Project string `json:"project"`
+	}
+	if err := json.Unmarshal(body, &shape); err != nil {
+		t.Fatalf("read what the %s body is of: %v", kind, err)
+	}
+	if kind == core.LegionBoardViewForTest {
+		return apitest.GetBody(t, handler, "/api/v1/projects/"+shape.Project+"/legion/board")
+	}
+	return apitest.LegionIssueBody(t, handler, shape.Issue)
+}
+
+func RequireLandsOnRead(t *testing.T, handler http.Handler, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
+	t.Helper()
+	applied := ApplyLiveDelta(t, kind, held, delta)
+	want := MustEncodeLive(t, kind, FreshViewBody(t, handler, kind, applied))
+	if got, wantBody := LiveComparable(t, MustEncodeLive(t, kind, applied)), LiveComparable(t, want); !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("the delta does not land on a fresh read's body:\napplied: %v\nfresh:   %v", got, wantBody)
+	}
+	return applied
+}
+
+func RequireBoardTitles(t *testing.T, what string, columns json.RawMessage, titles map[string]string) {
+	t.Helper()
+	var board []struct {
+		Cards []struct {
+			Key   string `json:"key"`
+			Title string `json:"title"`
+		} `json:"cards"`
+	}
+	if err := json.Unmarshal(columns, &board); err != nil {
+		t.Fatalf("%s: decode the board's columns %s: %v", what, columns, err)
+	}
+	shown := map[string]string{}
+	for _, column := range board {
+		for _, card := range column.Cards {
+			shown[card.Key] = card.Title
+		}
+	}
+	for key, title := range titles {
+		if shown[key] != title {
+			t.Fatalf("%s titles %s %q, want %q; the board titles %v", what, key, shown[key], title, shown)
+		}
+	}
+}
+
+func ApplyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
+	t.Helper()
+	applied := LiveApply(t, MustEncodeLive(t, kind, held), delta)
+	raw, err := json.Marshal(applied.Body)
+	if err != nil {
+		t.Fatalf("encode the applied body: %v", err)
+	}
+	return raw
+}
+
+func AppendHubEvent(t *testing.T, rig *HubRig, event model.Event) model.Event {
+	t.Helper()
+	return AppendHubEvents(t, rig, 1, event)
+}
+
+func AppendHubEvents(t *testing.T, rig *HubRig, count int, event model.Event) model.Event {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var appended model.Event
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for range count {
+			if err := rig.Deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("append %d %s events: %v", count, event.Type, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %d %s events: %v", count, event.Type, err)
+	}
+	return appended
+}
+
+func LegionView(project string) core.DeliveryLiveView {
+	return core.DeliveryLiveView{Kind: core.LegionBoardViewForTest, Project: &project}
+}

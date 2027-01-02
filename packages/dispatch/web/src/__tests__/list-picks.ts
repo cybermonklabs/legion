@@ -34,7 +34,12 @@ export async function openList(user: UserEvent, label: string): Promise<HTMLElem
 export function rows(list: HTMLElement): string[] {
   return within(list)
     .getAllByRole("option")
-    .map((option) => option.textContent ?? "");
+    .map((option) => {
+      const tick = option.querySelector('svg[data-icon="check"]') === null ? "" : "✓";
+      const words = option.textContent ?? "";
+      const key = option.getAttribute("aria-keyshortcuts");
+      return `${tick}${key === null ? words : words.slice(0, -key.length)}`;
+    });
 }
 
 export function valuedRows(list: HTMLElement): { picked: string[]; rows: string[][] } {

@@ -58,7 +58,7 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		return nil, errors.New("nats-server's configuration parser refuses it")
 	}
 	var faults []error
-	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "http")
+	top := blockOf(&faults, "auth.conf", parsed, "accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata", "http")
 	authorization := blockOf(&faults, "authorization", top["authorization"], "users", "auth_callout", "timeout")
 	declared := objectOf(&faults, "accounts", top["accounts"])
 	accounts := map[string]map[string]any{}
@@ -122,7 +122,7 @@ func importPathsOf(faults *[]error, accounts map[string]map[string]any) []import
 		where := "accounts." + name + ".imports"
 		for i, entry := range listOf(faults, where, accounts[name]["imports"]) {
 			at := fmt.Sprintf("%s[%d]", where, i)
-			kind, known := "service", []string{"service", "to"}
+			kind, known := "service", []string{"service", "to", "share"}
 			if fields, _ := plain(entry).(map[string]any); fields["stream"] != nil {
 				kind, known = "stream", []string{"stream", "to", "prefix"}
 			}

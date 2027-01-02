@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-const knownSessionMemoryBound = 127 << 20
+const knownSessionMemoryBound = 126 << 20
 const knownSessionMemoryRecords = 100_000
 
 //nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.
@@ -49,7 +49,7 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 	matched, wrongScope := 0, 0
 	known.eachMatch("notifications.team.squad-3", func(row KnownSession) {
 		matched++
-		projects := row.scopeProjects()
+		projects := row.ScopeProjects()
 		if !row.ScopeRecorded() || row.Principal != "person-3@example.com" || len(projects) != 1 || projects[0] != "INFRA" {
 			wrongScope++
 		}

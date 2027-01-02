@@ -183,9 +183,21 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 139
+const dispatchConnectionsPerPod = 141
+
+const dispatchWorkerLeaseCallers = 51
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
+
+const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
+
+const dispatchIndexBuildConnections = 6
+
+const (
+	dispatchRequestPoolConnections = 4
+	dispatchRequestPoolFloor       = 2
+	dispatchSystemPoolFloor        = 3
+)
 
 type dispatchPoolRow struct {
 	name         string
@@ -198,37 +210,33 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, dispatchRequestPoolFloor + dispatchSystemPoolFloor, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
+	{"event wakes", roles.All, false, "", 1, 0, nil},
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 47, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, dispatchWorkerLeaseCallers, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
 	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
+	{"document checks", roles.All, false, "", 3, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
+	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
-	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
-	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
-	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
 
 func leaseCallersFor(mask roles.Set) int {
-	count := 0
-	if mask.Has(roles.API) {
-		count += 3
-	}
 	if mask.Has(roles.Worker) {
-		count += 44
+		return dispatchWorkerLeaseCallers
 	}
-	return count
+	return 0
 }
 
 func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
@@ -236,6 +244,27 @@ func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
 		return nil
 	}
 	return *row.field(sizes)
+}
+
+func (row dispatchPoolRow) indexBuildsShare(mask roles.Set) int {
+	if row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker) {
+		return dispatchIndexBuildConnections
+	}
+	return 0
+}
+
+func (row dispatchPoolRow) floorFor(mask roles.Set) int {
+	if row.setting == dispatchLeasePoolSetting {
+		return leaseCallersFor(mask)
+	}
+	return row.floor + row.indexBuildsShare(mask)
+}
+
+func (row dispatchPoolRow) defaultFor(mask roles.Set) int {
+	if row.setting == dispatchLeasePoolSetting {
+		return leaseCallersFor(mask)
+	}
+	return row.defaultSize
 }
 
 func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func(string, ...any) error) error {
@@ -250,11 +279,14 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		floor := row.floor
-		if row.setting == dispatchLeasePoolSetting {
-			floor = leaseCallersFor(mask)
+		floor := row.floorFor(mask)
+		if row.setting == dispatchLeasePoolSetting && floor == 0 && *size > 0 {
+			return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
 		}
 		if *size < floor {
+			if share := row.indexBuildsShare(mask); share != 0 {
+				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
+			}
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
 		}
 		if err := refuseAboveInt32(refuse, fmt.Sprintf("pool %s (%s) size", row.name, row.setting), *size); err != nil {
@@ -277,14 +309,11 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 		if mask&row.roles == 0 {
 			continue
 		}
-		switch size := row.override(sizes); {
-		case size != nil:
-			total += *size
-		case row.setting == dispatchLeasePoolSetting:
-			total += leaseCallersFor(mask)
-		default:
-			total += row.defaultSize
+		size := row.defaultFor(mask)
+		if override := row.override(sizes); override != nil {
+			size = *override
 		}
+		total += size - row.indexBuildsShare(mask)
 	}
 	return total
 }
@@ -296,36 +325,73 @@ type dispatchRoleConnectionTerm struct {
 	MigrateJobConnections int
 }
 
-func dispatchRolePods(minimum, maximum, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
+const dispatchMigrateJobs = 2
+
+func dispatchRolePods(minimum, maximum, previous, maxSurge int, autoscaled, replaceUnderHold bool) dispatchPodCounts {
 	strategy := heldReplacementStrategy
 	if !replaceUnderHold {
 		strategy = dispatchStrategyFor(minimum, maxSurge)
 	}
-	return dispatchPodCounts{replicas: maximum, rolling: strategy.rollingUpdate}
+	replicas, old := maximum, max(previous, maximum)
+	if autoscaled {
+		replicas = old
+	}
+	return dispatchPodCounts{replicas: replicas, old: old, rolling: strategy.rollingUpdate}
 }
 
 type dispatchPodCounts struct {
-	replicas int
-	rolling  *dispatchRollingUpdate
+	replicas, old int
+	rolling       *dispatchRollingUpdate
 }
 
 func (p dispatchPodCounts) total() uint64 {
-	replicas := uint64(p.replicas)
 	if p.rolling == nil {
-		return replicas
+		return uint64(p.old)
 	}
-	return 2*replicas + uint64(p.rolling.maxSurge)
+	return uint64(p.replicas) + uint64(p.rolling.maxSurge) + uint64(p.old)
 }
 
-func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
-	return func(yield func(dispatchRoleConnectionTerm) bool) {
+func (p dispatchPodCounts) terms(connections int) []connectionTerm {
+	if p.rolling == nil {
+		return []connectionTerm{{"pods", p.old, connections}}
+	}
+	return []connectionTerm{
+		{"new pods", p.replicas, connections},
+		{"surge pods", p.rolling.maxSurge, connections},
+		{"terminating pods", p.old, connections},
+	}
+}
+
+type dispatchWorkload struct {
+	term dispatchRoleConnectionTerm
+	pods dispatchPodCounts
+}
+
+func (w dispatchWorkload) processes() int {
+	processes := int(w.term.PodsAtOneTime)
+	if w.term.MigrateJobConnections > 0 {
+		processes += dispatchMigrateJobs
+	}
+	return processes
+}
+
+func (w dispatchWorkload) terms() []connectionTerm {
+	terms := w.pods.terms(w.term.ConnectionsPerPod)
+	if w.term.MigrateJobConnections > 0 {
+		terms = append(terms, connectionTerm{"migrate Jobs", dispatchMigrateJobs, w.term.MigrateJobConnections})
+	}
+	return terms
+}
+
+func dispatchWorkloads(s dispatchSettings, previous map[string]int) iter.Seq[dispatchWorkload] {
+	return func(yield func(dispatchWorkload) bool) {
 		if len(s.roles) == 0 {
-			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
+			pods := dispatchRolePods(s.replicas, s.replicas, previous[dispatchServerRole], dispatchDefaultMaxSurge, false, s.replaceUnderHold)
 			var migrateJob int
 			if s.migrateStep {
 				migrateJob = dispatchConnectionsPerPod
 			}
-			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob})
+			yield(dispatchWorkload{dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, migrateJob}, pods})
 			return
 		}
 		for _, entry := range s.roles {
@@ -333,13 +399,13 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 			if entry.autoscaler != nil {
 				maximum = entry.autoscaler.MaxReplicas
 			}
-			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
-			demand := dispatchRoleDemand(entry.roles, entry.poolSizes)
-			var migrateJob int
+			term := dispatchRoleConnectionTerm{Name: entry.name, ConnectionsPerPod: dispatchRoleDemand(entry.roles, entry.poolSizes)}
 			if s.migrateStep && entry.hasAPI() {
-				migrateJob = demand
+				term.MigrateJobConnections = term.ConnectionsPerPod
 			}
-			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), demand, migrateJob}) {
+			pods := dispatchRolePods(entry.strategyReplicas, maximum, previous[term.budgetKey(s.hostname)], entry.maxSurge, entry.autoscaler != nil, s.replaceUnderHold)
+			term.PodsAtOneTime = pods.total()
+			if !yield(dispatchWorkload{term, pods}) {
 				return
 			}
 		}

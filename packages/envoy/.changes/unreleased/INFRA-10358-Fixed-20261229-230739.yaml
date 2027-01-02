@@ -1,0 +1,5 @@
+kind: Fixed
+body: Updating or restarting a session consumer no longer creates temporary JetStream consumers to count messages on removed filters. The narrowing log identifies the affected topics.
+time: 2026-12-29T23:07:39.695321205Z
+custom:
+    Issue: INFRA-10358

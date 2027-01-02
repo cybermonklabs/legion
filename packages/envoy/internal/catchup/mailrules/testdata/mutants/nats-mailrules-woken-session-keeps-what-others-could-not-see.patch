@@ -1,0 +1,14 @@
+# nats-mailrules-woken-session-keeps-what-others-could-not-see: a session that woke and has judged a copy itself still finds it named as one that another reader could not see.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered/woken_and_past_what_others_passed_unseen
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -65,7 +65,7 @@
+ 	}
+ 	if by == "" {
+ 		record.Withheld = above
+-		if others := record.OthersPassedUnseen; others != nil && others.Seq <= place.Seq {
++		if others := record.OthersPassedUnseen; others != nil && others.Seq <= place.Seq && false {
+ 			record.OthersPassedUnseen = nil
+ 		}
+ 	}

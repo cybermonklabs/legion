@@ -94,9 +94,7 @@ for (const target of dispatchProcesses) {
         editor.getByText("Upload markdown to replace and repair this document.")
       ).toHaveCount(0);
       await expect(editor.getByLabel("Upload artifact")).toHaveCount(0);
-      await expect(
-        editor.getByRole("button", { name: "Rebuild from the latest version" })
-      ).toHaveCount(0);
+      await expect(editor.getByRole("button", { name: "Rebuild this document" })).toHaveCount(0);
       await expect(documentEditor(page)).toBeHidden();
 
       for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {

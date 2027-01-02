@@ -41,9 +41,6 @@
 ["packages/pi-legion/extensions/legion-role-tools-omp.test.ts","a reviewer writes, reads and edits a file; jj undo --help runs"]	300
 ["packages/pi-legion/extensions/legion-role-tools-omp.test.ts","a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs"]	300
 ["packages/pi-legion/extensions/legion-session-activity-omp.test.ts","what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell that ends when its child dies: the call is judged from its execution start, the evidence names the child, the owner is told, and the first step ends the child with no abort sent"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell that goes on after its child dies: the abort ends the turn, the session lives, and the worker takes a turn again on the message it sent itself"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell with no child, on a kernel older than its call: the first step ends this session's own `eval` runner, which is the rule that needs the runner's real command"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","/legion-claim-controller in a phase worker's pane calls no daemon route and does not exit"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 400 at claims/register exits the process with one line naming the route, status, and sentence"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 403 at claims/register exits the process with one line naming the route, status, and sentence"]	300
@@ -142,9 +139,9 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","never bootstraps, claims a role, or exits for a subagent session, even with root-architect environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","read_release_records posts the pane's claim credential to the daemon and answers the window's numbers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","recognises a subagent by the session this process already bootstrapped when no transcript is on disk"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate names the lookup and the reference when Dispatch cannot be reached"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate's document lookup names pi-legion and its release to Dispatch"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan names the lookup and the reference when Dispatch cannot be reached"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan's document lookup names pi-legion and its release to Dispatch"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers no legion tool until a session's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers the legion tool, and only it, once a sub-architect's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","rejects a LEGION_ROLE outside the issue-role grammar"]	300
@@ -255,9 +252,7 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","keeps its controller topic open across /new and /resume when legion.ts handles the switch first"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before claiming the role when the registration names another controller role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before it registers when LEGION_PROJECT is not the daemon's project"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","set_status fails naming the daemon's refusal when it refuses the controller grant"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","subscribes to its project's controller topic: it follows it and registers it with the listener"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the daemon-launched controller marks its startup turn according to its launch form"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's first run clears the startup-turn mark; a run in another session (a task subagent) leaves it"]	300
@@ -274,26 +269,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a root architect discovers the architect's row, brainstorming among it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a tester discovers the tester's row: ce-dogfood, and no brainstorming"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","the load marker hands the daemon's probe every row's skills"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call that ends while its turn goes on leaves the book at its execution's end, so the sweep that follows judges it not at all"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call whose result is delivered without an execution end leaves the book at that result"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a root architect's session sweeps on the same interval"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a run that ends with the host going on closes them too, so no step is taken against the turn after it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a run that settled with no turn end of its own closes them at `agent_end`"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a session switch closes the calls the session it left had open"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's `tool_call` is kept out of the worker's open calls, which the first rung counts"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's call ending closes none of the worker's, though a provider can give the two the same id"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's own call never reaches the worker's watch, whichever instance the host hands it to"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's run cancelled on its own closes none of the worker's calls, so its stuck one is still judged"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's run settling closes none of the worker's calls, so its stuck one is still judged"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a turn that merely ended closes the calls it held open, so the next sweep judges none of them"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a worker's session carries a stuck call up the whole ladder: the evidence, its own processes, the turn, then this process"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","an assistant message that ended aborted closes the calls of the turn it ended"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","no step runs while the host reports the session idle, and a call that ended before the sweep is left alone"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the controller's session arms a sweep of its own, which it has none of to report activity on"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the session's shutdown closes the calls it had open, so nothing of it is judged after it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the turn's end closes every call it held open, so a later sweep judges none of them"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the e2e pack (scripts/e2e/lib/pack-plugin.sh)","packs from a copy: the checkout's manifest keeps its bytes and its change time, and the packed one declares this tree's contract and ships the preload module"]	120
 ["packages/pi-legion/scripts/prepack.test.ts","the e2e pack (scripts/e2e/lib/pack-plugin.sh)","refuses a checkout missing the root's or the package's node_modules, naming it and the install, before it stages anything"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the skills this plugin ships and the prepack manifest contract","prepack is the shared script, and postpack removes the directory it stages"]	300
@@ -920,61 +895,6 @@
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"5001\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"60000\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"soon\" keeps the default and warns"]	300
-["packages/pi-legion/src/stall-abort.test.ts","a call that ends after the first step never reaches the abort"]	300
-["packages/pi-legion/src/stall-abort.test.ts","a message the host refuses throws, so the step records it"]	300
-["packages/pi-legion/src/stall-abort.test.ts","an abort the host cannot make is recorded, and the ladder goes on to the last step"]	300
-["packages/pi-legion/src/stall-abort.test.ts","refuses to abort a host with no abort method"]	300
-["packages/pi-legion/src/stall-abort.test.ts","refuses to abort a host with no session context"]	300
-["packages/pi-legion/src/stall-abort.test.ts","the message the worker sends itself is steered, starts a turn and is no user message"]	300
-["packages/pi-legion/src/stall-abort.test.ts","the second step ends the turn and sends the session a message naming the ended call"]	300
-["packages/pi-legion/src/stall-abort.test.ts","waits for the host to finish aborting the current turn"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a 429 rate limited for another reason is not sent again"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a call that ends before the bound sends nothing at all"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a machine whose /proc cannot be read records that, never an empty tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim changed while the publisher was built is not sent under the old claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim ended while the publisher was built is not sent under the ended claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker falls back to the tree's architect, as the reminder does"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker on its tree's root issue tells that tree's architect too"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker's session tells the issue's own live architect, with the evidence"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a refused publish and a session with Envoy off leave a line in the log"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's overdue call publishes nothing, and its evidence is written"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's stopped ladder whose report the daemon refuses leaves one warning"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a second sweep of the same still-open call sends no second message"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a session never publishes to the role its own session holds"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited 4 times is sent 4 times and then given up"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited by the listener is sent again under its key after the wait"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice whose key another sender's message holds tells no owner"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report a daemon that predates the route answers 404 names the daemon-first order"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon could not be reached for is sent again until the daemon takes it"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","an argument far longer than the bound is cut to it rather than written whole"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","each step and each stop is recorded, and a stop is told once"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the controller's own session publishes nothing and writes its evidence instead"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the owner notice is kept"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record names the tool, the digest, the start, the age and the real tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record's allowance is the call's own deadline plus the grace where it promised one"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the tree names every process of the agent, read from this pod's own /proc"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a counter file that cannot be read ends no process and tells the owner"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a counter file that cannot be written ends no process and tells the owner"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a file holding anything this module did not write is a count the worker will not trust"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a file that cannot be read, and one that cannot be written, answer so and end nothing"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a state directory the worker has yet to make is made by the write"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a worker that has ended itself no times reads zero, and the count it wrote survives a relaunch"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the count survives the relaunch the exit earns, in the same pod's state directory"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the counter file is the claim's own, so panes sharing a state directory keep their own counts"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the process is ended at most twice, and a third stuck call in one session ends nothing"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a call's grandchildren go with it, and another call's child never does"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a child running the agent's binary with other arguments is no copy of the agent"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a child with the agent's command line that names this call is the call's, and goes"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a command line the agent's shares only up to the evidence's cut is no copy of the agent"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a copy of the agent that has not yet exec'd its program is left alone by the clock rule"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a process already ended is not ended again"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a runner that names another session, or no session, is left alone"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a second open call of the tool leaves the runner alone, where one call takes it"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a tree that could not be read ends nothing"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","the agent's own process is never ended, whatever its environment names"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","the first step ends the stuck call's own processes, and only those"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 after refused connections only is passed on unmarked, since a refused request was never sent"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 from the daemon is its answer and is never retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 503 from a proxy in front of the daemon is retried like a refused connection"]	300
@@ -982,8 +902,7 @@
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","an aborted call stops waiting and sends nothing more, even with the daemon back up"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once"]	300
-["packages/pi-legion/src/tools-daemon-restart.test.ts","register_gate waits out a restarting daemon"]	300
-["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]	300
+["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan waits out a restarting daemon"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","the daemon's own 502 or 503, which carries its code, is its answer and is not retried"]	300
 ["packages/pi-legion/src/tools.test.ts","a completion once the issue moved on posts the report it gives of the phase it left, and @- where that phase writes none"]	300
@@ -1010,7 +929,6 @@
 ["packages/pi-legion/src/tools.test.ts","every phase worker is given the same description of the legion tool"]	300
 ["packages/pi-legion/src/tools.test.ts","handoff_complete posts the report it is given and the head it names, with a fresh grant"]	300
 ["packages/pi-legion/src/tools.test.ts","pause and resume are offered to no architect and no phase worker"]	300
-["packages/pi-legion/src/tools.test.ts","pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build answers the package and version this process loaded, both contract numbers, and reads no state"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build says the daemon stated no contract, and belongs to the controller session too"]	300
 ["packages/pi-legion/src/tools.test.ts","read_release_records reads the window with this session's claim, and reports a refusal as read_record does"]	300
@@ -1028,27 +946,16 @@
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the slots line"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for the saved version to record an answered ask or copy settled"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis named in part, or one that names no issue's document, before Dispatch or the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis reference whose artifact id is no document of the issue it names"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate takes the document reference the Dispatch tools take, and registers its id"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan passes on the daemon's refusal of a plan with its code and every reason"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan takes the document reference the Dispatch tools take and answers the plan Legion took"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect moves no phase"]	300
-["packages/pi-legion/src/tools.test.ts","rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in"]	300
 ["packages/pi-legion/src/tools.test.ts","resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume"]	300
 ["packages/pi-legion/src/tools.test.ts","retry_or_escalate takes a reason"]	300
 ["packages/pi-legion/src/tools.test.ts","sign_off, retry_or_escalate and request_backward_move send the task they name"]	300
-["packages/pi-legion/src/tools.test.ts","stop_task stops the task its block names, and is the architect's alone"]	300
-["packages/pi-legion/src/tools.test.ts","submit_review posts the review through the daemon and answers its id and head"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller asks for the replacement of an issue's pod with its own grant"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller can stop the claim named in read_state"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller pauses the project with its reason and resumes it, and each answer is the daemon's golden"]	300
-["packages/pi-legion/src/tools.test.ts","the controller reads the state without a grant and sets an issue's status with its own"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller sets and clears the P0 bound, each request the contract's and each answer the daemon's golden"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller stops, retries, suspends and resumes an agent it names by issue and role"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller's discard_give_up sends its reason and returns the daemon's answer"]	300

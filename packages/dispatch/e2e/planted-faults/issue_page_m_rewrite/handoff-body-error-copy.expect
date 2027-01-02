@@ -1,6 +1,6 @@
 {
   "runner": "bun",
-  "target": "//packages/dispatch:bun_test_web_main",
+  "target": "//packages/dispatch:bun_test_web_main___tests__",
   "tests": [
     {
       "id": "web/src/__tests__/issue-page-m-claims.test.tsx › History Retry reads a refused handoff body once without removing its metadata",

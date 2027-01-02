@@ -6,13 +6,12 @@ import {
   useEffect,
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
-
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { parseAgentLivePath } from "./page-routes";
-import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
-  open: (sessionId: string, source: HTMLAnchorElement) => boolean;
+  open: (sessionId: string, source: HTMLElement) => boolean;
   shown: boolean;
 }
 
@@ -20,7 +19,7 @@ export const AgentWorkspaceNavigation = createContext<AgentWorkspaceLinkState | 
 
 export function openStandaloneAgentPath(
   workspace: AgentWorkspaceLinkState | null,
-  source: HTMLAnchorElement,
+  source: HTMLElement,
   pathname: string,
   search = "",
   hash = ""

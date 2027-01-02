@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Block,
@@ -8,13 +8,13 @@ import {
   deliveryFor,
   messageStream,
   ompRoot,
+  pluginCall,
   type Request,
   serveStandin,
   spawnRpc,
   toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
-import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 
@@ -37,7 +37,15 @@ const STATE_REQUEST = "worker-pin-state";
 
 const StateAnswer = z.object({ data: z.object({ sessionId: z.string().min(1) }) });
 
-const Placement = z.object({ message: z.literal("Subagent run placed"), where: z.string() });
+const THREAD_PROBE = `import { appendFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
+export default function threadProbe(pi) {
+  pi.on("tool_call", (_event, context) => {
+    if (context.agent?.kind !== "sub") return;
+    appendFileSync(process.env.WORKER_PIN_THREADS, isMainThread ? "main\\n" : "worker\\n");
+  });
+}
+`;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -84,32 +92,6 @@ function turnOf(request: Request): "prompt" | "top" | number | undefined {
   return marked.length === 1 ? marked[0] : undefined;
 }
 
-async function placementsIn(logs: string): Promise<z.infer<typeof Placement>[]> {
-  let names: string[];
-  try {
-    names = await readdir(logs);
-  } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
-      return [];
-    }
-    throw error;
-  }
-  const placements: z.infer<typeof Placement>[] = [];
-  for (const name of names.filter((file) => /^omp\..+\.log(\.\d+)?$/.test(file))) {
-    for (const line of completeLines(await readFile(path.join(logs, name), "utf8"))) {
-      let record: unknown;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const placement = Placement.safeParse(record);
-      if (placement.success) placements.push(placement.data);
-    }
-  }
-  return placements;
-}
-
 test.skipIf(omp === undefined && !onActions)(
   "every subagent of a nine-wide task call sends as its top-level session, the one on a worker thread too",
   async () => {
@@ -153,7 +135,7 @@ test.skipIf(omp === undefined && !onActions)(
           if (firstTurns.size === SUBAGENTS) allInFlight.resolve();
           await allInFlight.promise;
           return reply([
-            call("envoy_send", {
+            pluginCall(request, "envoy_send", {
               session_id: TARGET_SESSION,
               message: `${subagentMark(turn)} reports in.`,
             }),
@@ -196,18 +178,23 @@ test.skipIf(omp === undefined && !onActions)(
       "  maxConcurrency: 16",
       "tools:",
       "  xdev: false",
+      "  commands: false",
     ]);
+
+    const threadProbe = path.join(home, "thread-probe.ts");
+    const threads = path.join(home, "threads.txt");
+    await writeFile(threadProbe, THREAD_PROBE);
 
     const frames: object[] = [];
     const closed: { error?: unknown } = {};
     const rpc = spawnRpc(
       omp,
       {
-        extensions: [path.join(import.meta.dir, "envoy.ts")],
+        extensions: [path.join(import.meta.dir, "envoy.ts"), threadProbe],
         home,
         workspace,
         sessions,
-        env: { ENVOY_URL: base },
+        env: { ENVOY_URL: base, WORKER_PIN_THREADS: threads },
         onFrame: (frame) => frames.push(frame),
       },
       cleanup
@@ -240,19 +227,9 @@ test.skipIf(omp === undefined && !onActions)(
       )
     );
     const topLevel = StateAnswer.parse(state).data.sessionId;
-    const placements = await waitFor(
-      `the host's log to hold the placement of each of the ${SUBAGENTS} subagent runs`,
-      async () => {
-        const read = await placementsIn(path.join(home, ".omp", "logs"));
-        return read.length >= SUBAGENTS ? read : undefined;
-      }
-    );
-
-    const where = placements.map((placement) => placement.where);
-    expect(
-      where.filter((place) => place !== "main").length,
-      `where the host placed each subagent run: ${where.join(", ")}`
-    ).toBeGreaterThan(0);
+    const ranOn = (await readFile(threads, "utf8")).trimEnd().split("\n");
+    expect(ranOn).toHaveLength(SUBAGENTS);
+    expect(ranOn).toContain("worker");
 
     const sent = requests.filter((request) => request.path === "/v1/messages/send");
     const bySubagent = <T>(value: (n: number) => T) =>

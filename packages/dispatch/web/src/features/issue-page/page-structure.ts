@@ -11,6 +11,8 @@ export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
 
 export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
 
+export const STAGE_COLUMN = "mx-auto w-full max-w-[1000px] min-w-0";
+
 export const pageChrome: Readonly<Record<string, string>> = freeze({
   [PAGE_CHROME_ATTRIBUTE]: "",
 });
@@ -18,6 +20,9 @@ export const pageChrome: Readonly<Record<string, string>> = freeze({
 export const authorText: Readonly<Record<string, string>> = freeze({
   [AUTHOR_TEXT_ATTRIBUTE]: "",
 });
+
+export const pressLine =
+  "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
 
 export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);
 

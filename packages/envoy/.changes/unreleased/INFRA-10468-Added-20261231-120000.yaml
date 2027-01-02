@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  Three `/api/v2` issue reads answer a past time, as their `/api/v1` routes do: `GET /api/v2/issues/{key}`,
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`. Each takes `as_of`, an RFC 3339 time with an
+  offset, and each answers a read-only token that carries a cut as of that cut. The answer names the time in
+  `Dispatch-As-Of`, and in `Dispatch-As-Of-Absent` each member that the records of that time do not give.
+  Before, these routes refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a token with
+  `403 AS_OF_TOKEN_NOT_SERVED`.
+
+  `GET /api/v2/issues?ref=<ref>&as_of=<time>` lists the issues that a GitHub issue or pull request was
+  linked to at that time, as `GET /api/v1/issues/resolve` does. To read a list at a past time page by page,
+  send the same `as_of` with each `offset`.
+
+  What the records of a past time cannot answer is `400 AS_OF_NOT_SERVED`, and the refusal names it. On the
+  lists that is `route_status`, `claim`, `pinned=true`, `unread=true`, `changed_after`, `continuation=true`,
+  `page_token`, `q`, `open_asks=true`, `roots=true`, `ancestor`, and `include` with `steps` or
+  `billing_owner_email`. On one issue it
+  is `include` with `design_gates`, `reach`, `referenced_by_count`, `legion`, `blocker_evidence`,
+  `plan_needs`, `pull_request` or `conversation_nodes`.
+
+  In the `/api/v2` OpenAPI document, `last_event_id` of a listed issue is no longer required, and neither are
+  `question`, `options`, `multiple` and `urgency` of an ask, since an answer at a past time can leave them out.
+  An answer at the present still has each of them. The document still requires some members that an answer at a
+  past time leaves out, such as `route_status` of a listed issue, because the web app relies on them. A client
+  that sends `as_of` reads `Dispatch-As-Of-Absent` for the members that are not there.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10468

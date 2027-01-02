@@ -47,10 +47,22 @@ type State struct {
 	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
 	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
 	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
 	intakeGiveUpsHidden  bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
+
+// KeptVolumesView is the project's issue Sandboxes that own a kept volume claim, read from the
+// daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
+// absent: no limit), and how many times this daemon process refused a kept volume because the
+// count was at the limit: a new issue Sandbox made with a pod-owned disk, or a wait of a launch
+// under codex_issues.
+type KeptVolumesView struct {
+	Claims   int   `json:"claims"`
+	Limit    *int  `json:"limit,omitempty"`
+	Refusals int64 `json:"refusals"`
+}
 
 type ConsumerLagView struct {
 	Name             string     `json:"name"`
@@ -433,7 +445,6 @@ type Issue struct {
 	PhaseEntryRole        claim.Role                     `json:"phaseEntryRole,omitempty"`
 	EntryQueuedAt         *time.Time                     `json:"entryQueuedAt,omitempty"`
 	EntryConfirmedAt      *time.Time                     `json:"entryConfirmedAt,omitempty"`
-	ArchitectStalls       []record.ArchitectStallArm     `json:"architectStalls,omitempty"`
 	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
@@ -448,10 +459,30 @@ type Issue struct {
 	SubmittedReviews      []SubmittedReviewView          `json:"submittedReviews,omitempty"`
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
-	Tasks                 []TaskView             `json:"tasks,omitempty"`
-	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+	Tasks                 []TaskView `json:"tasks,omitempty"`
+	Plan                  *PlanView  `json:"plan,omitempty"`
+	// NoPlanSelected is set by the goal view alone, on an issue imported into Dispatch's task
+	// workflow for which Dispatch selects no plan: the issue has no plan and no task, and no default
+	// task runs for it (readNativeGoalPlans).
+	NoPlanSelected bool `json:"noPlanSelected,omitempty"`
 
 	branchRefusedForCaller bool
+	pullRequestsForCaller  bool
+	taskWorkflowImported   bool
+}
+
+// MarkTaskWorkflowImported records that the daemon imported the issue into Dispatch's task workflow,
+// so Dispatch holds the issue's plan and tasks and the daemon's own rows of them are the copy the
+// import read. The answer does not carry it; the goal view reads it to take the issue's plan and
+// tasks from Dispatch where it would otherwise keep the daemon's own (readNativeGoalPlans).
+func (i *Issue) MarkTaskWorkflowImported() {
+	i.taskWorkflowImported = true
+}
+
+type PlanView struct {
+	Document string `json:"document,omitempty"`
+	Version  int    `json:"version"`
+	Source   string `json:"source"`
 }
 
 type TaskView struct {
@@ -465,6 +496,9 @@ type TaskView struct {
 	Role           string           `json:"role,omitempty"`
 	Agent          string           `json:"agent,omitempty"`
 	Claim          claim.Token      `json:"claim,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
+	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
@@ -548,6 +582,10 @@ type CloseWaitView struct {
 	Unread           *CloseWaitUnreadView       `json:"unread,omitempty"`
 }
 
+type closeWaitInFlight struct {
+	InFlight []CloseWaitHeadView `json:"inFlight"`
+}
+
 type CloseWaitIssueView struct {
 	Key    string    `json:"key"`
 	Status string    `json:"status"`
@@ -561,8 +599,8 @@ type CloseWaitPullRequestView struct {
 	Since  time.Time `json:"since"`
 }
 
-// CloseWaitHeadView is a task head an open pull request of the issue still holds. No merge holds it
-// yet and it is no reason of a change: the close waits until a read classifies it.
+// CloseWaitHeadView carries a supplied close-wait entry for a task head held by an open pull request.
+// The API serves this history as supplied. Dispatch owns the evidence used to decide an issue's close.
 type CloseWaitHeadView struct {
 	Task  string    `json:"task,omitempty"`
 	Head  string    `json:"head"`
@@ -665,6 +703,21 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if !i.branchRefusedForCaller {
 		out.BranchRefused = nil
+	}
+	if !i.pullRequestsForCaller {
+		out.PullRequest, out.PullRequests, out.MergeWait, out.CloseWait, out.SubmittedReviews = nil, nil, nil, nil, nil
+		if len(out.Tasks) > 0 {
+			out.Tasks = slices.Clone(out.Tasks)
+			for place := range out.Tasks {
+				out.Tasks[place].PullRequest, out.Tasks[place].MergeWait = nil, nil
+			}
+		}
+		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
+			return json.Marshal(struct {
+				wire
+				CloseWait closeWaitInFlight `json:"closeWait"`
+			}{wire: out, CloseWait: closeWaitInFlight{InFlight: i.CloseWait.InFlight}})
+		}
 	}
 	return json.Marshal(out)
 }
@@ -776,6 +829,7 @@ const (
 	ClaimStarting      ClaimWord = "starting"
 	ClaimRunning       ClaimWord = "running"
 	ClaimFailedToStart ClaimWord = "failed to start"
+	ClaimExhausted     ClaimWord = "exhausted"
 )
 
 func ClaimWordOf(state supervise.ClaimState) ClaimWord {
@@ -788,6 +842,8 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
 		return ClaimRunning
 	case supervise.StateFailed:
 		return ClaimFailedToStart
+	case supervise.StateExhausted:
+		return ClaimExhausted
 	default:
 		panic(fmt.Sprintf("api: the claim state %q has no claim word", state))
 	}
@@ -986,15 +1042,6 @@ type SetPullRequestView struct {
 	PullRequestView
 	Task   string `json:"task,omitempty"`
 	Linked bool   `json:"linked"`
-}
-
-func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
-	type wire PullRequestView
-	return json.Marshal(struct {
-		wire
-		Task   string `json:"task,omitempty"`
-		Linked bool   `json:"linked"`
-	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
 }
 
 type GateView struct {

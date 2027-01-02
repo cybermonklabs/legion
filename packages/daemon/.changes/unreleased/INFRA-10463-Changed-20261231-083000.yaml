@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon reads its lists of issues at `GET /api/v2/issues`, the projects at
+  `GET /api/v2/projects` and its own identity at `GET /api/v2/me`, in place of `/api/v1`. A list of
+  issues that is longer than one page is read whole, also while an issue moves in it. It needs a
+  Dispatch that serves `continuation` on `GET /api/v2/issues`.
+time: 2026-12-31T08:30:00Z
+custom:
+  Issue: INFRA-10463

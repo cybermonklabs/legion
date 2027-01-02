@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-//go:embed placements.json families.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
+//go:embed placements.json families.json native.json crossings.json route-exclusion.json residual-exceptions.json supported-operations.json writer-grants.json cut-writers.json
 var files embed.FS
 
 var steps = []string{"first-hold", "containment"}
@@ -41,12 +41,14 @@ const (
 	IdentityDispatchOutbox      = "dispatch-outbox"
 	IdentityEdgeListener        = "edge-listener"
 	IdentityIntakeReceiver      = "intake-receiver"
+	IdentityBrokerWake          = "broker-wake"
 	IdentityDaemon              = "daemon"
 	IdentityFanout              = "fanout"
 	IdentityRoleStorage         = "role-storage"
 	IdentityRoleNonWriter       = "role-non-writer"
 	IdentityCatchupStore        = "catchup-store"
 	IdentityHeldOperator        = "held-operator"
+	IdentityOperator            = "operator"
 	IdentityJSAPIRequester      = "jsapi-requester"
 	IdentityStreamCreator       = "stream-creator"
 	IdentityConsumerCreator     = "consumer-creator"
@@ -54,6 +56,9 @@ const (
 	IdentityReadinessProbe      = "readiness-probe"
 	IdentityNonWriter           = "non-writer"
 	IdentityRoleMarkerCollector = "role-marker-collector"
+	IdentityRoleMove            = "role-move"
+	IdentitySessionMove         = "session-move"
+	IdentityTopology            = "topology"
 )
 
 // Class is how a protected family may cross into the account whose stream captures it.
@@ -146,8 +151,23 @@ type Grant = natsgrant.Permissions
 func Placements(step string) []Placement { return slices.Clone(loaded().placements[step]) }
 
 // Families are the rows of the protected family table.
-func Families() []Family {
-	families := slices.Clone(loaded().families)
+func Families() []Family { return cloneFamilies(loaded().families) }
+
+// FamiliesAt are the rows that step is judged by: those of Families, and at NativeStep also the rows and the
+// exceptions that hold there alone.
+func FamiliesAt(step string) []Family {
+	families := Families()
+	if step != NativeStep {
+		return families
+	}
+	for index, family := range families {
+		families[index].Except = append(family.Except, loaded().nativeExcept[family.Pattern]...)
+	}
+	return append(families, cloneFamilies(loaded().nativeFamilies)...)
+}
+
+func cloneFamilies(rows []Family) []Family {
+	families := slices.Clone(rows)
 	for index, family := range families {
 		families[index].Writers = slices.Clone(family.Writers)
 		families[index].Except = slices.Clone(family.Except)
@@ -220,6 +240,9 @@ func cloneGrant(grant Grant) Grant {
 type reviewedData struct {
 	placements      map[string][]Placement
 	families        []Family
+	native          NativeLayout
+	nativeFamilies  []Family
+	nativeExcept    map[string][]string
 	closed          []string
 	legionLanes     []string
 	routeExclusions []string
@@ -235,6 +258,7 @@ var fileDecoders = []struct {
 }{
 	{"placements.json", decodePlacements},
 	{"families.json", decodeFamilies},
+	{"native.json", decodeNative},
 	{"crossings.json", decodeCrossings},
 	{"route-exclusion.json", decodeRouteExclusion},
 	{"residual-exceptions.json", decodeResidualExceptions},
@@ -279,7 +303,7 @@ func decodePlacements(raw []byte, into *reviewedData) error {
 	}
 	into.placements = map[string][]Placement{}
 	for _, row := range rows {
-		if !slices.Contains(steps, row.Step) {
+		if !slices.Contains(steps, row.Step) && row.Step != NativeStep {
 			return fmt.Errorf("the step %q is no reviewed step", row.Step)
 		}
 		if row.Kind == "" || row.Account == "" {
@@ -316,10 +340,14 @@ type familyRow struct {
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
-	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
+	IdentityBrokerWake,
+	IdentityCatchupStore, IdentityHeldOperator, IdentityOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,
+	IdentityRoleMove, IdentitySessionMove, IdentityTopology,
 }
+
+var classes = []Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}
 
 func decodeFamilies(raw []byte, into *reviewedData) error {
 	var rows []familyRow
@@ -334,7 +362,7 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 		if slices.ContainsFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern }) {
 			return fmt.Errorf("the family %s has two rows", row.Pattern)
 		}
-		if !slices.Contains([]Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}, row.Class) {
+		if !slices.Contains(classes, row.Class) {
 			return fmt.Errorf("the family %s has the class %q, which is none of the three", row.Pattern, row.Class)
 		}
 		if err := knownOnce(row.Writers); err != nil {

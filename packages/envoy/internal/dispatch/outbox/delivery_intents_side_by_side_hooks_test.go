@@ -17,22 +17,22 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
 // side by side, up to four at once, and their listener sends still go one after another, in the
-// order of their writes (dispatch://INFRA-7343, spec v8 R5's burst; the owner's order, R2). Six
-// posts to s-side are written before the outbox runs, so one read holds them all, and the
-// stand-in holds the listener's send of the first. While it is held, intents 2, 3 and 4 are
-// claimed for their sends (the claim stamps first_tried_at), intents 5 and 6 are not, and the
-// listener has taken no send but the first. The hold is released inside the listener's call
-// window (dispatchenvoy.CallWindow), past which the relay gives the send up and backs its intent
-// off; a relay that waits for the whole relay before it reaches that window first. Once the hold
-// is released every intent settles sent, and s-side's subject holds the six sends in the order
-// of their writes, each once. A direct message has no owner, so its intent is relayed by the
-// intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
+// order of their writes. Six posts to s-side are written before the outbox runs, so one read holds
+// them all, and the stand-in holds the listener's send of the first. While it is held, intents 2, 3
+// and 4 are claimed for their sends (claimed_at moves past the claim the write made), intents 5 and
+// 6 are not, and the listener has taken no send but the first. The hold is released inside the
+// listener's call window (dispatchenvoy.CallWindow), past which the relay gives the send up and
+// backs its intent off; a relay that waits for the whole relay before it reaches that window first.
+// Once the hold is released every intent settles sent, and s-side's subject holds the six sends in
+// the order of their writes, each once. A direct message has no owner, so its intent is relayed by
+// the intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
 // event's batch, on the session's chain (sendChains). Both relay the session's intents this way.
 func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 	t.Parallel()
@@ -70,12 +70,16 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 				sends := listener.sendsUnder(intents[0].DedupeID)
 				return len(sends) == 1 && sends[0].answered == sendHeld
 			})
+			claimed := func(intent model.DeliveryIntent) bool {
+				held := intentByID(t, rig.database, intent.ID)
+				return held.ClaimedAt != nil && held.ClaimedAt.After(*intent.ClaimedAt)
+			}
 			waitFor(t, "intents 2, 3 and 4 claimed for their sends while the first send is held, or the first send given up", func() bool {
 				if intentByID(t, rig.database, intents[0].ID).AttemptCount > 0 {
 					return true
 				}
 				for _, intent := range intents[1:4] {
-					if intentByID(t, rig.database, intent.ID).FirstTriedAt == nil {
+					if !claimed(intent) {
 						return false
 					}
 				}
@@ -86,9 +90,9 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 					"were claimed: they waited for its whole relay rather than relaying beside it", dispatchenvoy.CallWindow, first)
 			}
 			for index, intent := range intents[4:] {
-				if tried := intentByID(t, rig.database, intent.ID); tried.FirstTriedAt != nil {
+				if claimed(intent) {
 					t.Fatalf("intent %d (%+v) was claimed while four intents of %s were relaying, want at most four at once",
-						index+5, tried, session)
+						index+5, intentByID(t, rig.database, intent.ID), session)
 				}
 			}
 			if sends := listener.allSends(); len(sends) != 1 || sends[0].key != intents[0].DedupeID {
@@ -217,7 +221,7 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 // (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
 // longer than that. A message to a session the listener has no record of, past the listener's
 // take-over window, is queued by the relay itself once it has taken its claim again
-// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
+// (renewMessageIntentClaim, QueueForUnknownSession). That write takes the attempt while it
 // carries the intent's own claim, renewed or not, so the relay still queues the message rather
 // than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
 // Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
@@ -233,7 +237,7 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
 	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
-	queued := api.NewAgentPublishRecorder()
+	queued := conversations.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
 		input.AgentPublisher = queued
 
@@ -316,9 +320,9 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 // send's answer: a queue publish the stream reports as a duplicate, with no envelope
 // (TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch in internal/dispatch/api).
 // While one relay of an intent runs, a second through the same outbox's Deps calls no relay,
-// answers the intent unsettled with no retry, as a relay that finds the attempt's claim another
-// sender's does, and stops the turns behind it. Once the first relay returns, the intent can be
-// relayed again.
+// answers the intent unsettled with no retry and says it made no send (model.IntentOutcome's
+// Unsent), as a relay that finds the attempt's claim another sender's does, and stops the turns
+// behind it. Once the first relay returns, the intent can be relayed again.
 func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	t.Parallel()
 	var relays atomic.Int32
@@ -346,9 +350,9 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	turn := model.NewSendTurn(nil)
 	behind := model.NewSendTurn(turn)
 	outcome, err := relayWithTurn(t.Context(), deps, uuid.Nil, intent, turn)
-	if err != nil || outcome.Settled || outcome.Retry || relays.Load() != 1 {
+	if err != nil || outcome.Settled || outcome.Retry || !outcome.Unsent || relays.Load() != 1 {
 		t.Fatalf("a second relay of an intent the first still relays answered %+v, %v after %d relays, "+
-			"want it unsettled with no retry and no relay of its own", outcome, err, relays.Load())
+			"want it unsettled with no retry, no send and no relay of its own", outcome, err, relays.Load())
 	}
 	if err := behind.Await(t.Context()); !errors.Is(err, model.ErrSendTurnStopped) {
 		t.Fatalf("the turn behind the second relay's answered %v, want %v", err, model.ErrSendTurnStopped)

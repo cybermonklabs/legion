@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { RowFocus } from "../../components/scroll-box-names";
@@ -131,8 +132,10 @@ test("a cut statement with a hidden link gives that link no tab stop while cut, 
     const shown = view.container.querySelector("[data-shown]");
     expect(outOfTabOrder(hidden), "the link the cut hides keeps a tab stop").toBe(true);
     expect(shown?.hasAttribute("tabindex"), "the link above the cut lost its tab stop").toBe(false);
+    if (more === null) return;
+    expect(enterPresses(more), "Enter held on more").toEqual(ONCE);
     act(() => {
-      more?.click();
+      more.click();
     });
     await waitFor(() => {
       expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(

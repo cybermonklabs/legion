@@ -58,7 +58,8 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return c.PublishAckWithin(ctx, contracts.Envelope{EventID: "lost-ack-within", Topic: subject, Source: "agent"})
 		}, false, true, 1},
 		{"PublishAckOn reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_ack_on"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			return c.PublishAckOn(ctx, contracts.Envelope{EventID: "lost-ack-on", Topic: subject, Source: "agent"}, true)
+			item := contracts.Envelope{EventID: "lost-ack-on", Topic: subject, Source: "agent"}
+			return c.PublishAckOn(ctx, item, StoredMsgID(item), true)
 		}, false, true, 1},
 		{"PublishReportingDuplicateWithin reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_reporting"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
 			duplicate, err := c.PublishReportingDuplicateWithin(ctx, contracts.Envelope{EventID: "lost-reporting", Topic: subject, Source: "agent"})

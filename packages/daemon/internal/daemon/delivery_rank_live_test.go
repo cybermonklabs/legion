@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,7 @@ type rankProject struct {
 	board         *rankBoardRig
 	spacers       int
 	ownMigrations bool
+	archived      bool
 }
 
 func (b *rankBoardRig) project(letter string, cap int) *rankProject {
@@ -177,8 +179,8 @@ func (b *rankBoardRig) project(letter string, cap int) *rankProject {
 func (b *rankBoardRig) createProject(server *scratchDispatch, letter string) *rankProject {
 	t := b.t
 	key := letter + randomSuffix(t)[:8]
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "Delivery rank " + letter}, nil)
-	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", map[string]string{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, server.base, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": "Delivery rank " + letter}, nil)
+	dispatchCall(t, server.base, http.MethodPatch, "/api/v2/projects/"+key, map[string]string{"default_repository": "acme/widgets"}, nil)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: server.base, cfg: config.Config{Project: key}}, board: b}
 	b.projects[key] = r
 	return r
@@ -302,7 +304,7 @@ func (r *rankProject) todo(issues ...scratchIssue) {
 func (r *rankProject) wait(what string, want func(api.State) bool) api.State {
 	r.t.Helper()
 	var s api.State
-	if !testwait.Holds(testwait.Bounded(r.t, 25*time.Second, 5*time.Second), 50*time.Millisecond, func() bool { s = r.d.state(); return want(s) }) {
+	if !testwait.Holds(testwait.Bounded(r.t, 25*time.Second, 5*time.Second), 50*time.Millisecond, r.d.stateMeets(func(read api.State) bool { s = read; return want(s) })) {
 		r.t.Fatalf("waited for %s: %s, active %v, waiting %v, blocked %v", what, rankStateText(s), s.Admission.Active, s.Admission.Waiting, s.Admission.Blocked)
 	}
 	r.board.note("%s: active %v, waiting %v, %s", what, s.Admission.Active, s.Admission.Waiting, rankStateText(s))
@@ -314,7 +316,7 @@ func rankStateText(s api.State) string {
 		return "no rank object"
 	}
 	rank := s.Admission.Rank
-	return fmt.Sprintf("setting %q order %v readAt %v unread %+v", rank.Setting, rank.Order, rank.ReadAt, rank.Unread)
+	return fmt.Sprintf("setting %q revision %d order %v readAt %v unread %+v", rank.Setting, rank.Revision, rank.Order, rank.ReadAt, rank.Unread)
 }
 
 func issueKeys(issues []scratchIssue) []string {
@@ -325,14 +327,26 @@ func issueKeys(issues []scratchIssue) []string {
 	return keys
 }
 
-func rankCurrent(s api.State, order ...string) bool {
-	rank := s.Admission.Rank
-	return rank != nil && rank.Setting == record.BoardRankAlone && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, order)
+func (r *rankProject) rankCurrent(rank *api.AdmissionRankView, order []string) bool {
+	if rank == nil || rank.Setting != record.BoardRankAlone || rank.Unread != nil || !slices.Equal(rank.Order, order) {
+		return false
+	}
+	if r.archived {
+		return rank.ReadAt != nil && rank.Revision == 0
+	}
+	return rank.ReadAt == nil
+}
+
+func (r *rankProject) rankSource() string {
+	if r.archived {
+		return "read "
+	}
+	return "committed revision "
 }
 
 func (r *rankProject) line(issues ...scratchIssue) api.State {
 	keys := issueKeys(issues)
-	return r.wait("current rank line "+fmt.Sprint(keys), func(s api.State) bool { return rankCurrent(s, keys...) })
+	return r.wait("current rank line "+fmt.Sprint(keys), func(s api.State) bool { return r.rankCurrent(s.Admission.Rank, keys) })
 }
 
 func (r *rankProject) slot(winner scratchIssue, other ...string) api.State {
@@ -426,8 +440,8 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, order ...sc
 	keys := issueKeys(order)
 	state := p.cliStateOf(legion, r)
 	rank := state.Admission.Rank
-	if rank == nil || rank.Setting != record.BoardRankAlone || rank.ReadAt == nil || rank.Unread != nil || !slices.Equal(rank.Order, keys) {
-		p.t.Fatalf("legion state --json rank = %s, want %s, read, ordering %v", rankStateText(state), record.BoardRankAlone, keys)
+	if !r.rankCurrent(rank, keys) {
+		p.t.Fatalf("legion state --json rank = %s, want %s, %s, ordering %v", rankStateText(state), record.BoardRankAlone, r.rankSource(), keys)
 	}
 	if !slices.Equal(state.Admission.Waiting, keys) {
 		p.t.Fatalf("legion state --json admission.waiting = %v, want %v", state.Admission.Waiting, keys)
@@ -443,12 +457,13 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, order ...sc
 		p.note("legion state --json: %s: %q", key, line.Reason)
 	}
 	text := p.cliTextOf(legion, r)
-	said := "rank: " + strings.ReplaceAll(string(record.BoardRankAlone), "_", " ") + ", read "
+	said := "rank: " + strings.ReplaceAll(string(record.BoardRankAlone), "_", " ") + ", " + r.rankSource()
 	var saying, block bool
 	var listed []string
 	for line := range strings.SplitSeq(text, "\n") {
-		if strings.HasPrefix(line, said) {
-			saying = true
+		if source, found := strings.CutPrefix(line, said); found {
+			revision, err := strconv.ParseInt(source, 10, 64)
+			saying = r.archived || err == nil && revision >= rank.Revision
 			p.note("legion state: %s", line)
 		}
 		if strings.HasPrefix(line, "waiting line: ") {

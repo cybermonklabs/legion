@@ -93,6 +93,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		exchange    PodExchange
 		want        string
 		wantDetails []string
+		prefix      bool
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the pod's PATH", pod: env("PATH", "/usr/bin"), want: envSets("PATH", byRuntime)},
@@ -127,9 +128,13 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "the type of a role's step", pod: env(runtime.RoleTypeVariable, "testing"),
-			want: envSets(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "runtime.kubernetes.pod.env sets LEGION_ROLE_TYPE, which ", prefix: true},
 		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
-			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "provider_keys names LEGION_ROLE_TYPE, which ", prefix: true},
+		{name: "the generated retrospective marker", pod: env("LEGION_GENERATED_RETRO", "1"),
+			want: "runtime.kubernetes.pod.env sets LEGION_GENERATED_RETRO, which ", prefix: true},
+		{name: "a provider key for the generated retrospective marker", keys: map[string]string{"LEGION_GENERATED_RETRO": "retro"},
+			want: "provider_keys names LEGION_GENERATED_RETRO, which ", prefix: true},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
@@ -178,7 +183,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "an operator's claim naming testpg short of its end", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-shared-testpg-data"}}},
 		}}},
-		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher", false)},
+		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/state"), want: overlaps("/var/run/legion/state", "/var/run/legion/state", false)},
 		{name: "a mount at the test server log's path", pod: mountAt("/var/run/legion/testpg.log"),
 			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log", false)},
 		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},
@@ -255,6 +260,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 					if !strings.Contains(reason, detail) {
 						t.Errorf("CheckPod refusal reason %q does not explain %q", reason, detail)
 					}
+				}
+			case tc.prefix:
+				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("CheckPod = %v, want a refusal starting with %q", err, tc.want)
 				}
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)

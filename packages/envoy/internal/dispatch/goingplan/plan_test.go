@@ -122,6 +122,8 @@ func TestBuildPlanRejectsInvalidDependencyOrArgument(t *testing.T) {
 		{"invalid type", `"priority"`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","priority":"low"}`)}},
 		{"invalid range", `"priority"`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","priority":4}`)}},
 		{"invalid combination", "labels_add", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":[],"labels_add":["x"]}`)}},
+		{"long label", `argument "labels" item 0 must be at most 40`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":["`+strings.Repeat("x", 41)+`"]}`)}},
+		{"too many labels", `argument "labels" must be at most 20`, []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","labels":["x"`+strings.Repeat(`,"x"`, 20)+`]}`)}},
 		{"CLI-only argument", "remove_external_link", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","remove_external_link":"https://example.test"}`)}},
 		{"initial document", `"spec"`, []agentwire.PlanChange{change("dispatch_issue", `{"project":"DSP","title":"New parent","spec":"# Initial spec"}`)}},
 		{"forward need", "not an earlier change", []agentwire.PlanChange{change("dispatch_issue_update", `{"issue":"DSP-2","title":"New"}`, 1), create}},
@@ -143,6 +145,60 @@ func TestBuildPlanRejectsInvalidDependencyOrArgument(t *testing.T) {
 	}
 }
 
+func TestRefusalText(t *testing.T) {
+	t.Parallel()
+	refused := Refusal{Reason: "not a registered write"}
+	safe := changeError(0, "dispatch_unknown", refused)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+		safe bool
+	}{
+		{"direct refusal", refused, "not a registered write", true},
+		{"change context", safe, "change 0 (dispatch_unknown): not a registered write", true},
+		{"no error", nil, "", false},
+		{"backend error", errFixtureDenied, "", false},
+		{"upstream wrapper", fmt.Errorf("credential-canary: %w", refused), "", false},
+		{"upstream around local context", fmt.Errorf("credential-canary: %w", safe), "", false},
+		{"upstream inside local context", changeError(0, "dispatch_unknown", fmt.Errorf("credential-canary: %w", refused)), "", false},
+		{"joined refusal", errors.Join(refused, errFixtureDenied), "", false},
+		{"joined inside local context", changeError(0, "dispatch_unknown", errors.Join(refused, errFixtureDenied)), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if text, safe := RefusalText(tc.err); text != tc.want || safe != tc.safe {
+				t.Fatalf("RefusalText = (%q, %v); want (%q, %v)", text, safe, tc.want, tc.safe)
+			}
+		})
+	}
+}
+
+func TestBuildPlanPreservesRefusalContext(t *testing.T) {
+	t.Parallel()
+	proposal := agentwire.PlanProposal{Changes: []agentwire.PlanChange{
+		change("dispatch_unknown", `{}`),
+	}}
+	plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, proposal, &planFixture{})
+	if err == nil || len(plan.Rows) != 0 {
+		t.Fatalf("invalid proposal yielded plan %+v and error %v; want a refusal and no plan", plan, err)
+	}
+	const want = "change 0 (dispatch_unknown): not a registered write"
+	if err.Error() != want {
+		t.Fatalf("error = %q; want %q", err.Error(), want)
+	}
+	if text, safe := RefusalText(err); text != want || !safe {
+		t.Fatalf("RefusalText = (%q, %v); want (%q, true)", text, safe, want)
+	}
+	var bare Refusal
+	if !errors.As(err, &bare) || bare.Error() != "not a registered write" {
+		t.Fatalf("bare refusal = %+v; want the authored reason without change context", bare)
+	}
+	if !errors.Is(err, Refusal{Reason: "not a registered write"}) {
+		t.Fatalf("change context lost the refusal cause: %v", err)
+	}
+}
+
 func TestBuildPlanRequiresOperationPermission(t *testing.T) {
 	t.Parallel()
 	proposal := agentwire.PlanProposal{Changes: []agentwire.PlanChange{
@@ -152,6 +208,15 @@ func TestBuildPlanRequiresOperationPermission(t *testing.T) {
 	plan, err := Build(t.Context(), goingrun.Run{ID: "run", Mode: "ask"}, proposal, &planFixture{denied: "DSP-2"})
 	if !errors.Is(err, errFixtureDenied) || len(plan.Rows) != 0 {
 		t.Fatalf("want operation refusal and no plan despite a readable issue; got plan %+v, error %v", plan, err)
+	}
+	if got, want := err.Error(), "change 1 (dispatch_issue_update): the person may read the issue but may not make this change"; got != want {
+		t.Fatalf("error = %q; want %q", got, want)
+	}
+	if errors.Unwrap(err) != errFixtureDenied {
+		t.Fatalf("operation error lost its direct cause: %v", err)
+	}
+	if text, safe := RefusalText(err); text != "" || safe {
+		t.Fatalf("backend error yielded safe refusal text (%q, %v)", text, safe)
 	}
 }
 

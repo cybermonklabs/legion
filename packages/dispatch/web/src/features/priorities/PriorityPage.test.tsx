@@ -1,5 +1,12 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { ISSUE_TITLE_MAX, type Issue, type IssueSummary } from "@legion/contracts";
+import type {
+  PatchPriorityInput,
+  PrioritiesV2,
+  Priority,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -13,6 +20,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerIssuePatches,
@@ -23,22 +31,14 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
-import type {
-  Issue,
-  IssueSummary,
-  PatchPriorityInput,
-  Priorities,
-  Priority,
-  PriorityRow,
-} from "../../api/types";
+import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
-import { issuePageOf } from "../project/issue-page-fixture";
+import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
@@ -127,16 +127,12 @@ const ROWS: PriorityRow[] = [
   }),
 ];
 
-const BODY: Priorities = {
-  priorities: ROWS,
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
-};
+const BODY = prioritiesAnswer(ROWS);
 
-function writtenOver(id: string, overrides: Partial<PriorityRow>): Priorities {
+function writtenOver(id: string, overrides: Partial<PriorityRow>): PrioritiesV2 {
   return {
     ...BODY,
-    priorities: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
+    items: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
   };
 }
 
@@ -162,7 +158,7 @@ function page(
   issues: IssueSummary[] = [],
   writer = true,
   search = "",
-  gate?: (options: { open?: boolean }) => Promise<void>,
+  gate?: (options: { readonly offset: number }) => Promise<void>,
   makeClient: () => QueryClient = () =>
     new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
@@ -173,13 +169,13 @@ function page(
         advances === undefined ||
         (row.advances ?? []).some((relation) => advances.includes(relation.id))
     );
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    if (gate !== undefined && options.advances !== undefined) await gate(options);
-    return listed(options.advances);
-  });
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(listed(options.advances), options)
+  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+    listed(options.advances)
   );
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    if (gate !== undefined && readsWhole(options)) await gate(options);
+    return issuePageOf(listed(options.advances), options);
+  });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const whoami = writer
@@ -187,7 +183,12 @@ function page(
     : ({ event_head: "0", kind: "token", login: "ci" } as never);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const patch = answerPriorityPatches().mockImplementation(async (id) => saved(id));
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue([]);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -221,7 +222,10 @@ function page(
       return opening;
     });
   const descriptionBuilt = async () => {
-    await (await started()).built;
+    const { built } = await started();
+    await act(async () => {
+      await built;
+    });
   };
   const description = async () => {
     const { release, result } = await started();
@@ -371,7 +375,10 @@ test("the description is the documents' editor, with no action on a selection, a
   });
   expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
   await user.tab();
-  expect(document.activeElement).not.toBe(box);
+  expect(document.activeElement, "Tab alone left the text").toBe(box);
+  await user.keyboard("{Control>}m{/Control}");
+  await user.tab();
+  expect(document.activeElement, "Control+M and then Tab did not leave the text").not.toBe(box);
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
@@ -460,6 +467,17 @@ test("a reader who may not write reads the description in the same editor, read-
   expect(patch).not.toHaveBeenCalled();
 });
 
+test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
+  await description();
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
+  expect(owner.closest("button")).toBeNull();
+  writtenElsewhere({ owner: "" });
+  expect(screen.getByText("No owner").closest("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
+});
+
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {
   const user = userEvent.setup({ delay: null });
   const { patch } = await pageWithDescriptionEditor();
@@ -537,13 +555,76 @@ test("the work under the priority is the issues table, scoped, under its own pre
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options)).toEqual([
-    { advances: ["rocq-lean"], open: true, limit: 200, offset: 0 },
-  ]);
-  const wholeReads = listing.mock.calls.filter(([options]) => options?.advances !== undefined);
-  expect(wholeReads.map(([options]) => options?.open)).toEqual([true]);
+  expect(pageRequests(pages)).toEqual({
+    first: [{ advances: ["rocq-lean"], open: true, limit: 200, offset: 0 }],
+    whole: [{ advances: ["rocq-lean"], open: true, limit: 250, offset: 0 }],
+  });
+  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toEqual([]);
   await description();
 });
+
+test.each([
+  {
+    name: "the next day",
+    at: "2026-10-04T17:00:00Z",
+    next: "2026-10-05T17:00:00Z",
+    zone: "America/Los_Angeles",
+    before: "Today",
+    after: "Yesterday",
+  },
+  {
+    name: "another zone on the same calendar day",
+    at: "2026-10-04T03:00:00Z",
+    next: "2026-10-04T17:00:00Z",
+    zone: "Europe/London",
+    before: "Yesterday",
+    after: "Today",
+  },
+])(
+  "a work-list change updates history headings on $name",
+  async ({ at, next, zone, before, after }) => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    setSystemTime(new Date("2026-10-04T17:00:00Z"));
+    try {
+      const { client, description } = page("rocq-lean", [issue("CORE-1", ["rocq-lean"])]);
+      await description();
+      const history = priorityHistoryQuery("rocq-lean").queryKey;
+      await waitFor(() => expect(client.getQueryData<PriorityAct[]>(history)).toEqual([]));
+      await act(async () => {
+        client.setQueryData(history, [
+          {
+            actor: { id: "alice", kind: "user" },
+            asserted: true,
+            at,
+            field: "title",
+            issue: "",
+            value: "A history act",
+          },
+        ]);
+      });
+      const margin = screen.getByRole("complementary", { name: "Margin" });
+      expect(within(margin).getByText(before, { exact: true })).toBeVisible();
+
+      process.env.TZ = zone;
+      setSystemTime(new Date(next));
+      await act(async () => {
+        client.setQueryData(advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey, [
+          issue("CORE-1", ["rocq-lean"]),
+          issue("CORE-2", ["rocq-lean"]),
+        ]);
+      });
+
+      await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+      expect(within(margin).getByText(after, { exact: true })).toBeVisible();
+      expect(within(margin).queryByText(before, { exact: true })).toBeNull();
+    } finally {
+      setSystemTime();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  }
+);
 
 const manyIssues = (count: number) =>
   Array.from({ length: count }, (_, index) => issue(`CORE-${index + 1}`, ["rocq-lean"]));
@@ -556,12 +637,13 @@ const drawnNumbers = (work: HTMLElement) =>
 
 function heldWhole(): { gate: () => Promise<void>; release: () => void } {
   const held = Promise.withResolvers<void>();
+  restores.push(() => held.resolve());
   return { gate: () => held.promise, release: () => held.resolve() };
 }
 
 test("the work's first page draws at once in the server's order, and the rest loads behind it", async () => {
   const { gate, release } = heldWhole();
-  const { description, listing, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
   const firstPage = drawnNumbers(work);
@@ -569,12 +651,13 @@ test("the work's first page draws at once in the server's order, and the rest lo
   expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
   expect(screen.queryByRole("link", { name: "Open in CORE" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
-  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toHaveLength(1);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0]);
   await act(async () => release());
   await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0, 249]);
   await description();
 });
 
@@ -610,7 +693,8 @@ test("a priority no open issue advances says so in the line of links out", async
 test("a whole read of the work that fails ends the notice of the rest, and Retry reads it again", async () => {
   const user = userEvent.setup();
   let reads = 0;
-  const gate = async () => {
+  const gate = async ({ offset }: { readonly offset: number }) => {
+    if (offset > 0) return;
     reads += 1;
     if (reads <= 1) throw new ApiError(500, { error: "Dispatch could not read it" });
   };
@@ -707,7 +791,7 @@ test("a priority picked on the work table shows on its row at once, and stays un
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   restores.push(() => patchIssue.mockRestore());
   const rows = [issue("CORE-1", ["rocq-lean"])];
-  const { client, description, listing } = page("rocq-lean", rows);
+  const { client, description, pages } = page("rocq-lean", rows);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.click(within(work).getByRole("button", { name: "Columns" }));
@@ -725,9 +809,9 @@ test("a priority picked on the work table shows on its row at once, and stays un
   expect(cached()).toBe(2);
   await afterFrameAndTasks();
   expect(shownBy(trigger())).toBe("P2");
-  const sent = listing.mock.calls.length;
+  const sent = pageRequests(pages).whole.length;
   await act(() => client.refetchQueries({ queryKey: ["issues", "advances"] }));
-  expect(listing.mock.calls.length).toBeGreaterThan(sent);
+  expect(pageRequests(pages).whole.length).toBeGreaterThan(sent);
   expect(cached()).toBe(2);
   expect(shownBy(trigger())).toBe("P2");
   rows.splice(0, 1, { ...issue("CORE-1", ["rocq-lean"]), priority: 2, resolved_priority: 2 });
@@ -750,7 +834,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();
@@ -886,7 +970,7 @@ test("a description a reload took up and another person's change refused is kept
 });
 
 async function refusedTitle(
-  priorities: { mockResolvedValue: (body: Priorities) => unknown },
+  priorities: { mockResolvedValue: (body: PrioritiesV2) => unknown },
   patch: { mockRejectedValueOnce: (refusal: Error) => unknown }
 ) {
   const user = userEvent.setup({ delay: null });
@@ -1026,7 +1110,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
   const { client, description, patch, priorities } = page();
   const title = await openTitle(user);
   await description();
-  priorities.mockImplementation(() => Promise.withResolvers<Priorities>().promise);
+  priorities.mockImplementation(() => Promise.withResolvers<PrioritiesV2>().promise);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   const writes = writesOf(client);
   await onFakeClock(async () => {
@@ -1216,7 +1300,7 @@ function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
-  read: () => Promise<Priorities>;
+  read: () => Promise<PrioritiesV2>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
   writeOver: (theirs: string) => void;
 } {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -161,8 +163,9 @@ type scopeFixture struct {
 	store   *numberedVersions
 	service *proxyrulestest.Service
 	stand   *proxyrulestest.GitHubStand
-	// confirms counts the machine's asks whether GitHub still honours a token it refused.
-	confirms atomic.Int64
+	// confirms counts the machine's asks whether GitHub still honours a token it refused, and
+	// confirmed is the installation the last ask named.
+	confirms, confirmed atomic.Int64
 
 	mu sync.Mutex
 	// gate, when set, holds every token request until it is closed, and confirmGate every ask
@@ -217,15 +220,16 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 		Replay:     replayer(st),
 		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
-		ScopeTokenCheck: func(ctx context.Context, token string) (bool, error) {
+		ScopeTokenCheck: func(ctx context.Context, token string, installationID int64) (bool, error) {
 			f.confirms.Add(1)
+			f.confirmed.Store(installationID)
 			f.mu.Lock()
 			gate := f.confirmGate
 			f.mu.Unlock()
 			if gate != nil {
 				<-gate
 			}
-			return app.TokenLive(ctx, token)
+			return app.TokenLive(ctx, token, installationID)
 		},
 	}
 	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)
@@ -442,49 +446,58 @@ func TestAScopeTokenIsNotGivenBackWhenAReleaseServedItFails(t *testing.T) {
 	}
 }
 
-// TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid: a session's release of a scope
-// whose token the broker holds mints nothing, and answers what the release that minted the token
-// answered: the one value slot, which it hands a placeholder for and never the token, and the
-// entry the cut of the profile's permissions left out. Each is a release of a profile for a
-// repository, whose provider check mints (secrets.Metadata.CheckMints); a release whose check its
-// metadata answers mints nothing at all. A release of the same scope's value outside the airlock,
-// which hands the session the token itself, mints a token of its own. Nothing is given back to
-// GitHub: the airlock releases' token is the scope's, which other releases hold, and the session
-// holds the other.
+// TestAReleaseMintsNothingAndAnswersTheSameInAWarmScope: a session's release behind the airlock
+// mints nothing, whether or not the broker holds a token of its scope, and answers the same in
+// both: the one value slot, which it hands a placeholder for and never the token, and the entry the
+// cut of the profile's permissions left out, which the first release alone logs. The proxy's read
+// mints the scope's token. A release of the same scope's value outside the airlock, which hands the
+// session the token itself, mints a token of its own. Nothing is given back to GitHub: the scope's
+// token is one other releases hold, and the session holds the other.
 //
-// The named revert: mint for every release, and the second release mints; serve a release outside
-// the airlock from the scope's token, and the session is handed the token the proxy swaps in.
-func TestAWarmScopeReleaseMintsNothingAndReportsWhatTheMintingOneDid(t *testing.T) {
+// The named revert: mint for a release behind the airlock, and the first release mints; serve a
+// release outside the airlock from the scope's token, and the session is handed the token the proxy
+// swaps in.
+func TestAReleaseMintsNothingAndAnswersTheSameInAWarmScope(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
 	wantLeftOut := map[string]map[string][]string{"GITHUB_ISSUES": {standInOwner: {"issues"}}}
+	said := &logtest.Recorder{}
+	f.Log = slog.New(said)
 	var placeholders []string
-	var lastGrant string
-	for i := range 2 {
+	var token string
+	for i, scope := range []string{"cold", "warm"} {
 		grantID, enrollmentID := f.grant(t, "GITHUB_ISSUES", scopeTarget+"/"+standInRepository)
 		release, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
 		if err != nil {
-			t.Fatalf("release %d: %v", i+1, err)
+			t.Fatalf("the release in a %s scope: %v", scope, err)
 		}
-		if f.mints() != 1 {
-			t.Fatalf("after release %d the stand-in minted %d tokens; want the one the first release minted", i+1, f.mints())
+		if f.mints() != i {
+			t.Fatalf("after the release in a %s scope the stand-in minted %d tokens; want %d, the proxy's reads' alone", scope, f.mints(), i)
 		}
 		if _, inline := release.Values["GITHUB_ISSUES"]; inline || release.Airlock == nil {
-			t.Fatalf("release %d handed GITHUB_ISSUES over itself or named nothing behind the proxy: %+v", i+1, release)
+			t.Fatalf("the release in a %s scope handed GITHUB_ISSUES over itself or named nothing behind the proxy: %+v", scope, release)
 		}
 		slots := release.Airlock.Names["GITHUB_ISSUES"].Slots
 		if got := slices.Sorted(maps.Keys(slots)); !slices.Equal(got, []string{requests.SlotValue}) {
-			t.Errorf("release %d names the slots %v; want the one value slot", i+1, got)
+			t.Errorf("the release in a %s scope names the slots %v; want the one value slot", scope, got)
 		}
 		if !reflect.DeepEqual(release.GitHubLeftOut, wantLeftOut) {
-			t.Errorf("release %d says the cut left out %v; want %v", i+1, release.GitHubLeftOut, wantLeftOut)
+			t.Errorf("the release in a %s scope says the cut left out %v; want %v", scope, release.GitHubLeftOut, wantLeftOut)
+		}
+		lines := 0
+		for _, line := range said.Records() {
+			if line.Message == requests.ProfilePermissionLeftOutMessage {
+				lines++
+			}
+		}
+		if lines != 1 {
+			t.Errorf("the log says %d times by the release in a %s scope that the cut left an entry out; want once, at the first release", lines, scope)
 		}
 		placeholders = append(placeholders, slots[requests.SlotValue])
-		lastGrant = grantID
+		token = f.token(t, grantID, "GITHUB_ISSUES")
 	}
-	token := f.token(t, lastGrant, "GITHUB_ISSUES")
 	if placeholders[1] == "" || placeholders[1] == token || placeholders[1] == placeholders[0] {
-		t.Errorf("the warm release handed the placeholder %q beside the first release's %q; want one of its own, which is no token", placeholders[1], placeholders[0])
+		t.Errorf("the release in the warm scope handed the placeholder %q beside the first release's %q; want one of its own, which is no token", placeholders[1], placeholders[0])
 	}
 
 	grantID, enrollmentID := f.grant(t, "GITHUB_VALUE", scopeTarget)
@@ -591,13 +604,11 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 	}
 }
 
-// TestAScopeMintARereadDroppedIsGivenBack: a session's release of an airlock name whose provider
-// check mints (a profile for a repository) starts its scope's mint, and a reread drops the name
-// while GitHub is still answering. The token that mint answers may be of the value as it stood
-// before the reread, so it is not held for the scope, and nobody else holds it: the session is
-// handed placeholders, no pod's proxy takes the check's token, and the token is given back to
-// GitHub as any value a release minted and handed to nobody. The next release of the scope mints
-// anew.
+// TestAScopeMintARereadDroppedIsGivenBack: the proxy's read of a grant starts its scope's mint, and
+// while GitHub is still answering, a reread drops the name and the grant is revoked. The token that
+// mint answers may be of the value as it stood before the reread, so it is not held for the scope,
+// and the read whose grant ended hands it to nobody: it is given back to GitHub as any value a
+// failed release minted. The next release of the scope mints anew.
 //
 // The named revert: mark every token a release minted for its scope as one other releases hold,
 // and the dropped mint's token is never revoked.
@@ -605,28 +616,32 @@ func TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds(t *testing.T) {
 func TestAScopeMintARereadDroppedIsGivenBack(t *testing.T) {
 	t.Parallel()
 	f := newScopeFixture(t, false)
-	grantID, enrollmentID := f.grant(t, "GITHUB_READ", scopeTarget+"/"+standInRepository)
+	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
 	gate := f.holdTokens()
-	released := make(chan error, 1)
+	read := make(chan error, 1)
 	go func() {
-		_, err := f.Values(t.Context(), grantID, enrollmentID, requests.ReleaseCall{})
-		released <- err
+		_, _, err := f.AirlockValues(t.Context(), grantID)
+		read <- err
 	}()
-	testwait.Until(t, "the release's token request to reach GitHub", func() (int, bool) {
+	testwait.Until(t, "the read's token request to reach GitHub", func() (int, bool) {
 		minted := f.mints()
 		return minted, minted >= 1
 	})
 	f.DropScopeTokens("GITHUB_READ")
+	if _, err := f.Store.Pool.Exec(t.Context(), `update grants set revoked_at = now(), revoked_by = 'scope-token-test' where id = $1`, grantID); err != nil {
+		t.Fatalf("revoke the grant: %v", err)
+	}
 	close(gate)
-	if err := <-released; err != nil {
-		t.Fatalf("the session's release: %v", err)
+	if err := <-read; !errors.Is(err, requests.ErrGrantNotLive) {
+		t.Fatalf("the read of a grant revoked during its mint answered %v; want ErrGrantNotLive", err)
 	}
 	f.WaitGiveBacks()
 	given := f.revoked()
 	if len(given) != 1 || f.live(t, given[0]) {
-		t.Fatalf("the release whose mint a reread dropped gave back %d tokens; want its one token, revoked", len(given))
+		t.Fatalf("the read whose mint a reread dropped gave back %d tokens; want its one token, revoked", len(given))
 	}
-	if token := f.token(t, grantID, "GITHUB_READ"); token == given[0] || f.mints() != 2 {
+	next, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	if token := f.token(t, next, "GITHUB_READ"); token == given[0] || f.mints() != 2 {
 		t.Errorf("the next release was served the dropped mint's token, or minted %d tokens over the row; want a new token", f.mints())
 	}
 }
@@ -691,13 +706,14 @@ func TestTwentyRefusalsOfAnEndedScopeTokenConfirmOnceAndMintOnce(t *testing.T) {
 // answers the broker's confirm 200, so nothing is dropped and the next release is served the same
 // token; a second refusal within ConfirmAgainAfter asks GitHub nothing. Once ConfirmAgainAfter has
 // passed, a confirm that gets no answer drops nothing either. Once it has passed again and GitHub
-// has ended the token, the next refusal asks GitHub again and drops it. The check counter counts
-// each of the three confirms, each a call to GitHub, by its result.
+// has ended the token, the next refusal asks GitHub again and drops it. Each confirm names the
+// installation the token was minted on. The check counter counts each of the three confirms, each a
+// call to GitHub, by its result.
 //
 // The named reverts: drop on GitHub's 401 without the confirm, and the token GitHub still honours
 // is dropped and minted again; confirm a token as soon as it is minted, and the first refusal asks
 // GitHub; trust a confirm forever, and the token GitHub ended later is never dropped; count no
-// confirm, and the counter serves no sample.
+// confirm, and the counter serves no sample; name no installation, and the confirm names 0.
 // If this test fails because it is brittle, delete it.
 func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	t.Parallel()
@@ -718,8 +734,8 @@ func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 			t.Errorf("a refusal of a token GitHub honours dropped %v; want nothing", names)
 		}
 	}
-	if got := f.confirms.Load(); got != 1 {
-		t.Errorf("two refusals within a minute asked GitHub %d times; want once", got)
+	if got := f.confirms.Load(); got != 1 || f.confirmed.Load() != 42 {
+		t.Errorf("two refusals within a minute asked GitHub %d times, naming installation %d; want once, naming ada's 42", got, f.confirmed.Load())
 	}
 	if again := f.token(t, grantID, "GITHUB_READ"); again != token || f.mints() != 1 {
 		t.Errorf("the release after the refusal was served another token, or minted %d tokens; want the scope's one token", f.mints())

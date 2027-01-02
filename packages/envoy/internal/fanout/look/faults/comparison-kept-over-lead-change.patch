@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/compare.go b/packages/envoy/internal/fanout/look/compare.go
+--- a/packages/envoy/internal/fanout/look/compare.go
++++ b/packages/envoy/internal/fanout/look/compare.go
+@@ -46,7 +46,7 @@
+ 		if err != nil {
+ 			return Compared{}, err
+ 		}
+-		if leads == lead.Leadership {
++		if leads.Server != "" {
+ 			found.Lead = lead
+ 			return found, nil
+ 		}

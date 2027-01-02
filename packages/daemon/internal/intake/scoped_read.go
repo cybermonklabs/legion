@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 )
 
@@ -38,25 +38,25 @@ func (p *scopedReads) slot(name string) chan struct{} {
 	return slot
 }
 
-func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
+func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, after uint64) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
-		return nil, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
+		return 0, errors.New("a scoped stored-message read needs a named consumer with one FilterSubject")
 	}
 	if after == math.MaxUint64 {
-		return nil, nil
+		return 0, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
-	name := consumernames.LogicalOf(info.Name) + "-probe"
+	name := info.Name + "-probe"
 	slot := p.slot(name)
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return 0, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return 0, err
 	}
 
 	conn := js.Conn()
@@ -83,61 +83,69 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		}
 		var api *jetstream.APIError
 		if !errors.As(err, &api) || api.ErrorCode != jetstream.JSErrCodeConsumerExists {
-			return nil, fmt.Errorf("create read probe %s: %w", name, err)
+			return 0, fmt.Errorf("create read probe %s: %w", name, err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
+			return 0, fmt.Errorf("wait for probe %s to expire: %w", name, ctx.Err())
 		case <-time.After(scopedProbeIdle / 2):
 		}
 	}
 	made := probe.CachedInfo()
 	if made == nil || made.Name != name || made.Config.Description != cfg.Description {
-		return nil, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
+		return 0, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
 	}
 
 	replies := make(chan *nats.Msg, 1)
 	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
-		return nil, fmt.Errorf("subscribe for read probe %s: %w", name, err)
+		return 0, fmt.Errorf("subscribe for read probe %s: %w", name, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	subject := "$JS.API.CONSUMER.MSG.NEXT." + info.Stream + "." + name
 	if err := conn.PublishRequest(subject, inbox, []byte(`{"batch":1,"no_wait":true}`)); err != nil {
-		return nil, fmt.Errorf("send pull for read probe %s: %w", name, err)
+		return 0, fmt.Errorf("send pull for read probe %s: %w", name, err)
 	}
 	var msg *nats.Msg
 	select {
 	case msg = <-replies:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
+		return 0, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
 	}
 	if msg.Reply == "" {
 		if msg.Header.Get("Status") == "404" {
 			if conn.ConnectedClusterName() != "" {
-				return nil, confirmScopedEmpty(ctx, js, info, name+"-leader", after)
+				return 0, confirmScopedEmpty(ctx, js, info, name+"-leader", after)
 			}
-			return nil, nil
+			return 0, nil
 		}
-		return nil, fmt.Errorf("pull for read probe %s returned status %q: %s", name, msg.Header.Get("Status"), msg.Header.Get("Description"))
+		return 0, fmt.Errorf("pull for read probe %s returned status %q: %s", name, msg.Header.Get("Status"), msg.Header.Get("Description"))
 	}
 	meta, err := msg.Metadata()
 	if err != nil {
-		return nil, fmt.Errorf("read metadata for probe %s: %w", name, err)
+		return 0, fmt.Errorf("read metadata for probe %s: %w", name, err)
 	}
 	if meta.Stream != info.Stream || meta.Consumer != name || meta.Sequence.Stream <= after {
-		return nil, fmt.Errorf("unexpected message metadata for probe %s: %s/%s at sequence %d after %d", name, meta.Stream, meta.Consumer, meta.Sequence.Stream, after)
+		return 0, fmt.Errorf("unexpected message metadata for probe %s: %s/%s at sequence %d after %d", name, meta.Stream, meta.Consumer, meta.Sequence.Stream, after)
 	}
-	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream}, nil
+	return meta.Sequence.Stream, nil
 }
 
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
 		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
 	}
+	return p.lastStoredOnFilters(ctx, js, info, false)
+}
+
+func (p *scopedReads) lastStoredOnFilters(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo, confirmEmpty bool) (uint64, error) {
+	if info == nil || info.Name == "" || info.Stream == "" ||
+		(info.Config.FilterSubject != "") == (len(info.Config.FilterSubjects) != 0) {
+		return 0, errors.New("a last-message read needs a named consumer with filters")
+	}
 	ctx, cancel := context.WithTimeout(ctx, scopedProbeReadBound)
 	defer cancel()
-	name := consumernames.LogicalOf(info.Name) + "-probe"
+	name := info.Name + "-probe"
 	slot := p.slot(name)
 	select {
 	case slot <- struct{}{}:
@@ -147,9 +155,14 @@ func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, in
 	}
 	answer, err := leaderProbe(ctx, js, info, name+"-leader", jetstream.DeliverLastPolicy, 0)
 	if err != nil {
-		return 0, fmt.Errorf("read the last message on %s with the stream leader: %w", info.Config.FilterSubject, err)
+		return 0, fmt.Errorf("read the last message for %s with the stream leader: %w", info.Name, err)
 	}
 	if answer.NumPending == 0 {
+		if confirmEmpty {
+			if err := confirmScopedEmpty(ctx, js, info, name+"-empty", 0); err != nil {
+				return 0, err
+			}
+		}
 		return 0, nil
 	}
 	return answer.Delivered.Stream + 1, nil
@@ -161,7 +174,11 @@ func confirmScopedEmpty(ctx context.Context, js jetstream.JetStream, info *jetst
 		return fmt.Errorf("confirm empty read probe %s with the stream leader: %w", name, err)
 	}
 	if answer.NumPending != 0 {
-		return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", info.Config.FilterSubject, after)
+		filter := info.Config.FilterSubject
+		if filter == "" {
+			filter = info.Name
+		}
+		return fmt.Errorf("the stream leader did not confirm that %s has no messages after %d", filter, after)
 	}
 	return nil
 }
@@ -174,7 +191,8 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	conn := js.Conn()
 	inbox := conn.NewInbox()
 	cfg := directConfig{ConsumerConfig: jetstream.ConsumerConfig{
-		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject, DeliverSubject: inbox,
+		Name: name, Description: inbox, FilterSubject: info.Config.FilterSubject,
+		FilterSubjects: info.Config.FilterSubjects, DeliverSubject: inbox,
 		DeliverPolicy: policy, OptStartSeq: start,
 		AckPolicy: jetstream.AckNonePolicy, HeadersOnly: true, Replicas: 1, MemoryStorage: true,
 		InactiveThreshold: 100 * time.Millisecond,
@@ -187,7 +205,10 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 	if err != nil {
 		return nil, err
 	}
-	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name + "." + cfg.FilterSubject
+	subject := "$JS.API.CONSUMER.CREATE." + info.Stream + "." + name
+	if cfg.FilterSubject != "" {
+		subject += "." + cfg.FilterSubject
+	}
 	for {
 		reply, err := conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
@@ -212,9 +233,11 @@ func leaderProbe(ctx context.Context, js jetstream.JetStream, info *jetstream.Co
 				continue
 			}
 		}
-		if answer.Name != name || answer.Config.Description != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
-			answer.Config.DeliverPolicy != policy || answer.Delivered.Consumer != 0 {
-			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made on %s", name, cfg.FilterSubject)
+		if answer.Stream != info.Stream || answer.Name != name || answer.Config.Description != inbox ||
+			answer.Config.DeliverSubject != inbox || answer.Config.FilterSubject != cfg.FilterSubject ||
+			!slices.Equal(answer.Config.FilterSubjects, cfg.FilterSubjects) || answer.Config.DeliverPolicy != policy ||
+			answer.Config.OptStartSeq != start || answer.Delivered.Consumer != 0 {
+			return nil, fmt.Errorf("the stream leader's answer is not the probe %s this call made", name)
 		}
 		return &answer.ConsumerInfo, nil
 	}

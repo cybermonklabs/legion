@@ -1,0 +1,314 @@
+import http.server
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("card-questions.sh")
+TAGGED_BUILD = "go build -tags testhooks"
+RUNTIME_SWITCH = "DISPATCH_TEST_HOOKS"
+EMBEDDER_OFF = "DISPATCH_TEST_EMBEDDER_OFF"
+FROZEN_SEARCH = "DISPATCH_TEST_GOING_FROZEN_SEARCH"
+FROZEN_SEARCH_FILE = "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"
+FIXTURE_DATABASE = "postgres://127.0.0.1/card_questions_fixture"
+FACTS = "/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql"
+ACCESSOR_READ = (
+    "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
+    "is not null)::text"
+)
+ONE_SOURCE_READ = (
+    "select t.name from unnest(array['refs_one_source_owed', "
+    "'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)\n"
+    "       where to_regclass('public.' || t.name) is not null"
+)
+UNKNOWN_SETTINGS = (
+    'envoy-dispatch: unknown subcommand "settings"; the subcommands are census, migrate, '
+    "and envoy-dispatch with no argument serves\n"
+)
+
+STAND_IN = f"""\
+#!{sys.executable}
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+
+class Healthy(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+
+root = Path(__file__).parent
+if sys.argv[1:2] == ["load-card-corpus"]:
+    sys.exit("the corpus names an issue twice")
+probing = sys.argv[1:] == ["settings"]
+(root / ("probed" if probing else "served")).write_text(json.dumps(dict(os.environ)), encoding="utf-8")
+if probing:
+    answer = json.loads((root / "answer").read_text(encoding="utf-8"))
+    sys.stdout.write(answer["stdout"])
+    sys.stderr.write(answer["stderr"])
+    sys.exit(answer["exit"])
+server = http.server.HTTPServer(("127.0.0.1", 0), Healthy, bind_and_activate=False)
+server.socket.close()
+server.socket = socket.socket(fileno=int(os.environ["DISPATCH_LISTEN_FD"]))
+server.serve_forever()
+"""
+
+PSQL = """\
+#!/bin/sh
+: >"${0%/*}/queried"
+[ -e "${0%/*}/accessor" ] || exit 1
+printf '%s\\037' "$@" >>"${0%/*}/statements"
+printf '\\036' >>"${0%/*}/statements"
+case "$*" in *to_regprocedure*) echo true ;; esac
+"""
+
+
+def answer(code=0, stdout="", stderr=""):
+    return {"exit": code, "stdout": stdout, "stderr": stderr}
+
+
+def listing(*names):
+    mention = (
+        f'Read beside "{EMBEDDER_OFF}", "{FROZEN_SEARCH}" and "{FROZEN_SEARCH_FILE}".'
+    )
+    rows = [
+        {
+            "name": name,
+            "file": None,
+            "default": None,
+            "required": "no",
+            "description": mention,
+        }
+        for name in ("DATABASE_URL", *names)
+    ]
+    return json.dumps({"settings": rows}, indent=2) + "\n"
+
+
+class SuppliedBinaryTest(unittest.TestCase):
+    def launch(self, operation, settings_answer, *options, accessor=False):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        scratch = Path(directory.name)
+        binary = scratch / "envoy-dispatch"
+        for program, text in ((binary, STAND_IN), (scratch / "psql", PSQL)):
+            program.write_text(text, encoding="utf-8")
+            program.chmod(0o755)
+        (scratch / "answer").write_text(json.dumps(settings_answer), encoding="utf-8")
+        (scratch / "items.jsonl").touch()
+        if accessor:
+            (scratch / "accessor").touch()
+        questions = scratch / "questions.tsv"
+        questions.write_text(
+            "kind\tproject\twords\twhere\nfact\tACME\twhich build is live\tdispatch://ACME-1\n",
+            encoding="utf-8",
+        )
+        frozen = scratch / "frozen-search.jsonl"
+        frozen.write_text(
+            json.dumps(
+                {
+                    "project": "ACME",
+                    "words": "which build is live",
+                    "reads": [{"answer": {"took_ms": 0, "results": []}}],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        inputs = {
+            "load": ["--corpus", str(scratch)],
+            "ask": [
+                "--questions",
+                str(questions),
+                "--frozen-hits",
+                str(frozen),
+                "--tries",
+                "1",
+                "--out",
+                str(scratch / "out"),
+            ],
+        }
+        done = subprocess.run(
+            [
+                "timeout",
+                "--kill-after=2s",
+                "30s",
+                "bash",
+                str(SCRIPT),
+                operation,
+                "--binary",
+                str(binary),
+                *inputs[operation],
+                *options,
+            ],
+            env={
+                "PATH": os.pathsep.join([str(scratch), os.environ["PATH"]]),
+                "HOME": str(scratch),
+                "TMPDIR": str(scratch),
+                "DATABASE_URL": FIXTURE_DATABASE,
+            },
+            cwd=scratch,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        def environment(marker):
+            path = scratch / marker
+            return (
+                json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+            )
+
+        return SimpleNamespace(
+            binary=str(binary),
+            code=done.returncode,
+            frozen=str(frozen),
+            output=done.stdout + done.stderr,
+            probed=environment("probed"),
+            queried=(scratch / "queried").exists(),
+            served=environment("served"),
+            statements=[
+                call.split("\x1f")[:-1]
+                for call in (scratch / "statements")
+                .read_bytes()
+                .decode("utf-8")
+                .split("\x1e")[:-1]
+            ]
+            if accessor
+            else [],
+            stdout=done.stdout,
+        )
+
+    def assert_started(self, operation, launched):
+        self.assertIsNotNone(launched.served, launched.output)
+        expected = {RUNTIME_SWITCH: "1", EMBEDDER_OFF: "1"}
+        if operation == "ask":
+            expected |= {
+                FROZEN_SEARCH: launched.frozen,
+                FROZEN_SEARCH_FILE: launched.frozen,
+            }
+        given = {
+            name: value
+            for name, value in launched.served.items()
+            if name.startswith("DISPATCH_TEST_")
+        }
+        self.assertEqual(given, expected)
+        self.assertEqual(launched.queried, operation == "load", launched.output)
+
+    def assert_refused(self, launched, reason):
+        self.assertIsNone(launched.served, launched.output)
+        self.assertFalse(launched.queried, launched.output)
+        self.assertNotIn("DATABASE_URL", launched.probed)
+        self.assertEqual(launched.code, 2, launched.output)
+        self.assertTrue(launched.stdout.startswith("UNKNOWN: "), launched.output)
+        for named in (launched.binary, TAGGED_BUILD, reason):
+            self.assertIn(named, launched.stdout)
+
+    def test_a_binary_that_lists_what_the_operation_needs_starts(self):
+        for operation, names in (
+            ("load", (EMBEDDER_OFF,)),
+            ("ask", (EMBEDDER_OFF, FROZEN_SEARCH_FILE)),
+            ("ask", (RUNTIME_SWITCH, EMBEDDER_OFF, FROZEN_SEARCH)),
+        ):
+            with self.subTest(operation=operation, names=names):
+                self.assert_started(
+                    operation, self.launch(operation, answer(stdout=listing(*names)))
+                )
+
+    def test_a_binary_from_before_the_settings_command_starts(self):
+        for operation in ("load", "ask"):
+            with self.subTest(operation=operation):
+                self.assert_started(
+                    operation,
+                    self.launch(operation, answer(2, stderr=UNKNOWN_SETTINGS)),
+                )
+
+    def test_a_binary_that_lacks_a_needed_setting_is_refused_before_it_starts(self):
+        for operation, names, lacking in (
+            ("load", (), EMBEDDER_OFF),
+            ("load", (FROZEN_SEARCH, FROZEN_SEARCH_FILE), EMBEDDER_OFF),
+            ("ask", (), EMBEDDER_OFF),
+            ("ask", (FROZEN_SEARCH, FROZEN_SEARCH_FILE), EMBEDDER_OFF),
+            ("ask", (EMBEDDER_OFF,), FROZEN_SEARCH_FILE),
+        ):
+            with self.subTest(operation=operation, names=names):
+                self.assert_refused(
+                    self.launch(operation, answer(stdout=listing(*names))), lacking
+                )
+
+    def test_a_failed_settings_command_is_refused_with_its_diagnostic(self):
+        whole = listing(EMBEDDER_OFF, FROZEN_SEARCH, FROZEN_SEARCH_FILE)
+        for failed in (
+            answer(1, stdout=whole, stderr="settings: short write\n"),
+            answer(1, stderr=UNKNOWN_SETTINGS),
+            answer(2, stderr=UNKNOWN_SETTINGS.replace('"settings"', '"census"')),
+            answer(
+                127, stderr="envoy-dispatch: error while loading shared libraries\n"
+            ),
+        ):
+            for operation in ("load", "ask"):
+                with self.subTest(
+                    operation=operation,
+                    code=failed["exit"],
+                    diagnostic=failed["stderr"],
+                ):
+                    self.assert_refused(
+                        self.launch(operation, failed), failed["stderr"].strip()
+                    )
+
+    def test_a_load_that_fails_takes_its_own_schema_out_of_the_database(self):
+        launched = self.launch(
+            "load", answer(stdout=listing(EMBEDDER_OFF)), accessor=True
+        )
+        self.assertEqual(launched.code, 2, launched.output)
+        self.assertIn("the corpus could not be loaded", launched.stdout)
+        one_source, accessor, prepared, removed = launched.statements
+        self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
+        self.assertEqual(one_source[-2:], ["-c", ONE_SOURCE_READ])
+        self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
+        self.assertEqual(prepared[-2], "-f")
+        self.assertTrue(prepared[-1].endswith(FACTS), prepared)
+        self.assertEqual(removed[-2:], ["-c", "drop schema by_hand cascade"])
+
+    def test_a_running_server_is_asked_without_a_look_at_the_binary(self):
+        asked = []
+
+        class Running(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                asked.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_error(503)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Running)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        launched = self.launch(
+            "ask",
+            answer(stdout=listing()),
+            "--server",
+            f"http://127.0.0.1:{server.server_port}",
+            "--server-log",
+            os.devnull,
+        )
+        self.assertEqual(asked, ["/api/v2/going-requests"], launched.output)
+        self.assertIsNone(launched.probed, launched.output)
+        self.assertIsNone(launched.served, launched.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

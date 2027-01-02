@@ -13,11 +13,11 @@ import (
 
 func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	t.Parallel()
-	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
+	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true, Keyed: true,
 		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}, Origin: "notifications.dispatch.agent.EXAMPLE.ses_a"}
 	header := keep.header()
 	for name, want := range map[string]string{
-		"Envoy-Keep-Receipts": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
+		"Envoy-Keep-Receipts": "true", "Envoy-Keep-Keyed": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
 		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632", "Envoy-Origin-Subject": "notifications.dispatch.agent.EXAMPLE.ses_a",
 	} {
 		if got := header.Get(name); got != want {
@@ -27,6 +27,11 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	if got := KeepOf("notifications.envoy.kept.for.90.role.architect", header); !reflect.DeepEqual(got, keep) {
 		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
 	}
+	for _, subject := range []string{"notifications.agent.ses_a", "notifications.role.architect", "notifications.envoy.kept.cursor.architect"} {
+		if KeepOf(subject, header).Keyed {
+			t.Errorf("a message on %s is read as kept under its caller's key; only a kept role lane says so", subject)
+		}
+	}
 	partial := nats.Header{}
 	partial.Set(KeptReceiptIDHeader, "envoy.receipt.architect.m-1")
 	partial.Set(KeptReceiptKeyHeader, "legion-outbox:13")
@@ -35,6 +40,16 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	}
 	if header := (Keep{}).header(); header != nil {
 		t.Fatalf("the default keep writes %v, want no header", header)
+	}
+	projectKeep := Keep{Receipt: KeptReceipt{ID: "take-id", Key: "legion-outbox:27", Role: "legion-example-example-1-implementer", Project: "EXAMPLE"}}
+	projectSubject := KeptRoleSubject(projectKeep.Receipt.Role)
+	projectHeader := projectKeep.header()
+	if projectHeader.Get("Envoy-Receipt-Project") != "EXAMPLE" || KeepOf(projectSubject, projectHeader).Receipt != projectKeep.Receipt {
+		t.Fatalf("the proven receipt project did not survive storage: headers %v", projectHeader)
+	}
+	projectHeader.Del(KeptReceiptRoleHeader)
+	if receipt := KeepOf(projectSubject, projectHeader).Receipt; receipt != (KeptReceipt{}) {
+		t.Fatalf("a project header without a complete receipt acquired a receipt: %+v", receipt)
 	}
 }
 
@@ -50,6 +65,9 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	for attempt := 1; attempt <= 4; attempt++ {
 		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt), key, role); got != attempt {
 			t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, role, attempt), got)
+		}
+		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt)+":after:77", key, role); got != attempt {
+			t.Errorf("attempt %d's id after an ended copy reads as attempt %d", attempt, got)
 		}
 	}
 	for _, id := range []string{
@@ -126,6 +144,11 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 		{"the same, naming a session", contracts.Envelope{Source: "dispatch", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: "dispatch-42"}, KeptCopySession},
 		{"a dispatch copy under the route's key that names no post", contracts.Envelope{Source: "dispatch", SourceEventID: "42", DedupeKey: PublishDedupePrefix + "k2"}, KeptCopyUnanswered},
 		{"the same, naming a session", contracts.Envelope{Source: "dispatch", SourceSession: "ses_a", SourceEventID: "42", DedupeKey: PublishDedupePrefix + "k2"}, KeptCopySession},
+		{"an event's copy that a takeover moved from under a mention's key", contracts.Envelope{Source: "dispatch", SourceEventID: "42", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyOutbox},
+		{"the same, of an event that a session wrote", contracts.Envelope{Source: "dispatch", SourceSession: "ses_author", SourceEventID: "42", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyOutbox},
+		{"a takeover's copy whose source event id is no number", contracts.Envelope{Source: "dispatch", SourceEventID: "not-a-number", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyUnanswered},
+		{"a takeover's copy with no source event id", contracts.Envelope{Source: "dispatch", DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyUnanswered},
+		{"a takeover's copy of a delivery", contracts.Envelope{Source: "dispatch", SourceEventID: postID, DedupeKey: "publish.takeover.0123456789abcdef0123456789abcdef"}, KeptCopyDispatchDelivery},
 		{"a send Dispatch marked with a role, under the outbox's key", contracts.Envelope{Source: "dispatch", Role: "reviewer", SourceEventID: "42", DedupeKey: "dispatch-42"}, KeptCopyUnanswered},
 		{"a marked delivery's copy that names a session", contracts.Envelope{Source: "dispatch", Role: "reviewer", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: PublishDedupePrefix + "k3"}, KeptCopySession},
 		{"an agent's message that names a session", contracts.Envelope{Source: "agent", SourceSession: "ses_a", SourceEventID: postID, DedupeKey: PublishDedupePrefix + "k4"}, KeptCopySession},
@@ -140,7 +163,7 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"})
-	keys := []string{"", "dispatch-42", "42", PublishDedupePrefix, PublishDedupePrefix + "k1", "forward.publish.k1", id.New()}
+	keys := []string{"", "dispatch-42", "42", PublishDedupePrefix, PublishDedupePrefix + "k1", "publish.takeover.0123456789abcdef0123456789abcdef", "forward.publish.k1", id.New()}
 	sourceEventIDs := []string{"", "42", "not-a-number", postID, postID + ":again", id.New()}
 	for _, key := range keys {
 		for _, sourceEventID := range sourceEventIDs {

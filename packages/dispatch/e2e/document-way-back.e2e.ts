@@ -4,6 +4,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 import {
+  changeIssueStatus,
   claimIssue,
   createIssue,
   createIssueArtifact,
@@ -125,7 +126,7 @@ test("a correction that lands after a live update took away the control the read
   await claimIssue(issue.key, { actor: claimant, as: "agent" });
   const correction = await holdFirstRequest(
     page,
-    new RegExp(`/api/v1/artifacts/${made.artifact.id}(\\?|$)`),
+    new RegExp(`/api/v2/artifacts/${made.artifact.id}$`),
     { method: "PATCH" }
   );
 
@@ -205,4 +206,36 @@ test("a pointer press of the title form's Cancel, then of its Save, as Safari ma
     correct,
     "a pointer press of Save closed the form as its correction landed and the focus did not go back to Correct title"
   ).toBeFocused();
+});
+
+// SLOW(>=2s): the document's live editor mounts on a closed issue.
+test("a document of a closed issue offers its Name version refused and out of the Tab order, saying why, and a press opens nothing", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Shipped" });
+  const { artifact } = await createIssueArtifact(issue.key, {
+    content: "# Launch notes\n",
+    name: "Launch notes",
+  });
+  await changeIssueStatus(issue.key, { status: "done" });
+  await page.goto(`/issues/${issue.key}/artifacts/${artifact.slug}`);
+  await expect(documentEditor(page)).toBeAttached();
+  const header = page.getByTestId("artifact-header");
+  const nameVersion = header.getByRole("button", { exact: true, name: "Name version" });
+  const reason = "This issue is closed. Reopen it to name a version.";
+  await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
+  await expect(nameVersion).toHaveAccessibleDescription(reason);
+  await expect(nameVersion).toHaveAttribute("title", reason);
+  const remove = header.getByRole("button", { exact: true, name: "Delete" });
+  await remove.focus();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveCount(1);
+  await expect(remove).not.toBeFocused();
+  await expect(nameVersion).not.toBeFocused();
+  await nameVersion.focus();
+  await expect(nameVersion).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(nameVersion).toBeFocused();
 });
