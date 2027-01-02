@@ -122,7 +122,6 @@ type WorkflowSnapshot struct {
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
 	Lifecycle              *report.TaskLifecycle           `json:"lifecycle,omitempty"`
-	ReadReadmission        *report.TaskReadmission         `json:"-"`
 }
 
 type WorkflowOpeningGitHubReference struct {

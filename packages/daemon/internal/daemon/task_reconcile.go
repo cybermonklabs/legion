@@ -5045,8 +5045,6 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
-	read := workflowAsRead(snapshot)
-	verifiedClose, readmission := snapshotVerifiedRootClose(read), intake.TaskReadmissionFact(read)
 	snapshot = workflowReadmissionForIssue(snapshot, root)
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
 		(snapshot.Status == "todo" || intake.TaskIssueParked(snapshot.Status)) {
@@ -5064,10 +5062,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 		}
 	}
 	readmitted := root.Readmitted()
-	if readmitted == nil || readmitted.Seq <= 0 {
-		return false, nil
-	}
-	if (root.ClosedOnChecksAt == nil || !record.OnNextChange(*root)) && (verifiedClose == nil || verifiedClose.Seq >= readmitted.Seq) {
+	if root.ClosedOnChecksAt == nil || !record.OnNextChange(*root) || readmitted == nil || readmitted.Seq <= 0 {
 		return false, nil
 	}
 	if plan := snapshot.Plan; plan != nil && plan.Source == record.PlanSourceOwner && plan.Generation == int64(root.Generation) {
@@ -5090,7 +5085,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 			return false, err
 		}
 	}
-	if fact := readmission; fact != nil && fact.Todo != nil && fact.Todo.Seq == readmitted.Seq {
+	if fact := intake.TaskReadmissionFact(snapshot); fact != nil && fact.Todo != nil && fact.Todo.Seq == readmitted.Seq {
 		change, move, err := intake.ReadTaskIssueChange(ctx, w.dispatch.IssueEvent, intake.IssueHint{
 			Issue: root.Key, Event: fact.Todo.ID, Revision: readmitted.Seq, Kind: "issue.updated",
 		})

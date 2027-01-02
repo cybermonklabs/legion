@@ -124,8 +124,7 @@ type DispatchIssue struct {
 
 	FoldedCloseSeq int64
 
-	Listed                 bool
-	ListedVerifiedCloseSeq int64
+	Listed bool
 
 	Recorded bool `json:"-"`
 
