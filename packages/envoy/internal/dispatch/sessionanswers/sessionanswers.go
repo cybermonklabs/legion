@@ -190,14 +190,17 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 	} else if asOf != nil {
 		statement, arguments = asOfQueries.of(reader), append(arguments, asOf.id, asOf.moved)
 	}
-	rows, err := q.Query(ctx, statement, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
-		return scan(row, session)
-	})
-	if err != nil {
+	var items []model.SessionAnswer
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsSessionAnswers, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, statement, arguments...)
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
+			return scan(row, session)
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if items == nil {

@@ -435,13 +435,15 @@ const (
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueSeesNothing     = `select set_config('dispatch.viewer_sees', '', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
+	cataloguePublicUnseen    = `insert into public.projects (key, name, default_assignee) values ('CATUNSEEN', 'catalogue unseen', 'a') on conflict do nothing`
 	catalogueReachedProject  = `insert into public.session_reached_projects (session_id, project_key) values ('cat-session', 'CAT') on conflict do nothing`
 	catalogueListedSessions  = `insert into public.agent_sessions (id, seen_before) values ('cat-wrote', true), ('cat-acted', true), ('cat-tied', true) on conflict do nothing`
 	catalogueListedWrites    = `insert into public.events (seq, type, actor, payload, notify) values
 		(1, 'user_state.updated', '{"kind":"session","id":"cat-wrote"}', '{}', false),
 		(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`
-	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
-	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueTiedSession   = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
+	catalogueLimitedPerson = `insert into public.people (email, member_kind) values ('a', 'restricted') on conflict do nothing`
+	catalogueUnseenAccess  = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 )
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
@@ -457,6 +459,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{catalogueProject, catalogueSession},
 		Calls: []OwnerFunctionCall{{
 			Setup: []string{catalogueLimitedViewer, catalogueUnseenProject, catalogueUnseenAccess},
+			SQL:   `select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`,
+		}, {
+			Setup: []string{catalogueLimitedViewer, cataloguePublicUnseen},
 			SQL:   `select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`,
 		}},
 	},
@@ -827,7 +832,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-token', 'CAT')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
-			catalogueUnseenAccess, catalogueTiedSession,
+			catalogueUnseenAccess, catalogueTiedSession, catalogueLimitedPerson,
 		},
 		Calls: ownerCalls(
 			`select public.session_addressed_visible('cat-token', '{"private":true,"sees":["CAT"],"person":"a"}')`,
@@ -860,7 +865,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.agent_sessions (id, person, target_project_keys) values
 				('cat-older', 'a', '{CAT}'), ('cat-shared', 'a', '{CAT}'), ('cat-listed', 'a', '{CATUNSEEN}') on conflict do nothing`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
-			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites,
+			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites, catalogueLimitedPerson,
 		},
 		Calls: ownerCalls(
 			`select public.session_content_visible('cat-wrote', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,

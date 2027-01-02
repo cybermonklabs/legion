@@ -6,7 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
@@ -14,8 +16,8 @@ var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnsw
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"), sessionAnswersAtACut("from")),
+		Sight: routing.SightOpenOnly, OwnerRules: []ownerrule.Rule{store.OwnerReadsSessionAnswers},
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"), sessionAnswersAtACut("from")),
 		Description: "What people wrote that Dispatch addressed to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
 			"(edited_at when edited; a resolved comment stays), each message at its current body (edited_at when " +

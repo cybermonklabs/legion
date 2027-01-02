@@ -2320,6 +2320,9 @@ The six share one module, which pins their dependency versions, and one image; t
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
   A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
+  `people` has a policy for reading alone: a limited member's request finds their own row, every other request each row, and both only the email, the name and the member kind.
+  So a statement that has to know something of another person, such as whether they are limited, reads `people` as the tables' owner (`storetest/request_people.go` refuses it in a request).
+  No request reads a sign-in token, in `people` or in `github_connections`.
   A table that a handler still uses in a request, and that no request may use in the end, says so in its class (`ClosedLater`).
   The row security switch refuses while a request may read or write such a table, or any other whose rows no policy judges (`tablesLeftOpen` in `store/closed_tables.go`).
   PostgreSQL applies the policy of a partitioned table only to a statement that names that table, so each partition carries the same policy from the transaction that makes it.

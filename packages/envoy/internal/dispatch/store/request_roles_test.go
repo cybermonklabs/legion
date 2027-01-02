@@ -169,6 +169,14 @@ func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
 	policyIssueKeys(t, ctx, tx, []string{"PRIV-1", "PUB-1"})
 }
 
+// heldByColumn names each table of which a request reads some columns alone, with exactly those, and its rights on all of the
+// table. It has every right on each other table that is not closed to it.
+const heldByColumn = `(values
+	('people', array['email', 'member_kind', 'name'], array[]::text[]),
+	('github_connections', array['issuer', 'subject', 'state', 'github_user_id', 'github_login', 'access_expires_at', 'refresh_expires_at',
+		'connection_generation', 'token_generation', 'refresh_claimant', 'refresh_claim_until', 'updated_at'], array['INSERT', 'UPDATE', 'DELETE'])
+) held(name, columns, rights)`
+
 func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -187,7 +195,15 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 				where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
 					and not exists (select from pg_catalog.pg_depend d
 						where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
-					and has_table_privilege($1, c.oid, p.privilege) = `+closedToRequests+`
+					and not exists (select from `+heldByColumn+` where held.name = c.relname and p.privilege <> 'DELETE')
+					and has_table_privilege($1, c.oid, p.privilege) = coalesce((select not 'DELETE' = any(held.rights) from `+heldByColumn+` where held.name = c.relname), `+closedToRequests+`)
+				union all
+				select held.name || '.' || a.attname || '/' || p.privilege
+				from `+heldByColumn+`
+				join pg_catalog.pg_attribute a on a.attrelid = ('public.' || held.name)::regclass and a.attnum > 0 and not a.attisdropped
+				cross join unnest(array['SELECT', 'INSERT', 'UPDATE']) p(privilege)
+				where has_column_privilege($1, a.attrelid, a.attnum, p.privilege)
+					<> (p.privilege = any(held.rights) or p.privilege = 'SELECT' and a.attname = any(held.columns))
 				union all
 				select c.relname::text || '/USAGE'
 				from pg_catalog.pg_class c
@@ -208,10 +224,14 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on key_fill_control to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on session_history_complete to dispatch_app;
-		grant select on session_tuple_marks to dispatch_app`); err != nil {
+		grant select on session_tuple_marks to dispatch_app;
+		grant select (sub), update (name), delete on people to dispatch_app;
+		revoke select (email) on people from dispatch_app;
+		grant select (access_token) on github_connections to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"document_scope_questions/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"document_scope_questions/SELECT", "github_connections.access_token/SELECT", "key_fill_control/SELECT", "later_probe/INSERT",
+		"people.email/SELECT", "people.name/UPDATE", "people.sub/SELECT", "people/DELETE", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

@@ -21,8 +21,11 @@ const notARequest = "not (select public.dispatch_request_role())"
 var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
 	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
 
-// rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
+// rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns, and those of people.
 func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
+	if name == "people" {
+		return peoplePolicies(), nil
+	}
 	predicate, err := RowSecurityPredicate(classes, name, "", requestRowViewer)
 	if err != nil {
 		return nil, err

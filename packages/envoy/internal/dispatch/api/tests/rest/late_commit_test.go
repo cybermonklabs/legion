@@ -278,6 +278,69 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	}
 }
 
+// TestASlowWriteOfARequestAsksForItsCredentialAsTheOwner: the question before the commit runs on the write's own transaction. A
+// request may read no sign-in of a person and, here, no token, so without the owner rule a slow write on the request pool is
+// refused however its credential stands.
+func TestASlowWriteOfARequestAsksForItsCredentialAsTheOwner(t *testing.T) {
+	t.Parallel()
+	const tokens = "/api/v2/me/agent-tokens"
+	type sender struct {
+		credential http.Header
+		end        func(*testing.T)
+		code       string
+	}
+	signIn := func(_ *testing.T, pair *testserver.CheckPair) sender {
+		return sender{credential: pair.Cookie, end: pair.A.SignOut, code: "NO_IDENTITY"}
+	}
+	token := func(t *testing.T, pair *testserver.CheckPair) sender {
+		id, secret := pair.Mint(t, map[string]any{"name": "asks", "scopes": []string{model.ScopePerson, model.ScopeApprove}})
+		return sender{credential: apitest.WithBearer(secret), code: "TOKEN_REVOKED", end: func(t *testing.T) {
+			if revoked := pair.A.Serve(t, http.MethodDelete, tokens+"/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+				t.Fatalf("revoke the write's own token on A: %d %s", revoked.Code, revoked.Body)
+			}
+		}}
+	}
+	for name, prepare := range map[string]func(*testing.T, *testserver.CheckPair) sender{"a browser sign-in": signIn, "a personal token": token} {
+		for _, ends := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, ended meanwhile: %t", name, ends), func(t *testing.T) {
+				t.Parallel()
+				pair := testserver.NewCheckPair(t, 0)
+				handler := testserver.RoutesOnRequests(t, pair.Database, pair.B.Served, "DELETE "+tokens+"/{id}")
+				apitest.SeedExec(t, pair.Database, "close the token tables to requests", `revoke all on agent_tokens, agent_read_tokens from dispatch_app, dispatch_open`)
+				by := prepare(t, pair)
+				revoked, _ := pair.Mint(t, map[string]any{"name": "is revoked"})
+				request := httptest.NewRequest(http.MethodDelete, tokens+"/"+revoked, http.NoBody)
+				request.Header = by.credential.Clone()
+				holder, err := pair.Database.Pool.Begin(testwait.Context(t))
+				if err == nil {
+					testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+					_, err = holder.Exec(testwait.Context(t), `select 1 from agent_tokens where id = $1 for update`, revoked)
+				}
+				if err != nil {
+					t.Fatalf("hold what the write waits for: %v", err)
+				}
+				answer := apitest.StartResultRequest(handler, request)
+				testwait.Eventually(t, "the write to wait for the lock", func() bool { return apitest.LockWaiters(t, pair.Database) > 0 })
+				if ends {
+					by.end(t)
+				}
+				pair.B.Clock.Advance(apitest.RevokedWithin)
+				if err := holder.Rollback(context.Background()); err != nil {
+					t.Fatalf("let the write go on: %v", err)
+				}
+				late := testwait.Receive(t, "the write to be answered", answer)
+				stored := apitest.CountRows(t, pair.Database, `select count(*) from agent_tokens where id = '`+revoked+`' and revoked_at is not null`)
+				switch {
+				case ends && (late.Code != http.StatusUnauthorized || apitest.ResponseCode(t, late) != by.code || stored != 0):
+					t.Errorf("the write whose credential ended was answered %d %s with %d stored, want 401 %s and none", late.Code, late.Body, stored, by.code)
+				case !ends && (late.Code != http.StatusNoContent || stored != 1):
+					t.Errorf("the write whose credential stands was answered %d %s with %d stored, want 204 and one", late.Code, late.Body, stored)
+				}
+			})
+		}
+	}
+}
+
 // TestATokenThatRevokesItselfBehindALockIsRevoked catches a revoke that its own transaction's
 // question undoes, which would leave the token live and its holder refused.
 func TestATokenThatRevokesItselfBehindALockIsRevoked(t *testing.T) {
