@@ -331,7 +331,7 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	t.Parallel()
 	handler, database, _ := relatedTermsServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VERS", "Instruments", "The astrolabe measures altitude.\n")
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
