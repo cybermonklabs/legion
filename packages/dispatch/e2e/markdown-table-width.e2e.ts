@@ -16,12 +16,7 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import { COMMENT_TABLE_HEADERS, seedWideComment } from "./markdown-table-fixtures";
-import {
-  expectLayout,
-  expectPixels,
-  readTable,
-  WIDTH_TOLERANCE,
-} from "./markdown-table-layout";
+import { expectLayout, expectPixels, readTable, WIDTH_TOLERANCE } from "./markdown-table-layout";
 import {
   keepReading,
   LONG_PROSE,
@@ -412,7 +407,9 @@ async function expectSeededWidths(
   const token = COMMENT_TABLE_HEADERS.indexOf("Token");
   const rows = table.locator("tr:visible:has(> td)");
   await expect(table, `${where}: one stored table`).toHaveCount(1);
-  await expect(table.locator("th"), `${where}: the seeded headings`).toHaveText(COMMENT_TABLE_HEADERS);
+  await expect(table.locator("th"), `${where}: the seeded headings`).toHaveText(
+    COMMENT_TABLE_HEADERS
+  );
   await expect(rows, `${where}: all 30 body rows`).toHaveCount(30);
   await expect(rows.first().locator("td").nth(tag)).toHaveText("yes");
   await expect(rows.first().locator("td").nth(token)).toHaveText(LONG_TOKEN);
@@ -430,9 +427,10 @@ async function expectSeededWidths(
   expect(reading.columns[tag]?.lines.slice(1), `${where}: each short word stays whole`).toEqual(
     Array.from({ length: 30 }, () => 1)
   );
-  expect(reading.columns[token]?.lines[1], `${where}: the 132-character token wraps`).toBeGreaterThan(
-    1
-  );
+  expect(
+    reading.columns[token]?.lines[1],
+    `${where}: the 132-character token wraps`
+  ).toBeGreaterThan(1);
   await assertPageFits(table.page());
 }
 
@@ -444,7 +442,12 @@ test("the seeded 12-column table keeps its minimum widths and scrolls @phone @we
   const { comment, issue, references } = await seedWideComment({ includeSpec: true });
 
   await openSpec(page, issue.key, COMMENT_TABLE_HEADERS[0]);
-  await expectSeededWidths("seeded spec", documentEditor(page).locator("table"), references, testInfo);
+  await expectSeededWidths(
+    "seeded spec",
+    documentEditor(page).locator("table"),
+    references,
+    testInfo
+  );
 
   await page.goto(`/issues/${issue.key}/conversation`);
   const turn = await openTableComment(page, comment.id);
