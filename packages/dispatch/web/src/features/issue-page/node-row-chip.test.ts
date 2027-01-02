@@ -85,9 +85,15 @@ test("what tells two long names apart stays, whatever the length of the run that
 
 test("only a plain word goes whole at the limit, and never one of more than 20 letters", () => {
   const before = "Deployment checklist of";
-  for (const word of ["internationalization", "(internationalising)", "INTERNATIONAL", "مسؤوليات"]) {
+  for (const word of [
+    "internationalization",
+    "(internationalising)",
+    "INTERNATIONAL",
+    "مسؤوليات",
+  ]) {
     expect(chipWords(`${before} ${word} and more`)).toBe(
-      `${before} ${word} and more`.length > CHIP_LIMIT && `${before} ${word}`.length > CHIP_LIMIT - 1
+      `${before} ${word} and more`.length > CHIP_LIMIT &&
+        `${before} ${word}`.length > CHIP_LIMIT - 1
         ? `${before}…`
         : `${before} ${word}…`
     );
