@@ -407,34 +407,58 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, err
 	}
 	stage = "base moves"
-	moved := prior != "" && queue.base != prior
-	lagging, compared := false, ""
-	if moved {
-		whole = true
-		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
-		if errors.Is(err, githubapp.ErrCompareNotFound) {
-			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
-				return whole, errors.Join(err, heldErr)
-			}
-		} else if err != nil {
+	newest, newestMovedAt, err := r.newestCommit(ctx, full, queue.branch)
+	if err != nil {
+		return whole, err
+	}
+	renamed, known, knownMovedAt := storedBranch != "" && storedBranch != queue.branch, prior, priorMovedAt
+	if renamed {
+		known, knownMovedAt = newest, newestMovedAt
+	}
+	moved := renamed || prior != "" && queue.base != prior
+	whole = whole || moved
+	lagging, comparison := false, ""
+	justMoved := func(at *time.Time) bool { return at != nil && at.After(queue.started.Add(-windowBaseLag)) }
+	markLostMove := func() error {
+		_, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, storedBranch, prior, priorMovedAt)
+		return err
+	}
+	if known != "" && queue.base != known {
+		if comparison, err = r.compareWithBranch(ctx, full, queue.base, known); err != nil {
 			return whole, err
 		}
-		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
-		if comparison != "ahead" && comparison != "diverged" {
-			compared = prior
-		}
+		late := comparison == "ahead" && justMoved(knownMovedAt)
+		lagging = late && !renamed
 		switch {
 		case lagging:
 			whole, moved = wantWhole, false
-		case comparison != "behind" && comparison != "identical":
-			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
+		case !late && comparison != "behind" && comparison != "identical":
+			if err := markLostMove(); err != nil {
 				return whole, err
 			}
 		}
 	}
 	if !lagging && queue.base != "" {
+		aheadOf, wentBack := "", false
+		if newest != "" && newest != queue.base {
+			if newest != known {
+				if comparison, err = r.compareWithBranch(ctx, full, queue.base, newest); err != nil {
+					return whole, err
+				}
+				if comparison == "ahead" && !justMoved(newestMovedAt) {
+					whole = true
+					if err := markLostMove(); err != nil {
+						return whole, err
+					}
+				}
+			}
+			wentBack = comparison == "ahead"
+			if comparison == "behind" || comparison == "identical" {
+				aheadOf = newest
+			}
+		}
 		if err := duty.WriteFenced(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			_, err := recordBaseTip(ctx, tx, full, queue.branch, queue.base, compared, queue.started)
+			_, err := recordBaseTip(ctx, tx, full, queue.branch, queue.base, aheadOf, wentBack, queue.started)
 			return err
 		}); err != nil {
 			return whole, err
@@ -555,6 +579,27 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return err
 	})
 	return whole, err
+}
+
+func (r *WindowReconcile) compareWithBranch(ctx context.Context, repo, answer, commit string) (string, error) {
+	comparison, err := askGitHubBranchComparison(ctx, r.github, repo, answer, commit)
+	if !errors.Is(err, githubapp.ErrCompareNotFound) {
+		return comparison, err
+	}
+	held, heldErr := RepositoryHoldsCommit(ctx, r.github, repo, commit)
+	if held || heldErr != nil {
+		return "", errors.Join(err, heldErr)
+	}
+	return "", nil
+}
+
+func (r *WindowReconcile) newestCommit(ctx context.Context, repo, branch string) (sha string, movedAt *time.Time, err error) {
+	err = r.pool.QueryRow(ctx, `select coalesce(sha, pushed_sha, ''), pushed_at from workflow_task_readiness_base_tips
+		where repo = $1 and base_ref = $2`, repo, branch).Scan(&sha, &movedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, nil
+	}
+	return sha, movedAt, err
 }
 
 func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (string, error) {

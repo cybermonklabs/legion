@@ -389,11 +389,21 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 	})
 }
 
+// followedDefaultBranch is the window's row of a repository while the branch it followed is still the
+// default branch.
+const followedDefaultBranch = `merge_window_repositories w
+			join repository_default_branches b on b.repo = w.repo and b.default_branch = w.followed_branch`
+
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
 	p := source.p
 	kind := p["kind"]
 	number, _ := strconv.Atoi(p["number"])
 	var branch, sha, contextName string
+	_, rewritten, _ := windowPushMovesBase(p)
+	after := p["after"]
+	if commitid.Zero(after) {
+		after = ""
+	}
 	if status := source.readinessStatus; status != nil {
 		kind, sha, contextName = "status", status.SHA, status.Context
 	}
@@ -429,12 +439,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return nil
 		}
 		var recorded bool
-		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
-			where repo = $1 and followed_branch = $2 and followed_commit = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
+		if err := tx.QueryRow(ctx, `select exists(select from `+followedDefaultBranch+`
+			where w.repo = $1 and w.followed_branch = $2 and w.followed_commit = $3)`, source.repo, branch, after).Scan(&recorded); err != nil {
 			return err
 		}
 		if recorded {
-			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], p["after"], envelopeTime(p["pushed_at"])); err != nil {
+			if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"]), rewritten); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `select pg_notify($2, '') where exists (`+windowReadinessLandingMembers+`)`,
@@ -474,7 +484,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		) as seen
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
-		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
+		left join (`+followedDefaultBranch+`)
+			on $5 <> '' and w.repo = f.repo
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
 				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
@@ -512,11 +523,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		return err
 	}
 	if kind == "push" {
-		after := p["after"]
-		if commitid.Zero(after) {
-			after = ""
-		}
-		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"])); err != nil {
+		if err := advanceWindowTaskBase(ctx, tx, source.repo, branch, p["before"], after, envelopeTime(p["pushed_at"]), rewritten); err != nil {
 			return err
 		}
 	}

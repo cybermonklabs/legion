@@ -62,7 +62,7 @@ func windowPushBody(before, after string, paths ...string) map[string]any {
 		"pusher": map[string]any{"name": "octocat"}, "sender": map[string]any{"login": "octocat"},
 		"head_commit": map[string]any{"id": after, "message": "a change"},
 		"commits":     []any{map[string]any{"id": after, "added": []any{}, "removed": []any{}, "modified": paths}},
-		"repository":  map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}, "default_branch": "main", "pushed_at": 1788433500},
+		"repository":  map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}, "default_branch": "main", "pushed_at": time.Now().Unix()},
 	}
 }
 

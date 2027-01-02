@@ -492,7 +492,7 @@ workflow_task_import_continuations event | each older start of an agent that wen
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
 workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
-workflow_task_readiness_base_tips observation | the newest commit of a branch that Dispatch knows, and the last push to it: of each branch in the repositories that it watches for readiness or that the merge window reads, and of the default branch of each other repository where it settles a joined delivery. The commit is null while Dispatch does not know it
+workflow_task_readiness_base_tips observation | the newest commit of a branch that Dispatch knows, and its last move, which a push or an answer of GitHub brought: of each branch in the repositories that it watches for readiness or that the merge window reads, and of the default branch of each other repository where it settles a joined delivery. The commit is null while Dispatch does not know it
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
 workflow_task_return_refusals event | each refused request to return a task when no attempt can hold its saved answer | nearest workflow_task_take_requests: it requires an attempt to exist
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt

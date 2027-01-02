@@ -66,7 +66,7 @@ const (
 var errWindowLegacyUnread = errors.New("the merge window needs legacy CI completion times that were not read")
 
 const legacyWindowCheckRunQuery = `
-	select w.required_checks, w.required_check_apps from merge_window_repositories w
+	select w.required_checks, w.required_check_apps from ` + followedDefaultBranch + `
 	join pull_request_window_facts f on f.repo = w.repo
 	where w.repo = $1 and f.number = $2 and f.head_sha = $3
 		and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`

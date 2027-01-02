@@ -303,7 +303,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 					set base_sha = 'new-tip', base_moved_at = clock_timestamp() where repo = $1`, repository); err != nil {
 					return err
 				}
-				return advanceWindowTaskBase(ctx, tx, repository, "main", "base", "new-tip", nil)
+				return advanceWindowTaskBase(ctx, tx, repository, "main", "base", "new-tip", nil, false)
 			})
 		})
 		both.Wait()
@@ -386,7 +386,7 @@ func TestAPushAfterALostOneLeavesTheTipUnknown(t *testing.T) {
 	} {
 		at := start.Add(time.Duration(step.minute) * time.Minute)
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			return advanceWindowTaskBase(ctx, tx, "acme/tips", "main", step.before, step.after, &at)
+			return advanceWindowTaskBase(ctx, tx, "acme/tips", "main", step.before, step.after, &at, false)
 		}); err != nil {
 			t.Fatalf("%s: %v", step.name, err)
 		}
@@ -394,6 +394,168 @@ func TestAPushAfterALostOneLeavesTheTipUnknown(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select coalesce(sha, 'not known') || ', pushed ' || pushed_sha from workflow_task_readiness_base_tips
 			where repo = 'acme/tips' and base_ref = 'main'`).Scan(&held); err != nil || held != step.held {
 			t.Errorf("after %s the newest commit is %q (%v), want %q", step.name, held, err, step.held)
+		}
+	}
+}
+
+// TestTheNewestCommitHoldsBesideTheOlderBuild writes the newest commit with the statements of this build and with those
+// of the release before, which name neither the commit nor the time of a move. That release stores a push at
+// clock_timestamp() and an answer of GitHub at the moment when its read began: only so the database can tell the two apart.
+func TestTheNewestCommitHoldsBesideTheOlderBuild(t *testing.T) {
+	t.Parallel()
+	const (
+		olderAnswer = `update workflow_task_readiness_base_tips set sha = $2, observed_at = statement_timestamp()
+			where repo = $1 and base_ref = 'main' and observed_at < statement_timestamp()`
+		olderPush = `insert into workflow_task_readiness_base_tips as held (repo, base_ref, sha, observed_at) values ($1, 'main', $3, clock_timestamp())
+			on conflict (repo, base_ref) do update set sha = case when held.sha = $2 then excluded.sha end, observed_at = excluded.observed_at
+			where held.sha is distinct from excluded.sha`
+		olderWindowPush = `update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp() where repo = $1 and base_sha = $2`
+		olderWindowPass = `update merge_window_repositories set base_sha = $3, read_at = statement_timestamp() where repo = $1 and base_sha = $2`
+		minutePasses    = `update workflow_task_readiness_base_tips set observed_at = observed_at - interval '2 minutes', pushed_at = pushed_at - interval '2 minutes' where repo = $1`
+	)
+	database, ctx := storetest.Open(t), t.Context()
+	type write func(repo string) error
+	sql := func(statement string, arguments ...any) write {
+		return func(repo string) error {
+			_, err := database.Pool.Exec(ctx, statement, append([]any{repo}, arguments...)...)
+			return err
+		}
+	}
+	pushes := func(before, after string, at time.Time, rewritten bool) write {
+		return func(repo string) error {
+			return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				return advanceWindowTaskBase(ctx, tx, repo, "main", before, after, &at, rewritten)
+			})
+		}
+	}
+	pushAt := func(before, after string, at time.Time) write { return pushes(before, after, at, false) }
+	push := func(before, after string, age time.Duration) write {
+		return func(repo string) error {
+			return pushAt(before, after, time.Now().Add(-age).Truncate(time.Second))(repo)
+		}
+	}
+	second := time.Now().Truncate(time.Second)
+	compared := func(sha, aheadOf string, wentBack bool) write {
+		return func(repo string) error {
+			return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				_, err := recordBaseTip(ctx, tx, repo, "main", sha, aheadOf, wentBack, time.Now())
+				return err
+			})
+		}
+	}
+	answer := func(sha, aheadOf string) write { return compared(sha, aheadOf, false) }
+	for index, row := range []struct {
+		name   string
+		writes []write
+		want   string
+	}{
+		{"an answer from before a push", []write{push("c1", "c2", 0), answer("c1", "")}, "c2"},
+		{"an answer that is ahead of the push, then the push's own commit", []write{push("c1", "c2", 0), answer("c3", "c2"), answer("c2", "")}, "c3"},
+		{"an answer that is ahead where no push came yet, then one from before it", []write{answer("c3", "c1"), answer("c2", "")}, "c3"},
+		{"a lost push in the second of the answer before it", []write{answer("c2", ""), push("c3", "c4", 0)}, "not known"},
+		{"two pushes of one second in order", []write{pushAt("c1", "c2", second), pushAt("c2", "c3", second), answer("c2", "")}, "c3"},
+		{"an answer that is ahead, then a push from it in the same second", []write{answer("c2", "c1"), push("c2", "c3", 0)}, "c3"},
+		{"an answer that nobody compared, then a push from it in the same second", []write{answer("c2", ""), push("c2", "c3", 0)}, "c3"},
+		{"a push in the second in which the branch went back to where it begins",
+			[]write{pushes("c1", "c0", second, true), pushAt("c0", "c1", second)}, "not known"},
+		{"two pushes of one second in the wrong order, then an answer from between them",
+			[]write{pushAt("c2", "c3", second), pushAt("c1", "c2", second), answer("c2", "")}, "not known"},
+		{"the same, and an answer a minute later",
+			[]write{pushAt("c2", "c3", second), pushAt("c1", "c2", second), sql(minutePasses), answer("c3", "")}, "c3"},
+		{"a push back to the commit of the push before a lost one, then an answer from between them",
+			[]write{pushAt("c1", "c2", second.Add(-2*time.Minute)), pushAt("c3", "c2", second), answer("c3", "")}, "c2"},
+		{"the older build's answer from before a push", []write{push("c1", "c2", 0), sql(olderAnswer, "c1")}, "c2"},
+		{"the older build's answer of the commit that was pushed", []write{push("c2", "c3", 0), sql(olderAnswer, "c3")}, "c3"},
+		{"the older build's answer a minute after a push", []write{push("c1", "c2", 0), sql(minutePasses), sql(olderAnswer, "c3")}, "c3"},
+		{"the older build's answers where no push came yet", []write{sql(olderAnswer, "c3"), sql(olderAnswer, "c2")}, "c3"},
+		{"the older build's next answer, a minute later", []write{sql(olderAnswer, "c2"), sql(minutePasses), sql(olderAnswer, "c3")}, "c3"},
+		{"an answer from before a push back to an earlier commit, which descends from that commit",
+			[]write{pushes("c1", "c0", second, true), answer("c1", "c0")}, "not known"},
+		{"the same, and a minute later an answer that nobody compared",
+			[]write{pushes("c1", "c0", second, true), answer("c1", "c0"), sql(minutePasses), answer("c0", "")}, "c0"},
+		{"the same within the minute", []write{pushes("c1", "c0", second, true), answer("c1", "c0"), answer("c0", "")}, "not known"},
+		{"an answer that is ahead of the one that took the branch back", []write{compared("c0", "", true), answer("c1", "c0")}, "not known"},
+		{"a push that comes after the one that took the branch back", []write{pushes("c1", "c0", second, true), pushAt("c0", "c1", second.Add(-time.Minute/2))}, "not known"},
+		{"the push back to the commit that an answer named before it, then an answer from before that push",
+			[]write{answer("c0", ""), pushes("c1", "c0", second.Add(-time.Second), true), answer("c1", "c0")}, "not known"},
+		{"an answer that nobody compared, then one that is ahead of it", []write{answer("c2", ""), answer("c3", "c2")}, "c3"},
+		{"the same after the older build's answer", []write{sql(olderAnswer, "c2"), answer("c3", "c2")}, "c3"},
+		{"the same after a push that the older build took", []write{sql(olderPush, "c1", "c2"), answer("c3", "c2")}, "not known"},
+		{"a push back in the second of the push that it follows, then an answer from between them",
+			[]write{pushAt("c1", "c2", second), pushes("c3", "c2", second, true), answer("c3", "c2")}, "not known"},
+		{"a push back that the older build took first, then an answer from before it",
+			[]write{sql(olderPush, "c1", "c0"), pushes("c1", "c0", second, true), answer("c1", "c0")}, "not known"},
+		{"a push that comes after the one that took the branch back, then the push after both and an answer",
+			[]write{pushes("c1", "c0", second.Add(-2*time.Minute), true), pushAt("c0", "c1", second.Add(-3*time.Minute)), pushAt("c0", "c2", second), answer("c2", "")}, "c2"},
+		{"an answer of the recorded commit, then a push from more than a minute before it",
+			[]write{answer("c1", ""), pushAt("c1", "c2", second.Add(-2*time.Minute))}, "not known"},
+		{"the same with the older build's answer", []write{sql(olderAnswer, "c1"), pushAt("c1", "c2", second.Add(-2*time.Minute))}, "not known"},
+		{"the same with the older build's window", []write{sql(olderWindowPass, "c1", "c1"), pushAt("c1", "c2", second.Add(-2*time.Minute))}, "not known"},
+		{"a lost force push where no push came yet, then an answer from before it", []write{answer("d2", ""), answer("c1", "")}, "d2"},
+		{"a push from before an answer that missed it", []write{answer("c1", ""), pushAt("c2", "c3", second.Add(-time.Second))}, "not known"},
+		{"the older build's answer of the last push after a lost one, then a push from more than a minute before it",
+			[]write{push("c2", "c3", 0), sql(minutePasses), sql(olderAnswer, "c3"), push("c3", "c4", 90*time.Second)}, "not known"},
+		{"the same with the older build's window",
+			[]write{push("c2", "c3", 0), sql(minutePasses), sql(olderWindowPass, "c1", "c3"), push("c3", "c4", 90*time.Second)}, "not known"},
+		{"two pushes from before an answer that already knows both",
+			[]write{answer("c3", ""), pushAt("c1", "c2", second.Add(-20*time.Second)), pushAt("c2", "c3", second.Add(-10*time.Second))}, "c3"},
+		{"two pushes that the older build takes", []write{sql(olderPush, "c1", "c2"), sql(olderPush, "c2", "c3")}, "c3"},
+		{"an answer from before a push that the older build took", []write{sql(olderPush, "c1", "c2"), answer("c1", ""), sql(olderAnswer, "c1")}, "c2"},
+		{"an answer from before a lost push, where the older build took the next one",
+			[]write{push("c1", "c2", 0), sql(olderPush, "c3", "c4"), answer("c2", ""), sql(olderAnswer, "c2")}, "not known"},
+		{"an answer from before the older build's push, where the commit was not known",
+			[]write{push("c2", "c3", 0), sql(olderPush, "c3", "c4"), answer("c3", ""), sql(olderAnswer, "c3")}, "not known"},
+		{"a push that comes again after the older build took the next one, then an answer from between them",
+			[]write{sql(olderPush, "c1", "c2"), push("c0", "c1", 2*time.Minute), answer("c1", "")}, "not known"},
+		{"an older push that follows a lost one, after the older build took a waiting one",
+			[]write{sql(olderPush, "c1", "c2"), push("c3", "c4", 2*time.Minute)}, "not known"},
+		{"the same, where the older build's window took it", []write{sql(olderWindowPush, "c1", "c2"), push("c3", "c4", 2*time.Minute)}, "not known"},
+		{"a push that the older build's window takes after this build took the next one", []write{push("c2", "c3", 0), sql(olderWindowPush, "c1", "c2")}, "not known"},
+		{"a push that the older build's window takes after an answer that is ahead of it", []write{answer("c3", ""), sql(olderWindowPush, "c1", "c2")}, "c3"},
+		{"the older build's window reads a commit ahead of the one it took", []write{sql(olderWindowPush, "c1", "c2"), sql(minutePasses), sql(olderWindowPass, "c2", "c3")}, "c3"},
+		{"the older build's window reads the commit from before its push", []write{sql(olderWindowPush, "c1", "c2"), sql(olderWindowPass, "c2", "c1")}, "c2"},
+		{"the push after one that the older build took late", []write{sql(olderPush, "c1", "c2"), push("c2", "c3", 2*time.Minute)}, "c3"},
+		{"an answer that is ahead of a push that the older build took, a minute later",
+			[]write{sql(olderPush, "c1", "c2"), sql(minutePasses), answer("c3", "c2")}, "c3"},
+		{"the older build's window keeps the commit of a waiting push, where this build took the next one",
+			[]write{push("c2", "c3", 2*time.Minute), sql(olderWindowPush, "c1", "c2"), sql(olderWindowPass, "c2", "c2")}, "not known"},
+		{"the older build's window reads a commit that two pushes left behind",
+			[]write{push("c1", "c2", 0), push("c2", "c3", 0), sql(olderWindowPass, "c1", "c2")}, "c3"},
+	} {
+		repo := fmt.Sprintf("acme/tips-%d", index)
+		if err := sql(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ($1, 'main', 'c1', '{}', clock_timestamp() - interval '1 hour')`)(repo); err != nil {
+			t.Fatal(err)
+		}
+		for step, write := range row.writes {
+			if err := write(repo); err != nil {
+				t.Fatalf("%s: step %d: %v", row.name, step+1, err)
+			}
+		}
+		var held string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(sha, 'not known') from workflow_task_readiness_base_tips where repo = $1`, repo).Scan(&held); err != nil || held != row.want {
+			t.Errorf("%s: the newest commit is %q (%v), want %q", row.name, held, err, row.want)
+		}
+	}
+}
+
+// TestEachAnswerCountsWhereNoPushComes asks GitHub two times within a minute for a repository outside the merge window,
+// whose pushes Dispatch does not store: a gate judges there by the commit that it just read.
+func TestEachAnswerCountsWhereNoPushComes(t *testing.T) {
+	t.Parallel()
+	database, ctx := storetest.Open(t), t.Context()
+	now := time.Now()
+	for index, sha := range []string{"c1", "c2", "c3"} {
+		moved := false
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) (err error) {
+			moved, err = RecordTaskBaseTip(ctx, tx, "acme/outside", "main", sha, now.Add(time.Duration(index-3)*10*time.Second))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var held string
+		if err := database.Pool.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips where repo = 'acme/outside'`).Scan(&held); err != nil || held != sha || !moved {
+			t.Errorf("after the answer %s the newest commit is %q (%v), moved %t, want the answer and true", sha, held, err, moved)
 		}
 	}
 }
@@ -492,6 +654,47 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	check(false, []string{"YES", "YES", "YES"})
 	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
 	check(true, []string{"UNKNOWN", "UNKNOWN", "YES"})
+}
+
+// TestARenameLandsBesideAPushThatFollowsALostOne holds a push that owes one pull request its readiness
+// and owes each other one at its commit, while a rename of the default branch owes all of them.
+func TestARenameLandsBesideAPushThatFollowsALostOne(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{
+		{number: 7, task: "first", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "second", digit: "b", baseRef: "main", baseTip: "base"},
+	})
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = null where number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	push, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer push.Rollback(context.WithoutCancel(ctx))
+	if err := invalidateWindowReadiness(ctx, push, windowSource{repo: taskReadinessPushRepo, p: map[string]string{
+		"kind": "push", "ref": "refs/heads/main", "before": "base-2", "after": "base-3",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	renamed := make(chan error, 1)
+	go func() {
+		renamed <- recordRepositoryBranch(ctx, r.pool, nil, taskReadinessPushRepo, "trunk", time.Now().Add(time.Hour))
+	}()
+	testwait.UntilBeforeAnswer(t, "the rename to wait for the push", "the rename", renamed, func() (int, bool) {
+		waiting, err := storetest.LockWaiters(ctx, push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	if err := push.Commit(ctx); err != nil {
+		t.Errorf("the push beside the rename: %v", err)
+	}
+	if err := testwait.Receive(t, "the rename to end", renamed); err != nil {
+		t.Errorf("the rename beside the push: %v", err)
+	}
 }
 
 // A ruleset change can change what each pull request of the repository needs, on any branch the
@@ -712,6 +915,37 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 	check("after the release push", "YES", "UNKNOWN")
 	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
 	check("after the main push", "UNKNOWN", "UNKNOWN")
+}
+
+// TestAPushToTheFormerDefaultBranchOwesItsPullRequests pushes to the branch that the window still follows after another
+// reader learned the new name of the default branch.
+func TestAPushToTheFormerDefaultBranchOwesItsPullRequests(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, after, want string }{
+		{"a new commit", "base-2", "base-2, followed base-2"},
+		{"a deletion", strings.Repeat("0", 40), "not known, followed base"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{{number: 7, task: "first", digit: "a", baseRef: "main", baseTip: "base"}})
+			if err := recordRepositoryBranch(ctx, r.pool, nil, taskReadinessPushRepo, "trunk", time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update workflow_task_github_readiness_owed set pending = false`); err != nil {
+				t.Fatal(err)
+			}
+			routeTaskReadinessPush(t, r, "main", "base", row.after, "")
+			var got string
+			var owed bool
+			if err := r.pool.QueryRow(ctx, `select coalesce(t.sha, 'not known') || ', followed ' || w.followed_commit,
+					exists (select from workflow_task_github_readiness_owed o where o.repository = w.repo and o.number = 7 and o.pending)
+				from merge_window_repositories w join workflow_task_readiness_base_tips t on t.repo = w.repo and t.base_ref = 'main'
+				where w.repo = $1`, taskReadinessPushRepo).Scan(&got, &owed); err != nil || got != row.want || !owed {
+				t.Errorf("after the push the newest commit is %s, and the readiness of pull request 7 is owed: %t (%v); want %s and true", got, owed, err, row.want)
+			}
+		})
+	}
 }
 
 func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {

@@ -315,7 +315,7 @@ func (g *GateReader) readJoinedBaseTip(ctx context.Context, issue, repo, branch 
 		return "", err
 	}
 	if held == "" {
-		return "", fmt.Errorf("GitHub answers %s as the head of %s's %s, which is older than the last push to it", tip, repo, branch)
+		return "", fmt.Errorf("GitHub answers %s as the head of %s's %s, and Dispatch does not know yet whether that is its newest commit", tip, repo, branch)
 	}
 	return held, tx.Commit(ctx)
 }
