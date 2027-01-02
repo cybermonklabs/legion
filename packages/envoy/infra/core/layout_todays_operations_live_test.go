@@ -820,12 +820,8 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		}{call.stream, d.consumerConfig(call)})
 		require.NoError(t, err)
 		require.Equal(t, call.consumer, todayConsumerName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
-	case "CONSUMER.INFO", "CONSUMER.RESET":
+	case "CONSUMER.INFO":
 		require.Equal(t, call.consumer, todayConsumerName(t, requireAPIAnswer(t, c.Conn, subject, nil).Data))
-	case "CONSUMER.PAUSE":
-		until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-		require.True(t, todayPaused(t, requireAPIAnswer(t, c.Conn, subject, []byte(`{"pause_until":"`+until+`"}`)).Data), "%s did not pause it", subject)
-		require.False(t, todayPaused(t, requireAPIAnswer(t, d.sides[call.stream].Conn, subject, []byte(`{}`)).Data))
 	case "CONSUMER.MSG.NEXT":
 		storeOn(t, d.sides[call.stream].Conn, d.deliverable(t, call), "pulled")
 		requireDeliveredBy(t, call.stream, call.consumer, requireAPIAnswer(t, c.Conn, subject, pullUntilDelivered(t)))
@@ -855,15 +851,6 @@ func todayConsumerName(t *testing.T, data []byte) string {
 	}
 	require.NoError(t, json.Unmarshal(data, &info), "%s", data)
 	return info.Name
-}
-
-func todayPaused(t *testing.T, data []byte) bool {
-	t.Helper()
-	var answer struct {
-		Paused bool `json:"paused"`
-	}
-	require.NoError(t, json.Unmarshal(data, &answer), "%s", data)
-	return answer.Paused
 }
 
 func todayAckPending(t *testing.T, consumer jetstream.Consumer) int {

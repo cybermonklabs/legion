@@ -206,12 +206,6 @@
   {
     "kind": "listener",
     "operation": "kv-put",
-    "subject": "$KV.envoy_consumer_repairs.k1",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "kv-put",
     "subject": "$KV.envoy_presence.s1.k1",
     "crosses": true
   },
@@ -260,18 +254,6 @@
   {
     "kind": "listener",
     "operation": "request",
-    "subject": "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-s1",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-s1",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
     "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-s1",
     "crosses": true
   },
@@ -291,18 +273,6 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "crosses": true
   },
   {
@@ -340,30 +310,6 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
     "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
-    "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_refusals",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.CREATE.KV_envoy_refusals",
-    "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
   },
   {
     "kind": "listener",
@@ -450,15 +396,6 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
-    "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
     "steps": [
       "first-hold"
@@ -864,15 +801,6 @@
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
-    "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
-  },
-  {
-    "kind": "webhook-listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
     "steps": [
       "first-hold"
@@ -1440,15 +1368,6 @@
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
-    "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
-  },
-  {
-    "kind": "dispatch",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
     "steps": [
       "first-hold"
