@@ -13,6 +13,7 @@ go_library(
         "migration.go",
         "registrar.go",
         "runtime.go",
+        "state.go",
         "topics.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli",
