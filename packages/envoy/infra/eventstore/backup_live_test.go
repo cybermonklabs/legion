@@ -9,15 +9,19 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -81,6 +85,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	const backupPassword = "backup0"
 	fixtureBackups := "<backups><allowed_path>" + fixture + "/</allowed_path></backups>"
 
+	t.Logf("DIAG cgroup cpu.max %s; NumCPU %d; %s; %s", diagRead("/sys/fs/cgroup/cpu.max"), runtime.NumCPU(), diagFS(t.TempDir()), diagFS(fixture))
+	diagStart := diagTake()
 	starting := time.Now()
 	source := startServer(t, binary, serverFiles{
 		name: "source", replica: "source-0", config: eventstore.ConfigXML(),
@@ -114,6 +120,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	writer := startReplica(1, fixtureBackups)
 	t.Logf("starting the source, three Keepers and the destination took %s", time.Since(starting))
+	diagKeepers := append([]string{"127.0.0.1"}, members...)
+	diagStarted := diagTake(source, writer)
+	diagReport(t, "start", diagStart, diagStarted)
+	diagKeepersReset(diagKeepers)
 	// The source and destination use independent servers and Keeper logs.
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
@@ -131,6 +141,10 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}) {
 		t.FailNow()
 	}
+	diagReport(t, "migrate", diagStarted, diagTake(source, writer))
+	diagKeepersReport(t, "migrate", diagKeepers)
+	diagRestores(t, source)
+	diagRestores(t, writer)
 	reading := time.Now()
 	sourceTables, writerTables := tableUUIDs(t, source), tableUUIDs(t, writer)
 	require.Equal(t, slices.Sorted(maps.Keys(sourceTables)), slices.Sorted(maps.Keys(writerTables)), "the source and the destination hold the same tables")
@@ -150,6 +164,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, os.WriteFile(script, []byte(eventstore.BackupScript()), 0o644))
 	client := filepath.Join(t.TempDir(), "client.xml")
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
+	diagBackups := diagTake(source, writer)
 	backingUp := time.Now()
 	var names []string
 	for range 3 {
@@ -182,22 +197,32 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	bucket.clearLaterPage()
 	t.Logf("the seven runs of the backup script took %s", time.Since(backingUp))
+	diagReport(t, "backups", diagBackups, diagTake(source, writer))
 	source.stop(t)
 
+	diagSchema := diagTake(writer)
+	diagKeepersReset(members)
 	started := time.Now()
 
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
 	restorer := startReplica(0, "")
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
 	t.Logf("loading the schema on the second replica took %s", time.Since(started))
+	diagReport(t, "schema", diagSchema, diagTake(writer, restorer))
+	diagKeepersReport(t, "schema", members)
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
+	diagRestore := diagTake(writer, restorer)
+	diagKeepersReset(members)
 	started = time.Now()
 	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
 	t.Logf("restoring the backup took %s", time.Since(started))
+	diagReport(t, "restore", diagRestore, diagTake(writer, restorer))
+	diagKeepersReport(t, "restore", members)
+	diagRestores(t, restorer)
 	checking := time.Now()
 	held := maps.Clone(want)
 	held["events.bus"] += later
@@ -560,4 +585,146 @@ func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]in
 		counts[table] = n
 	}
 	return counts
+}
+
+type diagPoint struct {
+	at     time.Time
+	cpu    map[string]int64
+	psi    map[string]int64
+	events map[string]map[string]int64
+}
+
+func diagTake(servers ...*server) diagPoint {
+	p := diagPoint{at: time.Now(), cpu: diagKV(diagRead("/sys/fs/cgroup/cpu.stat")), psi: map[string]int64{}, events: map[string]map[string]int64{}}
+	for _, resource := range []string{"cpu", "io", "memory"} {
+		for _, line := range strings.Split(diagRead("/sys/fs/cgroup/"+resource+".pressure"), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			for _, f := range fields[1:] {
+				if v, ok := strings.CutPrefix(f, "total="); ok {
+					n, _ := strconv.ParseInt(v, 10, 64)
+					p.psi[resource+"."+fields[0]] = n
+				}
+			}
+		}
+	}
+	for _, s := range servers {
+		p.events[s.name] = diagKV(diagQuery(s, "SELECT event, value FROM system.events WHERE event IN ('ZooKeeperTransactions', 'ZooKeeperWaitMicroseconds', 'OSCPUWaitMicroseconds', 'OSCPUVirtualTimeMicroseconds', 'OSIOWaitMicroseconds', 'UserTimeMicroseconds', 'SystemTimeMicroseconds', 'RealTimeMicroseconds', 'DiskWriteElapsedMicroseconds', 'DiskReadElapsedMicroseconds', 'FileSync', 'FileSyncElapsedMicroseconds', 'WriteBufferFromFileDescriptorWriteElapsedMicroseconds', 'ContextLockWaitMicroseconds', 'KeeperCommits', 'KeeperTotalElapsedMicroseconds', 'KeeperLatency', 'KeeperChangelogWrittenBytes', 'KeeperChangelogFileSyncMicroseconds', 'KeeperWriteBatchCount', 'KeeperRequestTotal', 'OSReadChars', 'OSWriteChars', 'OSReadBytes', 'OSWriteBytes') FORMAT TSV"))
+	}
+	return p
+}
+
+func diagReport(t *testing.T, phase string, a, b diagPoint) {
+	t.Helper()
+	t.Logf("DIAG phase %s: wall %s; loadavg %s", phase, b.at.Sub(a.at), diagRead("/proc/loadavg"))
+	t.Logf("DIAG phase %s cgroup cpu.stat deltas: %s", phase, diagDeltas(a.cpu, b.cpu))
+	t.Logf("DIAG phase %s pressure total deltas (us): %s", phase, diagDeltas(a.psi, b.psi))
+	for _, name := range slices.Sorted(maps.Keys(b.events)) {
+		before, ok := a.events[name]
+		t.Logf("DIAG phase %s server %s events (since start %t): %s", phase, name, !ok, diagDeltas(before, b.events[name]))
+	}
+}
+
+func diagKV(text string) map[string]int64 {
+	m := map[string]int64{}
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		if n, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
+			m[fields[0]] = n
+		}
+	}
+	if len(m) == 0 {
+		m["UNKNOWN: "+strings.Join(strings.Fields(text), " ")] = 0
+	}
+	return m
+}
+
+func diagDeltas(a, b map[string]int64) string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(b)) {
+		if d := b[k] - a[k]; d != 0 || strings.HasPrefix(k, "UNKNOWN") {
+			out = append(out, fmt.Sprintf("%s=%d", k, d))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func diagRead(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func diagFS(path string) string {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("%s type 0x%x", path, st.Type)
+}
+
+func diagFourLetter(host, word string) string {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprint(eventstore.KeeperPort)), 5*time.Second)
+	if err != nil {
+		return err.Error()
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write([]byte(word)); err != nil {
+		return err.Error()
+	}
+	data, err := io.ReadAll(conn)
+	if err != nil {
+		return string(data) + err.Error()
+	}
+	return string(data)
+}
+
+func diagKeepersReset(hosts []string) {
+	for _, host := range hosts {
+		diagFourLetter(host, "srst")
+	}
+}
+
+func diagKeepersReport(t *testing.T, phase string, hosts []string) {
+	t.Helper()
+	for i, host := range hosts {
+		var keep []string
+		text := diagFourLetter(host, "mntr")
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "latency") || strings.Contains(line, "packets") || strings.Contains(line, "outstanding") || strings.Contains(line, "server_state") {
+				keep = append(keep, strings.Join(strings.Fields(line), "="))
+			}
+		}
+		if len(keep) == 0 {
+			keep = []string{"UNKNOWN, mntr said: " + strings.Join(strings.Fields(text), " ")}
+		}
+		t.Logf("DIAG phase %s Keeper %d at %s: %s", phase, i, host, strings.Join(keep, " "))
+	}
+}
+
+func diagQuery(s *server, statement string) string {
+	response, err := http.Post(s.url+"/?wait_end_of_query=1", "text/plain", strings.NewReader(statement))
+	if err != nil {
+		return err.Error()
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(body))
+}
+
+func diagRestores(t *testing.T, s *server) {
+	t.Helper()
+	t.Logf("DIAG %s restores (status, start, end, ZooKeeperTransactions, ZooKeeperWaitMicroseconds, OSCPUWaitMicroseconds, OSCPUVirtualTimeMicroseconds, OSIOWaitMicroseconds, RealTimeMicroseconds, UserTimeMicroseconds, SystemTimeMicroseconds, DiskWriteElapsedMicroseconds, FileSyncElapsedMicroseconds):\n%s", s.name, diagQuery(s,
+		"SELECT status, toString(start_time), toString(end_time), ProfileEvents['ZooKeeperTransactions'], ProfileEvents['ZooKeeperWaitMicroseconds'], ProfileEvents['OSCPUWaitMicroseconds'], ProfileEvents['OSCPUVirtualTimeMicroseconds'], ProfileEvents['OSIOWaitMicroseconds'], ProfileEvents['RealTimeMicroseconds'], ProfileEvents['UserTimeMicroseconds'], ProfileEvents['SystemTimeMicroseconds'], ProfileEvents['DiskWriteElapsedMicroseconds'], ProfileEvents['FileSyncElapsedMicroseconds'] FROM system.backups WHERE status = 'RESTORED' ORDER BY start_time FORMAT TSV"))
 }
