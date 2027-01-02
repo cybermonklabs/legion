@@ -320,6 +320,18 @@ func (p *Pacer) turn(timer uint64) {
 		p.letOut(head, now, p.turns-head.joined, now.Sub(p.pending))
 		release, let, head.release = head.release, head.let, nil
 	}
+	var rest []func()
+	for ended && p.head() != nil {
+		next := p.head()
+		p.letOut(next, now, p.turns-next.joined, 0)
+		free, out := next.release, next.let
+		next.release = nil
+		rest = append(rest, func() {
+			if free != nil {
+				free(out)
+			}
+		})
+	}
 	if p.head() != nil {
 		p.held = true
 		arm = p.schedule(p.limiter.Reserve(now))
@@ -334,6 +346,9 @@ func (p *Pacer) turn(timer uint64) {
 	}
 	if release != nil {
 		release(let)
+	}
+	for _, free := range rest {
+		free()
 	}
 }
 
