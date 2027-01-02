@@ -597,6 +597,40 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "line_pending_test",
+    size = "medium",
+    timeout = "eternal",
+    of = "daemon_test",
+    args = [
+        "-test.v",
+        "-test.run",
+        anchored(["TestLinePendingAfterMerge"]),
+        "-line.archive=2608a6437c92e51ea28ae42c3e3f58d73119643c1b2be164b6a3e44adaabebbe,eb1371b3b57f9732f97f67e4e846c6190b3ad7ff8d608ff04ed8ad0fec3c0c33,5c4d3b58322367122f740e28bfe84d2e74e90b33eab746a72277c99b8cf6c0d0",
+        "-line.programs=6d445507f29276af5a14b571e7a8b58df259718662c326681bd0f38f452c863a",
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/line_pending_test.tsv",
+    deadline = 4150,
+    env = _DAEMON_TEST_ENV | {
+        "LINE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    race = "off",
+    tags = [
+        "exclusive-if-local",
+        "manual",
+        "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
 go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
