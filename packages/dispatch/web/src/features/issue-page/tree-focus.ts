@@ -19,7 +19,6 @@ export function leaveFocusToOpening(on: Element | null, moved: AbortSignal): voi
   moved.addEventListener(
     "abort",
     () => {
-      leftOn = null;
     },
     { once: true }
   );
