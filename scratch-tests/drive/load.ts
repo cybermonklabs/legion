@@ -1,0 +1,257 @@
+import { say, type Server, sql } from "./rig";
+
+type Text = { id: string; issue?: string; doc?: string; body: string; old?: string[] };
+export const pool = {
+  issues: [] as string[],
+  comments: [] as Text[],
+  docComments: [] as Text[],
+  messages: [] as Text[],
+  asks: [] as (Text & { labels: string[] })[],
+  docs: [] as { id: string; project: boolean; address: string }[],
+  hot: undefined as Text | undefined,
+};
+export type Sample = { phase: string; build: string; op: string; ms: number; status: number; code: string; at: number };
+export const samples: Sample[] = [];
+let seed = 20270102;
+const random = () => {
+  seed = (seed * 1664525 + 1013904223) % 4294967296;
+  return seed / 4294967296;
+};
+const int = (n: number) => Math.floor(random() * n);
+const pick = <T>(list: T[]) => list[int(list.length)] as T;
+const filler = "the run of the check named the same three files as the run before it so the change reaches no other reader".split(" ");
+const sentence = (n: number) => Array.from({ length: n }, () => pick(filler)).join(" ");
+const unusual = ["naïve café — ½", "emoji 🎉🧪", "日本語の文", "`code` *em* **strong**", "<b>raw</b> & co", "x\u00a0y"];
+export function link(): string {
+  const issue = pick(pool.issues);
+  const at = random();
+  const comment = pool.comments.length > 0 && at < 0.35 ? pick(pool.comments) : undefined;
+  if (comment) return `dispatch://${comment.issue}/comment/${comment.id}${random() < 0.3 ? "#b-b1" : ""}`;
+  const ask = pool.asks.length > 0 && at < 0.5 ? pick(pool.asks) : undefined;
+  if (ask?.issue) return `dispatch://${ask.issue}/ask/${ask.id}${random() < 0.5 ? "#b-b1" : ""}`;
+  const doc = pool.docs.length > 0 && at < 0.65 ? pick(pool.docs) : undefined;
+  if (doc) return `dispatch://${doc.address}`;
+  return `dispatch://${issue}`;
+}
+export function paragraph() {
+  const words = `${sentence(4 + int(20))}${random() < 0.15 ? ` ${pick(unusual)}` : ""}`;
+  return random() < 0.55 ? `${words} ${link()}${random() < 0.3 ? ` and ${link()}` : ""} ${sentence(3)}` : words;
+}
+export function body(parts = 1 + int(5)) {
+  return Array.from({ length: parts }, () => {
+    const at = random();
+    if (at < 0.1) return `- ${paragraph()}\n- ${paragraph()}\n- ${paragraph()}`;
+    if (at < 0.15) return `\`\`\`\n${sentence(8)}\n\`\`\``;
+    if (at < 0.2) return `> ${paragraph()}`;
+    if (at < 0.25) return `## ${sentence(3)}`;
+    return paragraph();
+  }).join(random() < 0.05 ? "\n\n\n" : "\n\n");
+}
+function edited(old: string) {
+  const parts = old.split("\n\n");
+  const at = random();
+  if (at < 0.3) parts[int(parts.length)] = paragraph();
+  else if (at < 0.5) parts.splice(int(parts.length + 1), 0, paragraph());
+  else if (at < 0.65 && parts.length > 1) parts.splice(int(parts.length), 1);
+  else if (at < 0.75 && parts.length > 1) parts.push(parts.shift() as string);
+  else if (at < 0.85) return `${old} `;
+  else return body();
+  return parts.join("\n\n");
+}
+
+export async function timed(phase: string, server: Server, op: string, method: string, path: string, payload?: unknown) {
+  const at = Date.now();
+  const began = performance.now();
+  const running = server.child;
+  let answer: { status: number; text: string; json: any };
+  try {
+    answer = await server.call(method, path, payload);
+  } catch (error) {
+    answer = { status: 0, text: String(error), json: undefined };
+  }
+  if (answer.status === 0 && server.child !== running) return answer;
+  const code = answer.status < 300 && answer.status > 0 ? "" : (answer.json?.error?.code ?? answer.json?.code ?? answer.text.slice(0, 200));
+  samples.push({ phase, build: server.name, op, ms: performance.now() - began, status: answer.status, code: String(code), at });
+  return answer;
+}
+
+const ops: [number, string, (phase: string, server: Server, op: string) => Promise<unknown>][] = [
+  [22, "comment.create", async (phase, server, op) => {
+    const issue = pick(pool.issues);
+    const words = body();
+    const answer = await timed(phase, server, op, "POST", `/api/v1/issues/${issue}/comments`, { body: words });
+    if (answer.json?.id) pool.comments.push({ id: answer.json.id, issue, body: words });
+  }],
+  [22, "comment.edit", async (phase, server, op) => {
+    const text = pick(pool.comments);
+    if (!text) return;
+    const words = text.old?.length && random() < 0.2 ? pick(text.old) : edited(text.body);
+    const answer = await timed(phase, server, op, "PATCH", `/api/v1/comments/${text.id}`, { body: words });
+    if (answer.status === 200) {
+      (text.old ??= []).push(text.body);
+      text.body = words;
+    }
+  }],
+  [5, "comment.reply", async (phase, server, op) => {
+    const text = pick(pool.comments);
+    if (!text) return;
+    const words = body(1);
+    const answer = await timed(phase, server, op, "POST", `/api/v1/issues/${text.issue}/comments`, { body: words, reply_to: text.id });
+    if (answer.json?.id) pool.comments.push({ id: answer.json.id, issue: text.issue, body: words });
+  }],
+  [4, "comment.delete", async (phase, server, op) => {
+    if (pool.comments.length < 40) return;
+    const [text] = pool.comments.splice(int(pool.comments.length), 1);
+    await timed(phase, server, op, "DELETE", `/api/v1/comments/${(text as Text).id}`);
+  }],
+  [6, "comment.hot", async (phase, server, op) => {
+    if (!pool.hot) return;
+    await timed(phase, server, op, "PATCH", `/api/v1/comments/${pool.hot.id}`, { body: body(3) });
+  }],
+  [6, "ask.create", async (phase, server, op) => {
+    const issue = pick(pool.issues);
+    const labels = Array.from({ length: 2 + int(3) }, (_, n) => `Option ${n} ${sentence(2)}`);
+    const question = `${sentence(5)} ${link()}?`;
+    const answer = await timed(phase, server, op, "POST", `/api/v1/issues/${issue}/asks`, {
+      question, options: labels.map((label) => (random() < 0.5 ? { label, description: `after ${link()}` } : { label })),
+    });
+    const id = answer.json?.id ?? answer.json?.ask?.id;
+    if (id) pool.asks.push({ id, issue, body: question, labels });
+  }],
+  [6, "ask.edit", async (phase, server, op) => {
+    const ask = pick(pool.asks);
+    if (!ask) return;
+    const question = `${sentence(6)} ${link()}?`;
+    const change: any = random() < 0.5 ? { question } : { options: (ask.labels = Array.from({ length: 2 + int(3) }, (_, n) => `Choice ${n} ${sentence(2)}`)).map((label) => ({ label })) };
+    await timed(phase, server, op, "PATCH", `/api/v1/asks/${ask.id}`, change);
+  }],
+  [6, "ask.answer", async (phase, server, op) => {
+    if (pool.asks.length < 10) return;
+    const [ask] = pool.asks.splice(int(pool.asks.length), 1) as [(typeof pool.asks)[number]];
+    const now = await server.call("GET", `/api/v1/asks/${ask.id}`).catch(() => undefined);
+    if (!now) return;
+    const at = now.json?.ask?.edited_at ?? now.json?.edited_at ?? null;
+    const labels = (now.json?.ask?.options ?? now.json?.options ?? []).map((option: any) => option.label);
+    const answer = await timed(phase, server, op, "POST", `/api/v1/asks/${ask.id}/answer`, { selected: labels.slice(0, 1), text: `${sentence(4)} ${link()}`, expected_edited_at: at });
+    if (answer.status < 300 && random() < 0.4) await timed(phase, server, "ask.resolve", "POST", `/api/v1/asks/${ask.id}/resolve`, { kind: "resolved", reason: sentence(3) });
+  }],
+  [6, "message.create", async (phase, server, op) => {
+    const issue = pick(pool.issues);
+    const words = body();
+    const answer = await timed(phase, server, op, "POST", `/api/v1/issues/${issue}/messages`, { body: words });
+    const id = answer.json?.id ?? answer.json?.message?.id;
+    if (id) pool.messages.push({ id, issue, body: words });
+  }],
+  [3, "message.edit", async (phase, server, op) => {
+    const text = pick(pool.messages);
+    if (text) await timed(phase, server, op, "PATCH", `/api/v1/messages/${text.id}`, { body: (text.body = edited(text.body)) });
+  }],
+  [1, "message.delete", async (phase, server, op) => {
+    if (pool.messages.length < 20) return;
+    const [text] = pool.messages.splice(int(pool.messages.length), 1);
+    await timed(phase, server, op, "DELETE", `/api/v1/messages/${(text as Text).id}`);
+  }],
+  [2, "direct.create", async (phase, server, op) => {
+    await timed(phase, server, op, "POST", `/api/v1/agents/${crypto.randomUUID()}/messages`, { body: body(2), delivery: "steer" });
+  }],
+  [3, "doc.create", async (phase, server, op) => {
+    const issue = pick(pool.issues);
+    const project = random() < 0.4;
+    const name = `doc-${crypto.randomUUID().slice(0, 8)}.md`;
+    const held = random() < 0.4 ? `\n\n:::ask{#a${int(1e6)} urgency="med" multiple="false"}\nWhich of ${link()} comes first?\n\n- One\n- Two\n:::\n` : "";
+    const path = project ? `/api/v1/projects/${issue.split("-")[0]}/artifacts` : `/api/v1/issues/${issue}/artifacts`;
+    const answer = await timed(phase, server, op, "POST", path, { name, content: `# ${sentence(3)}\n\n${body(6)}${held}\n` });
+    const artifact = answer.json?.artifact;
+    if (artifact?.id) pool.docs.push({ id: artifact.id, project, address: `${project ? issue.split("-")[0] : issue}/artifact/${artifact.slug}` });
+  }],
+  [8, "doc.edit", async (phase, server, op) => {
+    const doc = pick(pool.docs);
+    if (!doc) return;
+    await timed(phase, server, op, "POST", `/api/v1/artifacts/${doc.id}/edits`, { ops: [{ op: "insert", after: "end", markdown: paragraph() }] });
+  }],
+  [5, "doc.comment", async (phase, server, op) => {
+    const doc = pick(pool.docs.filter(({ project }) => project));
+    if (!doc) return;
+    const words = body(2);
+    const answer = await timed(phase, server, op, "POST", `/api/v1/artifacts/${doc.id}/comments`, { body: words });
+    if (answer.json?.id) pool.docComments.push({ id: answer.json.id, doc: doc.id, body: words });
+  }],
+  [4, "doc.comment.edit", async (phase, server, op) => {
+    const text = pick(pool.docComments);
+    if (text) await timed(phase, server, op, "PATCH", `/api/v1/comments/${text.id}`, { body: (text.body = edited(text.body)) });
+  }],
+  [2, "issue.create", async (phase, server, op) => {
+    const answer = await timed(phase, server, op, "POST", "/api/v2/issues", { project: pick(pool.issues).split("-")[0], title: sentence(4), spec: `# ${sentence(2)}\n\n${body(5)}\n`, force: true });
+    if (answer.json?.key) pool.issues.push(answer.json.key);
+  }],
+];
+const total = ops.reduce((sum, [weight]) => sum + weight, 0);
+async function one(phase: string, server: Server) {
+  let at = random() * total;
+  for (const [weight, name, run] of ops) {
+    at -= weight;
+    if (at < 0) return await run(phase, server, name);
+  }
+}
+export async function burst(phase: string, servers: Server[], count: number, workers: number) {
+  let left = count;
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (left-- > 0) await one(phase, pick(servers.filter((server) => server.up)));
+  }));
+}
+export async function load(phase: () => string, servers: () => Server[], workers: number, done: () => boolean) {
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (!done()) {
+      const up = servers().filter((server) => server.up);
+      if (up.length === 0) {
+        await Bun.sleep(50);
+        continue;
+      }
+      await one(phase(), pick(up));
+    }
+  }));
+}
+export function summary(phases: string[]) {
+  for (const phase of phases) {
+    const of = samples.filter((sample) => sample.phase === phase);
+    if (of.length === 0) continue;
+    const times = of.map((sample) => sample.ms).sort((a, b) => a - b);
+    const q = (at: number) => Math.round(times[Math.min(times.length - 1, Math.floor(at * times.length))] as number);
+    say(`phase ${phase}: ${of.length} writes, p50 ${q(0.5)} ms, p99 ${q(0.99)} ms, longest ${q(1)} ms`);
+    const slowest = [...of].sort((a, b) => b.ms - a.ms).slice(0, 5);
+    for (const sample of slowest) say(`   slow ${sample.op} on ${sample.build} at ${new Date(sample.at).toISOString().slice(11, 23)}: ${Math.round(sample.ms)} ms, ${sample.status} ${sample.code}`);
+    const refused = new Map<string, number>();
+    for (const sample of of) if (sample.status >= 300 || sample.status === 0) refused.set(`${sample.op} ${sample.build} ${sample.status} ${sample.code}`, (refused.get(`${sample.op} ${sample.build} ${sample.status} ${sample.code}`) ?? 0) + 1);
+    for (const [what, n] of refused) say(`   refused ${n}x ${what}`);
+  }
+}
+
+export const waits: { ms: number; at: number; waiting: string; holder: string }[] = [];
+export function watchLocks(from: typeof sql = sql, into: typeof waits = waits) {
+  let stop = false;
+  const open = new Map<number, { since: number; waiting: string; holder: string }>();
+  const running = (async () => {
+    while (!stop) {
+      const now = Date.now();
+      const rows = (await from`select w.pid, left(w.query, 120) as waiting, left(h.query, 160) as holder, h.application_name as app
+        from pg_stat_activity w cross join lateral unnest(pg_blocking_pids(w.pid)) as b (pid) join pg_stat_activity h on h.pid = b.pid
+        where w.wait_event_type = 'Lock' and w.datname = current_database()`.catch(() => [])) as any[];
+      const seen = new Set<number>();
+      for (const row of rows) {
+        seen.add(row.pid);
+        const held = open.get(row.pid);
+        if (held) held.holder = held.holder.includes(row.holder) ? held.holder : `${held.holder} | ${row.holder}`;
+        else open.set(row.pid, { since: now, waiting: row.waiting, holder: row.holder });
+      }
+      for (const [pid, held] of open) if (!seen.has(pid)) {
+        into.push({ ms: now - held.since, at: held.since, waiting: held.waiting, holder: held.holder });
+        open.delete(pid);
+      }
+      await Bun.sleep(25);
+    }
+  })();
+  return async () => {
+    stop = true;
+    await running;
+  };
+}
