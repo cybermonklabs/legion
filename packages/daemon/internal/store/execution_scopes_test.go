@@ -9,12 +9,88 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+func TestLiveClaimsBetweenThePodRoomAndExecutionScopeMigrations(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		version     int
+		pendingStop bool
+	}{
+		{name: "before infrastructure failures", version: 20270102022006},
+		{name: "before execution scopes", version: 20270102030706, pendingStop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st := t.Context(), emptyStore(t)
+			migrateThrough(t, st, tc.version)
+			seedTaskCustodyIssue(t, st)
+			c := tmuxClaim("legion-legion-legion-209-implementer")
+			if _, err := st.Pool().Exec(ctx, `insert into claims
+				(token, project, tree, issue, role, generation, state, session, session_file, locator,
+				launch_failures, prompt_failures, prompt_retires, uncertain_streak, update_round,
+				update_opened_at, update_round_epoch_opened_at, update_round_withdrawals)
+				values ($1, $2, $3, $4, $5, $6, 'idle', $7, $8, $9::jsonb, 0, 0, 0, 0, 'pod:old', now(), now(), 2)`,
+				c.Token, c.Project, c.Tree, c.Issue, c.Role, c.Generation, c.Session, c.SessionFile, c.Locator); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pendingStop {
+				if _, err := st.Pool().Exec(ctx, `update claims set state = 'queued',
+					infrastructure_failure = jsonb_build_object('stage', 'stop', 'boundary', 'runtime',
+						'class', 'transient', 'code', 'StopUnconfirmed', 'cause', 'stop_refused', 'pendingStop',
+						jsonb_build_object('locator', locator, 'generation', generation)), locator = null
+					where token = $1`, c.Token); err != nil {
+					t.Fatal(err)
+				}
+			}
+			live, err := st.LiveClaims(ctx, c.Project)
+			if err != nil || len(live) != 1 {
+				t.Fatalf("read live claims at migration %d: %d, %v", tc.version, len(live), err)
+			}
+			got := live[0]
+			if got.Token != c.Token || got.Generation != c.Generation || got.Session != c.Session ||
+				got.UpdateRoundWithdrawals != 2 || !got.UnresolvedExecutionScopes || got.ExecutionStopOwed {
+				t.Fatalf("the intermediate claim reader lost data or inferred durable proof: %+v", got)
+			}
+			loc := got.Locator
+			if tc.pendingStop {
+				loc = got.UnconfirmedInfrastructureStop()
+			}
+			if !sameScopeLocator(loc, c.Locator) {
+				t.Fatalf("the reader returned locator %+v, want the recorded %+v", loc, c.Locator)
+			}
+
+			requireScopeSchema := func(err error) {
+				t.Helper()
+				var missing *pgconn.PgError
+				if !errors.As(err, &missing) || !(missing.Code == "42P01" && strings.Contains(missing.Message, "execution_scopes") ||
+					!tc.pendingStop && missing.Code == "42703" && strings.Contains(missing.Message, "infrastructure_failure")) {
+					t.Errorf("read that requires the missing migration returned %v", err)
+				}
+			}
+			_, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation)
+			if found {
+				t.Fatal("the reader returned proof from a table that has not been migrated")
+			}
+			requireScopeSchema(err)
+			_, err = st.UnresolvedClaimScopes(ctx, c.Token)
+			requireScopeSchema(err)
+			_, _, _, err = st.TmuxScopeByStopBootToken(ctx, c.Project, c.BootTokenHash)
+			requireScopeSchema(err)
+			_, err = st.StoredClaimMayRun(ctx, c.Token, c.LastStartRow)
+			requireScopeSchema(err)
+			_, _, err = st.ReadClaim(ctx, c.Token)
+			requireScopeSchema(err)
+		})
+	}
+}
 
 func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 	t.Parallel()
