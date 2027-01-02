@@ -60,6 +60,12 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
+- `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  The copy has the key, the attempt and the launch of the report, and no report.
+  `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
+  It has no valid login, so Dispatch refuses it.
+  The order prints the status of the answer, or null without one.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
@@ -130,6 +136,12 @@ Times are in Unix seconds.
   The conversations of other programs cannot be read.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
+
+- `sent`: each request with a report or a declared wait of the issue that came to the door `dispatch` since the pass-through started, also one that a fault met.
+  It has `at`, `kind` (`report` or `wait`), `key`, `attempt`, `launch`, `run`, `from`, `own` and the `status` of the answer.
+  `run` is the start of the public key in the request's proof of its login.
+  Each start of an agent makes such a key, so two values are two starts.
+  `from` is the name of the pod that sent it, and `own` says whether that is the pod of the issue.
 
 - `published`: each message about the issue that the daemon sent since the pass-through started, as `at`, `to`, `key`, `text`, `payload` and the `status` of Envoy's answer.
   `to` is a topic or a session.

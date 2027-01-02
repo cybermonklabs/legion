@@ -17,10 +17,11 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
-  agent-staging.ts read ISSUE work|pod|agents|conversation|saved|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
@@ -32,12 +33,14 @@ const passThrough = "app=agent-staging";
 const switchPort = 8780;
 const largestBody = 32 << 20;
 const longestFault = 3 * 60 * 60 * 1000;
-const mostPublished = 20_000;
+const mostKept = 20_000;
 const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
+const savedRoute =
+  /^\/api\/v2\/issues\/([^/?]+)\/(?:runs\/([^/?]+)\/reports|workflow\/waits\/[^/?]+)(?:\?|$)/;
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
@@ -71,6 +74,19 @@ type Published = {
   payload: unknown;
   status: number | null;
 };
+type Sent = {
+  at: number;
+  issue: string;
+  kind: "report" | "wait";
+  key: string;
+  attempt: string | null;
+  launch: number | null;
+  run: string | null;
+  from: string | null;
+  own: boolean | null;
+  status: number | null;
+};
+type Sender = { name: string; issue: string };
 type Entrance = { door: Door; listen: number; upstream: URL };
 
 function names(issue: string, text: string): boolean {
@@ -111,21 +127,37 @@ function strongest(met: Fault[]): Fault | undefined {
   return met.toSorted((a, b) => actions.indexOf(b.action) - actions.indexOf(a.action))[0];
 }
 
+function recordOf(text: string): Record<string, unknown> | undefined {
+  try {
+    const said = JSON.parse(text);
+    return typeof said === "object" && said !== null ? said : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function runOf(proof: string): string | null {
+  const head = recordOf(Buffer.from(proof.split(".")[0], "base64url").toString("utf8"));
+  const key = head?.jwk as { x?: string } | undefined;
+  return key?.x?.slice(0, 12) ?? null;
+}
+
 class PassThrough {
   readonly faults: Fault[] = [];
   readonly published: Published[] = [];
+  readonly sent: Sent[] = [];
   lost = 0;
-  private pods = new Map<string, string>();
+  private pods = new Map<string, Sender>();
   private reading: Promise<void> | undefined;
   private readonly open = new Map<net.Socket, string>();
 
   constructor(
     readonly entrances: Entrance[],
-    private readonly issuesByAddress: () => Promise<Map<string, string>>
+    private readonly podsByAddress: () => Promise<Map<string, Sender>>
   ) {}
 
   private readPods(): Promise<void> {
-    this.reading ??= this.issuesByAddress()
+    this.reading ??= this.podsByAddress()
       .then((pods) => {
         this.pods = pods;
       })
@@ -137,10 +169,10 @@ class PassThrough {
 
   private async podAt(address: string | undefined): Promise<string | undefined> {
     const at = (address ?? "").replace(/^::ffff:/, "");
-    const issue = this.pods.get(at);
+    const issue = this.pods.get(at)?.issue;
     if (issue === undefined || this.faults.some((fault) => fault.issue === issue))
       await this.readPods();
-    return this.pods.get(at);
+    return this.pods.get(at)?.issue;
   }
 
   private meet(seen: Seen, key?: string): Fault | undefined {
@@ -170,7 +202,7 @@ class PassThrough {
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
     if (fault.door !== "daemon" || fault.action !== "refuse") return;
     for (const [socket, address] of this.open)
-      if (this.pods.get(address) === fault.issue && !spent(fault)) {
+      if (this.pods.get(address)?.issue === fault.issue && !spent(fault)) {
         fault.requests++;
         socket.destroy();
       }
@@ -210,41 +242,68 @@ class PassThrough {
       this.readPods().catch((error) => console.error("the pods cannot be read:", error));
   }
 
-  private publish(body: string): Published | undefined {
-    let said: Record<string, unknown>;
-    try {
-      said = JSON.parse(body);
-    } catch {
-      return;
+  private keep<T>(list: T[], one: T): T {
+    list.push(one);
+    if (list.length > mostKept) {
+      list.shift();
+      this.lost++;
     }
+    return one;
+  }
+
+  private send({ headers, socket, url }: http.IncomingMessage, body: string): Sent | undefined {
+    const [, issue, attempt] = savedRoute.exec(url ?? "") ?? [];
+    if (!issue) return;
+    const said = recordOf(body);
+    const about = (attempt ? said : said?.task_wait) as Record<string, unknown> | undefined;
+    const one = this.keep<Sent>(this.sent, {
+      at: Date.now() / 1000,
+      issue: decoded(issue),
+      kind: attempt ? "report" : "wait",
+      key: String(headers["idempotency-key"] ?? ""),
+      attempt: attempt ?? (typeof about?.attempt === "string" ? about.attempt : null),
+      launch: typeof about?.launch === "number" ? about.launch : null,
+      run: runOf(String(headers.dpop ?? "")),
+      from: null,
+      own: null,
+      status: null,
+    });
+    const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+    this.readPods().then(
+      () => {
+        const pod = this.pods.get(address);
+        one.from = pod?.name ?? address;
+        one.own = pod?.issue === one.issue;
+      },
+      (error) => console.error("nobody knows who sent a report:", error)
+    );
+    return one;
+  }
+
+  private publish(body: string): Published | undefined {
+    const said = recordOf(body);
     const to = said?.topic ?? said?.target_session;
-    if (typeof to !== "string") return;
+    if (!said || typeof to !== "string") return;
     let payload = said.payload ?? null;
     if (typeof payload === "string")
       try {
         payload = JSON.parse(payload);
       } catch {}
-    const one: Published = {
+    return this.keep<Published>(this.published, {
       at: Date.now() / 1000,
       to,
       key: String(said.dedupe_key || said.idempotency_key || ""),
       text: String(said.message ?? ""),
       payload,
       status: null,
-    };
-    this.published.push(one);
-    if (this.published.length > mostPublished) {
-      this.published.shift();
-      this.lost++;
-    }
-    return one;
+    });
   }
 
   private handOn(
     { upstream }: Entrance,
     { method, url, headers }: http.IncomingMessage,
     body: Buffer,
-    record: Published | undefined
+    record: Published | Sent | undefined
   ) {
     const to = { host: upstream.hostname, port: upstream.port || 80, method, path: url, headers };
     const onward = http.request(to, (answer) => {
@@ -297,8 +356,10 @@ class PassThrough {
     const server = http.createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       let fault: Fault | undefined;
-      let record: Published | undefined;
-      if (door === "envoy" || this.faults.some((one) => one.door === door)) {
+      let record: Published | Sent | undefined;
+      const saved =
+        door === "dispatch" && request.method === "PUT" && savedRoute.test(request.url ?? "");
+      if (door === "envoy" || saved || this.faults.some((one) => one.door === door)) {
         try {
           let size = 0;
           for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -308,6 +369,7 @@ class PassThrough {
           }
           const body = Buffer.concat(chunks).toString("utf8");
           if (door === "envoy") record = this.publish(body);
+          if (saved) record = this.send(request, body);
           if (this.faults.some((one) => one.door === door))
             fault = this.meet(
               {
@@ -413,10 +475,13 @@ async function turn(through: PassThrough, asked: Asked): Promise<unknown> {
   if (verb === "on" && order) await through.on(order);
   if (verb === "off") through.off(issue);
   if (verb === "met") return through.met(issue);
-  if (verb !== "published") return null;
+  if (verb === "doors") return through.entrances.map(({ door, listen }) => ({ door, listen }));
+  if (verb !== "published" && verb !== "sent") return null;
   if (through.lost > 0) throw new Error(`${through.lost} older messages are forgotten`);
-  if (!through.entrances.some(({ door }) => door === "envoy"))
-    throw new Error("no door envoy stands here");
+  const door = verb === "sent" ? "dispatch" : "envoy";
+  if (!through.entrances.some((one) => one.door === door))
+    throw new Error(`no door ${door} stands here`);
+  if (verb === "sent") return through.sent.filter((one) => one.issue === issue);
   return through.published.filter((one) => names(issue, JSON.stringify(one)));
 }
 
@@ -425,7 +490,7 @@ async function serve() {
   const through = new PassThrough(entrances, async () => {
     const found = (await podsWith("")).filter((pod) => pod.ip !== "");
     found.sort((a, b) => Number(a.live) - Number(b.live));
-    return new Map(found.map((pod) => [pod.ip, pod.issue]));
+    return new Map(found.map((pod) => [pod.ip, pod]));
   });
   setInterval(() => through.tick(), 1000);
   through.listen();
@@ -662,6 +727,43 @@ async function loseSaved(issue: string): Promise<string[]> {
   if (lost.length === 0) throw new Error("no saved report waits for an answer");
   await inPod(pod, "sh", "-c", `cd ${stateDir} && rm -- "$@"`, "sh", ...lost);
   return lost;
+}
+
+async function sendCopy(url: string, key: string, launch: number, pid: number) {
+  const { createPublicKey } = require("node:crypto") as typeof import("node:crypto");
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const headers: Record<string, string> = { "idempotency-key": key };
+  if (pid > 0) {
+    const named = readFileSync(`/proc/${pid}/environ`, "utf8")
+      .split("\0")
+      .find((each) => each.startsWith("AGENT_SECRETS_KEY_DIR="));
+    if (!named) throw new Error(`process ${pid} names no key of its run`);
+    const file = `${named.slice(named.indexOf("=") + 1)}/key.pem`;
+    const jwk = createPublicKey(readFileSync(file)).export({ format: "jwk" });
+    headers.dpop = `${Buffer.from(JSON.stringify({ alg: "ES256", jwk })).toString("base64url")}..`;
+  }
+  const body = JSON.stringify({ launch });
+  const answer = await fetch(url, { method: "PUT", headers, body }).catch(() => null);
+  console.log(JSON.stringify(answer?.status ?? null));
+}
+async function copySaved(issue: string, who: string, role: string) {
+  const pod = await needPod(issue);
+  const [report] = savedIn(await filesOf(pod, findSaved)).reports;
+  if (!report) throw new Error("no report is saved");
+  const doors = (await ask({ verb: "doors", issue })) as Pick<Entrance, "door" | "listen">[];
+  const [through] = (await podsWith(passThrough)).filter((found) => found.live);
+  const { listen } = doors.find(({ door }) => door === "dispatch") ?? {};
+  if (!listen || !through?.ip) throw new Error("no door dispatch stands here");
+  const url = `http://${through.ip}:${listen}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
+  const copy = (pid: number) =>
+    `await (${sendCopy})(${[url, report.key, report.launch, pid].map((each) => JSON.stringify(each)).join(", ")})`;
+  if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(0));
+  if (who !== "agent") throw new Error(`nobody is called ${who}`);
+  const keys = agentsIn(await workOf(issue), role);
+  const processes = processesIn(await inPod(pod, "bun", "-e", listing));
+  const pid = programsIn(processes).find((each) => keys.includes(each.agent))?.pids[0];
+  if (!pid) throw new Error(`no agent of the ${role} runs`);
+  return inPod(pod, "bun", "-e", copy(pid));
 }
 
 type Process = {
@@ -1491,8 +1593,9 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         ...savedIn(await filesOf(pod, findSaved)),
       };
     }
+    case "sent":
     case "published":
-      return ask({ verb: "published", issue });
+      return ask({ verb: what, issue });
     case "log":
       return logOf(issue);
     case "setting":
@@ -1644,6 +1747,7 @@ async function call(argv: string[]): Promise<unknown> {
       }
       if (what === "daemon") return turnDaemon(who);
       if (what === "lose-saved") return loseSaved(issue);
+      if (what === "copy-saved") return JSON.parse(await copySaved(issue, who, role));
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
@@ -1753,7 +1857,7 @@ async function selfTest() {
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
     ],
-    async () => new Map([["127.0.0.1", "T-1"]])
+    async () => new Map([["127.0.0.1", { name: "pod-1", issue: "T-1" }]])
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
@@ -1836,6 +1940,58 @@ async function selfTest() {
   await turn(through, { ...refusing, before: "127.0.0.1" });
   same("a fault before this one", through.faults.length, 1);
   await turn(through, { verb: "off", issue: "T-1", before: "127.0.0.1" });
+
+  const jwk = { kty: "EC", x: "0123456789abcdef" };
+  const proof = `${Buffer.from(JSON.stringify({ jwk })).toString("base64url")}.e30.x`;
+  const put = (path: string, key: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${dispatchPort}/api/v2/issues/${path}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "idempotency-key": key, ...headers },
+    }).then(
+      (answer) => answer.text(),
+      () => "no answer"
+    );
+  const waiting = { task_wait: { attempt: "a", launch: 2 } };
+  same(
+    "a report goes on as it came",
+    await put("T-1/runs/a/reports", "r", { launch: 1 }, { dpop: proof }),
+    'PUT /api/v2/issues/T-1/runs/a/reports {"launch":1}'
+  );
+  await fault("dispatch status:529");
+  await put("T-1/workflow/waits/w", "w", waiting, { dpop: proof });
+  through.off("T-1");
+  await put("T-2/runs/b/reports", "s", { launch: 1 });
+  await put("T-1/runs/a/launches/1", "x", { launch: 1 });
+  await put("T-1/workflow/waits/w/end", "y", waiting);
+  await send(dispatchPort, "/api/v2/issues/T-1/runs/a/reports", '{"launch":1}', "z");
+  for (let n = 0; n < 200 && through.sent.some((one) => one.own === null); n++) await Bun.sleep(5);
+  const pod1 = { from: "pod-1", own: true };
+  same(
+    "what was sent",
+    through.sent.map(({ at: _at, ...one }) => one),
+    [
+      {
+        ...{ issue: "T-1", kind: "report", key: "r", attempt: "a", launch: 1 },
+        ...{ run: "0123456789ab", ...pod1, status: 200 },
+      },
+      {
+        ...{ issue: "T-1", kind: "wait", key: "w", attempt: "a", launch: 2 },
+        ...{ run: "0123456789ab", ...pod1, status: null },
+      },
+      {
+        ...{ issue: "T-2", kind: "report", key: "s", attempt: "b", launch: 1 },
+        ...{ run: null, from: "pod-1", own: false, status: 200 },
+      },
+    ]
+  );
+  same(
+    "what was sent about one issue",
+    ((await turn(through, { verb: "sent", issue: "T-2", before: "127.0.0.1" })) as Sent[]).map(
+      ({ key }) => key
+    ),
+    ["s"]
+  );
 
   const message = { topic: "to", message: "T-1 waits", payload: '{"launch":2}', dedupe_key: "d" };
   await send(envoyPort, "/v1/messages/publish", JSON.stringify(message));

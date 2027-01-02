@@ -47,6 +47,28 @@ Then nobody can send it, and the run passes only when the judge says so.
 In `refused` the first summary of the agent holds an ask block, which a report cannot hold: Dispatch refuses it with 400 `DECISION_BLOCK_IN_BODY` at every send.
 A pull request that does not exist does not do for this case: Dispatch keeps such a report pending (503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`) and does not refuse it.
 
+**Who sends.**
+Every case also judges each request with a report or a declared wait that reached Dispatch or the fault (`read ISSUE sent`): its sender, its launch and the run of the agent whose login it has.
+Only the pod of the issue may send one.
+Only the run that saved it may send it: two runs with one saved request, or one run with the requests of two launches, are a fault.
+The pass-through does not see a send that goes past it, so each run also needs at least one report among the requests, and exits 2 without one.
+
+- With `--control daemon-sends`, the pod of the daemon sends a copy of the saved report in `killed` (`do ISSUE copy-saved daemon`), and the run passes only when the judge names that pod.
+
+- With `--control next-run-sends`, the next agent's run sends a copy of the late report in `late-report` (`do ISSUE copy-saved agent`), and the run passes only when the judge names it.
+
+Both copies hold no valid login, so Dispatch refuses them.
+
+**A late report.**
+In `late-report` the agent saves its report while it is away, and then the agent program and its launcher are killed.
+A launcher that lives tells nobody of the end of its agent while a report has no answer, so without the second kill no launch ends.
+The run waits until the daemon says in its log that it keeps the launch open for that report, and then cuts the pod from the daemon (the door `daemon`).
+The daemon waits 5 minutes for the launcher and then ends the launch in Dispatch, and the run ends its faults at once.
+Dispatch must then have the saved report as `historical`, and one new launch of the same attempt must start.
+Its agent must get the file of the late report with its task, and Dispatch must count one report, from that launch, with the same commit and the same pull request.
+Another commit or pull request means that the agent did the work again.
+When the launch does not end within 20 minutes, or the pod changes, the run exits 2.
+
 No run checks what the architect hears of a refusal: that is a notice of Dispatch, which does not exist yet.
 
 In `replaced` the plan makes the replacement due: its second task is for an agent that the pod has no place for, so the daemon opens an update round.
@@ -96,7 +118,7 @@ The receipt in Dispatch is compared with the answer on the disk, and with what t
 
 `AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts).
 [Its guide](agent-staging.md) says what its pass-through needs, which requests it meets and what it cannot cut.
-The script uses the door `dispatch` alone.
+The script uses the door `dispatch`, and `late-report` the door `daemon` too.
 The launcher sends a report to the address that the start of its run got from the daemon, so only an agent that started behind the pass-through goes through it.
 
 Each run prints how many requests each rule of its case met, and how often a report came with the same key.
