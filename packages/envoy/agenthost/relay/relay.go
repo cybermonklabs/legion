@@ -234,7 +234,7 @@ func (r *Relay) serve(run context.Context, s *socket) (err error) {
 }
 
 func (r *Relay) drain(s *socket) {
-	ctx, cancel := r.clock.WithTimeout(s.ctx, drainLimit)
+	ctx, cancel := context.WithTimeout(s.ctx, drainLimit)
 	defer cancel()
 	if r.acquire(ctx) == nil {
 		if data, err := encode(request{Op: "unsub", SID: deliverySID, Subject: r.delivery}); err == nil && r.wanted.Load() {
