@@ -428,6 +428,57 @@ test("an event during a first load that answers 404 reads the record once more, 
   }
 });
 
+test.each([
+  ["while nothing renders it", 1_200, 0],
+  ["just before the last of what renders it goes", 300, 200],
+])(
+  "a record that answered 404 and is then announced %s is read when something renders it again",
+  async (_when, announcedAt, leftAfter) => {
+    const queryClient = newClient();
+    const starts: Record<string, number> = { announced: 0, other: 0 };
+    const draw = (name: string) =>
+      new QueryObserver(queryClient, {
+        queryFn: () => {
+          starts[name] = (starts[name] ?? 0) + 1;
+          return starts[name] === 1
+            ? Promise.reject(new ApiError(404, { error: "no such block" }))
+            : Promise.resolve("the block");
+        },
+        queryKey: ["block", name],
+        retry: false,
+        retryOnMount: false,
+      }).subscribe(() => {});
+    const announce = () =>
+      refreshQueries(queryClient, [{ exact: true, queryKey: ["block", "announced"] }]);
+    const drawn = [draw("announced"), draw("other")];
+    const leave = () => {
+      for (const stop of drawn.splice(0)) stop();
+    };
+    try {
+      if (leftAfter === 0) {
+        await advance(100);
+        leave();
+        await advance(announcedAt - 100);
+        announce();
+      } else {
+        await advance(announcedAt);
+        announce();
+        await advance(leftAfter);
+        leave();
+      }
+      await advance(2_000);
+      expect(starts).toEqual({ announced: 1, other: 1 });
+
+      drawn.push(draw("announced"), draw("other"));
+      await advance(100);
+      expect(starts).toEqual({ announced: 2, other: 1 });
+      expect(queryClient.getQueryData<string>(["block", "announced"])).toBe("the block");
+    } finally {
+      leave();
+    }
+  }
+);
+
 test("a read left inside the second after a fetch an event landed in still owes that event when it is rendered again", async () => {
   const queryClient = newClient();
   const key = ["issue-summary", "CORE-1"];
