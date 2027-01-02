@@ -352,21 +352,25 @@ func (e *typedParagraphsError) Error() string { return e.err.Error() }
 func (e *typedParagraphsError) Unwrap() error { return e.err }
 
 func contentRuleError(name string, rule BlockContentRule) error {
-	var requires string
+	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, name, rule, requiredBy(rule))
+}
+
+func requiredBy(rule BlockContentRule) string {
 	switch rule {
 	case BlockContentParagraphs:
-		requires = "one or more paragraphs"
+		return "one or more paragraphs"
 	case BlockContentBlocks:
-		requires = "one or more blocks"
+		return "one or more blocks"
 	case BlockContentParagraphsOptionalBulletList:
-		requires = "paragraphs followed by an optional bullet list"
-	default:
-		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, name, rule)
+		return "paragraphs followed by an optional bullet list"
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, name, rule, requires)
+	return ""
 }
 
 func typedContentError(n *Node, typ BlockTypeSchema) error {
+	if requiredBy(typ.Content) == "" {
+		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
+	}
 	content, _ := TypedContent(n)
 	if contentBreak(typ.Content, content) == "" {
 		return nil
