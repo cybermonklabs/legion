@@ -7,7 +7,7 @@ import (
 )
 
 func addSearch(r dispatchcli.Registrar) {
-	cmd := &cobra.Command{Use: "search [WORDS...]", Short: "Find matching issues, documents and posts.", Args: cobra.ArbitraryArgs}
+	cmd := &cobra.Command{Use: "search [WORDS...]", Short: "Find matching issues, documents and posts."}
 	flags := cmd.Flags()
 	flags.String("query", "", "Search text")
 	flags.String("query-file", "", "Read search text from FILE, or - for stdin")
@@ -20,7 +20,7 @@ func addSearch(r dispatchcli.Registrar) {
 	r.Add(r.Root(), cmd, dispatchcli.Command{Tool: "dispatch_search", Run: runSearch, Declaration: clikit.Declaration{
 		Kind: clikit.List, Source: "dispatch", Right: clikit.NoRight,
 		Description: "Find and rank matching issues, documents, comments, asks and messages. Give words, --query or --query-file.",
-		Arguments:   []clikit.Argument{{Name: "WORDS", Binding: "query", Description: "Words to search for"}},
+		Arguments:   []clikit.Argument{{Name: "WORDS...", Binding: "query", Description: "Words to search for"}},
 		Flags:       map[string]clikit.FlagDetails{"query": {FileForm: "--query-file"}, "kind": {Values: []string{"issue", "document", "comment", "ask", "message"}}},
 		Input:       "Read stdin when --query-file is -.", Output: "One bounded page of search results.",
 		Fields:    []string{"kind", "owner", "issue", "artifact", "id", "block_id", "snippet", "snippet_tree", "snippet_tree_task_comments", "rank", "href", "edited_at", "deleted_at", "deleted_by", "ask", "author", "question_document", "/owner/key", "/owner/title"},
