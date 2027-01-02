@@ -41,6 +41,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -1527,7 +1528,7 @@ func (p *pendingRewrite) stored(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	question, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), p.block)
+	question, err := docs.AskBlockQuestionMarkdown(t.Context(), doctext.Go(), apitest.RenderDocument(t, loaded.Doc), p.block)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1562,7 +1563,7 @@ func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
 			}
 			reader := apitest.ConnectBrowserPeer(t, rig.service, rig.artifact)
 			testcleanup.Add(t, reader.Close)
-			visible, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, reader.Doc), rig.block)
+			visible, err := docs.AskBlockQuestionMarkdown(t.Context(), doctext.Go(), apitest.RenderDocument(t, reader.Doc), rig.block)
 			if err != nil {
 				t.Fatal(err)
 			}

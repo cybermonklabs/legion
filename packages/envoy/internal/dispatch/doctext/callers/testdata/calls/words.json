@@ -1,10 +1,4 @@
 {
-	"internal/dispatch/api/asks/route_api_v1_asks_{id}+patch.go": {
-		"_": [
-			"pmdoc.PlainTextEscapeWeight",
-			"pmdoc.PlainTextLineFeedWeight"
-		]
-	},
 	"internal/dispatch/api/core/checkkit/results_check_words.go": {
 		"checkTextsOfTree": [
 			"pmdoc.RenderWithBlockOffsets"
@@ -72,52 +66,10 @@
 			"pmdoc.Render"
 		]
 	},
-	"internal/dispatch/docs/ask_block_text.go": {
-		"AskBlockWording": [
-			"pmdoc.Parse"
-		],
-		"Service.SetAskBlockText": [
-			"pmdoc.NewWriteBudget"
-		],
-		"parsedBlockBody": [
-			"docs.renderTree",
-			"pmdoc.ParseFragmentHolding"
-		],
-		"questionBlocks": [
-			"pmdoc.WriteBudget.RefusePlainText"
-		],
-		"questionMarkdownBlocks": [
-			"pmdoc.ParseFragmentHolding"
-		],
-		"questionMarkdownOf": [
-			"docs.renderTree"
-		],
-		"renderBlock": [
-			"pmdoc.Render"
-		],
-		"verifyAskBlockRoundTrip": [
-			"docs.renderTree",
-			"pmdoc.ParseRendering"
-		],
-		"writeDecidedWording": [
-			"pmdoc.NewWriteBudget"
-		]
-	},
 	"internal/dispatch/docs/ask_blocks.go": {
 		"newAskMarkdown": [
 			"pmdoc.NewSpanBudget",
 			"pmdoc.SpanBudget.Render"
-		]
-	},
-	"internal/dispatch/docs/ask_option_keep.go": {
-		"LostOptionWords": [
-			"pmdoc.Parse"
-		]
-	},
-	"internal/dispatch/docs/ask_option_merge.go": {
-		"editedOptionList": [
-			"pmdoc.NewWriteBudget",
-			"pmdoc.WriteBudget.RefusePlainText"
 		]
 	},
 	"internal/dispatch/refs/decision_nodes.go": {

@@ -399,7 +399,7 @@ func (s *Server) blockWordingAt(ctx context.Context, askID string, subject revie
 		options  []model.AskOption
 	)
 	if err = stored.AdmitWith(ctx, s.Deps.Text); err == nil {
-		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+		question, options, err = docs.AskBlockWording(ctx, s.Deps.Text, stored.Text, subject.BlockID)
 	}
 	if failed := doctext.Unanswered(ctx, err); failed != nil {
 		return nil, docs.NoAnswer(subject.DocumentID, failed)

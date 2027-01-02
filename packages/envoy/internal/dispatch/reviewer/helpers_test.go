@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,6 +118,7 @@ const (
 
 func askRecord() Record {
 	return Record{
+		codec: doctext.Go(),
 		Text: Text{
 			Kind: KindAsk,
 			Body: "Finding from tester\nWe spin up the node. This names the problem.\nRef: dispatch://PRJ-1/comment/c1",
