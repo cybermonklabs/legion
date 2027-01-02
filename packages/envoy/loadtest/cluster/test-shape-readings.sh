@@ -72,7 +72,7 @@ for step in shape headroom-1.2; do
   after=$(kline_after "$server" 'scale deployment dispatch --replicas 0')
   in_order "$step-ended=$ended" "held=$held" "database=$database" "server=$server" "stopped=$after"
 done
-in_order "database=$(kline '# fixed-calculation')" "neighbour=$(kline '/work/loadgen neighbour-drive ')" "statements=$(kline '/work/loadgen pg-statements ')"
+in_order "database=$(kline '# fixed-calculation')" "statements=$(kline '/work/loadgen pg-statements ')" "neighbour=$(kline '/work/loadgen neighbour-drive ')"
 [ "$(grep -c '# fixed-calculation' "$fake/kubectl.log")" = 4 ] || fail "the two steps did not each time the database twice"
 grep -qE '^shape .* fixed-calculation.json( |$)' "$fake/job-files-runs" && grep -qE '^headroom-1.2 .* fixed-calculation-headroom-1.2.json( |$)' "$fake/job-files-runs" ||
   fail "a step did not ship its fixed calculation: $(cat "$fake/job-files-runs")"
