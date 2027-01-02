@@ -14,7 +14,6 @@ import {
   Unknown,
   until,
 } from "./lib/agent-view-copy";
-import { inside } from "./lib/agent-view-inside";
 import { serveModel } from "./lib/agent-view-model";
 
 const usage = `agent-view-pods.ts: a person watches an agent of Legion in its real pod, with a real daemon
@@ -108,6 +107,8 @@ async function view(copy: Copy, session: string, name: string): Promise<number> 
 
 const verdictOf = (code: number) => (code === 0 ? "PASS" : code === 1 ? "FAIL" : "UNKNOWN");
 
+const ofIssue = () => agents().filter(({ role }) => role !== "controller");
+
 async function daemonDown(copy: Copy, session: string, name: string): Promise<string[]> {
   const before = daemons();
   note("the daemon's processes before the stop:", before);
@@ -135,25 +136,25 @@ async function daemonDown(copy: Copy, session: string, name: string): Promise<st
     pods: (await copy.pods()).map(({ uid, phase }) => `${uid} ${phase}`),
     agents: agents(),
   });
-  const old = agents();
+  const old = ofIssue();
   note("control: before the order that needs the daemon:", await state());
   if (old.length === 0) found.push("UNKNOWN control: nobody sees the program of the agent that runs");
   await copy.order("end-pod");
   await until("the end of the agents of the old pod", 120, async () =>
-    agents().some(({ pid }) => old.some((each) => each.pid === pid)) ? undefined : true
+    ofIssue().some(({ pid }) => old.some((each) => each.pid === pid)) ? undefined : true
   );
   note("control: the old pod ended:", await state());
   const end = Date.now() + 120_000;
   let early: Live[] = [];
   while (Date.now() < end && early.length === 0) {
-    early = agents();
+    early = ofIssue();
     await Bun.sleep(1000);
   }
   note("control: 120 s later, without the daemon:", await state());
   if (early.length > 0) found.push("UNKNOWN control: an agent started without the daemon");
   await copy.order("daemon", "start");
   const later = await until("an agent after the start of the daemon", 600, async () => {
-    const live = agents();
+    const live = ofIssue();
     return live.length > 0 ? live : undefined;
   }).catch((error: Error) => error.message);
   note("control: after the start of the daemon:", await state());

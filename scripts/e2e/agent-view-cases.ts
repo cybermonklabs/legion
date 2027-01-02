@@ -921,6 +921,8 @@ function kept(tape: Tape): string[] {
     });
 }
 
+const again = (view: View, had: number) => () => view.state === "live" && view.replays > had;
+
 const filled = 250;
 const fillText = (word: string, n: number) =>
   `[[fill ${n}]] Use no tool and reply with exactly this text: ${word}${n}`;
@@ -933,9 +935,10 @@ const long: Case = {
     for (let n = 1; n <= filled; n++)
       if (!(await stage.answered(view, await stage.say("fill", fillText(word, n))))) break;
     await stage.shown("before", view);
+    const had = view.replays;
     stage.order("replace");
     await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
-    await stage.wait("the view has the agent again", view, () => view.state === "live", turnWait);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
     await stage.shown("first", view);
     await stage.shown("fresh", await stage.watch("fresh"));
   },
@@ -976,9 +979,10 @@ const restart: Case = {
     const task = await stage.say("task", commandText(product, 3));
     await stage.answered(view, task);
     await stage.shown("before", view);
+    const had = view.replays;
     stage.order("kill");
     await stage.wait("the view loses the agent", view, () => view.state !== "live", 60_000);
-    await stage.wait("the view has the agent again", view, () => view.state === "live", turnWait);
+    await stage.wait("the view has the agent again", view, again(view, had), turnWait);
     const next = await stage.say("next", `Use no tool and reply with exactly this text: ${word}`);
     await stage.answered(view, next);
     await stage.shown("first", view);

@@ -58,6 +58,7 @@ export class View {
   settings: Kind<"settings"> | null = null;
   earlier: string | null = null;
   refused: string | null = null;
+  replays = 0;
   private replayed = false;
   private conversation: AgentStreamReplay["conversation"];
   private readonly told = new Map<string, number>();
@@ -171,6 +172,7 @@ export class View {
       const replay = said.data as AgentStreamReplay;
       if (!this.follows(replay.conversation)) return;
       this.replayed = true;
+      this.replays++;
       this.earlier = replay.earlier ?? null;
       for (const frame of replay.frames)
         if (frame.kind === "context-cleared") this.forget(frame.seq);
