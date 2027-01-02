@@ -336,7 +336,7 @@ func (a *answer) tabled(text string) []claim {
 			if at == block[0]+1 || slices.ContainsFunc(refused, func(held claim) bool { return held.written == row }) {
 				continue
 			}
-			for form := range going.NumberForms(row) {
+			for form := range going.NumberForms(a.unnamed(row)) {
 				if !computed[form] {
 					refused = append(refused, claim{Says: strings.TrimSpace(markdownLink.ReplaceAllString(row, "$2")), written: row, tabled: true})
 					break
@@ -345,6 +345,19 @@ func (a *answer) tabled(text string) []claim {
 		}
 	}
 	return refused
+}
+
+func (a *answer) unnamed(row string) string {
+	return markdownLink.ReplaceAllStringFunc(row, func(link string) string {
+		parts := markdownLink.FindStringSubmatch(link)
+		words := strings.TrimSpace(parts[2])
+		for _, cited := range a.cites {
+			if cited.Href == parts[3] && (strings.EqualFold(words, cited.ID) || strings.EqualFold(words, cited.Title)) {
+				return " "
+			}
+		}
+		return link
+	})
 }
 
 var (
