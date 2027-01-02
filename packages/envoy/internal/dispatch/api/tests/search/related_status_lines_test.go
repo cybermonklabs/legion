@@ -264,6 +264,9 @@ func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWordAndAHiddenKey(t *
 	w.settle(t, false)
 	home := apitest.BrokerTestProject
 	apitest.SeedExec(t, w.rig.Database, "write the project's other items", seedRelatedItemsSQL, home, "harbour lantern rota", items)
+	if err := w.rig.Database.ApplySearchWordChanges(t.Context()); err != nil {
+		t.Fatalf("add the items' words to the totals: %v", err)
+	}
 	apitest.SeedExec(t, w.rig.Database, "read the statistics", `analyze search_items, comments, search_word_counts`)
 	texts := map[string][]string{
 		"a word the hidden lines hold":  {"harbour", "lantern", "rota", "vexmarrow"},
