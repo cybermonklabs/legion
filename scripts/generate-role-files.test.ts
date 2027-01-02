@@ -2471,7 +2471,8 @@ describe("worker staging acceptance probe", () => {
     table: Record<string, RoleSkills>,
     spDir: string,
     ceDir: string,
-    stagedRoot: string
+    stagedRoot: string,
+    sharedSkills?: string
   ) {
     const tableFile = join(base, "role-skills.json");
     if (!existsSync(tableFile)) writeFileSync(tableFile, JSON.stringify(table));
@@ -2495,6 +2496,7 @@ describe("worker staging acceptance probe", () => {
         `superpowers=${spDir}`,
         "--community-root",
         `compound-engineering=${ceDir}`,
+        ...(sharedSkills === undefined ? [] : ["--shared-skills", sharedSkills]),
       ],
       { stdout: "pipe", stderr: "pipe" }
     );
@@ -2548,6 +2550,67 @@ describe("worker staging acceptance probe", () => {
       });
     }
   }
+
+  for (const role of ALL_ROLES) {
+    for (const host of ["claude", "codex"]) {
+      test(`${role}/${host} finds the shared skills beside its row`, async () => {
+        const base = join(work, `probe-shared-${role}-${host}`);
+        const shared = join(base, "shared");
+        for (const name of ["using-dispatch", "envoy", "thermonuclear-code-quality"]) {
+          mkdirSync(join(shared, name, "references"), { recursive: true });
+          writeFileSync(
+            join(shared, name, "SKILL.md"),
+            `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+          );
+          writeFileSync(join(shared, name, "references", "more.md"), "more\n");
+        }
+        const stagedRoot = join(base, "staged");
+        const { spDir, ceDir } = communityFixtures(base, SKILL_TABLE);
+        await stageRole(base, role, host, SKILL_TABLE, spDir, ceDir, stagedRoot, shared);
+
+        const reviewSkills = role === "reviewer" ? ["thermonuclear-code-quality"] : [];
+        const expected = [
+          ...expectedSkillNames(role),
+          "using-dispatch",
+          "envoy",
+          ...reviewSkills,
+        ].sort();
+        expect(stagedSkillNames(stagedRoot, role, host)).toEqual(expected);
+
+        const target = join(base, "home", "skills");
+        const proc = activate([
+          "--role",
+          role,
+          "--host",
+          host,
+          "--staged-root",
+          stagedRoot,
+          "--target",
+          target,
+        ]);
+        expect(await proc.exited).toBe(0);
+        expect(readdirSync(target).sort()).toEqual(expected);
+        expect(readFileSync(join(target, "envoy", "references", "more.md"), "utf8")).toBe("more\n");
+      });
+    }
+  }
+
+  test("a directory of shared skills that is missing, empty or names a skill of the row is refused", async () => {
+    const base = join(work, "probe-shared-refused");
+    const missing = join(base, "missing");
+    const empty = join(base, "empty");
+    mkdirSync(empty, { recursive: true });
+    const { spDir, ceDir } = communityFixtures(base, SKILL_TABLE);
+    const stage = (shared: string) =>
+      stageRole(base, "tester", "claude", SKILL_TABLE, spDir, ceDir, join(base, "staged"), shared);
+    await expect(stage(missing)).rejects.toThrow("no directory of shared skills");
+    await expect(stage(empty)).rejects.toThrow("holds no skill");
+    const [taken] = expectedSkillNames("tester");
+    const clash = join(base, "clash");
+    mkdirSync(join(clash, taken), { recursive: true });
+    writeFileSync(join(clash, taken, "SKILL.md"), `---\nname: ${taken}\n---\n`);
+    await expect(stage(clash)).rejects.toThrow(`the shared skill ${taken} has the name of a skill`);
+  });
 
   for (const role of ALL_ROLES) {
     test(`no duplicate skill names in ${role}`, () => {
