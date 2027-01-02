@@ -306,6 +306,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issues_project_status_list_order",
 		"issues_created_order",
 		"issues_project_created_order",
+		"pull_request_heads_merged_repository_merge_commit",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -415,6 +416,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"artifact_versions_without_words",
 		"artifact_versions_session_lists",
 		"comments_artifact_created",
+		"refs_to_source",
+		"comment_block_refs_to_source",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname

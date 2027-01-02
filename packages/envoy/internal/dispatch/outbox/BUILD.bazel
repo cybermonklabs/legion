@@ -128,6 +128,10 @@ SMALL_PARTS = {
         "TestDeliveryStateUnchangedOutcomeWritesNoRow",
         "TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe",
     ],
+    "outbox_joined_wakes_test": [
+        "TestAMergeWakesTheIssuesWhosePullRequestsMergedThroughIt",
+        "TestTheJoinedWakeReadLeavesTheRepositorysOtherMergesUnread",
+    ],
     "outbox_owed_test": [
         "TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener",
         "TestACountThatFailsAtItsLastReadServesNothing",
@@ -378,6 +382,7 @@ go_test(
         "fault_resend_test.go",
         "issue_subject_hooks_test.go",
         "issue_subject_test.go",
+        "joined_wake_targets_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_replicated_test.go",
         "lane_batch_state_test.go",
