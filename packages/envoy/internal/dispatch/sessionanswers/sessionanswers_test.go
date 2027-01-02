@@ -39,8 +39,8 @@ func TestMain(m *testing.M) {
 // A post the listener stored for a session that is not running (state 'queued') is a person's
 // words the session owes an answer for exactly as a sent one is: it reaches that session when it
 // runs again, so the delivery arm reads the two states alike. An attempt that failed, and one
-// still pending, reach nobody and are left out. The base writes the message, which the bridge
-// carries to the comment of the same id, and the list reads that comment once.
+// still pending, reach nobody and are left out. The post is a moved direct message, which the list
+// reads once, as its comment.
 func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -49,15 +49,15 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			var messageID string
 			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (author, body, target)
-				values ('{"kind":"user","id":"alice"}', $1, 'session:reader-' || $2::text)
+				insert into comments (author, body, direct_session_id, moved)
+				values ('{"kind":"user","id":"alice"}', $1, 'reader-' || $2::text, true)
 				returning id::text
 			`, "A person wrote this ("+state+").", state).Scan(&messageID); err != nil {
-				t.Fatalf("seed the message: %v", err)
+				t.Fatalf("seed the moved message: %v", err)
 			}
 			if _, err := database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-				values ($1::uuid, 1, 'steer', 'reader-' || $2::text, $2)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+				values ($1::uuid, 'session:reader-' || $2::text, 1, 'steer', 'reader-' || $2::text, $2)
 			`, messageID, state); err != nil {
 				t.Fatalf("seed the %s delivery: %v", state, err)
 			}
@@ -563,7 +563,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			f.message(fixtureMessage{author: reader, body: tc.afterFollowUp, target: &target, inReplyTo: a.reply, at: at.Add(4 * time.Second)})
 		}
 		if tc.scope == "requester" {
-			f.exec(`update message_deliveries set requested_by = $2 where message_id = $1`, m.ID, f.encode(bob))
+			f.exec(`update comment_deliveries set requested_by = $2 where comment_id = $1`, m.ID, f.encode(bob))
 		}
 		if tc.retry != "" {
 			// A later delivery exists but does not run the command; its reply is not evidence.
@@ -1127,7 +1127,7 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 	}
 	withOutcome := f.message(fixtureMessage{author: alice, body: "/context", target: &target, at: at})
 	f.commandDelivery(withOutcome, 1, failure)
-	f.exec(`update message_deliveries set command_outcome = 'not_sent', command_outcome_at = $2 where message_id = $1`, withOutcome.ID, failedAt)
+	f.exec(`update comment_deliveries set command_outcome = 'not_sent', command_outcome_at = $2 where comment_id = $1`, withOutcome.ID, failedAt)
 	laterOutcome := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
 	f.commandDelivery(laterOutcome, 1, failure)
 	f.send()
@@ -1153,8 +1153,8 @@ func TestAnOutcomeALaterReplyRecordsIsNotHeldAsOfAnEarlierFailure(t *testing.T) 
 	repliedAt := time.Now()
 	reply := f.message(fixtureMessage{author: reader, body: "/cost ran in this session and printed nothing.", target: &target, inReplyTo: laterOutcome, at: repliedAt})
 	f.exec(`
-		update message_deliveries set state = 'sent', error = null, reply_id = $2, command_outcome = 'ran', command_outcome_at = $3
-		where message_id = $1 and attempt = 1
+		update comment_deliveries set state = 'sent', error = null, reply_id = $2, command_outcome = 'ran', command_outcome_at = $3
+		where comment_id = $1 and attempt = 1
 	`, laterOutcome.ID, reply.ID, repliedAt)
 	f.messageCreated(reply)
 	f.event(laterOutcome.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{

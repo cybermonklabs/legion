@@ -49,7 +49,8 @@ var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60
 //
 // Each caller refuses in its own shape: RATE_LIMITED JSON for bearer traffic, the page's
 // own HTML for browser traffic, and RATE_LIMITED JSON naming the address on /signin/status.
-// The trusted proxy header selects the source address for this bucket and introspection's.
+// The trusted proxy header selects the source address for this bucket, introspection's and the one of a
+// session's mail path.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
 
 // DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
@@ -65,6 +66,14 @@ var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 // it once every six seconds at most, so one address can ask about 2,400 pods. A request spends once before
 // caller verification, even with a forged token.
 var DefaultServiceEndLimit = ratelimit.PerSecond(400, 3200)
+
+// DefaultSessionPathLimit bounds the routes of a session's mail path, independently of
+// DefaultAccountLimit: 500 requests a second, burst 1,000, per source address and process.
+// A request spends once before caller verification, even with a forged token.
+// After the loss of the paths' database one command sets the path of each session that a record names,
+// and until then no session signs in. At this rate a read and a change for each of 21,700 sessions are
+// let through in a minute and a half.
+var DefaultSessionPathLimit = ratelimit.PerSecond(500, 1000)
 
 const DefaultRereadBurst = 30
 
@@ -269,7 +278,8 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 
 // refuseAccountAddress spends the pre-verification bucket selected by the route's declared
 // power. Token-reading routes share introspection's bucket, and the question whether a pod or an account
-// has ended has one of its own, so neither takes anything from the approval bucket.
+// has ended has one of its own, so neither takes anything from the approval bucket. The routes of a
+// session's mail path have sessionPathLimiter's (authenticate).
 // Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
@@ -280,6 +290,10 @@ func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, ne
 	case asksServiceEnds:
 		limiter = s.serviceEndLimiter
 	}
+	return s.refuseBearer(w, r, limiter)
+}
+
+func (s *server) refuseBearer(w http.ResponseWriter, r *http.Request, limiter *ratelimit.Keyed) bool {
 	if limiter.AllowAt(s.address(r), time.Now()) {
 		return false
 	}

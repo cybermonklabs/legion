@@ -1,0 +1,111 @@
+# Task-end live exercise
+
+`task-end-live.sh` checks that the architect of a root is told each end of a task once: a `task-finished` notice for each task that ends done, is cancelled by a later plan version, or is stopped by a person.
+It drives one root with three tasks:
+
+- `w` ends done.
+
+- `r` waits for `s`, and a later plan version removes it with a reason.
+
+- `s` runs, a person stops it by closing its release (`POST /api/v2/issues/{key}/tasks/{task}/release/close` with the attempt and its team run), and a later plan version removes it with a reason.
+
+The root then closes.
+It runs on two targets: `scratch`, a copy of the stack built from this checkout, and `deployed`, a running stack taken by its endpoints.
+
+## How a notice reaches the architect
+
+The daemon reads each end from Dispatch's task workflow (`packages/daemon/internal/daemon/task_finished.go`) and queues one outbox notice of kind `task-finished` (`packages/daemon/internal/record/outbox_notice_task_finished.go`).
+The outbox publishes it to the architect's role topic, `notifications.role.<architect claim token>` (`packages/daemon/internal/daemon/outbox.go`, `deliverNotice`, the `topic` line and the `isTaskEnd` branch).
+The Envoy listener forwards a role message to the role's holder alone (`packages/envoy/cmd/listener/delivery.go`, `roleTopicDelivery`).
+The stream never stores a role topic (`packages/envoy/internal/bus/stream.go`, `RoleLane`), and the listener refuses a follow of one by any other session as a private lane (`packages/envoy/listenerwire/native/follow.go`, `FollowRefusal`).
+So no other session can read a delivered notice without taking the architect's place.
+
+What a reader can see is the daemon's record of the delivery.
+When the listener answers the publish, `sendPublication` calls `recordRoleNotice` (`packages/daemon/internal/daemon/outbox.go`), which queues a worker-lane event of kind `notice` with the notice kind, the issue, the recipient role and the session that took it (`packages/daemon/internal/daemon/worker_events.go`, `describeRoleNotice`).
+ClickHouse keeps the worker lane (`packages/envoy/internal/bus/clickhouse_durable.go`, `clickHouseFilters`) in `events.legion_worker_events`, which `legion_reader` reads through `events.legion_worker_events_public` (`packages/envoy/internal/dispatch/telemetry/REFERENCE.md`).
+That event carries the SHA-256 of the notice's text, not the text, so it does not name the task or the outcome.
+The deployed target names them by the window: it drives one end at a time and waits for its delivery before the next step.
+
+## Scratch target
+
+The scratch target runs `TestTaskEndLive` (build tag `e2e`) in `packages/daemon/internal/daemon`.
+It uses the daemon tests' scratch PostgreSQL (`LEGION_TEST_PG_DSN`), NATS (`LEGION_TEST_NATS_URL`), a real Dispatch and the daemon.
+The test plays the architect's plan writes and the workers, and a person for the stop and the verification result.
+Its sidecar reads each notice that the listener accepted on the architect's role topic, the listener boundary of the daemon tests, and nothing the daemon wrote but did not deliver.
+The test skips without `TASK_END_MODE`, which the script sets, and a skip is not a pass.
+
+```sh
+bash scripts/e2e/task-end-live.sh
+bash scripts/e2e/task-end-live.sh --control wrong-topic
+bash scripts/e2e/task-end-live.sh --control no-stop
+```
+
+`TASK_END_TEST_BINARY` names a test binary built with `go test -tags e2e -c ./internal/daemon` from `packages/daemon`, so the build and the runs can be apart.
+
+## Deployed target
+
+The deployed target creates a root issue in the project, with an approved spec, an approved `verification.md` and `plan.md` holding `w`, `s` and `r`, and moves it to `todo` with the `legion` label.
+The real architect registers the plan, and real workers run `w` and `s`.
+The script asks the architect for each removal in a comment on the root that gives the exact cancellation reason, and checks the reason on Dispatch's slot.
+It sets nothing on the project.
+Each task is the cheapest kind that reaches a real end: `w` writes one file to the issue branch and does not merge, `s` waits to be stopped, and `r` never runs.
+
+| Setting | Meaning |
+| --- | --- |
+| `TASK_END_DISPATCH_URL` | Dispatch's base URL. |
+| `TASK_END_DISPATCH_TOKEN_FILE` | A file holding a person's Dispatch bearer token; the person must be a full member of the project. The token goes to `curl` on stdin only. |
+| `TASK_END_PROJECT` | The project key. |
+| `TASK_END_REPO` | The project's repository, `org/name`. |
+| `TASK_END_CLICKHOUSE_URL` | ClickHouse's HTTP interface. |
+| `TASK_END_CLICKHOUSE_USER`, `TASK_END_CLICKHOUSE_PASSWORD_FILE` | A login that reads the worker lane: `legion_reader` for a project marked public, otherwise `legion_dispatch_reader` or a login with the same reads. |
+| `TASK_END_CLICKHOUSE_TABLE` | The table to read, `events.legion_worker_events_public` unless set; set `events.legion_worker_events` for a private project. |
+| `TASK_END_WINDOW` | Seconds to wait for each step of the real agents, 3600 unless set. |
+| `TASK_END_NOTICE_WINDOW` | Seconds to wait for each delivery on the worker lane, 900 unless set. |
+| `TASK_END_SETTLE` | Seconds to wait after the root closes, for a late or repeated notice, 120 unless set. |
+
+```sh
+bash scripts/e2e/task-end-live.sh --target deployed
+bash scripts/e2e/task-end-live.sh --target deployed --control wrong-topic
+bash scripts/e2e/task-end-live.sh --target deployed --control no-stop
+```
+
+## Expected observation
+
+The script prints one table and checks each line.
+
+| Step | Task | Outcome | Notices |
+| --- | --- | --- | --- |
+| `w passes` | `w` | `done` | 1 |
+| `plan removes r` | `r` | `cancelled`, with the reason of its plan version | 1 |
+| `person stops s` | `s` | `stopped` | 1 |
+| `plan removes s` | `s` | `cancelled`, with the reason of its plan version | 1 |
+| `root closes` | | `closed` | |
+
+A line with no notice reads `MISSING`, with two `REPEATED`, and a cancellation whose reason is not the plan version's reads `REASON`.
+A notice that matches no end reads `UNEXPECTED`, and a second `stopped` notice for `s` reads `REPEATED`.
+On the scratch target a notice that came after its window reads `LATE`.
+The root must be closed after the removal of `s`, or the line reads `OPEN`.
+The scratch target names the task and the outcome from each delivered notice.
+The deployed target counts the deliveries in the window of each end, and reads the reason from Dispatch's slot.
+On the deployed target a second section, `GOAL CHECK`, lists each `goal-check` notice delivered to the architect during the run and the end of the architect's next turn (the worker lane's `prompt_result` of the architect).
+It is a record, not a check: the project's interval decides whether a goal check falls in the run.
+
+## Controls
+
+Each control must fail at its `MISSING` line.
+
+- `--control wrong-topic` reads a lane that gets no task end: on the scratch target the root implementer's role topic, on the deployed target the worker lane of the implementer role.
+  Every line reads `MISSING`, the first `MISSING: w done w passes`.
+
+- `--control no-stop` drives the fixture without the person's stop, so the end `s stopped` never happens.
+  The check must fail at `MISSING: s stopped person stops s` within its window, not pass on the absence.
+
+## Exit status
+
+`0` for a passing default run.
+`1` for a failing default run, and for a control that failed at its line, which it must.
+`2` for a setup error, a skip, or a control the check did not catch.
+`3` for a default run whose read enumerated no notice of the root at all: it prints `UNKNOWN` and proves nothing.
+
+`TASK_END_EVIDENCE_DIR` names a parent directory for a fresh evidence directory per run; without it the script makes one under `TMPDIR`.
+It holds `proof.log` and `summary.log`, and on the deployed target the worker-lane rows (`deliveries.tsv`, `goal-check.tsv`) and Dispatch's last workflow read (`workflow.json`).

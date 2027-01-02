@@ -50,6 +50,11 @@ func setWatched(t testing.TB, _ *ciIntakeTuning, _ *func()) {
 	t.Fatal(needsHooks)
 }
 
+func setViewsRead(t testing.TB, _ *CIWindow, _ func()) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
 func setRecordWatchAttached(t testing.TB, _ *intakeTuning, _ *func()) {
 	t.Helper()
 	t.Fatal(needsHooks)

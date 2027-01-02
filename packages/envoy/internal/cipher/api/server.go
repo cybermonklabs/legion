@@ -155,6 +155,9 @@ type Deps struct {
 	// ServiceEndLimit bounds GET /v1/service-ends, the route declaring asksServiceEnds, per source
 	// address. It is spent once before caller verification. Nil means DefaultServiceEndLimit.
 	ServiceEndLimit *ratelimit.Limit
+	// SessionPathLimit bounds the routes of a session's mail path per source address.
+	// It is spent once before caller verification. Nil means DefaultSessionPathLimit.
+	SessionPathLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -284,13 +287,16 @@ type server struct {
 	rereadLimiter *ratelimit.Keyed
 	rereadOverall *ratelimit.Bucket
 	// tokenLimiter is TokenLimit applied per source address (address).
-	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
+	// accountLimiter is the bucket approval traffic and bearer traffic share, but for introspection,
+	// the question about ended services and the routes of a session's mail path.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
 	// introspectionLimiter and serviceEndLimiter are independent of accountLimiter and of each other,
 	// keyed on the same address rule.
 	introspectionLimiter *ratelimit.Keyed
 	serviceEndLimiter    *ratelimit.Keyed
+	// sessionPathLimiter is independent of these three, keyed on the same address rule.
+	sessionPathLimiter *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -390,6 +396,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.ServiceEndLimit != nil {
 		serviceEnd = *deps.ServiceEndLimit
 	}
+	sessionPath := DefaultSessionPathLimit
+	if deps.SessionPathLimit != nil {
+		sessionPath = *deps.SessionPathLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -400,6 +410,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		accountLimiter:       ratelimit.NewKeyed(account),
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
 		serviceEndLimiter:    ratelimit.NewKeyed(serviceEnd),
+		sessionPathLimiter:   ratelimit.NewKeyed(sessionPath),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
 		address:              address,
@@ -477,17 +488,17 @@ const (
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
 // declaring readsTokensBack spends DefaultIntrospectionLimit, the one declaring asksServiceEnds
-// DefaultServiceEndLimit, and the other routes and classes spend
-// DefaultAccountLimit. Each bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
-// past the bucket cost no verification and no fetch of the issuer's keys.
+// DefaultServiceEndLimit, one of a session's mail path DefaultSessionPathLimit, and the other routes
+// and classes spend DefaultAccountLimit. Each bucket's refusal is 429 RATE_LIMITED with Retry-After.
+// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) and a session path's
-// (sessionMoveAuth) spend that bucket before the caller's token is verified, for the same reason,
-// and the approval page's routes spend it too: see the authSignIn case.
+// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend DefaultAccountLimit before
+// the caller's token is verified, for the same reason, and the approval page's routes spend it too:
+// see the authSignIn case.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -516,7 +527,7 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		}
 		return s.operatorCaller(w, r, route)
 	case authSessionMove:
-		if s.refuseAccountAddress(w, r, route.Handler.power) {
+		if s.refuseBearer(w, r, s.sessionPathLimiter) {
 			return caller{}, false
 		}
 		return s.sessionMoveCaller(w, r)
