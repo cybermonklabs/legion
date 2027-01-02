@@ -619,10 +619,6 @@ func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]Iss
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
 		return nil, err
 	}
-	if response.PullRequests == nil {
-		return nil, failedRead(path, "the response holds no pull_requests",
-			fmt.Errorf("Dispatch's answer of GET %s holds no pull_requests", path))
-	}
 	return response.PullRequests, nil
 }
 
