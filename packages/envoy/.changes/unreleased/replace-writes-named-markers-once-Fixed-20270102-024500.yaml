@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A `dispatch doc-edit` that replaces the text of an item in another item, or of a blockquote, writes the
+  markers that its `find` names once. Where `find` held a link, bold, inline code or a character reference,
+  such as `- 23. Before [x](u)`, and the new text began with the same markers, the document got them twice.
+  The item keeps its own number, also where the new text has another.
+time: 2027-01-02T02:45:00Z
+custom:
+  Issue: INFRA-7430
