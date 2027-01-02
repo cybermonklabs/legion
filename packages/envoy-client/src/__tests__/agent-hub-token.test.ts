@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until } from "@legion/test-fixtures/wait";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { agentHubTokens, type HubTokenRefusedError } from "../agent-hub-token";
 import { bearerCredential } from "../bearer";
@@ -31,6 +32,8 @@ function rig(...answers: readonly (Response | Error)[]) {
   let now = START;
   const said: string[] = [];
   const waits: number[] = [];
+  const inits: (RequestInit | undefined)[] = [];
+  let mayGoOn = Promise.resolve();
   const refused: HubTokenRefusedError[] = [];
   const life = new AbortController();
   const { calls, fetchImpl } = fakeDispatchFetch({
@@ -49,14 +52,27 @@ function rig(...answers: readonly (Response | Error)[]) {
     life: life.signal,
     say: (text) => said.push(text),
     refused: (error) => refused.push(error),
-    fetchImpl,
+    fetchImpl: Object.assign(
+      (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        inits.push(init);
+        return fetchImpl(input, init);
+      },
+      { preconnect: fetchImpl.preconnect }
+    ),
     now: () => now,
     wait: async (ms) => {
       waits.push(ms);
+      await mayGoOn;
     },
   });
   return {
     calls,
+    inits,
+    holdWaits: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      mayGoOn = promise;
+      return resolve;
+    },
     life,
     refused,
     said,
@@ -85,6 +101,7 @@ test("a request names the session, and proves the key and the agent token with a
   for (const claims of [first, second])
     expect(claims).toMatchObject({ htm: "POST", htu: URL_OF_ROUTE, ath });
   expect(first?.["jti"]).not.toBe(second?.["jti"]);
+  for (const init of r.inits) expect(init).toMatchObject({ keepalive: false, redirect: "manual" });
   for (const { body, headers } of r.calls) {
     expect(headers.get("Authorization")).toBe(`Bearer ${AGENT_TOKEN}`);
     expect(body).toBe("");
@@ -121,6 +138,27 @@ test("one token serves until half its life is over, and callers at once share on
   expect(r.tokens.held(SESSION)).toBeUndefined();
 });
 
+test("while Dispatch is silent, the token in hand serves until its end", async () => {
+  const r = rig(token(), new Error("no route"), token());
+  const first = await r.tokens.trade();
+  r.pass(460_000);
+  const goOn = r.holdWaits();
+  const giveUp = new AbortController();
+  const early = r.tokens.trade(giveUp.signal);
+  await until("the request without an answer", () => r.waits.length === 1);
+  expect(await r.tokens.trade()).toBe(first);
+  giveUp.abort(new Error("enough"));
+  expect(await early).toBe(first);
+
+  r.pass(440_000);
+  const late = r.tokens.trade();
+  goOn();
+  const second = await late;
+  expect(second).not.toBe(first);
+  expect(await r.tokens.trade()).toBe(second);
+  expect(r.calls).toHaveLength(3);
+});
+
 test("a token that names another list of projects says so to the connection", async () => {
   const problem = { envoy_path_problem: "another_list", envoy_list_differs: "projects new_part" };
   const r = rig(token({ ...problem, envoy_path_place: 4 }));
@@ -140,9 +178,8 @@ test.each([
   [403, "READ_ONLY_TOKEN", "may only read"],
   [403, "MEMBERSHIP_HELD", "on hold"],
   [403, "ACTOR_SESSION_MISMATCH", "Start a new session"],
-  [403, "SESSION_SCOPE", "a browser's sign-in"],
   [400, "PROJECTS_REQUIRED", "lists its projects"],
-  [400, "INVALID_SESSION_ID", "Start a new session"],
+  [400, "INVALID_INPUT", "Start a new session"],
   [400, "SESSION_TOKEN_INVALID", "Start a new session"],
   [409, "SESSION_TAKEN", "when its last token has ended"],
   [409, "NATIVE_PATH_REQUIRED", "some hours later"],

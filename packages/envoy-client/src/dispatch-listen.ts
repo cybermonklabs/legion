@@ -2,22 +2,26 @@ import { constants } from "node:os";
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { ENVOY_PRESENCE_PROTOCOL, type SessionMailPageGap } from "@legion/contracts/envoy-native";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
-import { agentHubTokens } from "./agent-hub-token";
+import { agentHubTokens, endOfAgentToken, HubTokenRefusedError } from "./agent-hub-token";
 import {
+  inboundTimestamp,
   isUserTurnCandidate,
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
   type WholeBody,
 } from "./delivery";
-import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { DispatchClient, DispatchServiceError } from "./dispatch-http";
+import { DispatchClient, DispatchServiceError, DispatchWriteUnsettledError } from "./dispatch-http";
 import { messageFor } from "./errors";
+import { isOtherSessionsSubject } from "./host/follows";
+import { MAY_BE_A_REPEAT } from "./host/identity";
 import {
   changesAnsweredWords,
   changesSilentWords,
   ciEventWords,
+  daemonLines,
   FOLLOWS_GONE,
   GIVEN_AGAIN,
   gapWords,
@@ -35,21 +39,20 @@ import {
   takenOnWords,
   unreadableWords,
 } from "./host/session-mail-words";
-import { ListenRecord, sessionKey, takeListenPlace } from "./listen-record";
+import { ListenInbox } from "./listen-inbox";
+import { takePlace } from "./listen-place";
+import { ListenRecord, sessionKey } from "./listen-record";
 import { machineID, machineLabel } from "./machine";
 import { type NativeClock, systemClock } from "./native/clock";
 import type { RoleGiven, SessionGiven, SessionMailNotice, SessionNews } from "./native/host";
 import { brokerSignIn, openSessionMail } from "./native/mail-open";
 
-const QUIET_MS = 300;
-const COLLECT_AT_MOST_MS = 5_000;
 const CLOSE_MS = 5_000;
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export interface ListenOptions {
   readonly server: string;
   readonly follow: readonly string[];
-  readonly untilMessage: boolean;
   readonly session: string;
   /** The session's state directory. */
   readonly directory: string;
@@ -58,8 +61,6 @@ export interface ListenOptions {
   readonly version: string;
   readonly userAgent?: string | undefined;
   readonly fetchImpl: typeof fetch;
-  /** Takes what the agent has to read. */
-  readonly print: (text: string) => void;
   /** Takes what the command says of itself. */
   readonly say: (text: string) => void;
   readonly dial?: (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -70,8 +71,9 @@ type Message = Extract<SessionGiven, { readonly kind: "message" }>;
 
 const RECORD_LOST =
   "The record of what this session has received was lost. A message that you have read can come again.";
-const NOT_TAKEN =
-  "Dispatch did not confirm this message as new input, so it can be old. Read it, and ask its writer before you act on it.";
+
+const notTakenWords = (writtenAt: number): string =>
+  `Dispatch did not confirm this message as new input, so it can be old. It was written at ${inboundTimestamp(writtenAt)}. Read it, and ask its writer before you act on it.`;
 
 function keyOf(item: SessionGiven): string {
   switch (item.kind) {
@@ -84,15 +86,13 @@ function keyOf(item: SessionGiven): string {
   }
 }
 
-/** Receives the session's messages until a signal, a refusal for good or, where asked, a message. */
+/** Receives the session's messages until a signal or a refusal for good. It leaves each for `--next`, and
+ *  confirms it to Envoy after that. */
 export async function listen(options: ListenOptions): Promise<number> {
-  const { config, directory, session, untilMessage } = options;
-  const { clock = systemClock } = options;
-  const place = takeListenPlace(directory);
+  const { clock = systemClock, config, directory, server, session } = options;
+  const place = await takePlace(directory, "listen");
   if ("pid" in place) {
-    options.say(
-      `This session has a dispatch listen already, in process ${place.pid}. If that process is another program, delete ${place.path}.`
-    );
+    options.say(`This session has a dispatch listen already, in process ${place.pid}.`);
     return USAGE;
   }
   const life = new AbortController();
@@ -120,22 +120,22 @@ export async function listen(options: ListenOptions): Promise<number> {
       userAgent: options.userAgent,
     });
 
-  let collectingSince: number | undefined;
-  let quiet: ReturnType<typeof setTimeout> | undefined;
-  const print = (text: string): void => {
-    options.print(`${text}\n`);
-    collectingSince ??= performance.now();
-  };
-  const stopOnceQuiet = (): void => {
-    if (!untilMessage || collectingSince === undefined) return;
-    clearTimeout(quiet);
-    const left = collectingSince + COLLECT_AT_MOST_MS - performance.now();
-    quiet = setTimeout(() => finish(OK), Math.max(0, Math.min(QUIET_MS, left)));
-  };
-
   try {
+    const key = await sessionKey(directory).catch((error: unknown) => {
+      say(messageFor(error));
+      return undefined;
+    });
+    if (key === undefined) return USAGE;
+    const inbox = new ListenInbox(directory);
     const record = new ListenRecord(directory, clock.now());
-    if (record.wasLost) print(RECORD_LOST);
+    if (record.wasLost) inbox.put(crypto.randomUUID(), RECORD_LOST);
+
+    let refusal: string | undefined;
+    const refused = (error: HubTokenRefusedError): void => {
+      say(error.message);
+      refusal = error.message;
+      finish(REFUSED);
+    };
 
     const wordsOfGap = (gap: SessionMailPageGap, followsSlept = false): string => {
       if (gap.kind === "went_to" || gap.kind === "went_back") return gapWords(gap, session);
@@ -145,7 +145,8 @@ export async function listen(options: ListenOptions): Promise<number> {
 
     const taken = async (
       { delivery }: RenderInboundResult & Required<Pick<RenderInboundResult, "delivery">>,
-      render: (whole?: WholeBody) => RenderInboundResult
+      render: (whole?: WholeBody) => RenderInboundResult,
+      writtenAt: number
     ): Promise<string | undefined> => {
       const { attempt, id, resource } = delivery;
       const actor = { id: session, kind: "session" } as const;
@@ -157,10 +158,14 @@ export async function listen(options: ListenOptions): Promise<number> {
             : await dispatch.acceptMessageDelivery(id, attempt, { actor });
         return answer.withdrawn_at == null ? render({ body: answer.body }).content : undefined;
       } catch (error) {
-        if (error instanceof DispatchServiceError && error.code === "ACCEPT_WITHDRAWN")
-          return undefined;
+        const answer = error instanceof DispatchWriteUnsettledError ? error.last : error;
+        if (answer instanceof DispatchServiceError) {
+          if (answer.code === "ACCEPT_WITHDRAWN") return undefined;
+          const end = answer.status === 401 ? endOfAgentToken(answer.code) : undefined;
+          if (end !== undefined) throw end;
+        }
         say(`Dispatch did not confirm message ${id}: ${messageFor(error)}`);
-        return `${NOT_TAKEN}\n\n${render().content}`;
+        return `${notTakenWords(writtenAt)}\n\n${render().content}`;
       }
     };
 
@@ -171,7 +176,7 @@ export async function listen(options: ListenOptions): Promise<number> {
         renderInbound(raw, from ?? session, subject, whole, { namesRoleProject: true });
       const rendered = render();
       if (rendered.skip) return undefined;
-      if (isUserTurnCandidate(rendered)) return await taken(rendered, render);
+      if (isUserTurnCandidate(rendered)) return await taken(rendered, render, envelope.issued_at);
       const whole = await renderWithWholeBody(rendered, session, async (ms) => client(ms), render);
       return whole.content;
     };
@@ -180,58 +185,95 @@ export async function listen(options: ListenOptions): Promise<number> {
       if (item.kind === "gap") return wordsOfGap(item.gap, item.gap.followsSlept);
       if (item.kind === "unreadable") return unreadableWords(item);
       const text =
-        item.ciWithoutText === undefined ? await cardOf(item) : ciEventWords(item.ciWithoutText);
+        item.ciWithoutText === undefined
+          ? await cardOf(item)
+          : `${ciEventWords(item.ciWithoutText)} It is from ${inboundTimestamp(item.envelope.issued_at)}.`;
       if (text === undefined) return undefined;
       return [
+        ...("origin_subject" in item.mail ? daemonLines(item.mail.origin_subject) : []),
         ...(item.givenAgain ? [GIVEN_AGAIN] : []),
         ...(item.handledElsewhere === "yes" ? [HANDLED_ELSEWHERE] : []),
+        ...(item.handledElsewhere === "maybe" ? [MAY_BE_A_REPEAT] : []),
         text,
       ].join("\n\n");
     };
 
-    const show = async (item: RoleGiven | SessionGiven): Promise<void> => {
-      if (isEnding || "role" in item) return item.answer("not-now");
+    const isForAnother = (item: SessionGiven): boolean =>
+      item.kind === "message" &&
+      item.from === undefined &&
+      "origin_subject" in item.mail &&
+      isOtherSessionsSubject(session, item.mail.origin_subject);
+
+    const take = async (item: SessionGiven): Promise<void> => {
       const key = keyOf(item);
       if (record.isHandled(key)) return item.answer("handled-before");
+      if (isForAnother(item)) {
+        say(`Message ${key} is for another session, and waits for it.`);
+        return item.answer("not-now");
+      }
       const text = await textOf(item);
-      if (isEnding) return item.answer("not-now");
-      if (text !== undefined) print(text);
+      if (text !== undefined) inbox.put(key, text);
       record.handled(key, clock.now(), mail.status().listConfirmedAt);
       item.answer("handled");
-      stopOnceQuiet();
     };
 
     const saveNews = (news: SessionNews): void => {
-      const followed = record.topics();
+      const follows = record.topics();
+      const isKnown = new Set(record.leavesOut().map(leavesOutWords));
+      const words = [
+        ...(news.gap === undefined ? [] : [wordsOfGap(news.gap, news.gap.followsSlept)]),
+        ...(news.followsGone ? [FOLLOWS_GONE] : []),
+        ...(news.notices ?? []).map((word) => sessionWords(word, false)),
+        ...[...news.refused, ...news.takenOff]
+          .filter(({ topic }) => follows.has(topic))
+          .map((refusal) => refusedWords(refusal)),
+        ...(news.list?.leavesOut ?? []).map(leavesOutWords).filter((text) => !isKnown.has(text)),
+        ...news.takenOn.map(({ reason, topic }) =>
+          reason === "move" ? movedWords([topic]) : takenOnWords(topic)
+        ),
+      ];
+      if (words.length > 0) inbox.put(crypto.randomUUID(), words.join("\n\n"));
       record.news(news);
-      if (news.gap !== undefined) print(wordsOfGap(news.gap, news.gap.followsSlept));
-      if (news.followsGone) print(FOLLOWS_GONE);
-      for (const word of news.notices ?? []) print(sessionWords(word, false));
-      stopOnceQuiet();
-      for (const refusal of [...news.refused, ...news.takenOff])
-        if (followed.has(refusal.topic)) say(refusedWords(refusal));
-      for (const left of news.list?.leavesOut ?? []) say(leavesOutWords(left));
-      for (const { reason, topic } of news.takenOn)
-        say(reason === "move" ? movedWords([topic]) : takenOnWords(topic));
     };
 
     const failed = (error: unknown): void => {
       say(`This command stops, because it cannot keep its record: ${messageFor(error)}`);
       finish(REFUSED);
     };
-    let showing = Promise.resolve();
+    let taking = Promise.resolve();
+    const waiting = new Set<{ readonly project: string | undefined; isPutOff: boolean }>();
+    const give = (item: RoleGiven | SessionGiven): void => {
+      if ("role" in item) {
+        item.answer("not-now");
+        return;
+      }
+      const project =
+        item.kind === "message" && "origin_project" in item.mail
+          ? item.mail.origin_project
+          : undefined;
+      const entry = { project, isPutOff: false };
+      waiting.add(entry);
+      taking = taking
+        .then(async () => {
+          waiting.delete(entry);
+          if (isEnding || entry.isPutOff) item.answer("not-now");
+          else await take(item);
+        })
+        .catch((error: unknown) => {
+          if (error instanceof HubTokenRefusedError) refused(error);
+          else failed(error);
+          item.answer("not-now");
+        });
+    };
 
     const tokens = agentHubTokens({
       dispatchUrl: config.url,
       agentToken: config.credential.secret(),
       session,
-      key: await sessionKey(directory),
+      key,
       life: life.signal,
       say,
-      refused: (error) => {
-        say(error.message);
-        finish(REFUSED);
-      },
+      refused,
       fetchImpl: options.fetchImpl,
       userAgent: options.userAgent,
       now: () => clock.now(),
@@ -245,7 +287,7 @@ export async function listen(options: ListenOptions): Promise<number> {
         env: {},
         session,
         tokens,
-        servers: { urls: [options.server], setting: "--server" },
+        servers: { urls: [server], setting: "--server" },
         connectionName: "dispatch-listen",
         warn: say,
         ...(options.dial === undefined ? {} : { dial: options.dial }),
@@ -269,18 +311,13 @@ export async function listen(options: ListenOptions): Promise<number> {
       log: (level, text) => {
         if (level !== "info") say(text);
       },
-      start: record.start(options.follow),
+      start: record.start(options.follow, server),
       host: {
-        give: (item) => {
-          showing = showing
-            .then(() => show(item))
-            .catch((error: unknown) => {
-              failed(error);
-              item.answer("not-now");
-            });
-        },
+        give,
         tell: () => {},
         tellSession: (notice) => {
+          if (notice.kind === "project-gone")
+            for (const entry of waiting) entry.isPutOff ||= entry.project === notice.project;
           const words = wordsOf(notice);
           if (words !== undefined) say(words);
         },
@@ -300,11 +337,11 @@ export async function listen(options: ListenOptions): Promise<number> {
       () => {}
     );
     const code = await ended.promise;
-    await showing;
+    await taking;
     await mail.close(CLOSE_MS);
+    if (refusal !== undefined) record.stoppedFor(refusal);
     return code;
   } finally {
-    clearTimeout(quiet);
     life.abort(new DOMException("dispatch listen has ended", "AbortError"));
     for (const off of stops) off();
     place.leave();

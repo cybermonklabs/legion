@@ -1,88 +1,69 @@
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DpopKey, importDpopKey } from "@legion/cipher-client/dpop";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { writeAtomically } from "./dispatch-session-directory";
-import { hasErrnoCode } from "./errors";
+import { hasErrnoCode, LoggableError } from "./errors";
+import {
+  type LeftOut,
+  type NativeList,
+  NativeListSchema,
+  TopicChangesSchema,
+} from "./host/records-native";
+import { followed, listWithout, nativeListOf, savedListOf } from "./host/session-mail-news";
 import type { SessionMailOptions, SessionNews, TopicChange } from "./native/host";
-import { afterSave, isMarkedAfter, type SavedList, wordsAfter } from "./native/session-news";
+import { isMarkedAfter, removedBy, wordsAfter } from "./native/session-news";
+import { shellQuote } from "./shell-quote";
 
 /** Envoy keeps a message for three days, and one that an operator gives again has a key of its own. */
 const HANDLED_KEPT_MS = 7 * 24 * 60 * 60 * 1_000;
 
-const Count = z.string().regex(/^\d{1,20}$/);
+const RecordSchema = lazySchema("ListenRecordSchema", () =>
+  z.object({
+    version: z.literal(1),
+    listConfirmedAt: z.number(),
+    handled: z.record(z.string(), z.number()),
+    changes: TopicChangesSchema,
+    list: NativeListSchema.optional(),
+    projectRecord: z.string().optional(),
+    pathChangeSaved: z.string().optional(),
+    listWasAsked: z.boolean(),
+    isAfterLoss: z.literal(true).optional(),
+    server: z.string().optional(),
+    stoppedFor: z.string().optional(),
+  })
+);
 
-const RecordSchema = z.object({
-  version: z.literal(1),
-  listConfirmedAt: z.number(),
-  handled: z.record(z.string(), z.number()),
-  changes: z.array(
-    z.object({
-      id: z.string(),
-      topic: z.string(),
-      kind: z.enum(["follow", "unfollow"]),
-      wasFollowed: z.literal(true).optional(),
-    })
-  ),
-  list: z
-    .object({
-      logId: z.string(),
-      listSeq: Count,
-      write: z.string(),
-      cameBy: Count.optional(),
-      untold: z.array(z.string()).optional(),
-      topics: z.array(z.string()),
-    })
-    .optional(),
-  projectRecord: z.string().optional(),
-  pathChangeSaved: z.string().optional(),
-  listWasAsked: z.boolean(),
-});
+interface Saved {
+  readonly version: 1;
+  readonly listConfirmedAt: number;
+  readonly handled: Readonly<Record<string, number>>;
+  /** The changes of topics that Envoy has not answered. */
+  readonly changes: readonly TopicChange[];
+  readonly list?: NativeList | undefined;
+  readonly projectRecord?: string | undefined;
+  readonly pathChangeSaved?: string | undefined;
+  readonly listWasAsked: boolean;
+  /** The record before this one was lost, and Envoy has sent no record of the projects since. */
+  readonly isAfterLoss?: true | undefined;
+  /** What the newest start was given for `--server`. */
+  readonly server?: string | undefined;
+  /** Why the newest start ended, where a repeat would end the same way. */
+  readonly stoppedFor?: string | undefined;
+}
 
-type Saved = z.infer<typeof RecordSchema>;
-type Change = Saved["changes"][number];
-
-const newChange = (kind: Change["kind"], topic: string): Change => ({
+const newChange = (kind: TopicChange["kind"], topic: string): TopicChange => ({
   id: crypto.randomUUID(),
   topic,
   kind,
 });
 
-/** The topics of `list` once each change that Envoy has not answered is made. */
-function topicsAfter({ changes, list }: Pick<Saved, "changes" | "list">): ReadonlySet<string> {
-  const topics = new Set(list?.topics);
-  for (const { kind, topic } of changes) {
-    if (kind === "follow") topics.add(topic);
-    else topics.delete(topic);
-  }
-  return topics;
-}
+const recordFile = (directory: string): string => join(directory, "listen.json");
 
-function savedListOf(list: NonNullable<Saved["list"]>): SavedList {
-  const { topics, listSeq, cameBy, untold, ...at } = list;
-  return {
-    topics,
-    at: {
-      ...at,
-      listSeq: BigInt(listSeq),
-      ...(cameBy === undefined ? {} : { cameBy: BigInt(cameBy) }),
-      ...(untold === undefined ? {} : { untold }),
-    },
-  };
-}
-
-function listToSave({ topics, at }: SavedList): NonNullable<Saved["list"]> {
-  const { logId, listSeq, write, cameBy, untold } = at;
-  return {
-    logId,
-    listSeq: String(listSeq),
-    write,
-    ...(cameBy === undefined ? {} : { cameBy: String(cameBy) }),
-    ...(untold === undefined ? {} : { untold: [...untold] }),
-    topics: [...topics],
-  };
-}
+const topicsOf = ({ changes, list }: Pick<Saved, "changes" | "list">): ReadonlySet<string> =>
+  followed(list?.topics ?? [], changes);
 
 function readRecord(path: string): Saved | "none" | "lost" {
   let text: string;
@@ -99,10 +80,24 @@ function readRecord(path: string): Saved | "none" | "lost" {
   }
 }
 
-/** What `dispatch listen` keeps of one session: what it has printed, and what Envoy has said of its topics. */
+/** How the session's newest listener was started, and why it stopped where a repeat would stop too. */
+export function lastListener(directory: string): {
+  readonly command: string;
+  readonly reason?: string | undefined;
+} {
+  const saved = readRecord(recordFile(directory));
+  if (typeof saved === "string" || saved.server === undefined)
+    return { command: "dispatch listen --server <wss://host/path>" };
+  const follows = [...topicsOf(saved)].map((topic) => ` --follow ${shellQuote(topic)}`);
+  return {
+    command: `dispatch listen --server ${shellQuote(saved.server)}${follows.join("")}`,
+    reason: saved.stoppedFor,
+  };
+}
+
+/** What `dispatch listen` keeps of one session: what it has received, and what Envoy has said of its topics. */
 export class ListenRecord {
   readonly wasLost: boolean;
-  readonly #path: string;
   readonly #isNew: boolean;
   #saved: Saved;
 
@@ -110,20 +105,26 @@ export class ListenRecord {
     readonly directory: string,
     now: number
   ) {
-    this.#path = join(directory, "listen.json");
-    const read = readRecord(this.#path);
+    const read = readRecord(recordFile(directory));
     this.wasLost = read === "lost";
     this.#isNew = read === "none";
     this.#saved =
       typeof read === "string"
-        ? { version: 1, listConfirmedAt: now, handled: {}, changes: [], listWasAsked: false }
+        ? {
+            version: 1,
+            listConfirmedAt: now,
+            handled: {},
+            changes: [],
+            listWasAsked: false,
+            ...(read === "lost" ? { isAfterLoss: true } : {}),
+          }
         : read;
   }
 
   /** Makes `topics` the ones that the session follows, and answers what the library starts with. */
-  start(topics: readonly string[]): SessionMailOptions {
+  start(topics: readonly string[], server: string): SessionMailOptions {
     const { changes: before, list } = this.#saved;
-    const follows = topicsAfter(this.#saved);
+    const follows = topicsOf(this.#saved);
     const wanted = new Set(topics);
     const added = [...wanted].filter((topic) => !follows.has(topic));
     const ended = [...follows].filter((topic) => !wanted.has(topic));
@@ -132,12 +133,13 @@ export class ListenRecord {
       ...added.map((topic) => newChange("follow", topic)),
       ...ended.map((topic) => newChange("unfollow", topic)),
     ];
-    this.#save({ changes });
-    const { listConfirmedAt, listWasAsked, pathChangeSaved, projectRecord } = this.#saved;
+    this.#save({ changes, server, stoppedFor: undefined });
+    const { isAfterLoss, listConfirmedAt, listWasAsked, pathChangeSaved, projectRecord } =
+      this.#saved;
     return {
-      changes: this.#saved.changes,
+      changes,
       listConfirmedAt,
-      projectRecord: projectRecord ?? (this.wasLost ? "lost" : "none"),
+      projectRecord: projectRecord ?? (isAfterLoss ? "lost" : "none"),
       ...(list === undefined ? {} : { savedList: savedListOf(list) }),
       ...(pathChangeSaved === undefined ? {} : { pathChangeSaved }),
       listWasAsked,
@@ -146,17 +148,22 @@ export class ListenRecord {
   }
 
   topics(): ReadonlySet<string> {
-    return topicsAfter(this.#saved);
+    return topicsOf(this.#saved);
+  }
+
+  /** What Envoy has said that the session's topics do not bring. */
+  leavesOut(): readonly LeftOut[] {
+    return this.#saved.list?.leavesOut ?? [];
   }
 
   /** The topics of the session as changes, for an Envoy that has lost its list of them. */
   wholeList(): readonly TopicChange[] | "not-known" {
-    const { changes, list } = this.#saved;
-    if (this.wasLost && list === undefined) return "not-known";
+    const { changes, isAfterLoss, list } = this.#saved;
+    if (isAfterLoss && list === undefined) return "not-known";
     const waiting = new Map(
       changes.filter(({ kind }) => kind === "follow").map((change) => [change.topic, change])
     );
-    const whole = [...topicsAfter(this.#saved)].map(
+    const whole = [...this.topics()].map(
       (topic) => waiting.get(topic) ?? { ...newChange("follow", topic), wasFollowed: true as const }
     );
     const others = changes.filter(({ topic }) => !waiting.has(topic));
@@ -178,68 +185,65 @@ export class ListenRecord {
 
   news(news: SessionNews): void {
     const { changes, list, listWasAsked } = this.#saved;
-    const next = afterSave(list && savedListOf(list), news);
+    const removed = removedBy(news);
+    const given = news.list === undefined ? list : nativeListOf(news.list);
+    const left = listWithout(given, (topic) => news.followsGone === true || removed.has(topic));
     this.#save({
       changes: [...changes, ...(news.changes ?? [])].flatMap((change) =>
-        wordsAfter([change], change.topic, news).map((left) => ({ ...left, topic: change.topic }))
+        wordsAfter([change], change.topic, news).map((after) => ({ ...after, topic: change.topic }))
       ),
-      list: next && listToSave(next),
+      list: left ?? given,
       listWasAsked: isMarkedAfter(listWasAsked, news),
-      ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
+      ...(news.projectRecord === undefined
+        ? {}
+        : { projectRecord: news.projectRecord, isAfterLoss: undefined }),
       ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
     });
+  }
+
+  stoppedFor(reason: string): void {
+    this.#save({ stoppedFor: reason });
   }
 
   #save(part: Partial<Saved>): void {
     const saved = { ...this.#saved, ...part };
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    writeAtomically(this.#path, `${JSON.stringify(saved)}\n`);
+    writeAtomically(recordFile(this.directory), `${JSON.stringify(saved)}\n`);
     this.#saved = saved;
   }
 }
 
+/** The session's key, or undefined where it has none yet. */
+function savedKey(path: string): string | undefined {
+  let file: number;
+  try {
+    file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return undefined;
+    throw error;
+  }
+  try {
+    const info = fstatSync(file);
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid?.())
+      throw new LoggableError(
+        `The session's key ${path} is not a file that this user alone can read. Delete it and start again: this command then makes a new key. Envoy refuses the session until its last token for the old key has ended, usually within a quarter of an hour.`
+      );
+    return readFileSync(file, "utf8");
+  } finally {
+    closeSync(file);
+  }
+}
+
 /** The key that proves the session's tokens. It is kept, since Envoy refuses the session another one
- *  while a token for this one lives, and `--until-message` starts the command again within minutes. */
+ *  while a token for this one lives, and a listener can start again within minutes. */
 export async function sessionKey(directory: string): Promise<DpopKey> {
   const path = join(directory, "listen-key.pem");
   const name = `the session's key ${path}, which you can delete for a new one,`;
-  try {
-    return await importDpopKey(readFileSync(path, "utf8"), name);
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) throw error;
-  }
+  const saved = savedKey(path);
+  if (saved !== undefined) return await importDpopKey(saved, name);
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   writeAtomically(path, pem);
   return await importDpopKey(pem, name);
-}
-
-function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return !hasErrnoCode(error, "ESRCH");
-  }
-}
-
-/** Takes the session's one place for a listener, or answers who has it. */
-export function takeListenPlace(
-  directory: string
-): { readonly leave: () => void } | { readonly pid: number; readonly path: string } {
-  const path = join(directory, "listen.pid");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  for (;;) {
-    try {
-      writeFileSync(path, String(process.pid), { mode: 0o600, flag: "wx" });
-      return { leave: () => rmSync(path, { force: true }) };
-    } catch (error) {
-      if (!hasErrnoCode(error, "EEXIST")) throw error;
-    }
-    const pid = Number(readFileSync(path, "utf8"));
-    if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid && isRunning(pid))
-      return { pid, path };
-    rmSync(path, { force: true });
-  }
 }

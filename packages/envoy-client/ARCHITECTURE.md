@@ -24,8 +24,10 @@ This package has no `AGENTS.md`.
   A plugin opens it once a sign-in names the native path, and session mail's host side also uses its types, its clock and its sign-in.
 
 - `dispatch listen` (`src/dispatch-listen.ts`): a small host of session mail for an agent outside, in any program.
-  It has no conversation to record in, so it does not use the host side below: it prints a message, notes in the session's state directory that it did (`src/listen-record.ts`), and then confirms it.
-  A person's message is taken with Dispatch before it is printed, as in every host.
+  It has no conversation to record in, so it does not use the host side below: it writes a message to a file in the session's state directory (`src/listen-inbox.ts`), notes that it has it (`src/listen-record.ts`), and then confirms it.
+  A person's message is taken with Dispatch as soon as it comes, because Dispatch takes one only within a minute.
+  `dispatch listen --next` (`src/listen-next.ts`) is a process of its own: it prints the files, deletes each once it is written out, and waits where there is none.
+  A lock of the operating system (`src/listen-place.ts`) gives a session one of each at a time, and tells `--next` whether a listener runs.
   Its tokens come from Dispatch's route for an agent token (`src/agent-hub-token.ts`), which gives no refresh token: each next token takes the same request with a new proof by the same key.
   The key is saved with the record, because the broker refuses the session another key while a token for the first one lives.
 

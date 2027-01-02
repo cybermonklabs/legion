@@ -128,27 +128,23 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
     return { child, log };
   };
 
-  const listen = (flags: readonly string[] = [], token = tokens.agentToken): Listening => {
-    service.admit("dispatch-listen", RIGHTS);
-    const child = Bun.spawn(
-      [process.execPath, DISPATCH_SOURCE_ENTRY, "listen", "--server", server, ...flags],
-      {
-        cwd: work,
-        env: {
-          ...dispatchCliEnvironment({
-            path: process.env["PATH"],
-            state: path.join(work, "state"),
-            session: SESSION,
-            url: tokens.url,
-            token,
-          }),
-          NODE_EXTRA_CA_CERTS: path.join(keys, "wss-cert.pem"),
-        },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+  const start = (flags: readonly string[], token: string): Listening => {
+    const child = Bun.spawn([process.execPath, DISPATCH_SOURCE_ENTRY, "listen", ...flags], {
+      cwd: work,
+      env: {
+        ...dispatchCliEnvironment({
+          path: process.env["PATH"],
+          state: path.join(work, "state"),
+          session: SESSION,
+          url: tokens.url,
+          token,
+        }),
+        NODE_EXTRA_CA_CERTS: path.join(keys, "wss-cert.pem"),
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     processes.push(child);
     const printed = { out: "", err: "" };
     printedByAll.push(printed);
@@ -159,6 +155,19 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
     void collect(child.stdout, "out");
     void collect(child.stderr, "err");
     return { child, printed };
+  };
+
+  const listen = (token = tokens.agentToken): Listening => {
+    service.admit("dispatch-listen", RIGHTS);
+    return start(["--server", server], token);
+  };
+
+  const nextMessage = async (): Promise<string> => {
+    const { child, printed } = start(["--next"], tokens.agentToken);
+    const code = await settled("the end of --next", child.exited);
+    if (code !== 0) throw new Error(`--next exited ${code}: ${printed.err}`);
+    await until("what --next printed", () => printed.out !== "");
+    return printed.out;
   };
 
   const ready = ({ child, printed }: Listening) =>
@@ -224,17 +233,20 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
   test("a message comes once over the WebSocket, and a new start brings what came in between", async () => {
     const first = listen();
     await ready(first);
+    const one = nextMessage();
     service.store("one");
-    await until("the first message", () => first.printed.out.includes("one"));
+    expect(await one).toContain("one");
     await until("its receipt", () => service.isAllConfirmed());
     first.child.kill("SIGTERM");
     expect(await ended(first)).toBe(143);
 
     service.store("two");
-    const next = listen(["--until-message"]);
-    expect(await ended(next)).toBe(0);
-    await until("the second message", () => next.printed.out.includes("two"));
-    expect(next.printed.out).not.toContain("one");
+    const second = listen();
+    const two = await nextMessage();
+    expect(two).toContain("two");
+    expect(two).not.toContain("one");
+    second.child.kill("SIGTERM");
+    expect(await ended(second)).toBe(143);
   });
 
   test("the command gets its next token before the end of each, and messages go on", async () => {
@@ -244,7 +256,7 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
     const first = tokens.given[before];
     await until("the end of the first token", () => Date.now() > (first?.endsAt ?? 0) + 500);
     service.store("three");
-    await until("a message after that end", () => running.printed.out.includes("three"));
+    expect(await nextMessage()).toContain("three");
     expect(tokens.given.length - before).toBeGreaterThan(1);
     expect(new Set(tokens.given.map(({ jkt }) => jkt)).size).toBe(1);
     expect(new Set(tokens.proofs).size).toBe(tokens.proofs.length);
@@ -258,7 +270,7 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
 
   test("a wrong agent token ends the command with its reason, and nobody connects", async () => {
     const before = tokens.given.length;
-    const refused = listen([], fixtureSecret("dsp"));
+    const refused = listen(fixtureSecret("dsp"));
     expect(await ended(refused)).toBe(1);
     expect(refused.printed.err).toContain("Dispatch does not know this agent token.");
     expect(refused.printed.out).toBe("");
@@ -266,7 +278,7 @@ describe.skipIf(!envoyStackEnabled)("dispatch listen at real message servers", (
   });
 
   test("no token is in anything that the commands printed", () => {
-    expect(printedByAll).toHaveLength(4);
+    expect(printedByAll).toHaveLength(7);
     for (const { out, err } of printedByAll)
       for (const { value } of [{ value: tokens.agentToken }, ...tokens.given])
         expect(`${out}${err}`).not.toContain(value);

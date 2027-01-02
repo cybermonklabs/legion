@@ -1,4 +1,3 @@
-import { dlopen, FFIType } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -14,6 +13,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { tryFileLock } from "@legion/envoy-client/file-lock";
 import type { RegistrationProofOrder } from "@legion/envoy-client/transport";
 
 function proofPath(sessionID: string): string {
@@ -21,9 +21,6 @@ function proofPath(sessionID: string): string {
   return join(process.env.HOME || homedir(), ".omp", "agent", "envoy-proofs", sessionID);
 }
 
-let flock: ((fd: number, operation: number) => number) | undefined;
-const LOCK_EX = 2;
-const LOCK_NB = 4;
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 
 function withProofLock<T>(path: string, action: () => T): T {
@@ -32,13 +29,10 @@ function withProofLock<T>(path: string, action: () => T): T {
   const info = lstatSync(directory);
   if (!info.isDirectory()) throw new Error("the registration proof path is not a directory");
   if ((info.mode & 0o777) !== 0o700) chmodSync(directory, 0o700);
-  flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
-    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-  }).symbols.flock;
   const fd = openSync(`${path}.lock`, "a", 0o600);
   try {
     const deadline = performance.now() + 250;
-    while (flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    while (!tryFileLock(fd)) {
       if (performance.now() >= deadline)
         throw new Error("the registration proof lock is unavailable");
       Atomics.wait(PAUSE, 0, 0, 5);

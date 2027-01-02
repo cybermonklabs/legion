@@ -44,6 +44,7 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-launcher-cli-integration-extra.test.ts",
         "src/__tests__/dispatch-launcher-managed-identity.test.ts",
         "src/__tests__/dispatch-launcher-managed-local-routing.test.ts",
+        "src/__tests__/dispatch-listen-command.test.ts",
         "src/__tests__/dispatch-listen.live.test.ts",
         "src/__tests__/dispatch-proxy-process.test.ts",
         "src/__tests__/results-reading-one-line.test.ts",
@@ -134,6 +135,11 @@ _DISPATCH_BUNDLE_TESTS = [
     _DISPATCH_IO,
 ]
 
+_DISPATCH_LISTENER = [
+    "src/__tests__/dispatch-listen.test.ts",
+    "src/__tests__/dispatch-listen-command.test.ts",
+]
+
 _DISPATCH_PROXY = [
     "src/__tests__/dispatch-job-result.test.ts",
     "src/__tests__/dispatch-keyed-writes.test.ts",
@@ -146,7 +152,7 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_LISTENER + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
 )
 
 _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
@@ -287,7 +293,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS + _RELEASE_ONE_STACK_LANES + [_BASE_RELEASE_TEST],
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_LISTENER + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS + _RELEASE_ONE_STACK_LANES + [_BASE_RELEASE_TEST],
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -308,6 +314,7 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
         ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
         ("bun_test_dispatch_io", _DISPATCH_IO),
+        ("bun_test_dispatch_listener", _DISPATCH_LISTENER),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]

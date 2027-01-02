@@ -3,7 +3,10 @@ import { type BrokerToken, renewalAt, sleep } from "@legion/cipher-client/token-
 import { isPathPlace, knownListParts, TOKEN_TYPE_DPOP } from "@legion/cipher-client/wire";
 import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { holdSecret, scrub } from "@legion/contracts/held-secrets";
+import { outage, retryAfterMs } from "@legion/contracts/http-status";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
+import { untilAborted } from "./broker-credential";
 import { LoggableError } from "./errors";
 import type { NatsToken, NatsTokenFunctions } from "./nats-credential";
 
@@ -34,8 +37,7 @@ const STOPS: Readonly<Record<string, string>> = {
   ACTOR_SESSION_MISMATCH: `This session id belongs to another person. ${NEW_SESSION}`,
   SESSION_TAKEN: `Another program holds this session id, or the session has lost its key. ${NEW_SESSION}, or start this command again when its last token has ended, usually within a quarter of an hour`,
   SESSION_TOKEN_INVALID: `Envoy gives no token to a session with this id. ${NEW_SESSION}`,
-  INVALID_SESSION_ID: `Dispatch does not take this session id. ${NEW_SESSION}`,
-  SESSION_SCOPE: `This credential is a browser's sign-in and not an agent token. ${NEW_TOKEN}`,
+  INVALID_INPUT: `Dispatch does not take this session id. ${NEW_SESSION}`,
   FEATURE_OFF: "This Dispatch has no Envoy for agents outside. There is nothing to connect to",
   NATIVE_PATH_REQUIRED:
     "Envoy does not take sessions from outside yet. Start this command again some hours later",
@@ -52,6 +54,12 @@ export class HubTokenRefusedError extends LoggableError {
     super(`${words}${code === "" ? "." : `. (${code})`}`);
     this.name = "HubTokenRefusedError";
   }
+}
+
+/** What `code` says of the agent token itself, where Dispatch answers it to any request with that token. */
+export function endOfAgentToken(code: string): HubTokenRefusedError | undefined {
+  const words = Object.hasOwn(STOPS, code) ? STOPS[code] : undefined;
+  return words === undefined ? undefined : new HubTokenRefusedError(words, code);
 }
 
 export interface AgentHubTokenOptions {
@@ -90,7 +98,7 @@ const Answer = z.object({
 type Reading =
   | { readonly kind: "token"; readonly token: BrokerToken }
   | { readonly kind: "stop"; readonly code: string; readonly words: string }
-  | { readonly kind: "later"; readonly why: string; readonly afterMs?: number | undefined };
+  | { readonly kind: "later"; readonly why: string; readonly afterMs: number };
 
 function jsonOf(text: string): unknown {
   try {
@@ -98,13 +106,6 @@ function jsonOf(text: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function askedWait(response: Response): number | undefined {
-  const seconds = Number(response.headers.get("Retry-After") ?? Number.NaN);
-  return Number.isFinite(seconds) && seconds > 0
-    ? Math.min(seconds * 1_000, LONGEST_ASKED_WAIT_MS)
-    : undefined;
 }
 
 function readToken(text: string, now: number): BrokerToken | undefined {
@@ -128,10 +129,10 @@ function readToken(text: string, now: number): BrokerToken | undefined {
   };
 }
 
-function readRefusal(status: number, text: string, afterMs: number | undefined): Reading {
+function readRefusal(status: number, text: string, afterMs: number): Reading {
   const parsed = Refusal.safeParse(jsonOf(text));
   const { code, error = "" } = parsed.success ? parsed.data : { code: "" };
-  if (status >= 500 || status === 408 || status === 429)
+  if (outage(status))
     return { kind: "later", why: `HTTP ${status}${code === "" ? "" : ` ${code}`}`, afterMs };
   const words = Object.hasOwn(STOPS, code) ? STOPS[code] : undefined;
   if (words !== undefined) return { kind: "stop", code, words };
@@ -147,16 +148,6 @@ function readRefusal(status: number, text: string, afterMs: number | undefined):
   };
 }
 
-function until<T>(result: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (signal === undefined) return result;
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  const abort = () => reject(signal.reason);
-  if (signal.aborted) abort();
-  else signal.addEventListener("abort", abort, { once: true });
-  result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  return promise;
-}
-
 /**
  * The tokens for the Envoy hub of a session that holds one of Dispatch's agent tokens. Dispatch gives
  * them for that token and a proof of the session's key. There is no refresh: the next token takes the
@@ -166,11 +157,12 @@ export function agentHubTokens(options: AgentHubTokenOptions): NatsTokenFunction
   const { agentToken, key, life, say, session } = options;
   const { fetchImpl = fetch, now = Date.now } = options;
   const wait = options.wait ?? ((ms, signal) => sleep(ms, signal, true));
-  const base = options.dispatchUrl.replace(/\/+$/, "");
+  const base = withoutTrailingSlashes(options.dispatchUrl);
   const url = `${base}/api/v2/agents/${encodeURIComponent(session)}/envoy-tokens`;
   let held: NatsToken | undefined;
   let asking: Promise<NatsToken> | undefined;
   let refusal: HubTokenRefusedError | undefined;
+  let isSilent = false;
 
   const request = async (): Promise<Reading> => {
     const signal = AbortSignal.any([life, AbortSignal.timeout(REQUEST_MS)]);
@@ -187,12 +179,13 @@ export function agentHubTokens(options: AgentHubTokenOptions): NatsTokenFunction
           ...(options.userAgent === undefined ? {} : { "User-Agent": options.userAgent }),
         },
         redirect: "manual",
+        keepalive: false,
         signal,
       });
       text = await response.text();
     } catch {
       life.throwIfAborted();
-      return { kind: "later", why: "no answer" };
+      return { kind: "later", why: "no answer", afterMs: 0 };
     }
     const { status } = response;
     if (status === 201) {
@@ -201,7 +194,8 @@ export function agentHubTokens(options: AgentHubTokenOptions): NatsTokenFunction
       const words = "Dispatch gave a token that this program cannot read. Update this program";
       return { kind: "stop", code: "", words };
     }
-    return readRefusal(status, text, askedWait(response));
+    const askedMs = Math.min(retryAfterMs(response.headers, now()), LONGEST_ASKED_WAIT_MS);
+    return readRefusal(status, text, askedMs);
   };
 
   const ask = async (): Promise<NatsToken> => {
@@ -212,6 +206,7 @@ export function agentHubTokens(options: AgentHubTokenOptions): NatsTokenFunction
       const reading = await request();
       if (reading.kind === "token") {
         const { token } = reading;
+        isSilent = false;
         if (failures > 0) say("Dispatch gives tokens for Envoy again.");
         held = {
           token,
@@ -234,28 +229,36 @@ export function agentHubTokens(options: AgentHubTokenOptions): NatsTokenFunction
         throw refusal;
       }
       failures += 1;
+      isSilent = true;
       if (failures === 1)
         say(
           `Dispatch gives no token for Envoy now (${reading.why}). This command asks again by itself.`
         );
       const step = Math.min(FIRST_WAIT_MS * 2 ** (failures - 1), LAST_WAIT_MS);
-      await wait(reading.afterMs ?? step, life);
+      await wait(reading.afterMs > 0 ? reading.afterMs : step, life);
     }
   };
 
+  const inHand = (): NatsToken | undefined =>
+    held !== undefined && held.token.expiresAt.getTime() > now() ? held : undefined;
+
   return {
-    trade: (signal) => {
-      if (refusal !== undefined) return Promise.reject(refusal);
-      if (held !== undefined && (held.renewsAt ?? 0) > now()) return Promise.resolve(held);
+    trade: async (signal) => {
+      if (refusal !== undefined) throw refusal;
+      const good = inHand();
+      if (good !== undefined && (isSilent || (good.renewsAt ?? 0) > now())) return good;
       asking ??= ask().finally(() => {
         asking = undefined;
       });
-      return until(asking, signal);
+      try {
+        return await untilAborted(asking, signal);
+      } catch (error) {
+        const last = signal?.aborted ? inHand() : undefined;
+        if (last === undefined) throw error;
+        return last;
+      }
     },
-    held: (name) =>
-      held !== undefined && name === session && held.token.expiresAt.getTime() > now()
-        ? held
-        : undefined,
+    held: (name) => (name === session ? inHand() : undefined),
     drop: ({ token }) => {
       if (held?.token.accessToken === token.accessToken) held = undefined;
     },

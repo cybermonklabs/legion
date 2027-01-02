@@ -329,7 +329,8 @@ in at the secrets broker (`dispatch-commands/login.ts`; its help is
 ### `dispatch listen`
 
 `dispatch listen --server <wss://host/path>` receives a session's messages on a machine that reaches neither a listener nor the secrets broker.
-It gets the session's Envoy token from Dispatch for an agent token (`src/agent-hub-token.ts`), connects to the message servers over WebSocket and prints each message.
+It gets the session's Envoy token from Dispatch for an agent token (`src/agent-hub-token.ts`), connects to the message servers over WebSocket and keeps each message in the session's state directory.
+`dispatch listen --next` prints what is there, or waits for the next message.
 It opens the same session mail as the plugins ("Session mail" above).
 `src/dispatch-listen-command.ts` holds its parser and its help, and `dispatch listen --help` prints the help.
 [Connect your own agent from outside](../../docs/site/src/content/docs/dispatch/agent-outside.md) is its guide.
