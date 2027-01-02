@@ -2312,16 +2312,36 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_PREVIOUS_DEDICATED = [
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
-    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
-    ["TestTwoBuildsPassMessagesBothWays"],
+    [
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
+    ],
+    [
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+        "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
+    ],
+    [
+        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
+    ],
+    [
+        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+    ],
+    [
+        "TestTwoBuildsPassMessagesBothWays",
+        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+    ],
     ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
-    ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"],
+    [
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+        "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
+    ],
     [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
     ],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
@@ -2330,10 +2350,12 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     [
         "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
         "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+        "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
     ],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
+        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
 ]
 
