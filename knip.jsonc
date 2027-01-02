@@ -146,7 +146,6 @@
         "scripts/role-takeover/omp-client.ts",
         "scripts/role-takeover/codex-client.ts",
         "scripts/role-takeover/codex-probe.ts",
-        "scripts/stall-fixture.ts",
         "scripts/host-exports-probe.ts",
         "test/relay-session-process.ts",
         "test/session-pod-process.ts",
@@ -172,7 +171,6 @@
       "entry": [
         "bin/stand-in-gateway.ts",
         "test/actions-result-proof.ts",
-        "test/session-stall.ts",
         "test/stack-commands-bundle.ts",
         "test/kind-at-cut/capture.ts",
         "test/kind-at-cut/replay.ts"
