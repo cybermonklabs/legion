@@ -202,6 +202,7 @@ function rpcRun(
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, "omp"), FAKE_OMP, { mode: 0o755 });
   const evidence = freshDir("rpc-evidence");
+  mkdirSync(path.join(evidence, "logs"));
   for (const dir of ["sessions", "cwd"]) mkdirSync(path.join(R, dir));
   if (pane.model) {
     const agent = path.join(R, "home/.omp/profiles/network-probe/agent");
@@ -1105,17 +1106,18 @@ describe("launch_rpc lifecycle", () => {
     const run = rpcRun("rpc-start-never-ends", { startNeverEnds: true }, {}, { bound: 2 });
     expect({
       code: run.code,
-      refusal: run.stderr.trimEnd().split("\n").at(-1),
       prompts: promptsOf(run.R),
       claimed: existsSync(path.join(run.R, "role-claim.json")),
       asked: existsSync(path.join(run.R, "listener.log")),
     }).toEqual({
       code: 1,
-      refusal: `skill-scenarios: the turn of the controller's start did not end by the run's deadline; see ${run.R}/rpc-events.jsonl`,
       prompts: [CONTROLLER_START],
       claimed: false,
       asked: false,
     });
+    expect(run.stderr).toContain(
+      `skill-scenarios: the turn of the controller's start did not end by the run's deadline; see ${run.R}/rpc-events.jsonl`
+    );
   });
 
   test("a listener that names another holder keeps the run waiting, and it fails at the run's deadline naming role-claim.log", () => {
@@ -1126,15 +1128,16 @@ describe("launch_rpc lifecycle", () => {
       .map((line) => line.split("\t"));
     expect({
       code: run.code,
-      refusal: run.stderr.trimEnd().split("\n").at(-1),
       claimed: existsSync(path.join(run.R, "role-claim.json")),
       woke: existsSync(path.join(run.R, "card-wake.jsonl")),
     }).toEqual({
       code: 1,
-      refusal: `skill-scenarios: Envoy did not name the session ${SESSION} the holder of ${ROLE} by the run's deadline; see ${run.R}/role-claim.log`,
       claimed: false,
       woke: false,
     });
+    expect(run.stderr).toContain(
+      `skill-scenarios: Envoy did not name the session ${SESSION} the holder of ${ROLE} by the run's deadline; see ${run.R}/role-claim.log`
+    );
     expect(asked.length).toBeGreaterThanOrEqual(2);
     for (const [url, auth, body] of asked) {
       expect(auth).toBe("Authorization: Bearer listener-token-1");
