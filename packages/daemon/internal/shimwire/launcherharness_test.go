@@ -424,6 +424,15 @@ func TestAHarnessStateCarriesItsSessionsArrayEvenWhenEmpty(t *testing.T) {
 			t.Errorf("%s: Decode = %v, want ErrMalformedFrame that names the sessions array", name, err)
 		}
 	}
+	for _, tc := range []struct{ name, line string }{
+		{"sessions that are no array", head + `,"sessions":{}}`},
+		{"a keepIdentity that is no bool", head + `,"sessions":[{"session":"` + harnessTestRoot + `","keepIdentity":"false"}]}`},
+		{"a revision that is no number", `{"type":"launcher_harness_state","id":"st-1","generation":9,"revision":"4","sessions":[]}`},
+	} {
+		if _, err := Decode([]byte(tc.line)); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("%s: Decode = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
 	empty := head + `,"sessions":[]}`
 	decoded, err := Decode([]byte(empty))
 	if err != nil {
@@ -518,6 +527,21 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// Part 8's table makes workspaceRevision and reason optional, so no state requires or refuses either.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"a released workspace without its revision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleReleased}).Validate()},
+		{"a released workspace with its revision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleReleased, WorkspaceRevision: 4}).Validate()},
+		{"a pending release with a revision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecyclePending, WorkspaceRevision: 4}).Validate()},
+		{"a refused release without a reason", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRefused}).Validate()},
+		{"a refused retirement without a reason", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleRefused}).Validate()},
+	} {
+		if tc.err != nil {
+			t.Errorf("%s: %v", tc.name, tc.err)
+		}
+	}
 	for _, tc := range []struct {
 		name, says string
 		err        error
@@ -527,14 +551,10 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 		{"a release's answer with a retirement's opId", "launch-stop", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: end, State: LifecyclePending}).Validate()},
 		{"a release's answer of an unknown state", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: "done"}).Validate()},
 		{"a release's answer that it retired", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRetired}).Validate()},
-		{"a refused release without a reason", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRefused}).Validate()},
-		{"a released workspace without its revision", "workspaceRevision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleReleased}).Validate()},
-		{"a pending release with a revision", "workspaceRevision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecyclePending, WorkspaceRevision: 4}).Validate()},
 		{"a retirement's answer without an id", "id", (LauncherExecutorRetireAnswer{OpID: end, State: LifecycleRetired}).Validate()},
 		{"a retirement's answer without an opId", "opId", (LauncherExecutorRetireAnswer{ID: "ret-1", State: LifecycleRetired}).Validate()},
 		{"a retirement's answer with a release's opId", "executor-end", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: op, State: LifecyclePending}).Validate()},
 		{"a retirement's answer that it released", "state", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleReleased}).Validate()},
-		{"a refused retirement without a reason", "state", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleRefused, Reason: " "}).Validate()},
 	} {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)

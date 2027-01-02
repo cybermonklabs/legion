@@ -265,7 +265,8 @@ type LauncherHarnessStateAnswer struct {
 }
 
 // UnmarshalJSON requires the sessions array: a line without it, or with null, could read as a state that
-// holds nothing, and a state replaces the whole of the last one.
+// holds nothing, and a state replaces the whole of the last one. Each error it returns, a field of the
+// wrong JSON type among them, is an ErrMalformedFrame.
 func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 	type plain LauncherHarnessState
 	var line struct {
@@ -273,7 +274,10 @@ func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 		Sessions *[]LauncherHarnessSession `json:"sessions"`
 	}
 	if err := json.Unmarshal(data, &line); err != nil {
-		return err
+		if errors.Is(err, ErrMalformedFrame) {
+			return err
+		}
+		return fmt.Errorf("%w: launcher_harness_state: %w", ErrMalformedFrame, err)
 	}
 	if line.Sessions == nil {
 		return fmt.Errorf("%w: launcher_harness_state carries no sessions array", ErrMalformedFrame)
@@ -286,6 +290,8 @@ func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// UnmarshalJSON requires keepIdentity. Each error it returns, a field of the wrong JSON type among them,
+// is an ErrMalformedFrame.
 func (s *LauncherHarnessSession) UnmarshalJSON(data []byte) error {
 	type plain LauncherHarnessSession
 	var row struct {
@@ -293,7 +299,7 @@ func (s *LauncherHarnessSession) UnmarshalJSON(data []byte) error {
 		KeepIdentity *bool `json:"keepIdentity"`
 	}
 	if err := json.Unmarshal(data, &row); err != nil {
-		return err
+		return fmt.Errorf("%w: a harness session: %w", ErrMalformedFrame, err)
 	}
 	if row.KeepIdentity == nil {
 		return fmt.Errorf("%w: a harness session carries no keepIdentity", ErrMalformedFrame)
@@ -499,10 +505,8 @@ func (f LauncherWorkspaceReleaseAnswer) Validate() error {
 	switch {
 	case f.ID == "" || !validReleaseOpID(f.OpID):
 		return fmt.Errorf("%w: launcher_workspace_release_answer carries no id, or an opId %q that is not launch-stop:<run>:<launch>", ErrMalformedFrame, f.OpID)
-	case !validLifecycleAnswer(f.State, LifecycleReleased, f.Reason):
-		return fmt.Errorf("%w: launcher_workspace_release_answer state %q is not released, pending, stale or refused with a reason", ErrMalformedFrame, f.State)
-	case (f.WorkspaceRevision != 0) != (f.State == LifecycleReleased):
-		return fmt.Errorf("%w: launcher_workspace_release_answer names a workspaceRevision exactly when it is released", ErrMalformedFrame)
+	case !validLifecycleAnswer(f.State, LifecycleReleased):
+		return fmt.Errorf("%w: launcher_workspace_release_answer state %q is not released, pending, stale or refused", ErrMalformedFrame, f.State)
 	}
 	return nil
 }
@@ -548,8 +552,8 @@ func (f LauncherExecutorRetireAnswer) Validate() error {
 	switch {
 	case f.ID == "" || !validRetireOpID(f.OpID):
 		return fmt.Errorf("%w: launcher_executor_retire_answer carries no id, or an opId %q that is not executor-end:<incarnation>", ErrMalformedFrame, f.OpID)
-	case !validLifecycleAnswer(f.State, LifecycleRetired, f.Reason):
-		return fmt.Errorf("%w: launcher_executor_retire_answer state %q is not retired, pending, stale or refused with a reason", ErrMalformedFrame, f.State)
+	case !validLifecycleAnswer(f.State, LifecycleRetired):
+		return fmt.Errorf("%w: launcher_executor_retire_answer state %q is not retired, pending, stale or refused", ErrMalformedFrame, f.State)
 	}
 	return nil
 }
@@ -559,9 +563,10 @@ func validRetireOpID(op string) bool {
 	return ok && canonicalUUID(incarnation)
 }
 
-func validLifecycleAnswer(state, success, reason string) bool {
-	return state == success || state == LifecyclePending || state == LifecycleStale ||
-		(state == LifecycleRefused && strings.TrimSpace(reason) != "")
+// validLifecycleAnswer reports whether state is one that part 8's table allows for an answer whose success
+// is success. workspaceRevision and reason are optional there, so no state requires or refuses either.
+func validLifecycleAnswer(state, success string) bool {
+	return state == success || state == LifecyclePending || state == LifecycleStale || state == LifecycleRefused
 }
 
 // ValidateEnrolledHarness checks a start for a harness that holds its connection itself. Such a start
