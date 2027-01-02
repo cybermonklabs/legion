@@ -28,10 +28,10 @@ func Evaluate(s Snapshot, a Answers) Evaluation {
 	ref.probeWorld = 1
 	want := ref.evaluate(a)
 	got := newWindow(s)
-	got.probeWorld = 0
+	got.probeWorld = 2
 	ev := got.evaluate(a)
 	if want.Judgement != ev.Judgement || !reflect.DeepEqual(want.Heads, ev.Heads) || !reflect.DeepEqual(want.Admissions, ev.Admissions) {
-		panic(fmt.Sprintf("PROBE-DIFF against=0\nold heads %+v\nnew heads %+v\nprs %+v", want.Heads, ev.Heads, s.PullRequests))
+		panic(fmt.Sprintf("PROBE-DIFF against=2\nold heads %+v\nnew heads %+v\nprs %+v", want.Heads, ev.Heads, s.PullRequests))
 	}
 	return ev
 }
