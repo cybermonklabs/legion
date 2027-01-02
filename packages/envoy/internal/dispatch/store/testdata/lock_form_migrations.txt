@@ -186,3 +186,7 @@
 20270101150200_asks_state_follows_graph.up.sql
 20270101150400_short_answer_rows_without_facts.up.sql
 20270101165000_comment_block_refs_owner.up.sql
+20270102100000_drop_asks_answer_and_resolution.up.sql
+20270102100100_drop_short_answer_copies.up.sql
+20270102100200_drop_ask_followers_node_key.up.sql
+20270102100300_drop_ask_followers.up.sql

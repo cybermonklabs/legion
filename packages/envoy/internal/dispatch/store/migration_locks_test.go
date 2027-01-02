@@ -99,6 +99,23 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101151037_events_issue_stopped": {
 			"events": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102095900_deleted_copies_stand_in_the_graph": {},
+		"20270102100000_drop_asks_answer_and_resolution": {
+			"asks": {"AccessExclusiveLock"},
+		},
+		"20270102100100_drop_short_answer_copies": {
+			"going_events":   {"AccessExclusiveLock"},
+			"going_requests": {"AccessExclusiveLock"},
+			"key_fills":      {"RowExclusiveLock"},
+		},
+		"20270102100200_drop_ask_followers_node_key": {
+			"ask_followers": {"AccessExclusiveLock"},
+			"graph_nodes":   {"AccessExclusiveLock"},
+		},
+		"20270102100300_drop_ask_followers": {
+			"ask_followers": {"AccessExclusiveLock"},
+			"asks":          {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
