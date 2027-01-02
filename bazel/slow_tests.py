@@ -873,7 +873,10 @@ def targetless_rows(graph, rows):
 
 
 def check(graph, base_graph, head=None, base=None):
-    """The problems of the tree against the change base. base_graph None: no base to compare."""
+    """Return problems found against the change base, or check row syntax if the base or its graph is absent.
+
+    Compare shard 1 under its family label because the legacy base and the exception rows use it.
+    """
     from ratchet_moves import take_shard
 
     head = head or Tree()

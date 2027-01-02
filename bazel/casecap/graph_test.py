@@ -12,7 +12,10 @@ from bazel_patterns import RuleGraph
 from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
+    CHECK_PATH,
+    EXCEPTIONS,
     cap_inputs_changed,
+    check,
     compare,
     declarations,
     read_rows,
@@ -111,6 +114,17 @@ def test_rule(
             },
         }
     )
+
+
+def shard_suite(*members):
+    return json.dumps({"type": "RULE", "rule": {
+        "name": A,
+        "ruleClass": "test_suite",
+        "attribute": [
+            {"name": "tags", "stringListValue": ["manual"]},
+            {"name": "tests", "stringListValue": list(members)},
+        ],
+    }})
 
 
 def commit_base(root, files):
@@ -280,12 +294,90 @@ class CaseGraphTests(unittest.TestCase):
                     else:
                         self.assertEqual(errors, [])
 
-    def test_stale_rows_take_the_union_of_a_tests_shards(self):
-        for first, suited in ((A, False), (f"{A}_shard_1", False), (f"{A}_shard_1", True)):
-            with self.subTest(first=first, suited=suited):
-                self.stale_rows_of_shards(first, suited)
+    def test_an_explicit_suite_owns_its_numbered_go_shards_case_caps(self):
+        first, second, unrelated = A + "_shard_1", A + "_shard_2", A + "_shard_3"
+        fragment = "//bazel/casecap/fragments:a/test.tsv"
+        reference = f"$(rlocationpath {fragment})"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            file = root / "bazel/casecap/fragments/a/test.tsv"
+            file.parent.mkdir(parents=True)
+            file.write_text(f"{OLD}\t122\n")
+            graph = RuleGraph([
+                shard_suite(first, second),
+                test_rule(first, cap=reference, fragment=fragment, tags=["go-case-cap"]),
+                test_rule(second, cap=reference, fragment=fragment, tags=["go-case-cap"]),
+                test_rule(unrelated, cap="default", tags=["go-case-cap"]),
+            ])
+            errors = []
+            defaults = declarations(
+                graph, {first: 122, second: 122, unrelated: 60}, rows(row()), root, errors,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(defaults, {A: 60, unrelated: 60})
 
-    def stale_rows_of_shards(self, first, suited):
+    def test_an_incomplete_suite_cannot_discard_its_shards_case_cap(self):
+        first, second = f"{A}_shard_1", f"{A}_shard_2"
+        graph = RuleGraph([
+            shard_suite(second),
+            test_rule(first, cap="default", tags=["go-case-cap"]),
+            test_rule(second, cap="default", tags=["go-case-cap"]),
+        ])
+        before = rows(row(limit=20))
+        problems, warnings = [], []
+        ceilings = {first: 120, second: 120}
+        declarations(graph, ceilings, before, Path("."), problems, warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual(problems, [
+            f"{label}: go: missing exception fragment (action declares default)" for label in (first, second)
+        ])
+        problems = []
+        defaults = declarations(graph, ceilings, rows(), Path("."), problems)
+        compare(rows(), before, defaults, problems)
+        self.assertEqual(problems, [f"{A} go {OLD}: removing cap 20 raises the cap to 60 seconds"])
+
+    def test_a_surviving_shard_cannot_lose_its_cap_when_a_suite_no_longer_lists_it(self):
+        first, second, third = [f"{A}_shard_{index}" for index in (1, 2, 3)]
+        fragment = "//bazel/casecap/fragments:a/test.tsv"
+        reference = f"$(rlocationpath {fragment})"
+        kept = [test_rule(label, cap=reference, fragment=fragment, tags=["go-case-cap"]) for label in (first, second)]
+        with TemporaryDirectory() as temp:
+            root, base = Path(temp) / "head", Path(temp) / "base"
+            for directory in (root, base):
+                (directory / EXCEPTIONS).parent.mkdir(parents=True)
+                (directory / EXCEPTIONS).write_text(row(limit=20))
+            (base / CHECK_PATH).parent.mkdir()
+            (base / CHECK_PATH).touch()
+            caps = root / "bazel/casecap/fragments/a/test.tsv"
+            caps.parent.mkdir(parents=True)
+            caps.write_text(f"{OLD}\t20\n")
+            for was_member, survives in ((True, True), (False, True), (True, False)):
+                with self.subTest(was_member=was_member, survives=survives):
+                    old = (first, second, third) if was_member else (first, second)
+                    rules = [shard_suite(first, second), *kept]
+                    if survives:
+                        rules.append(test_rule(third, cap="default", tags=["go-case-cap"]))
+                    graph = RuleGraph(rules)
+                    problems, warnings = [], []
+                    check(graph, root, dict.fromkeys(graph.tests(), 120), "base", base, problems, warnings,
+                          changes={"a/defs.bzl": "M"}, base_suites={A: old})
+                    self.assertEqual(warnings, [])
+                    want = [f"{third} go {OLD}: leaving suite {A} raises the cap from 20 to 60 seconds"]
+                    self.assertEqual(problems, want if was_member and survives else [])
+
+    def test_stale_rows_take_the_union_of_a_tests_shards(self):
+        first, shard = A + "_shard_1", A + "_shard_2"
+        bare_suite = json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})
+        for layout, first_part, suite in (
+            ("legacy", A, ()),
+            ("numbered without a suite", first, ()),
+            ("numbered with an implicit suite", first, (bare_suite,)),
+            ("explicit suite", first, (shard_suite(first, shard),)),
+        ):
+            with self.subTest(layout=layout):
+                self.stale_rows_of_shards(first_part, suite)
+
+    def stale_rows_of_shards(self, first, suite):
         shard = A + "_shard_2"
         runs = {first: [], shard: ["TestOld"]}
 
@@ -295,7 +387,6 @@ class CaseGraphTests(unittest.TestCase):
                 for line in input.splitlines()
             )
 
-        suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if suited else []
         owner = {first: A} if first != A else {}
         gone = f'{A} go ["TestGone"]: stale row: remove it'
         for name, owners, changed, want in (
@@ -307,7 +398,10 @@ class CaseGraphTests(unittest.TestCase):
                 mock.patch.object(
                     stale,
                     "go_census_request",
-                    lambda graph, root, label: {"Label": label, "Files": ["a/a_test.go"]},
+                    lambda graph, root, label: (
+                        {"Label": label, "Files": ["a/a_test.go"]}
+                        if graph.rules[label].kind != "test_suite" else None
+                    ),
                 ),
                 mock.patch.object(stale.subprocess, "check_output", census),
             ):
@@ -389,10 +483,14 @@ class CaseGraphTests(unittest.TestCase):
                 self.assertEqual(len(problems), want, problems)
 
     def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
+        for first, start in ((A, 2), (f"{A}_shard_1", 1)):
+            with self.subTest(first=first):
+                self.exported_go_census(first, start)
+
+    def exported_go_census(self, first, start):
         exported = "b/" + "exported" * 25 + "_test.go"
         retained = rows(row(case='["TestKept"]', limit=300))
-        first = f"{A}_shard_1"
-        owners = {f"{A}_shard_{i}": A for i in range(1, 20_000)}
+        owners = {f"{A}_shard_{i}": A for i in range(start, 20_000)}
         with TemporaryDirectory() as temp:
             root = Path(temp)
             base = commit_base(root, {exported: "package b\nfunc TestKept(t *testing.T) {}\n"})

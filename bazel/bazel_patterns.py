@@ -326,7 +326,7 @@ class RuleGraph:
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
                   "test", "service", "services", "race", "gotags", "gc_goopts", "x_defs", "importpath",
-                  "embedsrcs", "shard_count", "embed")
+                  "embedsrcs", "shard_count", "embed", "tests")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 
@@ -384,6 +384,24 @@ class RuleGraph:
         """Each test, a manual one too: a rule whose class ends in _test, as Bazel requires of a
         test rule and of no other."""
         return [name for name, rule in self.rules.items() if rule.kind.endswith("_test")]
+
+    def go_shard_suites(self):
+        """The explicitly numbered Go test members of each manual shard suite."""
+        tests = set(self.tests())
+        suites = {}
+        for label, rule in self.rules.items():
+            if rule.kind != "test_suite" or self.values(label, "tags") != ("manual",):
+                continue
+            members = self.values(label, "tests")
+            if len(members) < 2:
+                continue
+            numbered = tuple(f"{label}_shard_{index}" for index in range(1, len(members) + 1))
+            if set(members) == set(numbered) and all(
+                member in tests and "go-case-cap" in self.values(member, "tags")
+                for member in numbered
+            ):
+                suites[label] = numbered
+        return suites
 
     @staticmethod
     def closure(labels, edges):
