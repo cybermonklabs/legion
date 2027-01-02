@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -36,11 +37,8 @@ const firstEditPastVersionSQL = `
 const pastEveryEdit = `9223372036854775807`
 
 type versionWithEnd struct {
-	number   int
-	stored   string
-	stamp    *int
-	declared int
-	indexed  bool
+	versions.Stored
+	indexed bool
 }
 
 var newestVersionRead = `
@@ -59,7 +57,7 @@ var newestVersionRead = `
 
 func readNewestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (newest versionWithEnd, end int64, err error) {
 	err = tx.QueryRow(ctx, newestVersionRead, artifactID).
-		Scan(&newest.number, &newest.stored, &newest.stamp, &newest.declared, &newest.indexed, &end)
+		Scan(&newest.Number, &newest.Text, &newest.RendererVersion, &newest.SchemaVersion, &newest.indexed, &end)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return versionWithEnd{}, 0, nil
 	}
@@ -104,7 +102,7 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	if newest.indexed && pmdoc.BlockIDRepairCount(tree) > 0 {
 		return versionDocument{}, false, nil
 	}
-	document, found, err := newest.documentOf(tree)
+	document, found, err := newest.documentOf(ctx, s.codec, tree)
 	if err != nil || found {
 		return document, found, err
 	}
@@ -112,15 +110,18 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	if err != nil || storable == tree {
 		return versionDocument{}, false, err
 	}
-	return newest.documentOf(storable)
+	return newest.documentOf(ctx, s.codec, storable)
 }
 
-func (v versionWithEnd) documentOf(tree *pmdoc.Node) (versionDocument, bool, error) {
+func (v versionWithEnd) documentOf(ctx context.Context, codec doctext.Codec, tree *pmdoc.Node) (versionDocument, bool, error) {
 	markdown, blocks, err := documentMarkdownWithOffsets(tree)
-	if err != nil || !holdsRendering(v.stored, v.stamp, v.declared, markdown) {
+	if err != nil {
 		return versionDocument{}, false, err
 	}
-	return versionDocument{version: v.number, markdown: markdown, blocks: blocks}, true, nil
+	if holds, err := versionHolds(ctx, codec, v.Stored, markdown); err != nil || !holds {
+		return versionDocument{}, false, err
+	}
+	return versionDocument{version: v.Number, markdown: markdown, blocks: blocks}, true, nil
 }
 
 func (s *Service) readStorableVersionTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -631,7 +632,7 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ids, err := versions.StoredPlanTaskIDs(task)
+		ids, err := versions.StoredPlanTaskIDs(ctx, doctext.Go(), task)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatal(err)

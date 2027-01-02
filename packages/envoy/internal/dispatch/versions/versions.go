@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
@@ -247,6 +248,30 @@ func (s Stored) Tree() (*pmdoc.Node, error) {
 		return nil, err
 	}
 	return pmdoc.ParseRendering(s.Text)
+}
+
+// AdmitWith admits the version by the schema version that it declares (doctext.Admit).
+func (s Stored) AdmitWith(ctx context.Context, codec doctext.Codec) error {
+	return doctext.Admit(ctx, codec, s.SchemaVersion, s.Text)
+}
+
+// TreeWith is the document that codec reads in the version's text. A block whose Markdown carries no id
+// has a random one.
+func (s Stored) TreeWith(ctx context.Context, codec doctext.Codec) (*pmdoc.Node, error) {
+	tree, _, err := s.ReadWith(ctx, codec)
+	if err == nil {
+		pmdoc.EnsureBlockIDs(tree)
+	}
+	return tree, err
+}
+
+// ReadWith admits the version and reads its text with codec. A block whose Markdown carries no id has
+// none.
+func (s Stored) ReadWith(ctx context.Context, codec doctext.Codec) (*pmdoc.Node, doctext.Reading, error) {
+	if err := s.AdmitWith(ctx, codec); err != nil {
+		return nil, doctext.Reading{}, err
+	}
+	return doctext.ReadUnstamped(ctx, codec, s.Text)
 }
 
 const storedFormRow = `from public.artifact_version_forms version_form where version_form.version_id = v.id`

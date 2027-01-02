@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -109,7 +110,7 @@ func TestAParkedDeletionOwesItsSettlementOnceItsTextArrives(t *testing.T) {
 	if got := storedMarkdown(t, pair.database, pair.artifactID); got != markdown {
 		t.Fatalf("the unresolved deletion changed the stored text to %q, want %q", got, markdown)
 	}
-	report, err := CheckStoredOrder(testwait.Context(t), pair.database.Pool, pair.artifactID, time.Time{})
+	report, err := CheckStoredOrder(testwait.Context(t), pair.database.Pool, doctext.Go(), pair.artifactID, time.Time{})
 	if err != nil || report.Refused != "" || len(report.Mismatches) != 0 || report.UpdatesAwaitingPredecessor != 1 {
 		t.Fatalf("the stored-order check = %+v (%v), want only one update awaiting its predecessor", report, err)
 	}

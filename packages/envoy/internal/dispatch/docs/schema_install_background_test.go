@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -510,7 +511,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, moved)
-				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
+				return MoveApprovalAsk(ctx, tx, doctext.Go(), service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
 		{"approval carry", calloutsDocument, func(t *testing.T, service *Service, id string) error {
@@ -519,7 +520,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			approveStoredVersion(t, service.store, id, 1, "alice")
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
-				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
+				return CarryUploadedApproval(ctx, tx, doctext.Go(), service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 			})
 		}},
 		{"issue close", calloutsDocument, func(t *testing.T, service *Service, id string) error {

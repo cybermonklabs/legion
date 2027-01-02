@@ -75,7 +75,7 @@ func TestTheFindingOfADefinitionWithAFootnoteNamesTheFootnote(t *testing.T) {
 			"## Terms\n\n- **heartbeat**: The registration that a session sends again. It comes every 90 seconds.\n",
 			"the definition has 2 sentences, and a definition has one"},
 	} {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, row.markdown))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, row.markdown))
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
@@ -322,7 +322,7 @@ func TestATermNameHoldsOnlyTheLettersAToZDigitsSpacesAndHyphens(t *testing.T) {
 func TestATermNameWithNoLetterAndNoDigitIsRefused(t *testing.T) {
 	const detail = "the name holds no letter from a to z and no digit. A term name holds at least one letter or digit"
 	check := func(name string) (Extracted, []Finding) {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms\n\n- **"+name+"**: One thing of the system.\n")
+		extracted, err := extractDocument("spec.md", 1, "# Spec\n\n## Terms\n\n- **"+name+"**: One thing of the system.\n")
 		if err != nil {
 			t.Fatalf("ExtractDocument of the name %+q: %v", name, err)
 		}
@@ -353,7 +353,7 @@ func TestATermNameWithNoLetterAndNoDigitIsRefused(t *testing.T) {
 func TestASecondDefinitionUnderAnotherHeadingIsRefused(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends to Dispatch at a fixed interval.", Where: "terms.md version 1 of ACME-1"}}
 	findingsUnder := func(heading, line string) []Finding {
-		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+"\n\n"+line+"\n")
+		extracted, err := extractDocument("spec.md", 1, "# Spec\n\n"+heading+"\n\n"+line+"\n")
 		if err != nil {
 			t.Fatalf("ExtractDocument under %q: %v", heading, err)
 		}
@@ -381,7 +381,7 @@ func termLineElsewhere(where string) string {
 func TestATermLineOutsideTermsIsNoDefinitionAndAddsNoTerm(t *testing.T) {
 	list := []Term{{Name: "heartbeat", Definition: "The signal that a session sends.", Where: "terms.md version 1 of ACME-1"}}
 	check := func(markdown string) (Extracted, []Finding) {
-		extracted, err := ExtractDocument("spec.md", 1, markdown)
+		extracted, err := extractDocument("spec.md", 1, markdown)
 		if err != nil {
 			t.Fatalf("ExtractDocument(%q): %v", markdown, err)
 		}
@@ -447,7 +447,7 @@ func TestATermLineOutsideTermsIsNoDefinitionAndAddsNoTerm(t *testing.T) {
 func TestATermLineOutsideTermsThatAnotherDocumentOfTheRequestDefinesIsRefused(t *testing.T) {
 	defined := []Term{{Name: "valve", Definition: "A part that opens.", Where: "verification.md version 2 of ACME-3"}}
 	check := func(markdown string, defined []Term) []Finding {
-		extracted, err := ExtractDocument("spec.md", 1, markdown)
+		extracted, err := extractDocument("spec.md", 1, markdown)
 		if err != nil {
 			t.Fatalf("ExtractDocument(%q): %v", markdown, err)
 		}

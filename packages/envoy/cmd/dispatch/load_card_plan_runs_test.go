@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -66,7 +67,7 @@ func TestLoadedPlanRunStartsFollowVersionNumbers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != 2 {
+	if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != 2 {
 		t.Fatalf("load the two plan versions: loaded %d, error %v", loaded, err)
 	}
 	got := migrateRead[string](t, db, `
@@ -106,7 +107,7 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != want {
+		if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != want {
 			t.Fatalf("loaded %d versions, want %d: %v", loaded, want, err)
 		}
 	}
@@ -143,7 +144,7 @@ func loadVersionsOf(t *testing.T, db *store.Store, plan []any, document string, 
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != len(texts) {
+	if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != len(texts) {
 		t.Fatalf("loaded %d versions, want %d: %v", loaded, len(texts), err)
 	}
 }
@@ -229,7 +230,7 @@ func TestALoadClearsAnEarlierLoadersValueOfAVersionThatDoesNotParse(t *testing.T
 		t.Errorf("starts after the load of version 3 = %s, want %s: the load clears the earlier loader's empty value of version 2, which does not parse", got, want)
 	}
 	blocks := []model.ArtifactBlock{{Type: "plan_task", ID: "review"}}
-	if err := docs.AddVersionTaskIdentities(testwait.Context(t), db.Pool, document, "CARD-1/spec-md", 3, blocks); err != nil || !strings.HasSuffix(blocks[0].BlockID, "#review@3") {
+	if err := docs.AddVersionTaskIdentities(testwait.Context(t), db.Pool, doctext.Go(), document, "CARD-1/spec-md", 3, blocks); err != nil || !strings.HasSuffix(blocks[0].BlockID, "#review@3") {
 		t.Errorf("version 3's task identity is %q, %v; want the run that starts at version 3", blocks[0].BlockID, err)
 	}
 }

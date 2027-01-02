@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -115,7 +116,7 @@ func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
 		}
 		trees[index], _ = withoutAskServerAttributes(tree)
 	}
-	return renderSame(trees[0], trees[1])
+	return sameWriting(context.Background(), doctext.Go(), trees[0], trees[1])
 }
 
 func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {

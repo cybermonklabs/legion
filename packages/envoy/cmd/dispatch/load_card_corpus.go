@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -49,10 +50,11 @@ server's own error or was refused, or the check of the version tables refused th
 statements wrote them, or the server counts no writes), naming why, and nothing of the plan is
 written; 2 when it could not run (no plan, or more than one; a plan it cannot read, or with a key
 it does not know or a step that is not one statement or one version; no DATABASE_URL; a database it
-could not open, migrate, install the block schema into or begin the load on), and nothing of the
-plan is written; 3 when the database may hold part or all of the plan, because the commit failed or
-a step failed with an error that is not the server's answer, such as a reply that never came. The
-code is the load's outcome whether or not the command could write its report.
+could not open, migrate, install the block schema into or begin the load on; DISPATCH_EDITOR_CODE
+on in a build without the editor's code), and nothing of the plan is written; 3 when the database
+may hold part or all of the plan, because the commit failed or a step failed with an error that is
+not the server's answer, such as a reply that never came. The code is the load's outcome whether or
+not the command could write its report.
 `
 
 type loadPlanStep struct {
@@ -67,7 +69,7 @@ type loadPlanVersion struct {
 	CreatedAt  string `json:"created_at"`
 }
 
-func loadCardCorpus(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
+func loadCardCorpus(ctx context.Context, args []string, databaseURL string, codec doctext.Codec, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		return loadCardCorpusSays(out, 0, "%s", loadCardCorpusUsage)
 	}
@@ -89,7 +91,7 @@ func loadCardCorpus(ctx context.Context, args []string, databaseURL string, out,
 		return loadCardCorpusSays(errOut, 2, "load-card-corpus: begin the load: %v\n", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	statements, versions, err := runLoadPlan(ctx, tx, steps)
+	statements, versions, err := runLoadPlan(ctx, tx, codec, steps)
 	switch {
 	case errors.Is(err, errLoadMayBeWritten):
 		return loadCardCorpusSays(errOut, 3, "load-card-corpus: %v\n", err)
@@ -132,7 +134,7 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 	}
 }
 
-func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
+func runLoadPlan(ctx context.Context, tx pgx.Tx, codec doctext.Codec, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
 	var inserts dispatchversions.TransactionInserts
 	added := make(map[string]struct{})
@@ -145,12 +147,16 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 			continue
 		}
 		version := step.Version
+		schemaVersion, err := loadedSchemaVersion(ctx, codec, version.Markdown)
+		if err != nil {
+			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
+		}
 		statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
 			Columns:       `artifact_id, number, created_at`,
 			Values:        `$1::uuid, $2, $3::timestamptz`,
 			Args:          []any{version.ArtifactID, version.Number, version.CreatedAt},
 			Markdown:      version.Markdown,
-			SchemaVersion: loadedSchemaVersion(version.Markdown),
+			SchemaVersion: schemaVersion,
 		})
 		if err != nil {
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
@@ -165,7 +171,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 		return 0, 0, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(added)) {
-		if err := storeLoadedTaskRunStarts(ctx, tx, id); err != nil {
+		if err := storeLoadedTaskRunStarts(ctx, tx, codec, id); err != nil {
 			return 0, 0, fmt.Errorf("record task run starts of loaded document %s: %w", id, err)
 		}
 	}
@@ -175,7 +181,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 	return statements, versions, nil
 }
 
-func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string) error {
+func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string) error {
 	rows, err := tx.Query(ctx, `select number from artifact_versions where artifact_id = $1 order by number`, artifactID)
 	if err != nil {
 		return err
@@ -195,7 +201,11 @@ func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string)
 		}
 		previous = number
 		var stored any
-		if ids, err := loadedTaskIDs(version); err != nil {
+		ids, err := loadedTaskIDs(ctx, codec, version)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return fmt.Errorf("read the tasks of version %d: %w", number, failed)
+		}
+		if err != nil {
 			starts = map[string]int{}
 		} else {
 			starts, err = dispatchversions.TaskRunStartsForWrite(ctx, tx, artifactID, number, ids, &starts)
@@ -215,15 +225,15 @@ func storeLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func loadedTaskIDs(version dispatchversions.Stored) ([]string, error) {
-	if err := version.Admit(); err != nil {
+func loadedTaskIDs(ctx context.Context, codec doctext.Codec, version dispatchversions.Stored) ([]string, error) {
+	if err := version.AdmitWith(ctx, codec); err != nil {
 		return nil, err
 	}
 	if !strings.Contains(version.Text, dispatchversions.PlanTaskBlockType) {
-		_, err := pmdoc.VersionSource(version.Text)
+		_, err := doctext.ReadSource(ctx, codec, version.Text)
 		return nil, err
 	}
-	return dispatchversions.StoredPlanTaskIDs(version.Text)
+	return dispatchversions.StoredPlanTaskIDs(ctx, codec, version.Text)
 }
 
 func stepFailed(err error) error {
@@ -258,9 +268,10 @@ func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
 	return nil
 }
 
-func loadedSchemaVersion(markdown string) int {
-	if tree, err := pmdoc.ParseRendering(markdown); err == nil {
-		return pmdoc.DocumentSince(tree)
+func loadedSchemaVersion(ctx context.Context, codec doctext.Codec, markdown string) (int, error) {
+	tree, _, err := doctext.ReadUnstamped(ctx, codec, markdown)
+	if err != nil {
+		return pmdoc.SchemaVersion(), doctext.Unanswered(ctx, err)
 	}
-	return pmdoc.SchemaVersion()
+	return pmdoc.DocumentSince(tree), nil
 }

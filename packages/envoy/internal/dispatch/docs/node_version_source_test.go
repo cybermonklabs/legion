@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +66,7 @@ func legacyIdentities(t *testing.T, view LegacySourceView) []legacyIdentity {
 
 func buildLegacySource(t *testing.T, version LegacyVersion) LegacySourceView {
 	t.Helper()
-	view, err := BuildLegacySourceView(version)
+	view, err := BuildLegacySourceView(t.Context(), doctext.Go(), version)
 	if err != nil {
 		t.Fatalf("build the source view of version %d of %s: %v", version.Number, version.ArtifactID, err)
 	}
@@ -202,11 +203,11 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
 			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
 		} {
-			if view, err := BuildLegacySourceView(version); err == nil {
+			if view, err := BuildLegacySourceView(t.Context(), doctext.Go(), version); err == nil {
 				t.Errorf("%s: built %+v, want a refusal", name, view)
 			}
 		}
-		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
+		_, err := BuildLegacySourceView(t.Context(), doctext.Go(), LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
 		if !errors.Is(err, ErrDocNewerContent) {
 			t.Errorf("a version holding a block this build does not know = %v, want ErrDocNewerContent", err)
 		}
@@ -296,7 +297,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	defer tx.Rollback(ctx)
 	writtenBefore := historyRowWrites(t, tx)
 	read := func(artifactID string, number int) (LegacySourceView, error) {
-		return ReadLegacySourceView(ctx, tx, artifactID, number)
+		return ReadLegacySourceView(ctx, tx, doctext.Go(), artifactID, number)
 	}
 
 	first, err := read(historyA1, 1)
@@ -409,7 +410,7 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update artifacts set name = 'renamed.md' where id = $1`, historyA1); err != nil {
 		t.Fatalf("rename A1: %v", err)
 	}
-	if later, err := ReadLegacySourceView(ctx, database.Pool, historyA1, 1); err != nil || !reflect.DeepEqual(later, first) {
+	if later, err := ReadLegacySourceView(ctx, database.Pool, doctext.Go(), historyA1, 1); err != nil || !reflect.DeepEqual(later, first) {
 		t.Fatalf("A1 version 1 read after later writes = %+v (%v), want the first read, %+v", later, err, first)
 	}
 }
@@ -452,11 +453,11 @@ func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *test
 		}
 	}
 
-	read, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 1)
+	read, err := ReadLegacySourceView(ctx, database.Pool, doctext.Go(), historyA11, 1)
 	if built := buildLegacySource(t, LegacyVersion{ArtifactID: uuid.MustParse(historyA11), Number: 1, RefKey: "HIST-11/spec", Markdown: markdown}); err != nil || !reflect.DeepEqual(read, built) {
 		t.Fatalf("version 1, declaring schema version %d, = %+v (%v), want what the builder gives its bytes, %+v", reads, read, err, built)
 	}
-	newer, err := ReadLegacySourceView(ctx, database.Pool, historyA11, 2)
+	newer, err := ReadLegacySourceView(ctx, database.Pool, doctext.Go(), historyA11, 2)
 	var refused *NewerContentError
 	if !errors.As(err, &refused) || !errors.Is(err, ErrDocNewerContent) {
 		t.Fatalf("version 2, declaring schema version %d, = %+v (%v), want a NewerContentError", reads+1, newer, err)

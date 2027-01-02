@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,7 +30,8 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 			}
 			sum := refs.BlockTextSum(live[liveBlocks[0].From:liveBlocks[0].To])
 			indexed := []indexedBlock{{id: "p1", typ: "paragraph", sum: sum}, {id: "p2", typ: "paragraph", sum: sum}, {id: "gone", typ: "paragraph", sum: refs.BlockTextSum("Gone.")}}
-			markdown, blocks, _, err := closedVersionBlocks("Foo.\n\nFoo.\n", live, blockOffsetsOf(liveBlocks), indexed)
+			const markdown = "Foo.\n\nFoo.\n"
+			blocks, _, err := closedVersionBlocks(t.Context(), doctext.Go(), markdown, live, blockOffsetsOf(liveBlocks), indexed)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
@@ -92,7 +94,7 @@ func TestClosedVersionBlocksGivesEqualParagraphsTheirRowsBesideALiveDeletion(t *
 	for _, block := range blocks {
 		rows = append(rows, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(text[block.From:block.To])})
 	}
-	_, named, unnamed, err := closedVersionBlocks(stored, live, liveBlocks, rows)
+	named, unnamed, err := closedVersionBlocks(t.Context(), doctext.Go(), stored, live, liveBlocks, rows)
 	if err != nil || unnamed != 0 {
 		t.Fatalf("%d blocks have no ID (%v), want none", unnamed, err)
 	}
@@ -268,11 +270,11 @@ func TestClosedVersionBlocksMatchesRepeatedTextWithNoRowOnlyWhenItsCountsAgree(t
 			if len(liveBlocks) != len(test.live) {
 				t.Fatalf("the live document renders blocks %#v, want %d", liveBlocks, len(test.live))
 			}
-			markdown, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), nil)
+			blocks, _, err := closedVersionBlocks(t.Context(), doctext.Go(), stored, live, blockOffsetsOf(liveBlocks), nil)
 			if err != nil {
 				t.Fatalf("match the version's blocks: %v", err)
 			}
-			ids, texts := heldParagraphs(markdown, blocks)
+			ids, texts := heldParagraphs(stored, blocks)
 			if !slices.Equal(ids, test.ids) || !slices.Equal(texts, test.texts) {
 				t.Fatalf("the version's paragraphs take %v holding %q, want %v holding %q", ids, texts, test.ids, test.texts)
 			}
@@ -294,11 +296,11 @@ func TestClosedVersionBlocksKeepsRepeatedTextInItsPlaceWhenALiveRepeatIsGone(t *
 	if err != nil {
 		t.Fatalf("render the live document: %v", err)
 	}
-	markdown, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rowsOfTree(t, version))
+	blocks, _, err := closedVersionBlocks(t.Context(), doctext.Go(), stored, live, blockOffsetsOf(liveBlocks), rowsOfTree(t, version))
 	if err != nil {
 		t.Fatalf("match the version's blocks: %v", err)
 	}
-	ids, texts := heldParagraphs(markdown, blocks)
+	ids, texts := heldParagraphs(stored, blocks)
 	if want := []string{"a", "s1", "b", "s2", "c"}; !slices.Equal(ids, want) {
 		t.Fatalf("the version's paragraphs take %v holding %q, want %v", ids, texts, want)
 	}
@@ -324,7 +326,7 @@ func TestClosedVersionBlocksFindsAListWhoseMarkerChanged(t *testing.T) {
 		t.Fatalf("render the live document: %v", err)
 	}
 	rows := rowsOfTree(t, document(list("one", "p1", "Same."), list("two", "p2", "Same.")).Children)
-	_, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), rows)
+	blocks, _, err := closedVersionBlocks(t.Context(), doctext.Go(), stored, live, blockOffsetsOf(liveBlocks), rows)
 	if err != nil {
 		t.Fatalf("match the version's blocks: %v", err)
 	}
@@ -435,7 +437,7 @@ func TestTwoLargeTextsAreMatchedInSeconds(t *testing.T) {
 			matched := make(chan match, 1)
 			go func() {
 				start := time.Now()
-				_, blocks, _, err := closedVersionBlocks(stored, live, blockOffsetsOf(liveBlocks), indexed)
+				blocks, _, err := closedVersionBlocks(t.Context(), doctext.Go(), stored, live, blockOffsetsOf(liveBlocks), indexed)
 				matched <- match{blocks: blocks, took: time.Since(start), err: err}
 			}()
 			got, ended := testwait.Within(matched, giveUp)

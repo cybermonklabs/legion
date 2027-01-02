@@ -8,6 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -115,7 +116,7 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			if test.live != nil {
 				source.live, source.liveBlocks = namedBlocks(t, test.live.markdown, test.live.ids...)
 				source.readable = true
-				source.judged = judgeLive(source.latest().holds(source.schema, source.live), source.settling)
+				source.judged = judgeLive(versionHoldsInGo(source.latest(), source.live), source.settling)
 			}
 			if test.rows.markdown != "" {
 				text, blocks := namedBlocks(t, test.rows.markdown, test.rows.ids...)
@@ -123,7 +124,7 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 					source.rows = append(source.rows, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(text[block.From:block.To])})
 				}
 			}
-			markdown, blocks, err := source.windowText()
+			markdown, blocks, err := source.windowText(t.Context(), doctext.Go())
 			var refused lastingRefusal
 			if errors.As(err, &refused); refused != test.refused || refused == "" && !errors.Is(err, test.fails) {
 				t.Fatalf("the choice answered %v, want the reason %q or the error %v", err, test.refused, test.fails)

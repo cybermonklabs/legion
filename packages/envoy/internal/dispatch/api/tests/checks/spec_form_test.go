@@ -45,7 +45,7 @@ func TestParseSpecRoots(t *testing.T) {
 		t.Fatalf("NewSpecForm with an empty item = %v, want a refusal", err)
 	}
 	form, err := apidocuments.NewSpecForm(" ACME-1 , ACME-5", text.ServerOrigins("https://dispatch.example/", nil, nil), documents)
-	if err != nil || !reflect.DeepEqual(form, *core.NewSpecFormForTest(core.SpecFormFieldsForTest{Roots: []string{"ACME-1", "ACME-5"}, Origins: apitest.TestOrigins})) {
+	if err != nil || !reflect.DeepEqual(form, *core.NewSpecFormForTest(core.SpecFormFieldsForTest{Roots: []string{"ACME-1", "ACME-5"}, Origins: apitest.TestOrigins, Codec: documents.Codec()})) {
 		t.Fatalf("NewSpecForm(%q) = %+v, %v; want the roots [ACME-1 ACME-5] and the address with no trailing slash", " ACME-1 , ACME-5", form, err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{SpecForm: &form, Docs: documents})

@@ -223,7 +223,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	compared := c.comparisonOf(ctx, check)
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
+	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, c.server.Deps.Text, check); err != nil {
 		return comparison{}, err
 	}
 	for index := range check.Results {

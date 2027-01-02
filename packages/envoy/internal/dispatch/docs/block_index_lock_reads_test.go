@@ -8,25 +8,43 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type ownerLockTracer struct {
-	mu   sync.Mutex
-	open map[*pgx.Conn]ownerLockHold
-	done []ownerLockHold
+	readings, wholeVersions atomic.Uint64
+	mu                      sync.Mutex
+	open                    map[*pgx.Conn]ownerLockHold
+	done                    []ownerLockHold
 }
 
 type ownerLockHold struct {
-	statements               []string
-	workAtLock, renderedWork uint64
+	statements       []string
+	workAtLock, work uint64
+}
+
+func (u *ownerLockTracer) workDone() uint64 { return pmdoc.RenderWork() + u.readings.Load() }
+
+func (u *ownerLockTracer) codec() doctext.Codec {
+	return doctexttest.Codec{ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+		for _, piece := range pieces {
+			u.readings.Add(1)
+			if piece.Source == doctext.Stored && piece.Place == doctext.Whole {
+				u.wholeVersions.Add(1)
+			}
+		}
+		return doctext.Go().Read(ctx, pieces)
+	}}
 }
 
 func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
@@ -37,7 +55,7 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 		switch {
 		case statement == "commit" || statement == "rollback":
 			if locked {
-				hold.renderedWork = pmdoc.RenderWork() - hold.workAtLock
+				hold.work = u.workDone() - hold.workAtLock
 				u.done = append(u.done, hold)
 				delete(u.open, conn)
 			}
@@ -48,7 +66,7 @@ func (u *ownerLockTracer) sent(conn *pgx.Conn, statements ...string) {
 			if u.open == nil {
 				u.open = map[*pgx.Conn]ownerLockHold{}
 			}
-			u.open[conn] = ownerLockHold{workAtLock: pmdoc.RenderWork()}
+			u.open[conn] = ownerLockHold{workAtLock: u.workDone()}
 		}
 	}
 }
@@ -102,17 +120,18 @@ func TestAPassReadsAndRendersBeforeItTakesTheLock(t *testing.T) {
 	if _, err := pmdoc.Render(tree); err != nil {
 		t.Fatalf("render the document: %v", err)
 	}
-	wholeRender := pmdoc.RenderWork() - before
+	if pmdoc.RenderWork() == before {
+		t.Fatal("the render of the document did no render work, so this test would not see one under the lock")
+	}
 
 	statements := &ownerLockTracer{}
 	passing := blockIndexProcess(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = statements }), "")
-	before = pmdoc.RenderWork()
+	passing.codec = statements.codec()
 	if tick := reconcileBlockIndex(t, passing, ""); tick.Documents != 1 {
 		t.Fatalf("the pass over three versions that no pass indexed: tick = %#v, want one document", tick)
 	}
-	if work := pmdoc.RenderWork() - before; wholeRender == 0 || work < uint64(len(edits))*wholeRender {
-		t.Fatalf("the pass did render work of %d, and the render of one whole version is work of %d: want each of %d versions rendered, or this test proves nothing",
-			work, wholeRender, len(edits))
+	if read := statements.wholeVersions.Load(); read < uint64(len(edits)) {
+		t.Fatalf("the pass read %d whole versions: want each of the %d that no pass indexed, or this test proves nothing", read, len(edits))
 	}
 	if version := blockIndexAt(t, database, document); version == nil || *version != 4 {
 		t.Fatalf("the blocks stand at version %v after the pass, want 4", version)
@@ -122,9 +141,8 @@ func TestAPassReadsAndRendersBeforeItTakesTheLock(t *testing.T) {
 	if len(passes) != 1 {
 		t.Fatalf("%d transactions under an owner's lock recorded an indexed version, want the pass's one", len(passes))
 	}
-	if work := passes[0].renderedWork; work != 0 {
-		t.Errorf("under the lock, the pass did render work of %d on the paragraph that no edit changed, which only the render of a whole version reaches (work of %d each): want none",
-			work, wholeRender)
+	if work := passes[0].work; work != 0 {
+		t.Errorf("under the lock, the pass read or rendered %d times: want none", work)
 	}
 	versionText := regexp.MustCompile(`artifact_version_text\(`)
 	event := regexp.MustCompile(`(?i)\b(from|join)\s+events\b`)

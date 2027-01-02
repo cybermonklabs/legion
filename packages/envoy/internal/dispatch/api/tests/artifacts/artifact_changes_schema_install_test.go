@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -29,7 +30,7 @@ func TestAHistoryPreviewInstallsOvertakeComparesUnderOneSchema(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, uncreatable))
 			reads, made := 0, 0
-			changes, err := documents.CompareVersionsForTest(t.Context(), before, after, func(int) {
+			changes, err := documents.CompareVersionsForTest(t.Context(), doctext.Go(), "", before, after, func(int) {
 				if reads++; reads%2 == 1 && made < len(installs) {
 					made++
 					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, installs[made-1])); err != nil {
@@ -40,7 +41,7 @@ func TestAHistoryPreviewInstallsOvertakeComparesUnderOneSchema(t *testing.T) {
 			if err != nil || made != len(installs) {
 				t.Fatalf("the preview across %d installs answered %v after %d of them", len(installs), err, made)
 			}
-			want, err := documents.CompareVersionsForTest(t.Context(), before, after, nil)
+			want, err := documents.CompareVersionsForTest(t.Context(), doctext.Go(), "", before, after, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

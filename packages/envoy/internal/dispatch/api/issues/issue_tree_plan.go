@@ -67,7 +67,7 @@ func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	}
 	used := len(frame) + 1
 	var digits [20]byte
-	textSource := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
+	textSource := IssueTreeTextSource{Query: tx, Codec: s.Deps.Text, Trees: texttrees.Wanted(r)}
 	for i := start; i < end; i++ {
 		node := &plan.Nodes[i]
 		links := plan.Pointers[node.ID]

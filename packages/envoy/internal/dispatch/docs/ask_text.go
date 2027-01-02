@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -231,14 +232,14 @@ func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) 
 }
 
 func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool) (AskedText, error) {
-	tree, err := ReadStoredVersion(stored)
-	if errors.Is(err, ErrDocNewerContent) {
+	tree, err := ReadStoredVersion(ctx, s.codec, artifactID, stored)
+	if errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrServiceUnavailable) {
 		return AskedText{}, err
 	}
 	if err != nil {
-		return AskedText{}, unloadable
+		return AskedText{}, cmp.Or(ctx.Err(), unloadable)
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, false, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, nil, kept)
 }
 
 func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
@@ -249,21 +250,26 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 	}
 	lineFed := stored
 	lineFed.Text = lineending.ToLF(markdown)
-	tree, err := ReadStoredVersion(lineFed)
+	tree, source, err := readVersionAndPlaces(ctx, s.codec, artifactID, lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept)
+	if !withBlocks {
+		return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, nil, kept)
+	}
+	return s.servedText(ctx, artifactID, AskedText{Markdown: lineFed.Text, Kept: markdown}, tree, func() ([]pmdoc.BlockOffset, error) { return pmdoc.StoredOffsets(tree, source) }, kept)
 }
 
-func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
+func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, places func() ([]pmdoc.BlockOffset, error), kept bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
-	text.Kept = text.Markdown
+	text.Kept = cmp.Or(text.Kept, text.Markdown)
 	served, took := servedAskTree(tree, kept)
 	var err error
 	switch {
-	case withBlocks:
+	case places != nil && took:
 		text.Markdown, text.Blocks, err = documentBlocks(served)
+	case places != nil:
+		text.Blocks, err = blocksInPlace(tree, text.Markdown, places)
 	case took:
 		text.Markdown, err = documentMarkdown(served)
 	}
@@ -274,6 +280,15 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 		return AskedText{}, err
 	}
 	return text, nil
+}
+
+func blocksInPlace(tree *pmdoc.Node, markdown string, places func() ([]pmdoc.BlockOffset, error)) ([]model.ArtifactBlock, error) {
+	offsets, err := places()
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	document, err := listDocument(tree, &layoutRendering{markdown: markdown, offsets: offsets})
+	return document.blocks, err
 }
 
 func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node) ([]model.TextAsk, error) {

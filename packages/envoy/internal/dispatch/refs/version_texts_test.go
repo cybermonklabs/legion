@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,10 +99,10 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "b"); err != nil || !held || text != "version 2" {
+	if text, held, err := cache.BlockText(ctx, storeUnread{t}, doctext.Go(), document, 2, "b"); err != nil || !held || text != "version 2" {
 		t.Fatalf("block b of held version 2 answers %q, held %t, error %v, want %q", text, held, err, "version 2")
 	}
-	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "c"); err != nil || held || text != "" {
+	if text, held, err := cache.BlockText(ctx, storeUnread{t}, doctext.Go(), document, 2, "c"); err != nil || held || text != "" {
 		t.Fatalf("block c of held version 2, which it does not hold, answers %q, held %t, error %v, want no text", text, held, err)
 	}
 	if parses := cache.Parses(); parses != 0 {
@@ -110,7 +112,7 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	other := versionKey{artifactID: document, version: versionTextsHeld + 3, schema: pmdoc.Schema{}}
 	cache.put(other, texts(other.version))
 	asked := 0
-	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, document, other.version, "b"); err == nil || asked != 1 {
+	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, doctext.Go(), document, other.version, "b"); err == nil || asked != 1 {
 		t.Fatalf("block b of version %d, held under another schema alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under the served schema makes",
 			other.version, text, err, asked)
 	}
@@ -144,7 +146,7 @@ func TestAVersionThatCannotBeReadIsNeverAVersionWithoutTheBlock(t *testing.T) {
 	unreadableStore := storeOfOneVersion{row: storedVersionRow{number: 4, text: "<div>\nblock HTML\n</div>\n"}}
 	var cache VersionTexts
 	for _, when := range []string{"read from the store", "read from the cache"} {
-		_, held, err := cache.BlockText(context.Background(), unreadableStore, document, 4, "b")
+		_, held, err := cache.BlockText(context.Background(), unreadableStore, doctext.Go(), document, 4, "b")
 		var unreadable *UnreadableVersionError
 		if held || !errors.As(err, &unreadable) || unreadable.ArtifactID != document || unreadable.Version != 4 || unreadable.Cause == nil {
 			t.Fatalf("a block of an unreadable version, %s, answers held %t and %v; want an error that names version 4 of %s and why it cannot be read",
@@ -156,50 +158,41 @@ func TestAVersionThatCannotBeReadIsNeverAVersionWithoutTheBlock(t *testing.T) {
 	}
 }
 
-func renderedBlockText(t *testing.T, markdown, blockID string) string {
-	t.Helper()
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatal(err)
+func TestAVersionWithoutAnAnswerIsReadAgain(t *testing.T) {
+	t.Parallel()
+	const document, text = "00000000-0000-4000-8000-000000000004", ":::requirement{ #r1 }\n__Strong__ words.\n:::"
+	store := storeOfOneVersion{row: storedVersionRow{number: 1, text: text + "\n"}}
+	var cache VersionTexts
+	_, held, err := cache.BlockText(context.Background(), store, doctexttest.Failing(doctext.ErrUnavailable), document, 1, "r1")
+	if unreadable := (*UnreadableVersionError)(nil); held || !errors.Is(err, doctext.ErrUnavailable) || errors.As(err, &unreadable) {
+		t.Fatalf("a read without an answer says held %t and %v, want ErrUnavailable and no word about the version", held, err)
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		t.Fatal(err)
+	if got, held, err := cache.BlockText(context.Background(), store, doctext.Go(), document, 1, "r1"); err != nil || !held || got != text {
+		t.Errorf("the read after it answers %q, held %t, %v; want the block as the version stores it, %q", got, held, err, text)
 	}
-	for _, offset := range offsets {
-		if offset.ID == blockID {
-			return rendered[offset.From:offset.To]
-		}
-	}
-	t.Fatalf("the rendering holds no block %s", blockID)
-	return ""
 }
 
-// A block's text read from a version after a schema install that keeps the schema's version and
-// respells the block answers the installed schema's rendering of the block.
+// A version that the block schema of its first read refuses is read again after the install of one that
+// knows its blocks.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestABlockTextReadAfterASchemaInstallAnswersTheInstalledSchemasRendering(t *testing.T) {
-	const document = "00000000-0000-4000-8000-000000000002"
-	const markdown = ":::callout{#c1}\nInside the callout.\n:::\n\nA paragraph.\n"
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	versionStore := storeOfOneVersion{row: storedVersionRow{number: 1, text: markdown}}
+	const document, block = "00000000-0000-4000-8000-000000000002", ":::callout{#c1}\nInside the callout.\n:::"
+	known := pmdoctest.CalloutKindCreatableSince(t, 1)
+	unknown := known
+	unknown.Types = slices.DeleteFunc(slices.Clone(known.Types), func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "callout" })
+	pmdoctest.UseBlockSchema(t, unknown)
+	versionStore := storeOfOneVersion{row: storedVersionRow{number: 1, text: block + "\n\nA paragraph.\n"}}
 	var cache VersionTexts
-	before, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1")
-	if err != nil || !held || before != renderedBlockText(t, markdown, "c1") {
-		t.Fatalf("block c1 before the install answers %q, held %t, error %v; want %q", before, held, err, renderedBlockText(t, markdown, "c1"))
+	_, held, err := cache.BlockText(context.Background(), versionStore, doctext.Go(), document, 1, "c1")
+	if unreadable := (*UnreadableVersionError)(nil); held || !errors.As(err, &unreadable) {
+		t.Fatalf("block c1 under a schema without callouts answers held %t, error %v; want an UnreadableVersionError", held, err)
 	}
-	installed := pmdoc.SchemaVersion()
-	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
+	if err := pmdoc.Install(known); err != nil {
+		t.Fatalf("install the schema that knows the callout: %v", err)
 	}
-	want := renderedBlockText(t, markdown, "c1")
-	if pmdoc.SchemaVersion() != installed || want == before {
-		t.Fatalf("the install moved the schema version from %d to %d and the block's rendering from %q to %q; want the same version and another rendering",
-			installed, pmdoc.SchemaVersion(), before, want)
-	}
-	if got, held, err := cache.BlockText(context.Background(), versionStore, document, 1, "c1"); err != nil || !held || got != want {
-		t.Errorf("block c1 after the install answers %q, held %t, error %v; want the installed schema's %q", got, held, err, want)
+	if got, held, err := cache.BlockText(context.Background(), versionStore, doctext.Go(), document, 1, "c1"); err != nil || !held || got != block {
+		t.Errorf("block c1 after the install answers %q, held %t, error %v; want %q", got, held, err, block)
 	}
 }
 
@@ -225,7 +218,7 @@ func TestAVersionTextReadBegunBeforeClearKeepsNoText(t *testing.T) {
 	var cache VersionTexts
 	read := func(q store.Queryer, want string) {
 		t.Helper()
-		if text, held, err := cache.BlockText(context.Background(), q, document, 1, "r1"); err != nil || !held || !strings.Contains(text, want) {
+		if text, held, err := cache.BlockText(context.Background(), q, doctext.Go(), document, 1, "r1"); err != nil || !held || !strings.Contains(text, want) {
 			t.Fatalf("block r1 answers %q, held %t, error %v; want %q", text, held, err, want)
 		}
 	}

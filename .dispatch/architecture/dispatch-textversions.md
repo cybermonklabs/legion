@@ -3,6 +3,7 @@ title: Keyword fill of past text versions
 parent: dispatch-search
 depends_on:
   clock: build
+  dispatch-doctext: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-lib: build

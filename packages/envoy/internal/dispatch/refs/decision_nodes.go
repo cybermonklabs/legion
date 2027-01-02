@@ -414,7 +414,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 		}
 		d.blocks.numberHeld(blocks)
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
+	d.held = BlockIndex{blocks: blocks, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
 }
 
@@ -564,7 +564,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 		return OpenedAskTies{}, err
 	}
 	plan.stated = graphstore.Uncaused{Tuples: tuples}
-	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
+	plan.held = BlockIndex{blocks: index.blocks, links: held, stand: index.stand, placed: index.placed}
 	reached := make(map[Target]struct{}, len(plan.blocks.moved))
 	for _, target := range plan.blocks.moved {
 		reached[target] = struct{}{}
@@ -679,7 +679,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.nodeType(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	if err := b.planTextSince(ctx, q, index, nil); err != nil {
+	if err := b.planTextSince(ctx, q, index, VersionBlocks{Markdown: markdown}, nodes); err != nil {
 		return QuestionCitations{}, err
 	}
 	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, typed.askParents, added, record.Writer)
@@ -694,7 +694,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	plan.stated = graphstore.PlanUncaused(placed, nil)
 	plan.stated.Tuples = slices.Concat(members, parents, links)
 	b.stated = plan.stated
-	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
+	plan.held = BlockIndex{blocks: held, links: heldLinks, stand: index.stand, placed: placement}
 	return plan, nil
 }
 

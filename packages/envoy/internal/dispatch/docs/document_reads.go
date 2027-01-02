@@ -262,7 +262,9 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	return rendered.markdown, rendered.blocks, nil
 }
 
-func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
+func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) { return listDocument(tree, nil) }
+
+func listDocument(tree *pmdoc.Node, rendered *layoutRendering) (renderedDocument, error) {
 	valid, err := pmdoc.ValidateDocument(tree, "TableRows")
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
@@ -271,7 +273,7 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return assembleRenderedBlocks(valid, rows, nil)
+	return assembleRenderedBlocks(valid, rows, rendered)
 }
 
 type renderedDocument struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -262,7 +263,7 @@ const versionSchemaVersion = 1
 
 func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
-	ids, err := versions.StoredPlanTaskIDs(markdown)
+	ids, err := versions.StoredPlanTaskIDs(t.Context(), doctext.Go(), markdown)
 	if err != nil {
 		t.Fatalf("read plan tasks for version %d of %s's primary document: %v", number, issue.Key, err)
 	}

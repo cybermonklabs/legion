@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
@@ -40,12 +41,12 @@ func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	readFailure := errors.New("historical check text read failed")
 	q := &checkWordsQueryer{historicalError: readFailure}
 	var memo checkkit.CheckWordsMemoForTest
-	moved, err := checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
+	moved, err := checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, doctext.Go(), check, result)
 	if !errors.Is(err, readFailure) {
 		t.Fatalf("moved %t, error %v; want the historical read error", moved, err)
 	}
 	q.historicalError = nil
-	moved, err = checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, check, result)
+	moved, err = checkkit.CheckWordsMemoCheckWordsMovedForTest(&memo, t.Context(), q, doctext.Go(), check, result)
 	if err != nil || moved {
 		t.Fatalf("after retry: moved %t, error %v; want false and no error", moved, err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -166,7 +167,7 @@ func (s *Server) IssueMilestoneMembers(ctx context.Context, issue string) ([]Mil
 	if err != nil {
 		return nil, err
 	}
-	tasks, err := milestoneTaskKeys(ctx, tx, issue)
+	tasks, err := milestoneTaskKeys(ctx, tx, s.Deps.Text, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +279,7 @@ func (s *Server) commitMilestones(ctx context.Context, issue string, writer core
 	if err != nil {
 		return result, err
 	}
-	tasks, err := milestoneTaskKeys(ctx, tx, issue)
+	tasks, err := milestoneTaskKeys(ctx, tx, s.Deps.Text, issue)
 	if err != nil {
 		return result, err
 	}
@@ -619,7 +620,7 @@ func checkMilestoneTasks(keys []string, assigned map[string]string, id string, t
 	return nil
 }
 
-func milestoneTaskKeys(ctx context.Context, q store.Queryer, issue string) ([]string, error) {
+func milestoneTaskKeys(ctx context.Context, q store.Queryer, codec doctext.Codec, issue string) ([]string, error) {
 	plan, err := workflowstore.NewestPlan(ctx, q, issue)
 	if err != nil {
 		return nil, err
@@ -628,7 +629,7 @@ func milestoneTaskKeys(ctx context.Context, q store.Queryer, issue string) ([]st
 	if plan != nil && plan.Document != nil {
 		selected = plan.Document.ArtifactID
 	}
-	document, err := documentkit.ReadIssuePlanDocument(ctx, q, issue, selected)
+	document, err := documentkit.ReadIssuePlanDocument(ctx, q, codec, issue, selected)
 	if err != nil {
 		return nil, err
 	}

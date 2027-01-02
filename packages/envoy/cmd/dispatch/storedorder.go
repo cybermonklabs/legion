@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -29,7 +30,7 @@ func (a *artifactFlags) Set(value string) error {
 	return nil
 }
 
-func storedOrder(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+func storedOrder(ctx context.Context, args []string, databaseURL string, codec doctext.Codec, out io.Writer) int {
 	flags := flag.NewFlagSet("stored-order", flag.ContinueOnError)
 	flags.SetOutput(out)
 	var artifacts artifactFlags
@@ -75,7 +76,7 @@ func storedOrder(ctx context.Context, args []string, databaseURL string, out io.
 	exitCode := 0
 	var clean, mismatched, refused, failed, unchecked int
 	for _, id := range ids {
-		report, err := docs.CheckStoredOrder(ctx, database.Pool, id, from)
+		report, err := docs.CheckStoredOrder(ctx, database.Pool, codec, id, from)
 		if err != nil {
 			fmt.Fprintf(out, "stored-order: %s error (%v)\n", id, err)
 			failed++

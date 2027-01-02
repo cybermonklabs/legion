@@ -1,0 +1,133 @@
+{
+	"internal/dispatch/api/asks/route_api_v1_asks_{id}+patch.go": {
+		"_": [
+			"pmdoc.PlainTextEscapeWeight",
+			"pmdoc.PlainTextLineFeedWeight"
+		]
+	},
+	"internal/dispatch/api/core/checkkit/results_check_words.go": {
+		"checkTextsOfTree": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/api/core/checkkit/results_settled_check.go": {
+		"LiveCheckBlocks": [
+			"pmdoc.RenderWithBlockOffsets"
+		],
+		"ProjectedCheckBlocks": [
+			"pmdoc.RenderWithBlockOffsets"
+		],
+		"SeedPreparedCheckWords": [
+			"pmdoc.RenderWithBlockOffsets"
+		],
+		"stampChecksFromStoredVersion": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/api/core/documentkit/coverage.go": {
+		"ParseTypedBlocks": [
+			"pmdoc.ParseRendering"
+		]
+	},
+	"internal/dispatch/api/core/documentkit/results.go": {
+		"blockContent": [
+			"pmdoc.Render"
+		]
+	},
+	"internal/dispatch/api/core/documentkit/write_advice.go": {
+		"readDocumentBlocks": [
+			"pmdoc.ParseRendering"
+		]
+	},
+	"internal/dispatch/api/core/reference_targets.go": {
+		"BlockTextContent": [
+			"pmdoc.ParseRendering"
+		]
+	},
+	"internal/dispatch/api/documents/artifact_changes.go": {
+		"readCutVersion": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/api/graph/graphkit/block_footnotes.go": {
+		"footnoteParseUnder": [
+			"pmdoc.ParseRendering"
+		],
+		"footnotesCalledIn": [
+			"pmdoc.FootnoteLabelKeys.Written",
+			"pmdoc.KeyFootnoteLabels"
+		],
+		"nestedBlocks": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/api/graph/graphkit/duplicates.go": {
+		"storedMarkdown": [
+			"pmdoc.ParseWritten",
+			"pmdoc.Render"
+		]
+	},
+	"internal/dispatch/checkapply/verification.go": {
+		"RequiredWords": [
+			"pmdoc.Render"
+		]
+	},
+	"internal/dispatch/docs/ask_block_text.go": {
+		"AskBlockWording": [
+			"pmdoc.Parse"
+		],
+		"Service.SetAskBlockText": [
+			"pmdoc.NewWriteBudget"
+		],
+		"parsedBlockBody": [
+			"docs.renderTree",
+			"pmdoc.ParseFragmentHolding"
+		],
+		"questionBlocks": [
+			"pmdoc.WriteBudget.RefusePlainText"
+		],
+		"questionMarkdownBlocks": [
+			"pmdoc.ParseFragmentHolding"
+		],
+		"questionMarkdownOf": [
+			"docs.renderTree"
+		],
+		"renderBlock": [
+			"pmdoc.Render"
+		],
+		"verifyAskBlockRoundTrip": [
+			"docs.renderTree",
+			"pmdoc.ParseRendering"
+		],
+		"writeDecidedWording": [
+			"pmdoc.NewWriteBudget"
+		]
+	},
+	"internal/dispatch/docs/ask_blocks.go": {
+		"newAskMarkdown": [
+			"pmdoc.NewSpanBudget",
+			"pmdoc.SpanBudget.Render"
+		]
+	},
+	"internal/dispatch/docs/ask_option_keep.go": {
+		"LostOptionWords": [
+			"pmdoc.Parse"
+		]
+	},
+	"internal/dispatch/docs/ask_option_merge.go": {
+		"editedOptionList": [
+			"pmdoc.NewWriteBudget",
+			"pmdoc.WriteBudget.RefusePlainText"
+		]
+	},
+	"internal/dispatch/docs/ci_check.go": {
+		"checkWords.of": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
+	"internal/dispatch/refs/decision_nodes.go": {
+		"DecisionWords": [
+			"pmdoc.Render"
+		]
+	}
+}

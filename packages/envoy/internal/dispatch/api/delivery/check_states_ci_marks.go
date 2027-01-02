@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -58,29 +59,30 @@ func (c *checkStatesSettler) checksVersions(ctx context.Context, issues []string
 	return versions, nil
 }
 
-func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read checksVersion, checks []displaymodel.CheckBlock) *checksVersion {
+func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read checksVersion, checks []displaymodel.CheckBlock) (*checksVersion, error) {
 	if slices.ContainsFunc(checks, namesCICheck) {
-		return nil
+		return nil, nil
 	}
 	if read.artifact == "" || read.approved != 0 {
-		return &read
+		return &read, nil
 	}
 	if read.version == 0 {
-		return nil
+		return nil, nil
 	}
-	stored, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, read.artifact, read.version, "", nil)
+	stored, err := checkkit.ApprovedCheckBlocks(ctx, c.pool, c.docs.Codec(), read.artifact, read.version, "", nil)
 	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: read whether an issue's checks rest on CI; its next CI fact settles it", "issue", issue, "error", err)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return nil, failed
 		}
-		return nil
+		slog.Warn("dispatch: read whether an issue's checks rest on CI; its next CI fact settles it", "issue", issue, "error", err)
+		return nil, nil
 	}
 	if slices.ContainsFunc(stored, func(check displaymodel.CheckBlock) bool {
 		return check.When == docs.CheckWhenBeforeMerge && namesCICheck(check)
 	}) {
-		return nil
+		return nil, nil
 	}
-	return &read
+	return &read, nil
 }
 
 func (c *checkStatesSettler) dropCIMarks(ctx context.Context) error {

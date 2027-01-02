@@ -1,0 +1,35 @@
+{
+	"internal/dispatch/docs/ask_inline_code.go": {
+		"codeSpansOf": [
+			"pmdoc.CodeSpanPadded"
+		]
+	},
+	"internal/dispatch/docs/edit_table_anchors.go": {
+		"tableColumnMarks": [
+			"pmdoc.ValidDocument.TableColumnMarks"
+		],
+		"tableRowMarks": [
+			"pmdoc.ValidDocument.TableRowMarks"
+		]
+	},
+	"internal/dispatch/docs/version_reads.go": {
+		"versionHolds": [
+			"pmdoc.MayHold"
+		]
+	},
+	"internal/dispatch/pmdoc/gen/renderblocks/main.go": {
+		"run": [
+			"pmdoc.Render"
+		]
+	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"documentVersionSteps": [
+			"pmdoc.ParseRendering"
+		]
+	},
+	"loadtest/replay_reconstruct.go": {
+		"askBlockIDs": [
+			"pmdoc.QuestionBlocks"
+		]
+	}
+}

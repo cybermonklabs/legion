@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -291,9 +292,9 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 		{"a block added beside the removal", approvedText, prose + ownBare + ownBody + "\n" + openBare + openBody + "\nA new paragraph.\n", false},
 		{"a block the approved version held removed", approvedText, prose + ownBare + ownBody, false},
 		{"nothing a case takes out: neither version holds the attributes", prose + ownBare + ownBody + "\n" + openBare + openBody, prose + ownBare + ownBody + "\n" + openBare + openBody, false},
-		{"approved bytes this build does not render so", strings.Replace(approvedText, "# Rollout\n\n", "Rollout\n=======\n\n", 1), prose + ownBare + ownBody + "\n" + openBare + openBody, false},
+		{"the attributes dropped from approved bytes in another spelling", strings.Replace(approvedText, "# Rollout\n\n", "Rollout\n=======\n\n", 1), prose + ownBare + ownBody + "\n" + openBare + openBody, true},
 	} {
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version)})
+		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: doctext.Text{Markdown: test.approved}, version: parse(test.version)})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -365,7 +366,7 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
 		change, carried, err := carryVerdict(carryInput{
-			approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), approverAnswered: test.approverAnswered,
+			approved: parse(test.approved), approvedText: doctext.Text{Markdown: test.approved}, version: parse(test.version), approverAnswered: test.approverAnswered,
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
@@ -477,7 +478,7 @@ func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) 
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), answered: test.answered})
+		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: doctext.Text{Markdown: test.approved}, version: parse(test.version), answered: test.answered})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -1093,7 +1094,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	if _, err := service.NamedVersion(joinedCtx, artifactID, "A second version of the same document", agent); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the second version of the document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
-	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
+	if err := CarryUploadedApproval(joinedCtx, tx, doctext.Go(), service.events, formKept, artifactID, restored.Version, "Context\n", nil); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's carry over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
 }

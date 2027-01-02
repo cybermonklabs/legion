@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -66,10 +65,6 @@ func RenderingOf(stored string) (rendering string, read bool, err error) {
 
 func SameRendering(a, b string) bool {
 	return withoutFinalLineFeeds(a) == withoutFinalLineFeeds(b)
-}
-
-func RenderingSum(rendering string) [sha256.Size]byte {
-	return sha256.Sum256([]byte(withoutFinalLineFeeds(rendering)))
 }
 
 func withoutFinalLineFeeds(rendering string) string {

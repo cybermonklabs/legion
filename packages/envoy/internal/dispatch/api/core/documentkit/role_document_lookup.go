@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,7 +36,7 @@ type IssuePlanDocument struct {
 // ReadIssuePlanDocument reads the newest version of the selected plan's document.
 // If the selected plan names no document, it reads the issue's plan role instead.
 // A nil result leaves the caller to use the selected plan's stored tasks.
-func ReadIssuePlanDocument(ctx context.Context, q store.Queryer, issue, selectedArtifactID string) (*IssuePlanDocument, error) {
+func ReadIssuePlanDocument(ctx context.Context, q store.Queryer, codec doctext.Codec, issue, selectedArtifactID string) (*IssuePlanDocument, error) {
 	const columns = `select artifacts.id::text, artifacts.ref_key`
 	var row pgx.Row
 	if selectedArtifactID != "" {
@@ -59,7 +60,7 @@ func ReadIssuePlanDocument(ctx context.Context, q store.Queryer, issue, selected
 	if err != nil {
 		return nil, err
 	}
-	doc.Markdown, doc.Blocks, err = docs.VersionBlocks(doc.ID, stored)
+	doc.Markdown, doc.Blocks, err = docs.VersionBlocks(ctx, codec, doc.ID, stored)
 	if err != nil {
 		return nil, err
 	}

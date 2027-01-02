@@ -575,6 +575,18 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 # keep
 _DISPATCH_TEST_PARTS = [
     dict(
+        cases = ["TestTheHeadServesOnTheDroppedSchema"],
+        rule = dict(
+            name = "dispatch_dropped_schema_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestAFixedAnswerCarriesEachHeaderOfAnOrdinaryRefusal"],
         rule = dict(
             name = "dispatch_fixed_answer_headers_test",

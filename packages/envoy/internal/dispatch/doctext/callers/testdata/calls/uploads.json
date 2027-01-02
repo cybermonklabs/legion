@@ -1,0 +1,45 @@
+{
+	"internal/dispatch/docs/image_links_fit.go": {
+		"fitWithoutImageLinks": [
+			"docs.renderTree",
+			"docs.renderTreeWithLayout"
+		],
+		"uploadReading.withoutImageLinksWhereTooLarge": [
+			"pmdoc.ParseWrittenWithoutImageLinks"
+		]
+	},
+	"internal/dispatch/docs/tree.go": {
+		"checkedInput": [
+			"pmdoc.Layout.Reading",
+			"pmdoc.TextReading.Known",
+			"pmdoc.TextReading.Size"
+		],
+		"parseWrittenReplacing": [
+			"pmdoc.ParseWritten"
+		],
+		"renderedTree.readAs": [
+			"pmdoc.Layout.WithReading",
+			"pmdoc.WrittenReadBack.AsStored"
+		],
+		"writtenInput": [
+			"docs.renderTreeWithLayout",
+			"pmdoc.WrittenReadBack.Rendering"
+		]
+	},
+	"internal/dispatch/docs/upload_anchors.go": {
+		"uploadAnchors.compare": [
+			"pmdoc.UnchangedUploadedBlock"
+		]
+	},
+	"internal/dispatch/docs/whole_text_writes.go": {
+		"ReplacementRendering": [
+			"pmdoc.ParseWrittenAsReplacement"
+		],
+		"SeedRendering": [
+			"pmdoc.ParseWrittenToCheck"
+		],
+		"Service.ReplaceText": [
+			"pmdoc.ParseWritten"
+		]
+	}
+}

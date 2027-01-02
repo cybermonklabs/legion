@@ -7,52 +7,11 @@ import (
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
-
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type TaskProgress struct {
 	Done  int
 	Total int
-}
-
-var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
-
-func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
-	defer recoverPanic(&progress, &err, "counting task items")
-	unmarked, _ := text.WithoutLeadingMark(markdown)
-	source := []byte(lineending.ToLF(unmarked))
-	if !taskBox.Match(source) {
-		return TaskProgress{}, nil
-	}
-	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
-	if err != nil {
-		return TaskProgress{}, err
-	}
-	err = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		item, ok := node.(*ast.ListItem)
-		if !ok {
-			return ast.WalkContinue, nil
-		}
-		checkbox := taskCheckbox(item)
-		if checkbox == nil {
-			return ast.WalkContinue, nil
-		}
-		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
-			return ast.WalkContinue, nil
-		}
-		progress.Total++
-		if checkbox.IsChecked {
-			progress.Done++
-		}
-		return ast.WalkContinue, nil
-	})
-	return progress, err
 }
 
 func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {

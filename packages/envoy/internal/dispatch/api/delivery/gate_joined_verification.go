@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 type joinedLiveVerification struct {
@@ -63,25 +64,25 @@ func (s *Server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 		if len(versions) == 0 || versions[0] == 0 {
 			return false, nil
 		}
-		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, artifact.ID, versions[0], "", nil)
+		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, s.Deps.Text, artifact.ID, versions[0], "", nil)
 		if err != nil {
 			return false, err
 		}
 		proof.Checks = proof.ChecksFor(repo, checkkit.CheckapplyChecks(checks))
-		holds, err := joinedVerificationResultsHold(ctx, tx, issue, *proof, results)
+		holds, err := joinedVerificationResultsHold(ctx, tx, s.Deps.Text, issue, *proof, results)
 		if err != nil || !holds {
 			return holds, err
 		}
 	}
 	for _, version := range versions {
 		if version == 0 {
-			holds, err := joinedLiveVerificationHolds(ctx, tx, issue, repo, *proof, mergeUpper, live)
+			holds, err := joinedLiveVerificationHolds(ctx, tx, s.Deps.Text, issue, repo, *proof, mergeUpper, live)
 			if err != nil || !holds {
 				return holds, err
 			}
 			continue
 		}
-		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, artifact.ID, version, "", nil)
+		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, s.Deps.Text, artifact.ID, version, "", nil)
 		if err != nil || !proof.Matches(repo, checkkit.CheckapplyChecks(checks)) {
 			return false, err
 		}
@@ -89,7 +90,7 @@ func (s *Server) joinedVerificationHolds(ctx context.Context, tx pgx.Tx, issue, 
 	return true, nil
 }
 
-func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, issue string, proof checkapply.VerificationBasis, results []string) (bool, error) {
+func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, codec doctext.Codec, issue string, proof checkapply.VerificationBasis, results []string) (bool, error) {
 	if len(results) == 0 {
 		return true, nil
 	}
@@ -98,7 +99,7 @@ func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, issue string,
 		return false, err
 	}
 	for _, result := range prior {
-		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, proof.Artifact, result.Version, result.Block, nil)
+		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, codec, proof.Artifact, result.Version, result.Block, nil)
 		if err != nil {
 			return false, err
 		}
@@ -109,7 +110,7 @@ func joinedVerificationResultsHold(ctx context.Context, tx pgx.Tx, issue string,
 	return true, nil
 }
 
-func joinedLiveVerificationHolds(ctx context.Context, tx pgx.Tx, issue, repo string, proof checkapply.VerificationBasis, mergeUpper time.Time, live *joinedLiveVerification) (bool, error) {
+func joinedLiveVerificationHolds(ctx context.Context, tx pgx.Tx, codec doctext.Codec, issue, repo string, proof checkapply.VerificationBasis, mergeUpper time.Time, live *joinedLiveVerification) (bool, error) {
 	if live == nil {
 		return false, &joinedLiveVerification{artifact: proof.Artifact}
 	}
@@ -124,7 +125,7 @@ func joinedLiveVerificationHolds(ctx context.Context, tx pgx.Tx, issue, repo str
 	// version applies on the proof's branch.
 	latest := proof
 	for _, v := range versions {
-		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, proof.Artifact, v.Number, "", nil)
+		checks, err := checkkit.ApprovedCheckBlocks(ctx, tx, codec, proof.Artifact, v.Number, "", nil)
 		if err != nil {
 			return false, err
 		}

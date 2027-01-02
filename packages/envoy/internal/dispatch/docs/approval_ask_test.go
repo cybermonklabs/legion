@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -76,7 +77,7 @@ func TestMovingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T)
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}
 	mover := model.Actor{Kind: "user", ID: "alice"}
-	if err := MoveApprovalAsk(ctx, tx, events.NewBroker(), artifactID, model.Version{Number: 2}, "# Second", mover, true); !errors.Is(err, writequeue.ErrNoQueue) {
+	if err := MoveApprovalAsk(ctx, tx, doctext.Go(), events.NewBroker(), artifactID, model.Version{Number: 2}, "# Second", mover, true); !errors.Is(err, writequeue.ErrNoQueue) {
 		t.Fatalf("moving an approval request with no ledger = %v, want writequeue.ErrNoQueue", err)
 	}
 	var stored string

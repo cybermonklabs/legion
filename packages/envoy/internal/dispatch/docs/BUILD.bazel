@@ -97,6 +97,7 @@ go_library(
         "mutation.go",
         "new_document.go",
         "new_document_testhooks.go",
+        "no_answer.go",
         "node_version_source_testhooks.go",
         "nohooks.go",
         "nohooks_commit.go",
@@ -353,9 +354,11 @@ _EDIT_REBUILD_COPIED_MARK = ["TestATablesRowIsDeletedUnderATokenWhereTheDecodeCa
 # keep
 _JOINED_TEXT = [
     "TestALoadJoinsTextThatWasStoredLetterByLetter",
-    "TestAnEditsItemsAreCountedAsTheNextLoadCountsThem",
     "TestWhatAPageTypedAfterAnEditsCopyIsJoinedBeforeItsItemsAreCounted",
 ]
+
+# keep
+_JOINED_ITEMS = ["TestAnEditsItemsAreCountedAsTheNextLoadCountsThem"]
 
 # keep
 _EDIT_REBUILD_REFUSALS = [
@@ -579,6 +582,7 @@ go_test(
         "block_pointer_links_test.go",
         "block_rest_page_test.go",
         "block_text_reads_test.go",
+        "both_spellings_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
@@ -763,9 +767,11 @@ go_test(
         "mutation_test.go",
         "newer_content_test.go",
         "nil_origin_credit_test.go",
+        "no_answer_test.go",
         "node_version_source_test.go",
         "object_nodes_test.go",
         "observer_test.go",
+        "older_version_test.go",
         "one_place_equal_cells_test.go",
         "one_place_generated_test.go",
         "one_place_harness_test.go",
@@ -1121,7 +1127,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _JOINED_ITEMS + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1148,7 +1154,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 55,  # keep
+    shards = 41,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1172,6 +1178,8 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/docs/roomowner",
         "//packages/envoy/internal/dispatch/docs/roomwork",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -1692,6 +1700,21 @@ go_test_part(
         "cpu:3",
         "resources:memory:1024",
     ],
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_joined_items_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_JOINED_ITEMS),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

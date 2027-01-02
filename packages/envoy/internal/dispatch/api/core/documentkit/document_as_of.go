@@ -50,14 +50,13 @@ var (
 )
 
 func (s *Server) VersionAtTheCut(ctx context.Context, artifactID string, version int, blocks string) (versions.Stored, *string, map[string]string, error) {
-	var number int
 	var stored versions.Stored
 	var token *string
 	var typeless bool
 	var recorded map[string]string
 	batch := &pgx.Batch{}
 	batch.Queue(versionAtTheCutStatement, artifactID, version).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := row.Scan(&stored.Number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil
@@ -79,7 +78,7 @@ func (s *Server) VersionAtTheCut(ctx context.Context, artifactID string, version
 		return versions.Stored{}, nil, nil, err
 	}
 	if typeless {
-		return versions.Stored{}, nil, nil, s.BytelessVersionRefusal(artifactID, number, nil)
+		return versions.Stored{}, nil, nil, s.BytelessVersionRefusal(artifactID, stored.Number, nil)
 	}
 	return stored, token, recorded, nil
 }
@@ -117,11 +116,11 @@ func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID, place s
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
-	rendered, blocks, err := docs.VersionRenderingBlocks(stored)
+	markdown, blocks, err := docs.VersionRenderingBlocks(ctx, s.Deps.Text, artifactID, stored)
 	if err != nil {
 		return nil, err
 	}
-	blocksAtTheCut(ctx, rendered, blocks, digests, place)
+	blocksAtTheCut(ctx, markdown, blocks, digests, place)
 	return blocks, nil
 }
 

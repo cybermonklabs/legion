@@ -11,6 +11,7 @@ import (
 
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -49,7 +50,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	if size := pmdoc.MeasureDocument(requirementsVersion(blocks, word, word)); size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the version of %d requirements measures %+v, past what one upload may send", blocks, size)
 	}
-	if cut, err := documents.ReadCutVersionForTest(versions.Stored{Text: requirementsVersion(blocks, word, word)}, nil); err != nil || len(documents.CutVersionBlocksForTest(&cut)) != blocks {
+	if cut, err := documents.ReadCutVersionForTest(t.Context(), doctext.Go(), "", versions.Stored{Text: requirementsVersion(blocks, word, word)}, nil); err != nil || len(documents.CutVersionBlocksForTest(&cut)) != blocks {
 		t.Fatalf("the cut of a version of %d requirements kept %d of its typed blocks (%v), want every one", blocks, len(documents.CutVersionBlocksForTest(&cut)), err)
 	}
 
@@ -57,7 +58,7 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 		t.Helper()
 		before, after := requirementsVersion(blocks, word, word), requirementsVersion(blocks, word, reworded)
 		var total int64
-		changes, err := documents.CompareVersionsForTest(t.Context(), versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
+		changes, err := documents.CompareVersionsForTest(t.Context(), doctext.Go(), "", versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}

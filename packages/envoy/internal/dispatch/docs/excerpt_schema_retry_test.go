@@ -212,37 +212,60 @@ func TestAnExcerptReadAnInstallRespellsCountsNoFailureBeforeTheStablePass(t *tes
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAVersionThatNamesTheServedSchemaKeepsItsExcerptMismatch(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	writer, id, version, _, _ := newExcerptSchemaRetryService(t, ":::callout{#c1}\nRead dispatch://DOC-1 here.\n:::\n")
-	var stored string
-	var stamp int
-	if err := writer.store.Pool.QueryRow(t.Context(), `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, id, version).Scan(&stored, &stamp); err != nil || stamp != pmdoc.RendererVersion || strings.Contains(stored, calloutKindDefault) {
-		t.Fatalf("the cold oracle's stored version = %q, renderer %d (%v), want the old spelling with current renderer %d", stored, stamp, err, pmdoc.RendererVersion)
-	}
-	installRespellingSchema(t)
-	if tag, err := writer.store.Pool.Exec(t.Context(), `update artifact_version_forms f set schema_digest = $3
-		from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = $2`,
-		id, version, pmdoc.ServedSchema().Digest()); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("make the version name the served schema: %v, %v", tag, err)
-	}
-	cold := newExcerptService(t, writer.store, nil)
-	if cold.srv.GetDoc(id) != nil {
-		t.Fatal("the cold oracle already has a resident document")
-	}
-	if markdown, _, err := cold.TextWithBlocks(t.Context(), id); err != nil || markdown == stored || !strings.Contains(markdown, calloutKindDefault) {
-		t.Fatalf("the cold oracle reads %q (%v), want the installed callout spelling, not stored %q", markdown, err, stored)
-	}
-	if documents, full, err := cold.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
-		t.Fatalf("the cold stable-schema excerpt pass = %d documents, full %t (%v), want no record", documents, full, err)
-	}
-	if !isOwed(t, cold.store, id) || excerptFreshnessOf(t, cold.store, id) != nil {
-		t.Error("the mismatch under the served schema cleared its debt or recorded freshness")
-	}
-	if backoff, attempts := backoffAttempts(t, cold.store, id); backoff != version || attempts != 1 {
-		t.Errorf("the mismatch under the served schema left backoff version %d, attempts %d, want version %d, one attempt", backoff, attempts, version)
-	}
-	if cold.srv.GetDoc(id) != nil {
-		t.Error("the cold oracle opened a resident document")
+	const content = ":::callout{#c1}\nRead dispatch://DOC-1 here.\n:::\n"
+	for _, row := range []struct {
+		name, stored string
+		holds        bool
+	}{
+		{"the document in the spelling of another schema", content, true},
+		{"another document", ":::callout{#c1}\nRead dispatch://DOC-1 now.\n:::\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			useCalloutKindUncreatable(t)
+			writer, id, version, _, _ := newExcerptSchemaRetryService(t, content)
+			var stored string
+			var stamp int
+			if err := writer.store.Pool.QueryRow(t.Context(), `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2 returning markdown, renderer_version`, id, version, row.stored).Scan(&stored, &stamp); err != nil || stamp != pmdoc.RendererVersion || strings.Contains(stored, calloutKindDefault) {
+				t.Fatalf("the cold oracle's stored version = %q, renderer %d (%v), want the old spelling with current renderer %d", stored, stamp, err, pmdoc.RendererVersion)
+			}
+			installRespellingSchema(t)
+			if tag, err := writer.store.Pool.Exec(t.Context(), `update artifact_version_forms f set schema_digest = $3
+				from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = $2`,
+				id, version, pmdoc.ServedSchema().Digest()); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("make the version name the served schema: %v, %v", tag, err)
+			}
+			cold := newExcerptService(t, writer.store, nil)
+			if cold.srv.GetDoc(id) != nil {
+				t.Fatal("the cold oracle already has a resident document")
+			}
+			if markdown, _, err := cold.TextWithBlocks(t.Context(), id); err != nil || markdown == stored || !strings.Contains(markdown, calloutKindDefault) {
+				t.Fatalf("the cold oracle reads %q (%v), want the installed callout spelling, not stored %q", markdown, err, stored)
+			}
+			recorded := 0
+			if row.holds {
+				recorded = 1
+			}
+			if documents, full, err := cold.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != recorded || full {
+				t.Fatalf("the cold stable-schema excerpt pass = %d documents, full %t (%v), want %d", documents, full, err, recorded)
+			}
+			freshness := excerptFreshnessOf(t, cold.store, id)
+			backoff, attempts := backoffAttempts(t, cold.store, id)
+			if row.holds {
+				if isOwed(t, cold.store, id) || freshness == nil || *freshness != version || attempts != 0 {
+					t.Errorf("the version's own document left freshness %v and %d attempts, want version %d recorded and nothing owed", freshness, attempts, version)
+				}
+			} else {
+				if !isOwed(t, cold.store, id) || freshness != nil {
+					t.Error("the mismatch under the served schema cleared its debt or recorded freshness")
+				}
+				if backoff != version || attempts != 1 {
+					t.Errorf("the mismatch under the served schema left backoff version %d, attempts %d, want version %d, one attempt", backoff, attempts, version)
+				}
+			}
+			if cold.srv.GetDoc(id) != nil {
+				t.Error("the cold oracle opened a resident document")
+			}
+		})
 	}
 }
 

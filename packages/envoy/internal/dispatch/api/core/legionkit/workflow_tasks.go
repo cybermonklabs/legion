@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -45,7 +46,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err != nil {
 			return err
 		}
-		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
+		if err := applyTaskApprovalReadiness(ctx, tx, s.Deps.Text, workflow); err != nil {
 			return err
 		}
 		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
@@ -220,7 +221,7 @@ func RequireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
 }
 
-func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
+func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, codec doctext.Codec, workflow *workflowstore.TaskWorkflow,
 	slot *workflowstore.TaskSlot, attempt *workflowstore.TaskAttempt,
 ) error {
 	approval := workflowstore.PlanTask(attempt.Definition)
@@ -232,7 +233,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 		return core.ErrReportStale
 	}
 	approval.ID = task.ID
-	return RequireTaskSourceApproval(ctx, tx, workflow, approval)
+	return RequireTaskSourceApproval(ctx, tx, codec, workflow, approval)
 }
 
 // taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,

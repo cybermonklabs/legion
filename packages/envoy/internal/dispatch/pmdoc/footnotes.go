@@ -365,6 +365,9 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
 	}
 	if definition == nil {
+		definition = outsideFootnotesOf(pc).named(string(label))
+	}
+	if definition == nil {
 		return nil
 	}
 	if definition.Index < 0 {

@@ -2,6 +2,7 @@ package doctext_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -136,9 +138,9 @@ func checkStoredReading(t *testing.T, name, markdown string, read doctext.Readin
 		}
 		last = max(last, start)
 	}
-	if tasks, err := pmdoc.CountTasksMarkdown(markdown); err == nil && !strings.Contains(markdown, "\r") {
-		if got := pmdoc.CountTasks(documentOf(read.Blocks)); got != tasks {
-			t.Errorf("%s: stored: the blocks hold the tasks %+v, want %+v", name, got, tasks)
+	if got, err := doctext.CountTasks(t.Context(), doctext.Go(), markdown); err == nil {
+		if held := pmdoc.CountTasks(documentOf(read.Blocks)); got != held {
+			t.Errorf("%s: stored: the tasks %+v are counted, want the %+v that the blocks hold", name, got, held)
 		}
 	}
 	if size := pmdoc.MeasureDocument(markdown); size.Counted && read.Counts.Elements != size.Elements {
@@ -189,7 +191,10 @@ func TestTheGoCopyWritesAsPmdoc(t *testing.T) {
 				t.Fatal(err)
 			}
 			writing := writeOne(t, codec, doctext.Run{Blocks: doc.Children, Place: doctext.Whole})
-			if writing.Refused != nil || !writing.Same || writing.Markdown != want || !reflect.DeepEqual(writing.Offsets, offsets) {
+			placed := slices.DeleteFunc(writing.Offsets, func(offset pmdoc.BlockOffset) bool {
+				return offset.From == offset.To && !slices.ContainsFunc(offsets, func(written pmdoc.BlockOffset) bool { return written.ID == offset.ID })
+			})
+			if writing.Refused != nil || !writing.Same || writing.Markdown != want || len(placed) != len(offsets) || len(placed) > 0 && !reflect.DeepEqual(placed, offsets) {
 				t.Fatalf("written as %q, same %t, refused %v, offsets %+v; want %q, %+v", writing.Markdown, writing.Same, writing.Refused, writing.Offsets, want, offsets)
 			}
 			for index, start := range writing.Starts {
@@ -240,6 +245,9 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 			if read.Refused != nil || read.Open {
 				t.Errorf("%s: block %d alone, %q: refused %v, open %t", name, index, alone.Markdown, read.Refused, read.Open)
 			}
+			if alone.Counts != read.Counts {
+				t.Errorf("%s: block %d alone, %q: written with the counts %+v, want %+v", name, index, alone.Markdown, alone.Counts, read.Counts)
+			}
 			counts.Elements += read.Counts.Elements
 			checked++
 		}
@@ -255,8 +263,8 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 		if !reflect.DeepEqual(offsets, written.Offsets) {
 			t.Errorf("%s: the offsets of the blocks written alone are %+v, want %+v", name, offsets, written.Offsets)
 		}
-		if again := readOne(t, codec, doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}); counts.Elements != again.Counts.Elements {
-			t.Errorf("%s: the blocks alone count %d elements, want the document's %d", name, counts.Elements, again.Counts.Elements)
+		if again := readOne(t, codec, doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}); counts.Elements != again.Counts.Elements || written.Counts != again.Counts {
+			t.Errorf("%s: the blocks alone count %d elements, and the document is written with the counts %+v; want %+v", name, counts.Elements, written.Counts, again.Counts)
 		}
 	}
 	if checked < 500 {
@@ -334,6 +342,56 @@ func TestANewBlockComesBackWithoutAnID(t *testing.T) {
 				t.Errorf("%s, source %d: written as %+v, want %q", row.name, source, read.Written, row.written)
 			}
 		}
+	}
+}
+
+func TestAnEmptyParagraphHasTheSamePlaceReadAndWritten(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{"", "  - \tx", "- # a\n- \n", "- ***\n", "1. - x\n", "> - ```\n>   x\n>   ```\n", "- - # a\n", "> \n",
+		":::ask{#a1 multiple=\"false\" state=\"open\" urgency=\"med\"}\n- x\n:::\n", "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  :::\n- a\n\n  :::callout{#c2 kind=\"note\" title=\"T\"}\n  :::\n",
+	} {
+		written := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole, WriteBack: true}).Written
+		if written == nil || !written.Same {
+			t.Errorf("%q: written back as %+v", markdown, written)
+			continue
+		}
+		var placed, read []string
+		for _, offset := range written.Offsets {
+			if offset.Type == "paragraph" && offset.From == offset.To {
+				placed = append(placed, fmt.Sprint(offset.ID, " at ", offset.From))
+			}
+		}
+		for _, block := range readOne(t, doctext.Go(), doctext.Piece{Markdown: written.Markdown, Source: doctext.Stored, Place: doctext.Whole}).Source {
+			if block.Type == "paragraph" && block.From == block.To {
+				read = append(read, fmt.Sprint("/", block.Path, " at ", max(block.From, 0)))
+			}
+		}
+		if len(read) == 0 || !slices.Equal(placed, read) {
+			t.Errorf("%q is written as %q with empty paragraphs %q, and read with %q", markdown, written.Markdown, placed, read)
+		}
+	}
+}
+
+func TestAWriteBackNamesABlockWithoutAnIDByItsPath(t *testing.T) {
+	t.Parallel()
+	const markdown = "- a\n  - b\n\n  > c\n\n| x |\n| - |\n| y |\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nIn\n:::\n\nEnd\n"
+	read := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true})
+	if read.Refused != nil || read.Written == nil {
+		t.Fatalf("read with the refusal %v, written as %+v", read.Refused, read.Written)
+	}
+	pmdoc.EnsureBlockIDsWith(documentOf(read.Blocks), counter())
+	ids := map[string]string{}
+	pathsOf(read.Blocks, "", ids)
+	named := 0
+	for index, offset := range read.Written.Offsets {
+		if path, unnamed := strings.CutPrefix(offset.ID, "/"); unnamed {
+			read.Written.Offsets[index].ID = ids[path]
+			named++
+		}
+	}
+	want := writeOne(t, doctext.Go(), doctext.Run{Blocks: read.Blocks, Place: doctext.Whole})
+	if named != len(want.Offsets)-1 || !reflect.DeepEqual(*read.Written, want) {
+		t.Errorf("with %d paths replaced: %+v, want %+v", named, *read.Written, want)
 	}
 }
 
@@ -439,10 +497,8 @@ func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 			t.Errorf("%s: %d blocks, %d starts, refused %v", row.name, len(read.Blocks), len(read.Starts), read.Refused)
 			continue
 		}
-		for _, block := range read.Source {
-			if block.Type == "footnote_definition" && !strings.Contains(row.markdown, "]:") {
-				t.Errorf("%s: the places hold the footnote %s, which is not in the piece", row.name, block.Path)
-			}
+		if alone := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.markdown, Source: row.source, Place: doctext.Inside}); alone.Refused == nil && !reflect.DeepEqual(read.Source, alone.Source) {
+			t.Errorf("%s: Source is %+v, want that of the piece without footnotes outside it, %+v", row.name, read.Source, alone.Source)
 		}
 		var got []string
 		for _, node := range read.Blocks[0].Children {
@@ -456,6 +512,109 @@ func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 	}
 }
 
+func TestAPieceReadsItsReferencesAsItsDocumentDoes(t *testing.T) {
+	t.Parallel()
+	const note = "[^1]: note\n\n"
+	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}"
+	for _, row := range []struct {
+		name, before, piece, after string
+		open                       bool
+		footnotes                  []string
+	}{
+		{name: "before an open code block", before: note, piece: "See [^1].\n\n```\ncode\n", open: true},
+		{name: "before one in a list", before: note, piece: "See [^1].\n\n- ```\n  code\n", open: true},
+		{name: "before one in a quote", before: note, piece: "See [^1].\n\n> ```\n> code\n", open: true},
+		{name: "before one in a footnote", before: note, piece: "See [^1].\n\n[^2]: x\n\n    ```\n    code\n", open: true},
+		{name: "before one in a list of a text with carriage returns", before: note, piece: "See [^1].\r\n\r\n- ```\r\n  code\r\n", open: true},
+		{name: "before a closed one in a list", before: note, piece: "See [^1].\n\n- ```\n  code\n  ```\n"},
+		{name: "before an open typed block in a list", before: note, piece: "See [^1].\n\n- " + callout + "\n  text\n", open: true},
+		{name: "before an open typed block in a quote", before: note, piece: "See [^1].\n\n> " + callout + "\n> text\n", open: true},
+		{name: "behind front matter and before an open code block in a list", piece: "---\na: 1\n---\n\nSee [^1].\n\n- ```\n  code\n", after: "  ```\n\n" + note, open: true},
+		{name: "behind front matter", piece: "---\na: 1\n---\n\nSee [^1].\n\n" + callout + "\ntext\n:::\n", after: "\n" + note},
+		{name: "behind front matter with carriage returns and nothing else", piece: "---\r\na: 1\r\n---\r\n\r\nSee [^1].\r\n", after: "\r\n" + note},
+		{name: "behind front matter with carriage returns", piece: "---\r\na: 1\r\n---\r\n\r\nSee [^1].\r\n\r\n" + callout + "\r\ntext\r\n:::\r\n", after: "\r\n" + note},
+		{name: "before a closed typed block in a text with carriage returns", before: note, piece: "See [^1].\r\n\r\n" + callout + "\r\ntext\r\n:::\r\n"},
+		{name: "behind a rule and a heading with carriage returns", piece: "---\r\n\r\n# H\r\n\r\n---\r\n\r\nSee [^1].\r\n", after: "\r\n" + note},
+		{name: "before a typed block between lone carriage returns", before: note, piece: "See [^1].\r\r:::requirement\rOld.\r:::"},
+		{name: "right before brackets", before: note, piece: "See [^1](https://example.com).\n"},
+		{name: "in a refused text", before: note, piece: "See [^1].\n\n<div>\n"},
+		{name: "with an escape that its label does not need", before: "[^a\\_b]: note\n\n", piece: "See [^a\\_b].\n", footnotes: []string{"a_b"}},
+		{name: "with an entity in its label", before: "[^a&amp;b]: note\n\n", piece: "See [^a&amp;b].\n", footnotes: []string{"a&b"}},
+		{name: "before an open code block of tildes", before: note, piece: "See [^1].\n\n~~~\ncode\n", open: true},
+		{name: "in a list before a typed block of no known type", before: note, piece: "- [ ] See [^1].\n\n:::unknown{#b1}\nx\n:::\n"},
+	} {
+		form := doctext.Piece{Markdown: row.piece, Source: doctext.Stored, Place: doctext.Inside, Footnotes: []string{"1"}}
+		if row.before == "" {
+			form.Place = doctext.Opening
+		}
+		if row.footnotes != nil {
+			form.Footnotes = row.footnotes
+		}
+		whole := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.before + row.piece + row.after, Source: doctext.Stored, Place: doctext.Whole})
+		read := readOne(t, doctext.Go(), form)
+		form.Footnotes = nil
+		if bare := readOne(t, doctext.Go(), form); read.Open != bare.Open || read.Links != bare.Links || !slices.Equal(read.Starts, bare.Starts) || !reflect.DeepEqual(read.Source, bare.Source) {
+			t.Errorf("%s: open %t, links %t, starts %v, places %s; without the labels %t, %t, %v, %s", row.name, read.Open, read.Links, read.Starts, asJSON(t, read.Source), bare.Open, bare.Links, bare.Starts, asJSON(t, bare.Source))
+		}
+		if read.Open != row.open || (read.Refused == nil) != (whole.Refused == nil) {
+			t.Errorf("%s: open %t, want %t; refused %v, and the whole document %v", row.name, read.Open, row.open, read.Refused, whole.Refused)
+		}
+		skip := 0
+		if row.before != "" {
+			skip = 1
+		}
+		if len(read.Blocks) == 0 || len(whole.Blocks) < skip+len(read.Blocks) {
+			t.Errorf("%s: %d blocks, and the whole document has %d", row.name, len(read.Blocks), len(whole.Blocks))
+			continue
+		}
+		want := whole.Blocks[skip : skip+len(read.Blocks)]
+		if !reflect.DeepEqual(read.Blocks, want) {
+			t.Errorf("%s: the piece reads as\n%s\nand in its document as\n%s", row.name, asJSON(t, read.Blocks), asJSON(t, want))
+		}
+		var places []pmdoc.SourceBlock
+		definition := ""
+		if row.after != "" {
+			definition, _, _ = strings.Cut(whole.Source[len(whole.Source)-1].Path, ".")
+		}
+		for _, block := range whole.Source {
+			top, below, nested := strings.Cut(block.Path, ".")
+			index, err := strconv.Atoi(top)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if index -= skip; index < 0 || top == definition {
+				continue
+			}
+			if block.Path = strconv.Itoa(index); nested {
+				block.Path += "." + below
+			}
+			if block.From >= 0 {
+				block.From -= len(row.before)
+				block.To -= len(row.before)
+			}
+			if block.Typed != nil {
+				typed := *block.Typed
+				typed.From -= len(row.before)
+				typed.To -= len(row.before)
+				block.Typed = &typed
+			}
+			places = append(places, block)
+		}
+		if !row.open && !reflect.DeepEqual(read.Source, places) {
+			t.Errorf("%s: the places are\n%s\nand in its document\n%s", row.name, asJSON(t, read.Source), asJSON(t, places))
+		}
+	}
+}
+
+func asJSON(t *testing.T, value any) string {
+	t.Helper()
+	text, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
 func TestARefusedStoredPieceKeepsWhatCanBeRead(t *testing.T) {
 	t.Parallel()
 	long := "[a]: https://example.com/" + strings.Repeat("x", 64<<10) + "\n\nText [a].\n\n"
@@ -467,7 +626,11 @@ func TestARefusedStoredPieceKeepsWhatCanBeRead(t *testing.T) {
 	}{
 		{name: "the blocks of a typed block", markdown: ":::unknown{#b1}\nfirst\n\nsecond\n:::\n", types: "paragraph paragraph", starts: []int{16, 23}},
 		{name: "a list with HTML in it", markdown: "Text\n\n- [x] a\n\n  <div>\n", types: "paragraph bullet_list", starts: []int{0, 6}, tasks: 1},
-		{name: "a link definition in a quote", markdown: "> See [a].\n>\n> [a]: https://example.com\n", types: "paragraph", starts: []int{2}, links: true},
+		{name: "a link definition in a quote", markdown: "> See [a].\n>\n> [a]: https://example.com\n", types: "blockquote", starts: []int{0}, links: true},
+		{name: "a link definition that opens a quote", markdown: "> [a]: https://example.com\n>\n> See [a].\n", types: "blockquote", starts: []int{0}, links: true},
+		{name: "HTML in a quote with a task", markdown: "> <div>\n>\n> - [x] a\n", types: "blockquote", starts: []int{0}, tasks: 1},
+		{name: "a quote of HTML alone", markdown: "Text\n\n> <div>\n", types: "paragraph", starts: []int{0}},
+		{name: "a link definition in a footnote", markdown: "[^1]: See [a].\n\n    [a]: https://example.com\n", types: "footnote_definition", starts: []int{0}, links: true},
 		{name: "a few links with a long address", markdown: long + "- [ ] [a]\n", types: "paragraph bullet_list", starts: []int{len(long) - len("Text [a].\n\n"), len(long)}, links: true, tasks: 1},
 		{name: "more of them than a document holds", markdown: long + strings.Repeat("- [ ] [a]\n", 200), types: "bullet_list", starts: []int{len(long)}, links: true, tasks: 200},
 	} {
@@ -545,6 +708,150 @@ func TestAStartIsAByteOfTheGivenMarkdown(t *testing.T) {
 				if start := read.Starts[index]; start < 0 || !strings.HasPrefix(markdown[start:], want) {
 					t.Errorf("%q, source %d: block %d starts at %d, want the byte of %q", markdown, source, index, start, want)
 				}
+			}
+		}
+	}
+}
+
+func TestTheSourceHasThePlacesOfTheWriter(t *testing.T) {
+	t.Parallel()
+	codec := doctext.Go()
+	checked := 0
+	for name, markdown := range corpus(t, "corpus") {
+		doc, err := pmdoc.ParseRenderingWithBlockIDs(markdown, counter())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		written := writeOne(t, codec, doctext.Run{Blocks: doc.Children, Place: doctext.Whole})
+		places := map[string]pmdoc.BlockOffset{}
+		for _, offset := range written.Offsets {
+			places[offset.ID] = offset
+		}
+		ids := map[string]string{}
+		pathsOf(doc.Children, "", ids)
+		for _, text := range []string{written.Markdown, strings.ReplaceAll(written.Markdown, "\n", "\r\n")} {
+			moved := func(offset int) int {
+				if len(text) > len(written.Markdown) {
+					return offset + strings.Count(written.Markdown[:offset], "\n")
+				}
+				return offset
+			}
+			read := readOne(t, codec, doctext.Piece{Markdown: text, Source: doctext.Stored, Place: doctext.Whole})
+			if !strings.Contains(text, "\r") && (read.Refused != nil || len(read.Starts) != len(doc.Children)) {
+				t.Errorf("%s: %d blocks start at %v, refused %v", name, len(doc.Children), read.Starts, read.Refused)
+				continue
+			}
+			for _, block := range read.Source {
+				want, placed := places[ids[block.Path]]
+				if !placed || want.From == want.To && !strings.Contains(block.Path, ".") {
+					continue
+				}
+				checked++
+				if block.Type == "blockquote" && block.From >= 0 && block.From < moved(want.From) && strings.Trim(text[block.From:moved(want.From)], "> \r\n") == "" {
+					block.From = moved(want.From)
+				}
+				if block.From != moved(want.From) || block.To != moved(want.To) {
+					t.Errorf("%s: block %s, a %s, stands at %d to %d, want %d to %d, %q", name, block.Path, block.Type, block.From, block.To, moved(want.From), moved(want.To), written.Markdown[want.From:want.To])
+				}
+			}
+		}
+	}
+	if checked < 2000 {
+		t.Errorf("%d places were checked, want 2000 or more", checked)
+	}
+}
+
+func pathsOf(blocks []*pmdoc.Node, within string, ids map[string]string) {
+	for index, block := range blocks {
+		path := within + strconv.Itoa(index)
+		ids[path] = block.ID()
+		pathsOf(block.Children, path+".", ids)
+	}
+}
+
+func TestEachBlockOfASourceHasItsPlace(t *testing.T) {
+	t.Parallel()
+	const markdown = "---\ntitle: a\n---\n\n> - one\n>   two\n\n- [x] done\n- \n\nTitle\n===\n\n| a | b |\n| - | - |\n| c |  |\n\n```go\nx\n```\n\n:::callout{kind=\"note\"}\nInside\n:::\n\n[^n]: note\n\n    more\n"
+	want := map[string]string{
+		"0":     "---\ntitle: a\n---",
+		"1":     "> - one\n>   two",
+		"1.0":   "- one\n>   two",
+		"1.0.0": "- one\n>   two", "1.0.0.0": "one\n>   two",
+		"2":   "- [x] done\n- ",
+		"2.0": "- [x] done", "2.0.0": "done", "2.1": "- ", "2.1.0": "",
+		"3":   "Title\n===",
+		"4":   "| a | b |\n| - | - |\n| c |  |",
+		"4.0": "| a | b |", "4.0.0": "a", "4.0.0.0": "a", "4.0.1": "b", "4.0.1.0": "b",
+		"4.1": "| c |  |", "4.1.0": "c", "4.1.0.0": "c",
+		"5":   "```go\nx\n```",
+		"6":   ":::callout{kind=\"note\"}\nInside\n:::",
+		"6.0": "Inside",
+		"7":   "[^n]: note\n\n    more", "7.0": "note", "7.1": "more",
+	}
+	absent := []string{"4.1.1", "4.1.1.0"}
+	for _, text := range []string{markdown, "\ufeff" + strings.ReplaceAll(markdown, "\n", "\r\n")} {
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			read := readOne(t, doctext.Go(), doctext.Piece{Markdown: text, Source: source, Place: doctext.Whole})
+			if read.Refused != nil && (source == doctext.Sent || text == markdown) {
+				t.Fatalf("source %d: %v", source, read.Refused)
+			}
+			got := map[string]string{}
+			for _, block := range read.Source {
+				if slices.Contains(absent, block.Path) {
+					if block.From != -1 || block.To != -1 {
+						t.Errorf("source %d: block %s stands at %d to %d, want none", source, block.Path, block.From, block.To)
+					}
+					continue
+				}
+				if block.From < 0 || block.To < block.From || block.To > len(text) {
+					t.Errorf("source %d: block %s, a %s, stands at %d to %d of %d bytes", source, block.Path, block.Type, block.From, block.To, len(text))
+					continue
+				}
+				got[block.Path] = strings.ReplaceAll(text[block.From:block.To], "\r\n", "\n")
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("source %d: the blocks stand at\n%q, want\n%q", source, got, want)
+			}
+		}
+	}
+}
+
+func TestABrokenTypedBlockIsListed(t *testing.T) {
+	t.Parallel()
+	const before = "First\n\n"
+	for _, row := range []struct {
+		name, markdown string
+		want           []doctext.BrokenBlock
+	}{
+		{"text after a question's options", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\n- REST: a\n- gRPC: b\n\nmore\n:::\n", []doctext.BrokenBlock{{Type: "ask", ID: "a", Line: 3, Rule: "paragraph+ bullet_list?", Broke: "a paragraph after its options"}}},
+		{"a second list of a question", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n", []doctext.BrokenBlock{{Type: "ask", ID: "a", Line: 3, Rule: "paragraph+ bullet_list?", Broke: "a second bullet list"}}},
+		{"a heading in a requirement in a quote", "> :::requirement{#r}\n> Words\n>\n> # Title\n> :::\n", []doctext.BrokenBlock{{Type: "requirement", ID: "r", Line: 3, Rule: "paragraph+", Broke: "a heading"}}},
+		{"two requirements", ":::requirement{#r}\n- a\n:::\n\n:::requirement{#s}\n***\n:::\n", []doctext.BrokenBlock{{Type: "requirement", ID: "r", Line: 3, Rule: "paragraph+", Broke: "a bullet list"}, {Type: "requirement", ID: "s", Line: 7, Rule: "paragraph+", Broke: "a horizontal rule"}}},
+		{"a question of a right shape", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- REST: a\n:::\n", nil},
+	} {
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			for _, lineEnd := range []string{"\n", "\r\n"} {
+				read := readOne(t, doctext.Go(), doctext.Piece{Markdown: strings.ReplaceAll(before+row.markdown, "\n", lineEnd), Source: source, Place: doctext.Whole})
+				if !reflect.DeepEqual(read.Broken, row.want) {
+					t.Errorf("%s, source %d: broken %+v, want %+v; refused %v", row.name, source, read.Broken, row.want, read.Refused)
+				}
+			}
+		}
+	}
+}
+
+func TestEachTypeWithAContentRuleNamesItsBreak(t *testing.T) {
+	t.Parallel()
+	for name, rule := range map[string]string{
+		"ask": "paragraph+ bullet_list?", "check": "paragraph+", "component": "paragraph+", "conclusion": "paragraph+",
+		"plan_task": "paragraph+", "reading": "paragraph+", "requirement": "paragraph+",
+	} {
+		markdown := ":::" + name + "{#x}\nWords\n\n> no\n:::\n"
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			read := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: source, Place: doctext.Whole})
+			want := []doctext.BrokenBlock{{Type: name, ID: "x", Line: 1, Rule: rule, Broke: "a blockquote"}}
+			if !reflect.DeepEqual(read.Broken, want) {
+				t.Errorf("%s, source %d: broken %+v, want %+v; refused %v", name, source, read.Broken, want, read.Refused)
 			}
 		}
 	}

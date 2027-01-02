@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -451,7 +452,7 @@ func TestAVersionWithNoTreeIsJudgedForItsApprovalByItsTextUnderTheServedSchema(t
 		carry func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error
 	}{
 		{"an upload", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
-			return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: number}, markdown, nil)
+			return CarryUploadedApproval(ctx, tx, doctext.Go(), service.events, formKept, id, model.Version{Number: number}, markdown, nil)
 		}},
 		{"the newest version of a reopened issue's document", func(ctx context.Context, tx pgx.Tx, service *Service, id string, number int, markdown string) error {
 			return service.followVersion(ctx, tx, ClosedIssueVersion{

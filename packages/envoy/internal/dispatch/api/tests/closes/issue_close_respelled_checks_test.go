@@ -244,7 +244,7 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		{name: "another reading, an open room", verification: recorded, written: "__init__", respelled: reading, open: true},
 		{name: "another spelling, an edit of another block", verification: recorded, written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock},
 		{name: "another reading, an edit of another block", verification: recorded, written: "__init__", respelled: reading, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
-		{name: "another spelling inside a quote, an edit of another block", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsEveryRoute},
+		{name: "another spelling inside a quote, an edit of another block", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsAnotherBlock},
 		{name: "an edit of its words", verification: recorded, open: true, edits: [][2]string{{"each call", "some calls"}}, refuses: closeWordsEveryRoute},
 		{name: "another spelling, an edit of its words", verification: recorded, written: "each call.", respelled: spelling, open: true, edits: [][2]string{{"each call", "some calls"}}, refuses: closeWordsEveryRoute},
 		{name: "another spelling inside a quote, an undone edit", verification: closeWordsQuoted(), written: "each call.", respelled: spelling, open: true, edits: closeWordsUndone},
@@ -394,9 +394,9 @@ func TestACloseReadsTheJobOfACheckThatAnEditChanged(t *testing.T) {
 		{"a job that passes, no recorded result", apitest.CiCheckKept, "", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
 			rig.typeOver(t, peer, document, "each call", "some calls")
 		}, true},
-		{"a job that passes, named after a recorded fail", apitest.CiCheckOrdinary, "fail", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
+		{"a job that passes, named after a hand fail of the words before", apitest.CiCheckOrdinary, "fail", func(t *testing.T, peer *apitest.SyncedPeer, document string) {
 			rig.setAttribute(t, peer, document, "ci_check", apitest.CiCheckRun, "k1")
-		}, false},
+		}, true},
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
@@ -521,10 +521,10 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 		{name: "an edit of another block", verification: recorded, edits: closeWordsAnotherBlock, writes: true},
 		{name: "an undone edit", verification: recorded, edits: closeWordsUndone},
 		{name: "a quoted check, no edit", verification: quoted},
-		{name: "a quoted check, an edit of another block", verification: quoted, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
+		{name: "a quoted check, an edit of another block", verification: quoted, edits: closeWordsAnotherBlock, writes: true},
 		{name: "a quoted check, an undone edit", verification: quoted, edits: closeWordsUndone},
 		{name: "a check citing a footnote, no edit", verification: cited},
-		{name: "a check citing a footnote, an edit of another block", verification: cited, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
+		{name: "a check citing a footnote, an edit of another block", verification: cited, edits: closeWordsAnotherBlock, writes: true},
 		{name: "a check citing a footnote, an undone edit", verification: cited, edits: closeWordsUndone},
 		{name: "a typed address, no edit", verification: recorded, anotherReading: true},
 		{name: "a typed address, an edit of another block", verification: recorded, anotherReading: true, edits: closeWordsAnotherBlock, writes: true, movesRespelled: true},
@@ -594,7 +594,7 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				if writes {
 					version++
 				}
-				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
+				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents.Codec(), document, markdown, version)
 				if err != nil {
 					t.Fatal(err)
 				}

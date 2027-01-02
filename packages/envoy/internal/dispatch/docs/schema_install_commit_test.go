@@ -4,11 +4,13 @@ package docs
 
 import (
 	"bytes"
+	"cmp"
 	"slices"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -107,11 +109,17 @@ func TestABrowserCommitAfterAnInstallThatKeepsTheSpellingChangesContentOnlyWithT
 	insertEmptyText := func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
 		fragment.InsertText(tx, 1, crdt.NewYXmlText())
 	}
+	insertEmptyParagraph := func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.InsertElement(tx, 1, paragraph)
+		paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, "empty")
+	}
 	for _, row := range []struct {
 		name          string
 		setup, commit func(tx *crdt.Transaction, fragment *crdt.YXmlFragment)
 		touched       []string
 		want          string
+		writer        int
 	}{
 		{
 			name:    "inserts a block with no Markdown of its own",
@@ -138,14 +146,17 @@ func TestABrowserCommitAfterAnInstallThatKeepsTheSpellingChangesContentOnlyWithT
 			want:    written,
 		},
 		{
-			name: "inserts an empty paragraph",
-			commit: func(tx *crdt.Transaction, fragment *crdt.YXmlFragment) {
-				paragraph := crdt.NewYXmlElement("paragraph")
-				fragment.InsertElement(tx, 1, paragraph)
-				paragraph.SetAttribute(tx, pmdoc.BlockIDAttr, "empty")
-			},
+			name:    "inserts an empty paragraph",
+			commit:  insertEmptyParagraph,
 			touched: []string{"inserted"},
 			want:    "# Title\n\n\n\nAlpha paragraph.\n",
+		},
+		{
+			name:    "inserts an empty paragraph in a text that the editor wrote",
+			commit:  insertEmptyParagraph,
+			touched: []string{"inserted"},
+			want:    "# Title\n\n\n\nAlpha paragraph.\n",
+			writer:  doctext.EditorWriter,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -161,7 +172,7 @@ func TestABrowserCommitAfterAnInstallThatKeepsTheSpellingChangesContentOnlyWithT
 				update artifact_versions set markdown = $2, renderer_version = $3,
 					doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
 				where artifact_id = $1 returning doc_update_version
-			`, id, stored, pmdoc.RendererVersion).Scan(&cursor); err != nil {
+			`, id, stored, cmp.Or(row.writer, pmdoc.RendererVersion)).Scan(&cursor); err != nil {
 				t.Fatalf("store the version in the other spelling: %v", err)
 			}
 			before, _ := newestVersion(t, service, id)

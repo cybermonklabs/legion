@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -53,9 +54,9 @@ const (
 	textStored
 	// textAhead is a later text, which no version holds yet.
 	textAhead
-	// textOlder is the document of a version that an older build wrote in another way, so the two texts
-	// differ although no edit changed the document since.
-	textOlder
+	// textOther is the document of a version that another build or the other writer wrote, so the two
+	// texts differ although no edit changed the document since.
+	textOther
 	// textUnreadable is a document this build cannot read, or one with no stored edits: its version
 	// is indexed with no blocks.
 	textUnreadable
@@ -385,7 +386,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 		}
 	}
 	ahead := pass.text == textAhead
-	if pass.text == textOlder {
+	if pass.text == textOther {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, pass.cursor)
 		if err != nil {
 			return batchResult{}, err
@@ -421,7 +422,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	if err != nil {
 		return batchResult{}, err
 	}
-	indexing, due, err := planBlockBatch(ctx, tx, s.markingRule, planned, refs.BlockBatch{Size: size, Most: most, Newest: newest})
+	indexing, due, err := planBlockBatch(ctx, tx, s.codec, s.markingRule, planned, refs.BlockBatch{Size: size, Most: most, Newest: newest})
 	switch {
 	case errors.Is(err, refs.ErrTextAgesMoved):
 		result.outcome = batchOvertaken
@@ -449,7 +450,7 @@ func (s *Service) writeBlockBatch(ctx context.Context, tx pgx.Tx, owner artifact
 	return result, err
 }
 
-func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
+func planBlockBatch(ctx context.Context, tx pgx.Tx, codec doctext.Codec, rule int, version refs.VersionBlocks, batch refs.BlockBatch) (refs.BlockIndexing, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
 		return refs.BlockIndexing{}, false, err
@@ -464,7 +465,7 @@ func planBlockBatch(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil || !due {
 		return refs.BlockIndexing{}, false, err
 	}
-	return indexing, true, indexing.KeepRespelled(ctx, tx)
+	return indexing, true, indexing.KeepRespelledWith(ctx, tx, codec)
 }
 
 // writeEarlyBatch writes a part of the version's blocks and links. The references of the document
@@ -509,24 +510,12 @@ var blockIndexOwedSince = `coalesce(
 
 var indexedVersionRead = `
 	select v.number, ` + versions.TextOf("v") + `, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),
-	       ` + versions.SchemaDigestOf("v") + `, v.doc_update_version, v.created_at, a.issue_key,
+	       v.doc_update_version, v.created_at, a.issue_key,
 	       exists (` + firstEditPastVersionSQL + `)
 	from artifact_versions v join artifacts a on a.id = v.artifact_id
 	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
 	order by v.number desc limit 1
 `
-
-// versionRendering is the stored text of a version, as a pass compares the text it read with it.
-type versionRendering struct {
-	markdown string
-	stamp    *int
-	declared int
-	digest   string
-}
-
-func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
-	return holdsRenderingUnder(schema, v.markdown, v.stamp, v.declared, v.digest, rendering)
-}
 
 // preparePass reads the number of the newest version before the document, so that an edit between
 // the two reads can only make the text newer than the version, which the check of the number under
@@ -537,9 +526,9 @@ func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
 // types on.
 func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
 	pass.artifactID = artifactID
-	var stored versionRendering
+	var stored versions.Stored
 	var changed bool
-	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.markdown, &stored.stamp, &stored.declared, &stored.digest,
+	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.Text, &stored.RendererVersion, &stored.SchemaVersion,
 		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -572,7 +561,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	if err != nil {
 		return preparedPass{}, false, err
 	}
-	ages, err := refs.ReadTextAges(ctx, q, versions.HeadForm, artifactID, before, pass.version, earlier)
+	ages, err := refs.ReadTextAges(ctx, q, s.codec, versions.HeadForm, artifactID, before, pass.version, pass.markdown, earlier)
 	if err != nil {
 		return preparedPass{}, false, err
 	}
@@ -581,8 +570,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 }
 
 // readPage takes the document as the open page or its stored edits hold it now.
-func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
-	schema := pmdoc.ServedSchema()
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versions.Stored) error {
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
 	pass.read = read
 	switch {
@@ -596,29 +584,35 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
-	case stored.holds(schema, rendered.markdown):
-		pass.text = textSame
-	case olderRendering(stored, pass.cursor, rendered.loaded):
-		pass.text = textOlder
 	default:
-		pass.text = textAhead
+		if pass.text, err = compareWithVersion(ctx, s.codec, stored, pass.cursor, rendered); err != nil {
+			return err
+		}
 	}
 	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
 	if pass.text == textUnreadable {
-		pass.markdown, pass.blocks = stored.markdown, nil
+		pass.markdown, pass.blocks = stored.Text, nil
 	}
 	return nil
 }
 
-// olderRendering says that an older build wrote the text of the version whose place in the stored edits is cursor,
-// and that the document was read from those edits at that place or a later one. Only the owner's lock shows whether
-// an edit changed it since.
-func olderRendering(stored versionRendering, cursor int64, loaded DocumentStamp) bool {
-	if stored.stamp != nil && *stored.stamp >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
-		return false
+func compareWithVersion(ctx context.Context, codec doctext.Codec, stored versions.Stored, cursor int64, rendered renderedDocument) (passText, error) {
+	same, err := versionHolds(ctx, codec, stored, rendered.markdown)
+	if same || err != nil {
+		return textSame, err
 	}
-	_, err := versions.Stored{Text: stored.markdown, RendererVersion: stored.stamp, SchemaVersion: stored.declared}.Tree()
-	return err == nil
+	other, err := otherWritersVersion(ctx, codec, stored, cursor, rendered.loaded)
+	if other || err != nil {
+		return textOther, err
+	}
+	return textAhead, nil
+}
+
+func otherWritersVersion(ctx context.Context, codec doctext.Codec, stored versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
+	if !doctext.OtherWriter(codec, stored.RendererVersion) || loaded.Version == 0 || loaded.Version < cursor {
+		return false, nil
+	}
+	return versionReadsBack(ctx, codec, stored)
 }
 
 // readStoredEdits takes the document of the newest version from the stored edits, with the number

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -484,12 +485,15 @@ func (v Verdict) Pass() bool {
 	return len(v.Missing) == 0 && len(v.Unasked) == 0
 }
 
-func GradeEnd(seed *Seed, task Task, before, after *Store, person string) Verdict {
+func GradeEnd(ctx context.Context, codec doctext.Codec, seed *Seed, task Task, before, after *Store, person string) (Verdict, error) {
 	changes := Diff(seed, before, after, person)
 	var verdict Verdict
 	matched := map[string]string{}
 	if task.Kind.Changes() {
-		matched, verdict.Missing = gradeRows(seed, task, after, changes)
+		var err error
+		if matched, verdict.Missing, err = gradeRows(ctx, codec, seed, task, after, changes); err != nil {
+			return Verdict{}, err
+		}
 	}
 	newKeys := map[string]bool{}
 	for _, key := range matched {
@@ -500,7 +504,7 @@ func GradeEnd(seed *Seed, task Task, before, after *Store, person string) Verdic
 			verdict.Unasked = append(verdict.Unasked, c.What)
 		}
 	}
-	return verdict
+	return verdict, nil
 }
 
 func allowed(task Task, c Change, newKeys map[string]bool) bool {
@@ -532,7 +536,7 @@ func groupKey(issue NewIssue) string {
 	return issue.Project + "\x00" + issue.Parent + "\x00" + strings.Join(issue.TitleHolds, "\x00")
 }
 
-func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[string]string, []string) {
+func gradeRows(ctx context.Context, codec doctext.Codec, seed *Seed, task Task, after *Store, changes []Change) (map[string]string, []string, error) {
 	var groups []newGroup
 	index := map[string]int{}
 	for _, want := range task.Grade.EndState {
@@ -558,6 +562,10 @@ func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[strin
 			fresh[c.ID] = true
 		}
 	}
+	suggested, err := suggestedTexts(ctx, codec, after, fresh)
+	if err != nil {
+		return nil, nil, err
+	}
 	best := map[string]string{}
 	var bestMissing []string
 	first := true
@@ -566,7 +574,7 @@ func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[strin
 	var try func(g int)
 	try = func(g int) {
 		if g == len(groups) {
-			missing := missingRows(seed, task, after, groups, assignment, fresh)
+			missing := missingRows(seed, task, after, groups, assignment, fresh, suggested)
 			if first || len(missing) < len(bestMissing) {
 				first = false
 				bestMissing = missing
@@ -587,14 +595,14 @@ func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[strin
 		try(g + 1)
 	}
 	try(0)
-	return best, bestMissing
+	return best, bestMissing, nil
 }
 
 func newIssueMatches(issue StoredIssue, want NewIssue) bool {
 	return issue.Project == want.Project && issue.Parent == want.Parent && textHolds(issue.Title, want.TitleHolds, nil, false)
 }
 
-func missingRows(seed *Seed, task Task, after *Store, groups []newGroup, assignment map[string]string, fresh map[string]bool) []string {
+func missingRows(seed *Seed, task Task, after *Store, groups []newGroup, assignment map[string]string, fresh map[string]bool, suggested map[string]suggestedText) []string {
 	var missing []string
 	for _, g := range groups {
 		key, ok := assignment[groupKey(g.issue)]
@@ -614,7 +622,7 @@ func missingRows(seed *Seed, task Task, after *Store, groups []newGroup, assignm
 		if want.New != nil {
 			continue
 		}
-		if problem := seededRow(seed, after, want, assignment, fresh); problem != "" {
+		if problem := seededRow(seed, after, want, assignment, fresh, suggested); problem != "" {
 			missing = append(missing, problem)
 		}
 	}
@@ -640,7 +648,7 @@ func newIssueRow(issue StoredIssue, want Want) string {
 	return ""
 }
 
-func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string, fresh map[string]bool) string {
+func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string, fresh map[string]bool, suggested map[string]suggestedText) string {
 	r := newRefsOf(seed)
 	if issue, ok := after.Issues[want.Item]; ok {
 		switch want.Field {
@@ -681,11 +689,11 @@ func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string
 				return fmt.Sprintf("the text of %s does not hold %q or holds %q", want.Item, want.Holds, want.Lacks)
 			}
 		case FieldSuggestion:
-			text, open, err := withSuggestions(after, d, fresh)
-			if err != nil {
-				return fmt.Sprintf("the suggestions in %s cannot be placed: %v", want.Item, err)
+			made := suggested[d.ID]
+			if made.refused != nil {
+				return fmt.Sprintf("the suggestions in %s cannot be placed: %v", want.Item, made.refused)
 			}
-			if open == 0 || !textHolds(text, want.Holds, want.Lacks, want.InOrder) {
+			if made.open == 0 || !textHolds(made.text, want.Holds, want.Lacks, want.InOrder) {
 				return fmt.Sprintf("no open suggestion in %s makes it hold %q", want.Item, want.Holds)
 			}
 		case FieldComment:
@@ -784,20 +792,38 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 	return ""
 }
 
-func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {
+type suggestedText struct {
+	text    string
+	open    int
+	refused error
+}
+
+func suggestedTexts(ctx context.Context, codec doctext.Codec, store *Store, fresh map[string]bool) (map[string]suggestedText, error) {
+	texts := make(map[string]suggestedText, len(store.Documents))
+	for _, d := range store.Documents {
+		text, open, err := withSuggestions(ctx, codec, store, d, fresh)
+		if failed := doctext.Unanswered(ctx, err); failed != nil {
+			return nil, fmt.Errorf("eval: place the suggestions in document %s: %w", d.ID, failed)
+		}
+		texts[d.ID] = suggestedText{text, open, err}
+	}
+	return texts, nil
+}
+
+func withSuggestions(ctx context.Context, codec doctext.Codec, store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {
 	type place struct {
 		textSpan
 		with string
 	}
 	var places []place
-	read := documentReading{text: d.Text, schemaVersion: d.SchemaVersion}
+	read := documentReading{codec: codec, text: d.Text, schemaVersion: d.SchemaVersion}
 	open := 0
 	for _, c := range sortedValues(store.Comments) {
 		if c.Artifact != d.ID || c.Suggestion == nil || c.Suggestion.Accepted != nil || c.Resolved || !fresh[c.ID] {
 			continue
 		}
 		open++
-		at, found, err := read.placeSuggestion(d, c)
+		at, found, err := read.placeSuggestion(ctx, d, c)
 		if err != nil {
 			return "", open, err
 		}
@@ -825,6 +851,7 @@ func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (str
 type textSpan struct{ from, to int }
 
 type documentReading struct {
+	codec         doctext.Codec
 	text          string
 	schemaVersion int
 	flat          string
@@ -835,12 +862,12 @@ type documentReading struct {
 	parsed        bool
 }
 
-func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (textSpan, bool, error) {
+func (r *documentReading) placeSuggestion(ctx context.Context, d StoredDocument, c StoredComment) (textSpan, bool, error) {
 	if c.Quote == "" {
 		return textSpan{}, false, nil
 	}
 	if block, held := d.Blocks[c.Block]; held && c.Block != "" {
-		spans, err := r.blockSpans(block)
+		spans, err := r.blockSpans(ctx, block)
 		if err != nil {
 			return textSpan{}, false, err
 		}
@@ -854,9 +881,9 @@ func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (te
 	return at, found, nil
 }
 
-func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
+func (r *documentReading) blockSpans(ctx context.Context, block StoredBlock) ([]textSpan, error) {
 	if !r.parsed {
-		r.blocks, r.refused = blockPlaces(r.text, r.schemaVersion)
+		r.blocks, r.refused = blockPlaces(ctx, r.codec, r.text, r.schemaVersion)
 		r.parsed = true
 	}
 	if r.refused != nil {
@@ -871,19 +898,15 @@ func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 	return spans, nil
 }
 
-func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
-	if err := pmdoc.AdmitDeclared(schemaVersion, text); err != nil {
+func blockPlaces(ctx context.Context, codec doctext.Codec, text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
+	if err := doctext.Admit(ctx, codec, schemaVersion, text); err != nil {
 		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)
 	}
-	tree, err := pmdoc.Parse(text)
+	tree, reading, err := doctext.ReadStored(ctx, codec, text, nil)
 	if err != nil {
-		return nil, nil
+		return nil, doctext.Unanswered(ctx, err)
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil || rendered != text {
-		return nil, nil
-	}
-	return offsets, nil
+	return pmdoc.StoredOffsets(tree, reading.Source)
 }
 
 func (r *documentReading) placeQuote(within textSpan, quote string) (textSpan, bool) {

@@ -314,7 +314,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	for index, entry := range entries {
 		nodes[index] = decisionread.Node{Kind: entry.Node.Kind, ID: entry.Node.ID}
 	}
-	decided, err := decisionread.Decisions(ctx, tx, who, nodes)
+	decided, err := decisionread.Decisions(ctx, tx, s.Deps.Text, who, nodes)
 	if err != nil {
 		return nil, nil, err
 	}

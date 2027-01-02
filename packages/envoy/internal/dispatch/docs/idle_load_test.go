@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -902,7 +903,7 @@ func TestAStoredOrderCheckOutlastsTheIdleLimit(t *testing.T) {
 	slow := slowlyComputedChecks{short.Pool, func() {
 		testwait.Span(t, 3*bound, "the span is the computing that the check's transaction sits idle for")
 	}}
-	report, err := CheckStoredOrder(context.Background(), slow, artifactID, time.Time{})
+	report, err := CheckStoredOrder(context.Background(), slow, doctext.Go(), artifactID, time.Time{})
 	if err != nil || !report.Checked() {
 		t.Fatalf("a stored-order check that computed for %s: checked %t, %v, want it to end", 3*bound, report.Checked(), err)
 	}

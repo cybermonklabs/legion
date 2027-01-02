@@ -1,0 +1,116 @@
+{
+	"going/chips/chips.go": {
+		"itemHeadline": [
+			"pmdoc.ReadForDisplay"
+		]
+	},
+	"internal/dispatch/api/conversations/comment_actions.go": {
+		"Server.editCommentAs": [
+			"pmdoc.ReadBodyPartyReferences"
+		]
+	},
+	"internal/dispatch/api/core/block_footnotes.go": {
+		"BoundedBlockTree": [
+			"pmdoc.DisplayJSONBounded",
+			"pmdoc.ReadForDisplay",
+			"pmdoc.WithStandInDefinitions"
+		],
+		"RegisterBlockTree": [
+			"pmdoc.WithStandInDefinitions"
+		]
+	},
+	"internal/dispatch/api/core/conversationkit/comment_create.go": {
+		"Server.ValidateAndWriteComment": [
+			"pmdoc.ReadBodyPartyReferences"
+		]
+	},
+	"internal/dispatch/api/core/going_answer_tree.go": {
+		"GoingAnswerTree.EndingWithTree": [
+			"pmdoc.DisplayJSONOf"
+		]
+	},
+	"internal/dispatch/api/graph/definitions.go": {
+		"shownText": [
+			"pmdoc.ReadForDisplay"
+		]
+	},
+	"internal/dispatch/api/graph/graph_excerpt_comments.go": {
+		"drawExcerptComments": [
+			"pmdoc.ReadTaskFormComments"
+		],
+		"excerptTreeWithout": [
+			"pmdoc.DisplayJSONWithout",
+			"pmdoc.WithStandInDefinitions"
+		],
+		"excerptWhole.read": [
+			"pmdoc.ReadTaskFormComments"
+		],
+		"pieceHidden": [
+			"pmdoc.ReadTaskFormComments"
+		]
+	},
+	"internal/dispatch/api/graph/graphkit/references.go": {
+		"Server.versionTextBlockNode": [
+			"pmdoc.VersionBlockText"
+		]
+	},
+	"internal/dispatch/api/issues/issue_tree_text.go": {
+		"IssueTreeTextSource.Prepare": [
+			"pmdoc.DisplayJSONBounded"
+		]
+	},
+	"internal/dispatch/api/issues/notice_comments.go": {
+		"Server.createNoticeCommentV2": [
+			"pmdoc.ReadBodyReferences"
+		]
+	},
+	"internal/dispatch/api/search/searchkit/search_exact_number.go": {
+		"projectSearchExactNumberSources": [
+			"pmdoc.SearchTextOutsideLinkAddresses"
+		]
+	},
+	"internal/dispatch/api/search/searchkit/search_rows.go": {
+		"scanSearchPage": [
+			"pmdoc.DisplaySearchSnippetJSON",
+			"pmdoc.DisplaySnippetJSON",
+			"pmdoc.SearchSnippet"
+		]
+	},
+	"internal/dispatch/api/usecases/delegation_policy.go": {
+		"Server.delegatedCommentRefusal": [
+			"pmdoc.ReadBodyPartyReferences"
+		]
+	},
+	"internal/dispatch/inbox/threads/parties.go": {
+		"PeopleIn": [
+			"pmdoc.ReadBodyPartyReferences"
+		]
+	},
+	"internal/dispatch/refs/blocks.go": {
+		"FirstMarkerSum": [
+			"pmdoc.FirstListMarker",
+			"pmdoc.WithOtherListMarker"
+		],
+		"otherMarkerAlone": [
+			"pmdoc.WithOtherListMarker"
+		]
+	},
+	"internal/dispatch/texttrees/reader.go": {
+		"BuildUnder": [
+			"pmdoc.DisplayJSONUnder"
+		],
+		"judgedExactUnder": [
+			"pmdoc.DisplayExactUnder"
+		]
+	},
+	"internal/dispatch/texttrees/texttrees.go": {
+		"appendStoredTree": [
+			"pmdoc.DisplayJSONUnder"
+		]
+	},
+	"internal/dispatch/usecases/asking/endings.go": {
+		"Answer.Named": [
+			"pmdoc.ReadBodyPartyReferences"
+		]
+	}
+}

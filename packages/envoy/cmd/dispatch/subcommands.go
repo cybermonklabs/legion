@@ -69,14 +69,20 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		if _, err := commandDocumentCodec(env); err != nil {
+		codec, err := commandDocumentCodec(env)
+		if err != nil {
 			fmt.Fprintf(stdout, "stored-order: %v\n", err)
 			return 1
 		}
-		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
+		return storedOrder(ctx, args, env.get("DATABASE_URL"), codec, stdout)
 	}},
 	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		codec, err := commandDocumentCodec(env)
+		if err != nil {
+			fmt.Fprintf(stderr, "load-card-corpus: %v\n", err)
+			return 2
+		}
+		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), codec, stdout, stderr)
 	}},
 	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)

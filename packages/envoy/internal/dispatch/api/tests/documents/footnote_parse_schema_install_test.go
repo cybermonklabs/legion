@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,7 +30,7 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	}
 	placed := func(when, block string) (string, bool) {
 		drawn := map[int]graphkit.DrawnText{0: {Block: refs.DocumentBlock{ArtifactID: "document", BlockID: "c1"}, Text: block, Ambiguous: true}}
-		_, prefixes, err := graphkit.DocumentFootnoteContext(t.Context(), versions.Stored{Text: markdown}, drawn, true)
+		_, prefixes, err := graphkit.DocumentFootnoteContext(t.Context(), doctext.Go(), versions.Stored{Text: markdown}, drawn, true)
 		if err != nil {
 			t.Fatalf("read the footnote context of the document %s the install: %v", when, err)
 		}
