@@ -52,8 +52,6 @@ const defaultShellConfig: ShellConfig = {
   env: { ...process.env } as Record<string, string | undefined>,
 };
 
-type HostKind = "pi" | "claude" | "codex";
-
 interface HostState {
   sessionId: string;
   shuttingDown: boolean;
@@ -63,7 +61,6 @@ interface HostState {
 }
 
 function makeHostAdapter(
-  _host: HostKind,
   hostState: HostState,
   callbacks?: {
     beforeExecute?: ShellHostAdapter["beforeExecute"];
@@ -89,9 +86,7 @@ function makeHostAdapter(
   };
 }
 
-function makeHostState(host: HostKind, cwd: string): HostState {
-  const sessionId =
-    host === "pi" ? "ses_pi_smoke" : host === "claude" ? "ses_claude_smoke" : "thread_codex_smoke";
+function makeHostState(cwd: string, sessionId = "session"): HostState {
   return {
     sessionId,
     shuttingDown: false,
@@ -101,15 +96,15 @@ function makeHostState(host: HostKind, cwd: string): HostState {
   };
 }
 
-const HOSTS: HostKind[] = ["pi", "claude", "codex"];
+const sessions = ["first", "second", "third"];
 
-describe.each(HOSTS)("host %s: shell smoke", (host) => {
+describe("shell runner with a fake session", () => {
   let directory: string;
   let hostState: HostState;
 
   beforeEach(() => {
     directory = scratch();
-    hostState = makeHostState(host, directory);
+    hostState = makeHostState(directory);
   });
 
   afterEach(async () => {
@@ -118,7 +113,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("idle: runs ! command and returns output", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -130,7 +125,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("idle: preserves visible result in report", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -145,7 +140,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("idle: preserves next-turn context in message", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -157,10 +152,10 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(message).toContain("context_data");
   });
 
-  test("idle: no model request triggered (command runs outside turn path)", async () => {
+  test("the runner executes the command parsed from a bang line", async () => {
     const command = shellCommandFrom("!printf no_turn");
     expect(command).toBeDefined();
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -172,7 +167,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("viewer stream: report is in outcome for Dispatch reply", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -186,23 +181,23 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("viewer stream: onReport fires once per command", async () => {
     const reports: { sessionId: string; report: string; messageId: string }[] = [];
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onReport: (sid, report, mid) => {
         reports.push({ sessionId: sid, report, messageId: mid });
       },
     });
     await executeShellCommand(adapter, hostState.sessionId, "printf reported", "!printf reported", {
-      messageId: `msg_${host}_123`,
+      messageId: "msg_fake_123",
     });
     expect(reports).toHaveLength(1);
     expect(reports[0].sessionId).toBe(hostState.sessionId);
     expect(reports[0].report).toContain("reported");
-    expect(reports[0].messageId).toBe(`msg_${host}_123`);
+    expect(reports[0].messageId).toBe("msg_fake_123");
   });
 
   test("context injection: onContextInject fires exactly once when session is open", async () => {
     const injections: { sessionId: string; report: string; messageId: string }[] = [];
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onContextInject: async (sid, report, mid) => {
         injections.push({ sessionId: sid, report, messageId: mid });
       },
@@ -212,18 +207,18 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
       hostState.sessionId,
       "printf injected_context",
       "!printf injected_context",
-      { messageId: `msg_inject_${host}` }
+      { messageId: "msg_inject_fake" }
     );
     expect(await outcome.contextDelivered).toBe(true);
     expect(injections).toHaveLength(1);
     expect(injections[0].report).toContain("injected_context");
-    expect(injections[0].messageId).toBe(`msg_inject_${host}`);
+    expect(injections[0].messageId).toBe("msg_inject_fake");
   });
 
   test("context injection: control — not called when session closed (withheld)", async () => {
     const injections: string[] = [];
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onCommandStarted: () => () => {
         onStarted();
       },
@@ -246,7 +241,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
   });
 
-  test("context injection: zero model turn — the shell path returns acceptedKind command", () => {
+  test("only a bang line parses as a shell command", () => {
     const command = shellCommandFrom("!ls -la");
     expect(command).toBe("ls -la");
     expect(shellCommandFrom("ls -la")).toBeUndefined();
@@ -256,7 +251,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("active: refuses concurrent shell command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onCommandStarted: (_resolve) => (_sid, _claim) => {
         onStarted();
       },
@@ -281,7 +276,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("active: running command finishes, next allowed", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const first = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -302,7 +297,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("withheld: output withheld when session closes during command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onCommandStarted: () => () => {
         onStarted();
       },
@@ -320,9 +315,9 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
   });
 
-  test("stop: stopping the command is distinct from turn stop", async () => {
+  test("stopping the command clears the running claim", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onCommandStarted: () => () => {
         onStarted();
       },
@@ -340,7 +335,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("timeout: command killed at time limit", async () => {
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -353,7 +348,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("shutdown: refuses command during shutdown", () => {
     hostState.shuttingDown = true;
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const refusal = checkShellRefusal(adapter, hostState.sessionId, "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("shutdown");
@@ -361,7 +356,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("stale: refuses command on stale session", () => {
     hostState.current = false;
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const refusal = checkShellRefusal(adapter, hostState.sessionId, "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("stale");
@@ -369,7 +364,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("stale: executeShellCommand returns stale refusal", async () => {
     hostState.current = false;
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const outcome = await executeShellCommand(
       adapter,
       hostState.sessionId,
@@ -384,16 +379,16 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
 
   test("moved: refuses command on moved session", () => {
     hostState.open = false;
-    const adapter = makeHostAdapter(host, hostState);
+    const adapter = makeHostAdapter(hostState);
     const refusal = checkShellRefusal(adapter, hostState.sessionId, "!ls", testCommands);
     expect(refusal).toBeDefined();
     expect(refusal?.reason).toBe("moved");
   });
 
   test("descendant termination: descendants killed at shutdown", async () => {
-    const pidFile = join(directory, `child-${host}.pid`);
+    const pidFile = join(directory, "child-fake.pid");
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter(host, hostState, {
+    const adapter = makeHostAdapter(hostState, {
       onCommandStarted: () => () => {
         onStarted();
       },
@@ -417,11 +412,11 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("project switch: command uses current working directory", async () => {
-    const projectA = mkdtempSync(join(tmpdir(), `${host}-project-a-`));
-    const projectB = mkdtempSync(join(tmpdir(), `${host}-project-b-`));
+    const projectA = mkdtempSync(join(tmpdir(), "fake-project-a-"));
+    const projectB = mkdtempSync(join(tmpdir(), "fake-project-b-"));
     try {
       hostState.cwd = projectA;
-      const adapter = makeHostAdapter(host, hostState);
+      const adapter = makeHostAdapter(hostState);
       const inA = await executeShellCommand(adapter, hostState.sessionId, "pwd -P", "!pwd -P");
       expect(inA.result?.output).toBe(realpathSync(projectA));
 
@@ -435,7 +430,7 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 });
 
-describe("cross-host isolation", () => {
+describe("session isolation", () => {
   let directory: string;
 
   beforeEach(() => {
@@ -447,11 +442,11 @@ describe("cross-host isolation", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  test("commands on different hosts run independently", async () => {
-    const states = HOSTS.map((host) => makeHostState(host, directory));
+  test("commands in different sessions run independently", async () => {
+    const states = sessions.map((id) => makeHostState(directory, id));
     const startedSignals = states.map(() => Promise.withResolvers<void>());
     const adapters = states.map((state, i) =>
-      makeHostAdapter(HOSTS[i], state, {
+      makeHostAdapter(state, {
         onCommandStarted: () => () => {
           startedSignals[i].resolve();
         },
@@ -470,16 +465,16 @@ describe("cross-host isolation", () => {
     }
 
     testCommands.get(states[0].sessionId)?.stop();
-    const piOutcome = await commands[0];
-    expect(piOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    const firstOutcome = await commands[0];
+    expect(firstOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
 
     expect(testCommands.get(states[1].sessionId)).toBeDefined();
     expect(testCommands.get(states[2].sessionId)).toBeDefined();
 
     await stopAllCommands();
-    const [, claudeOutcome, codexOutcome] = await Promise.all(commands);
-    expect(claudeOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
-    expect(codexOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    const [, secondOutcome, thirdOutcome] = await Promise.all(commands);
+    expect(secondOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    expect(thirdOutcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
   });
 });
 
@@ -497,8 +492,8 @@ describe("shared runner integration: beforeExecute and stopStart", () => {
 
   test("beforeExecute hook fires before the command runs", async () => {
     const events: string[] = [];
-    const state = makeHostState("pi", directory);
-    const adapter = makeHostAdapter("pi", state, {
+    const state = makeHostState(directory);
+    const adapter = makeHostAdapter(state, {
       beforeExecute: async () => {
         events.push("beforeExecute");
       },
@@ -518,8 +513,8 @@ describe("shared runner integration: beforeExecute and stopStart", () => {
   });
 
   test("stopStart called during beforeExecute prevents command execution", async () => {
-    const state = makeHostState("pi", directory);
-    const adapter = makeHostAdapter("pi", state, {
+    const state = makeHostState(directory);
+    const adapter = makeHostAdapter(state, {
       beforeExecute: async (sessionId) => {
         const running = testCommands.get(sessionId);
         if (!running) throw new Error("command missing before execution");
@@ -541,10 +536,10 @@ describe("shared runner integration: beforeExecute and stopStart", () => {
   });
 
   test("scope.getRunning returns the running command claim", async () => {
-    const state = makeHostState("pi", directory);
+    const state = makeHostState(directory);
     const scope = createCommandScope(testCommands);
     const startedSignal = Promise.withResolvers<void>();
-    const adapter = makeHostAdapter("pi", state, {
+    const adapter = makeHostAdapter(state, {
       onCommandStarted: () => () => {
         startedSignal.resolve();
       },
@@ -565,13 +560,13 @@ describe("shared runner integration: beforeExecute and stopStart", () => {
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
   });
 
-  test("all three hosts use the same executeShellCommand path", async () => {
+  test("the runner calls beforeExecute once per session", async () => {
     const beforeExecuteCalls: string[] = [];
-    for (const host of HOSTS) {
-      const state = makeHostState(host, directory);
-      const adapter = makeHostAdapter(host, state, {
+    for (const id of sessions) {
+      const state = makeHostState(directory, id);
+      const adapter = makeHostAdapter(state, {
         beforeExecute: async () => {
-          beforeExecuteCalls.push(host);
+          beforeExecuteCalls.push(id);
         },
       });
 
@@ -581,7 +576,7 @@ describe("shared runner integration: beforeExecute and stopStart", () => {
 
       expect(outcome.started).toBe(true);
     }
-    expect(beforeExecuteCalls).toEqual(["pi", "claude", "codex"]);
+    expect(beforeExecuteCalls).toEqual(["first", "second", "third"]);
   });
 });
 
@@ -610,7 +605,7 @@ describe("scope isolation: two scopes, same session id", () => {
       cwd: directory,
     };
     const startedA = Promise.withResolvers<void>();
-    const adapterA = makeHostAdapter("pi", stateA, {
+    const adapterA = makeHostAdapter(stateA, {
       onCommandStarted: (resolve) => () => {
         startedA.resolve();
         resolve();
@@ -632,7 +627,7 @@ describe("scope isolation: two scopes, same session id", () => {
       current: true,
       cwd: directory,
     };
-    const adapterB = makeHostAdapter("pi", stateB);
+    const adapterB = makeHostAdapter(stateB);
     const outcomeB = await scopeB.executeCommand(
       adapterB,
       sessionId,
@@ -668,7 +663,7 @@ describe("scope isolation: two scopes, same session id", () => {
       current: true,
       cwd: directory,
     };
-    const adapterA = makeHostAdapter("pi", stateA, {
+    const adapterA = makeHostAdapter(stateA, {
       beforeExecute: async () => {
         await gateA.promise;
       },
@@ -687,7 +682,7 @@ describe("scope isolation: two scopes, same session id", () => {
       current: true,
       cwd: directory,
     };
-    const adapterB = makeHostAdapter("pi", stateB);
+    const adapterB = makeHostAdapter(stateB);
     const outcomeB = await scopeB.executeCommand(adapterB, sessionId, "echo b", "!echo b", {
       limitMs: 10_000,
     });
@@ -758,7 +753,7 @@ describe("onContextInject rejection propagation", () => {
   });
 
   test("async rejection in onContextInject marks delivery as failed", async () => {
-    const state = makeHostState("pi", directory);
+    const state = makeHostState(directory);
     const adapter: ShellHostAdapter = {
       session: {
         sessionId: state.sessionId,
@@ -787,7 +782,7 @@ describe("onContextInject rejection propagation", () => {
   });
 
   test("successful onContextInject confirms delivery", async () => {
-    const state = makeHostState("pi", directory);
+    const state = makeHostState(directory);
     const injectedReports: string[] = [];
     const adapter: ShellHostAdapter = {
       session: {
@@ -818,7 +813,7 @@ describe("onContextInject rejection propagation", () => {
   });
 
   test("onContextInject not called when session closed during execution", async () => {
-    const state = makeHostState("codex", directory);
+    const state = makeHostState(directory);
     let open = true;
     const injectedCalls: string[] = [];
     const adapter: ShellHostAdapter = {
@@ -853,7 +848,7 @@ describe("onContextInject rejection propagation", () => {
   });
 });
 
-describe("codex thread switch: old thread gets result", () => {
+describe("fake thread switch during a shell command", () => {
   let directory: string;
 
   beforeEach(() => {

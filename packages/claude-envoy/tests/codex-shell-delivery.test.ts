@@ -85,3 +85,35 @@ test("the next prompt keeps the waiting shell output after leaving and returning
   expect(await run.promptContext(first)).not.toContain("for-the-agent")
   expect(run.waiting()).toBe(0)
 })
+
+test("the active Codex thread runs a shell line before the registration reply", async () => {
+  const registration = Promise.withResolvers<void>()
+  const run = open(THREAD, { registrationReply: registration.promise })
+  try {
+    await run.start(run.rollout({ made: 1 }))
+    const id = crypto.randomUUID()
+    run.send(run.person(id, "!printf x >> startup-marker", { issuedAt: Date.now() }))
+    await run.until("one reply while registration is open", () => run.dispatch.replies.length > 0)
+    expect(run.dispatch.accepts).toEqual([`${id}#1`])
+    expect(run.dispatch.replies[0]?.body).toMatchObject({ command_outcome: "ran" })
+    expect(readFileSync(join(run.root, "startup-marker"), "utf8")).toBe("x")
+  } finally {
+    registration.resolve()
+  }
+})
+
+test("an ended Codex thread stays closed while listener registration is pending", async () => {
+  const registration = Promise.withResolvers<void>()
+  const run = open(THREAD, { registrationReply: registration.promise })
+  try {
+    await run.start(run.rollout({ made: 1 }))
+    await run.unload(THREAD)
+    const marker = join(run.home, "closed-during-registration")
+    run.send(run.person(crypto.randomUUID(), `!printf x > ${marker}`, { issuedAt: Date.now() }))
+    await run.until("a refusal before registration finishes", () => run.dispatch.replies.length > 0)
+    expect(run.dispatch.replies[0]?.body).toMatchObject({ command_outcome: "not_sent" })
+    expect(existsSync(marker)).toBe(false)
+  } finally {
+    registration.resolve()
+  }
+})

@@ -634,7 +634,7 @@ function startCodex(
     ],
     {
       cwd: state,
-      env: mcpEnv,
+      env: { ...mcpEnv, SHELL_APP_SOURCE: "active-codex" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

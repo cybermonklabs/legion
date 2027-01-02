@@ -672,8 +672,8 @@ describe("shell environment: host values vs server additions through production 
   }
 
   test("Claude adapter with hostEnv: host value present, server-only absent", async () => {
-    const PROBE = "PROBE_HOST_CLAUDE_" + Date.now()
-    const SERVER = "PROBE_SERVER_CLAUDE_" + Date.now()
+    const PROBE = `PROBE_HOST_CLAUDE_${Date.now()}`
+    const SERVER = `PROBE_SERVER_CLAUDE_${Date.now()}`
     const hostEnv: Record<string, string | undefined> = {
       ...process.env,
       [PROBE]: "host_value",
@@ -702,7 +702,7 @@ describe("shell environment: host values vs server additions through production 
   })
 
   test("Claude adapter given the plugin environment exposes its private test value", async () => {
-    const SERVER = "PROBE_LEAK_CLAUDE_" + Date.now()
+    const SERVER = `PROBE_LEAK_CLAUDE_${Date.now()}`
     process.env[SERVER] = "leaked_value"
     try {
       const adapter = createClaudeShellAdapter(
@@ -726,8 +726,8 @@ describe("shell environment: host values vs server additions through production 
   })
 
   test("Codex adapter with hostEnv: host value present, server-only absent", async () => {
-    const PROBE = "PROBE_HOST_CODEX_" + Date.now()
-    const SERVER = "PROBE_SERVER_CODEX_" + Date.now()
+    const PROBE = `PROBE_HOST_CODEX_${Date.now()}`
+    const SERVER = `PROBE_SERVER_CODEX_${Date.now()}`
     const hostEnv: Record<string, string | undefined> = {
       ...process.env,
       [PROBE]: "host_value",
@@ -756,7 +756,7 @@ describe("shell environment: host values vs server additions through production 
   })
 
   test("Codex adapter given the plugin environment exposes its private test value", async () => {
-    const SERVER = "PROBE_LEAK_CODEX_" + Date.now()
+    const SERVER = `PROBE_LEAK_CODEX_${Date.now()}`
     process.env[SERVER] = "leaked_value"
     try {
       const adapter = createCodexShellAdapter(

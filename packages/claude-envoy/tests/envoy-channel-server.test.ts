@@ -2860,7 +2860,7 @@ test("a session reads its start options in their first order, so a stop during t
   }
 })
 
-it("a replacement Claude session posts the reply without the old command's outcome", async () => {
+it("a replacement Claude session keeps the command outcome in the original session’s reply", async () => {
   const sent: { readonly url: string; readonly body: unknown }[] = []
   const server = Bun.serve({
     port: 0,

@@ -581,6 +581,22 @@ export function createRecordedUserTurns<Effort>(
         } else {
           if (isAnswered || showsAgain(view, delivery)) return undefined
           if (shown?.delivery.accepted_at == null) return undefined
+          if (
+            shell !== undefined &&
+            terminalShellCommand(shown.body) !== undefined &&
+            !queuedCommand(view, identity)
+          ) {
+            return {
+              kind: "stopped",
+              work: () =>
+                work(() =>
+                  answerOnce({
+                    body: "This session accepted the line without queuing a shell command. Send it again to run it.",
+                    command_outcome: "not_sent",
+                  }),
+                ),
+            }
+          }
           if (!commandBody(shown.body) && (inPane || isLate())) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body

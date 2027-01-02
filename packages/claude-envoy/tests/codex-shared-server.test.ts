@@ -830,7 +830,7 @@ describe("under Codex's shared app server", () => {
           POD_SESSION,
           1,
           id,
-          "!printf x >> marker && pwd",
+          '!printf x >> marker && pwd && echo "$SHELL_APP_SOURCE"',
           `_INBOX.pod_${directory}`,
         )
         await run.until("the shell reply", () => reply() !== undefined)
@@ -838,6 +838,7 @@ describe("under Codex's shared app server", () => {
         expect(String(reply()?.["body"]).split("\n")).toContain(
           join(realpathSync(run.root), directory),
         )
+        expect(String(reply()?.["body"]).split("\n")).toContain("active-codex")
         expect(readFileSync(join(run.root, directory, "marker"), "utf8")).toBe("x")
         const left = run.deregistrations.length
         await run.end(thread)

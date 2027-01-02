@@ -33,6 +33,42 @@ describe("shutdown gated reply: answersPosted waits for shell reply cycle", () =
     rmSync(directory, { recursive: true, force: true })
   })
 
+  test("Claude Code reports the output withheld when shutdown begins during a command", async () => {
+    let stopping = false
+    let injected = false
+    const adapter = createClaudeShellAdapter(
+      {
+        sessionId: () => SESSION,
+        isShuttingDown: () => stopping,
+        isCurrent: () => !stopping,
+        workingDirectory: () => directory,
+      },
+      {
+        onCommandStarted: () => {
+          stopping = true
+        },
+        onContextInject: async () => {
+          injected = true
+        },
+      },
+      () => process.env,
+    )
+    const result = await executeShellCommand(
+      adapter,
+      SESSION,
+      "printf visible",
+      "!printf visible",
+      {
+        messageId: MESSAGE_ID,
+      },
+    )
+    expect(result.started).toBe(true)
+    expect(result.report).toContain("visible")
+    expect(result.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld)
+    expect(await result.contextDelivered).toBe(false)
+    expect(injected).toBe(false)
+  })
+
   test("answersPosted does not resolve before shell reply is registered", async () => {
     const scope = createCommandScope(testCommands)
     const st: ClaudeShellState = {

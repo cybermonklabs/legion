@@ -73,7 +73,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Older workers receive the line as text.
   The person gets the result when the command ends.
   Claude Code offers the report as status.
-  Codex keeps it for the next prompt in the original thread, even if the person leaves and returns.
+  Codex keeps it for the next prompt or tool call in the original thread, even if the person leaves and returns.
   A model turn can stop while the command continues.
   A timeout or session shutdown stops the command and its children.
 

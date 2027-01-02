@@ -3,6 +3,7 @@ import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/d
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey } from "@legion/envoy-client/host/identity"
+import { COMMAND_LATE_REPLY, isStartLate } from "@legion/envoy-client/host/record-delivery"
 import {
   type ConfirmedOutcome,
   type DeliveryWork,
@@ -165,6 +166,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
       if (!isUserTurnCandidate(rendered)) return undefined
+      const startWait = { since: runtime.now(), waitedMs: 0 }
       const key = attemptKey(identity)
       const retained = options.managedAcceptance?.(acceptingSessionId)
       const withdrawn: PreparedRecordedTurn = {
@@ -179,10 +181,12 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             start()
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             admit()
-            const body =
-              terminalShellCommand(command) === undefined
-                ? typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
-                : "Shell command: Codex could not confirm whether this command started. It will not run it again."
+            if (terminalShellCommand(command) !== undefined) {
+              return await answerOnce({
+                body: "Shell command: Codex could not confirm whether this command started. It will not run it again.",
+              })
+            }
+            const body = typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
             if (body === undefined) {
               return { kind: "refused", shown: false, reason: CODEX_COMMAND_REFUSAL }
             }
@@ -242,9 +246,22 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const { shellCommand } = options
       const shellCmd = terminalShellCommand(turn.body)
       if (shellCommand !== undefined && shellCmd !== undefined) {
+        const late = {
+          isDue: () => isStartLate(runtime.hold, startWait),
+          work: () =>
+            work(() => {
+              checked()
+              void retained
+                ?.forget(acceptedDelivery)
+                .catch((error: unknown) => warn(messageFor(error)))
+              return answerOnce({ body: COMMAND_LATE_REPLY, command_outcome: "not_sent" })
+            }),
+        }
+        if (late.isDue()) return { kind: "stopped", work: late.work }
         return {
           kind: "command",
           command: { text: turn.body, authoritativeCreatedAt: rendered.envelope?.issued_at },
+          late,
           work: () =>
             work(async (admit) => {
               checked()

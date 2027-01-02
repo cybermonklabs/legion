@@ -5,6 +5,7 @@ import { dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { place } from "@legion/envoy-client/host/placed"
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { createCommandScope } from "@legion/envoy-client/shell-host"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
@@ -12,7 +13,7 @@ import { until } from "@legion/test-fixtures/wait"
 import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { createClaudeHostRecords } from "./claude-host-records"
-import { createClaudeRecordRuntime } from "./claude-record-delivery"
+import { createClaudeRecordDelivery, createClaudeRecordRuntime } from "./claude-record-delivery"
 import { createCodexUserTurnRouter } from "./codex/codex-user-turns"
 import { createChannelDelivery, createChannelRouter } from "./envoy-channel-server"
 import { modSession } from "./mod-session"
@@ -50,6 +51,222 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
       ["!printf synthetic", "!  uname", "/usage", "!", "!   ", "hi!", " !uname"].map(isCommand),
     ).toEqual([true, true, true, false, false, false, false])
   })
+
+  async function recordedShell(silentMs = 0, body = "!printf accepted") {
+    const binding = { sessionId: SESSION, journalId: SESSION }
+    const transcriptPath = join(directory, `${SESSION}.jsonl`)
+    await writeFile(transcriptPath, "")
+    const records = createClaudeHostRecords({ binding, configDir: directory, transcriptPath })
+    let now = 100
+    let refused = false
+    const open = () =>
+      createClaudeRecordRuntime({
+        binding,
+        records: {
+          ...records,
+          async append(address, batch) {
+            if (silentMs && !refused && batch.some(({ kind }) => kind === "acceptance-attempt")) {
+              refused = true
+              now += silentMs
+              return { kind: "unavailable", reason: "the record store did not answer" }
+            }
+            return records.append(address, batch)
+          },
+        },
+        now: () => now,
+        storeRetryMs: 1,
+        rowPollMs: 1,
+      })
+    let runtime = open()
+    await runtime.append([
+      runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
+    ])
+    const words: string[] = []
+    const ran: string[] = []
+    const replies: DeliveryReplyArgs[] = []
+    const raw = rawFrame(body)
+    const rendered = renderInbound(raw, SESSION, DIRECT)
+    const options = {
+      get records() {
+        return runtime
+      },
+      sessionId: () => SESSION,
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => ({
+            message_id: MESSAGE_ID,
+            body,
+            delivery: "steer",
+          }),
+          getMessageThread: async () => ({
+            message: {
+              id: MESSAGE_ID,
+              body,
+              deliveries: [
+                {
+                  session_id: SESSION,
+                  attempt: 1,
+                  state: "accepted",
+                  accepted_at: new Date().toISOString(),
+                },
+              ],
+            },
+          }),
+        }) as never,
+      reply: async (_delivery: unknown, result: DeliveryReplyArgs) => {
+        replies.push(result)
+      },
+      warn: () => undefined,
+    }
+    const shellCommand = async (command: string) => {
+      ran.push(command)
+      return { started: true, report: "accepted" }
+    }
+    const claude = (enabled: boolean) =>
+      createUserTurnRouter({
+        ...NO_TRANSCRIPT,
+        ...options,
+        ...(enabled ? { shellCommand } : {}),
+        state: userTurnState(join(directory, "state"), { handled: [], commands: [], rows: [] }),
+        session: {
+          ...modSession({
+            link: { connected: () => true, request: async () => ({ text: "" }) as never },
+            warn: options.warn,
+          }),
+          async deliver(input) {
+            words.push(input.text)
+            return { end: Promise.resolve("withdrawn" as const) }
+          },
+        },
+        taken: async () => {
+          throw new Error("unexpected unrecorded take")
+        },
+        effortPicked: () => undefined,
+        refreshSettings: () => undefined,
+      })
+    const codex = createCodexUserTurnRouter({
+      ...options,
+      shellCommand,
+      runningSession: options.sessionId,
+      ask: async () => {
+        throw new Error("unexpected side question")
+      },
+      deliver: async () => {
+        throw new Error("unexpected model input")
+      },
+    })
+    const send = async (router: typeof codex) => {
+      const path = createClaudeRecordDelivery({
+        identity: new SessionIdentity(SESSION, directory),
+        runtime: () => runtime,
+        notifier: {
+          notification: async () => {
+            throw new Error("unexpected card")
+          },
+        },
+        router: () => router,
+        reply: options.reply,
+        stderr: () => undefined,
+      })
+      await path.enqueue({ subject: DIRECT, raw }, openLifetime().lifetime)
+      await router.idle()
+    }
+    const prepare = async (router: typeof codex) =>
+      router.prepareRecorded({
+        rendered,
+        identity: frameIdentity(SESSION, rendered),
+        view: await runtime.read(),
+        check: () => {},
+        start: () => {},
+        guard: async (write) => write(),
+        stopped: new Promise(() => {}),
+      })
+    const restart = async () => {
+      await runtime.close()
+      runtime = open()
+    }
+    return {
+      get runtime() {
+        return runtime
+      },
+      prepare,
+      restart,
+      claude,
+      codex,
+      ran,
+      words,
+      replies,
+      send,
+      refused: () => refused,
+    }
+  }
+
+  test("a shell line accepted as text before the upgrade never executes on replay", async () => {
+    const h = await recordedShell()
+    try {
+      const first = await h.prepare(h.claude(false))
+      expect(first?.kind).toBe("plain")
+      expect((await h.runtime.read()).attempts.size).toBe(1)
+      expect((await h.runtime.read()).commands.size).toBe(0)
+      await h.send(h.claude(true))
+      expect(h.ran).toEqual([])
+      expect(h.replies).toMatchObject([{ command_outcome: "not_sent" }])
+    } finally {
+      await h.runtime.close()
+    }
+  })
+
+  for (const queued of [true, false]) {
+    const name = queued ? "a queued shell command" : "ordinary words accepted as text"
+    test(`Claude Code recovers ${name} after restarting the record store`, async () => {
+      const h = await recordedShell(0, queued ? "!printf accepted" : "ordinary words")
+      try {
+        const first = await h.prepare(h.claude(queued))
+        expect(first?.kind).toBe(queued ? "command" : "plain")
+        expect((await h.runtime.read()).commands.size).toBe(queued ? 1 : 0)
+        await h.restart()
+        await h.send(h.claude(true))
+        expect(h.ran).toEqual(queued ? ["printf accepted"] : [])
+        expect(h.words).toEqual(queued ? [] : ["ordinary words"])
+        if (queued) expect(h.replies).toMatchObject([{ command_outcome: "ran" }])
+      } finally {
+        await h.runtime.close()
+      }
+    })
+  }
+
+  test("Codex reports no outcome when the earlier shell start is unknown", async () => {
+    const h = await recordedShell()
+    try {
+      expect((await h.prepare(h.claude(false)))?.kind).toBe("plain")
+      await h.send(h.codex)
+      expect(h.ran).toEqual([])
+      expect(h.replies).toHaveLength(1)
+      expect(h.replies[0]?.body).toContain("could not confirm")
+      expect(h.replies[0]?.command_outcome).toBeUndefined()
+    } finally {
+      await h.runtime.close()
+    }
+  })
+
+  for (const silence of [59_999, 60_000]) {
+    test(`Codex checks ${silence} ms of store silence before starting a shell line`, async () => {
+      const h = await recordedShell(silence)
+      try {
+        await h.send(h.codex)
+        expect(h.refused()).toBe(true)
+        const late = silence === 60_000
+        expect(h.ran).toEqual(late ? [] : ["printf accepted"])
+        expect(h.replies).toMatchObject([
+          late
+            ? { body: COMMAND_LATE_REPLY, command_outcome: "not_sent" }
+            : { body: "accepted", command_outcome: "ran" },
+        ])
+      } finally {
+        await h.runtime.close()
+      }
+    })
+  }
 
   async function wrapperHarness(receipt: "queued" | "started" | "answered") {
     const stateFile = userTurnStateFile(directory, SESSION)

@@ -58,6 +58,34 @@ describe("shell and model turn lifetimes are independent", () => {
     expect(testCommands.get("ses_independent")).toBeUndefined()
   })
 
+  test("a slow shell handoff leaves the next command free", async () => {
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const adapter = makeHostAdapter(
+      { sessionId: "held", shuttingDown: false, open: true, current: true, cwd: directory },
+      {
+        onContextInject: async () => {
+          entered.resolve()
+          await release.promise
+        },
+      },
+    )
+    const first = executeShellCommand(adapter, "held", "printf first", "!printf first", {
+      messageId: "slow",
+    })
+    try {
+      await entered.promise
+      expect(testCommands.has("held")).toBe(false)
+      expect((await first).report).toContain("first")
+      const second = await executeShellCommand(adapter, "held", "printf second", "!printf second")
+      expect(second.started).toBe(true)
+      expect(second.report).toContain("second")
+    } finally {
+      release.resolve()
+      expect(await (await first).contextDelivered).toBe(true)
+    }
+  })
+
   test("context delivered exactly once per command", async () => {
     const injections: string[] = []
     const reports: string[] = []

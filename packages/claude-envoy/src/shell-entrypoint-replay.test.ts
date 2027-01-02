@@ -360,7 +360,7 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.commands).toHaveLength(0)
   })
 
-  test("interrupted command: attempt in view without reply is refused, not re-executed", async () => {
+  test("interrupted command: no second run or false refusal", async () => {
     const h = await replayHarness()
     const rendered = delivery("!printf synthetic")
     const router1 = h.makeRouter({
@@ -392,7 +392,7 @@ describe("Codex replay: command idempotency through recorded path", () => {
     await w2.effect
     expect(h.commands).toHaveLength(1)
     expect(h.replies).toHaveLength(2)
-    expect(h.replies[1]?.command_outcome).toBe("refused")
+    expect(h.replies[1]).not.toHaveProperty("command_outcome")
     expect(h.replies[1]?.body).not.toContain("synthetic")
     expect(h.replies[1]?.body).toContain("could not confirm whether this command started")
   })
@@ -700,7 +700,7 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.postCount()).toBe(0)
   })
 
-  test("crash replay: restart after shell error sees recorded attempt, refuses", async () => {
+  test("crash replay: no false shell outcome or second run", async () => {
     const h = await replayHarness()
     const router1 = h.makeRouter({
       shellCommand: async (cmd) => {
@@ -733,7 +733,8 @@ describe("Codex replay: command idempotency through recorded path", () => {
     expect(h.commands).toHaveLength(1)
     expect(h.replies).toHaveLength(1)
     expect(h.postCount()).toBe(1)
-    expect(h.replies[0]?.command_outcome).toBe("refused")
+    expect(h.replies[0]).not.toHaveProperty("command_outcome")
+    expect(h.replies[0]?.body).toMatch(/could not confirm.*will not run it again/)
   })
 
   test("busy refusal: refused outcome through answerOnce", async () => {

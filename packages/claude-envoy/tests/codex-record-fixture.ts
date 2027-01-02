@@ -409,6 +409,7 @@ export function codexConversations() {
     options: {
       readonly follows?: readonly string[]
       readonly listener?: FollowListener
+      readonly registrationReply?: Promise<void>
       readonly managed?: boolean
       readonly podSession?: string
       readonly signsIn?: boolean
@@ -550,6 +551,7 @@ export function codexConversations() {
           if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          if (options.registrationReply !== undefined) await options.registrationReply
           for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (

@@ -218,7 +218,7 @@ type followWorld struct {
 
 func followSearchLimits() followLimits {
 	return followLimits{
-		putOff: putOffPause, repeat: 5 * time.Second, repeatMost: 30 * time.Second, stalled: 2 * time.Minute,
+		putOff: putOffPause, repeat: 5 * time.Second, repeatList: 10 * time.Second, repeatMost: 30 * time.Second, stalled: 2 * time.Minute,
 		spread: func(d time.Duration) time.Duration { return d },
 	}
 }
@@ -740,7 +740,7 @@ func (w *followWorld) sends(r native.SessionListRequest) {
 		w.fails("a list whose answer could not be read goes again after %s", w.now.Sub(w.unread.at))
 	}
 	if w.air != nil {
-		if since := w.now.Sub(w.air.at); since < 5*time.Second && r.End == "" {
+		if since := w.now.Sub(w.air.at); since < 10*time.Second && r.End == "" {
 			w.fails("a second list goes %s after the first, which has no answer", since)
 		}
 		w.early = w.air
