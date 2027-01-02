@@ -18,7 +18,9 @@ var (
 )
 
 func roleMailUses(directory string) (uses []string, err error) {
+	importsLibrary := false
 	read, err := goFiles([]string{directory}, true, func(_ string, file *ast.File, fileSet *token.FileSet) {
+		importsLibrary = importsLibrary || len(importNames(file, "github.com/sjawhar/envoy/nativeclient")) > 0
 		ast.Inspect(file, func(node ast.Node) bool {
 			var name *ast.Ident
 			switch node := node.(type) {
@@ -33,8 +35,11 @@ func roleMailUses(directory string) (uses []string, err error) {
 			return true
 		})
 	})
-	if err == nil && read == 0 {
+	switch {
+	case err == nil && read == 0:
 		err = errors.New("this test finds no Go file there: under Bazel, its go_files belong in the data of textcheck_test")
+	case !importsLibrary:
+		uses = nil
 	}
 	return uses, err
 }
@@ -89,6 +94,13 @@ func TestEachWayToRoleMailIsSeen(t *testing.T) {
 		if uses, err := roleMailUses(root); err != nil || !slices.Equal(uses, want) {
 			t.Errorf("%s: uses %q and %v, want %q", body, uses, err, want)
 		}
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "service.go"), []byte("package service\nfunc f(e endpoint) { e.Claim(role) }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if uses, err := roleMailUses(root); err != nil || uses != nil {
+		t.Errorf("a package whose program does not import the library: uses %q and %v, want none", uses, err)
 	}
 	if uses, err := roleMailUses(t.TempDir()); err == nil {
 		t.Errorf("a directory with no Go file: uses %q and no error, want it refused", uses)
