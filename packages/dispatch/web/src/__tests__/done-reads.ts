@@ -1,7 +1,6 @@
+import type { IssueSummary } from "@legion/contracts";
 import type { PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
-
-import type { IssueSummary } from "../api/types";
 import { issueSummary } from "./issue-picks";
 import { answerRequests } from "./network";
 
