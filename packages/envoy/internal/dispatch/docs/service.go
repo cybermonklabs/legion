@@ -541,6 +541,10 @@ func New(deps Deps) *Service {
 // Codec is the code that s reads and writes Markdown with.
 func (s *Service) Codec() doctext.Codec { return s.codec }
 
+// Texts reads comments, questions and messages with that code. The process has this one, so what a
+// write read before its transaction is known inside it.
+func (s *Service) Texts() *doctext.Texts { return s.texts }
+
 func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
 	span, bounded := end.Within(clock.Real(), production)
 	if !bounded {

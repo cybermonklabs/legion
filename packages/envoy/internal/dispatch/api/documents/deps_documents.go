@@ -16,11 +16,10 @@ type DocumentsDepsInput struct {
 	// SpecForm is the form of The Spec the process built (NewSpecForm), which set the gate of Docs.
 	// Nil builds one that names no root, through NewSpecForm, on Docs.
 	SpecForm *core.SpecForm
-	Text     doctext.Codec
 }
 
-// NewDocumentsDeps gives the API the Codec that the document service reads and writes with, or
-// input.Text where a test gives one.
+// NewDocumentsDeps gives the API the code that the document service reads and writes with, and the one
+// memory of the texts that it has read.
 func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents docs.API) (core.DocumentsDeps, error) {
 	specForm := input.SpecForm
 	if specForm == nil {
@@ -30,11 +29,7 @@ func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 		}
 		specForm = &built
 	}
-	codec := input.Text
-	if codec == nil {
-		codec = documents.Codec()
-	}
 	return core.DocumentsDeps{
-		SpecForm: *specForm, Text: codec, Texts: doctext.NewTexts(codec), Display: doctext.NewDisplay(codec, displayLimits),
+		SpecForm: *specForm, Text: documents.Codec(), Texts: documents.Texts(), Display: doctext.NewDisplay(documents.Codec(), displayLimits),
 	}, nil
 }
