@@ -4,6 +4,7 @@ package delivery_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"testing"
 	"time"
@@ -184,6 +185,10 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 	projects := []string{project}
 	seedFinishedWindowProjects(t, q, projects)
 	seedFinishedWindowNativeIssues(t, database, project, issueCount, asOf.Add(-24*time.Hour))
+	wantDB := storetest.Open(t)
+	seedFinishedWindowProjects(t, wantDB.Pool, projects)
+	seedFinishedWindowIssues(t, wantDB.Pool, projects, 1, issueCount, asOf.Add(-24*time.Hour))
+	compareFinishedWindowNativeSeed(t, q, wantDB.Pool, project, issueCount)
 	execFinishedWindowPrefix(t, q, `insert into workflow_task_slots (issue_key, task_key, task_id, closed_at)
 		select key, 'build', 'build', closed_at - interval '1 hour'
 		from issues where project_key = $1`, project)
@@ -334,4 +339,111 @@ func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...a
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, sql)
 	}
+}
+
+func compareFinishedWindowNativeSeed(t *testing.T, got, want *store.Pool, project string, count int) {
+	t.Helper()
+	// Compare every stored field. Transaction-specific values must match the original
+	// derivation inside each fixture before they can be normalized across fixtures.
+	const coverage = `select case when e.id is not null
+		and c.waited_since is not distinct from greatest(e.pending_since, i.created_at)
+		and c.inputs = public.search_coverage_issue_inputs('-:-:' || e.content_hash || ':' || i.title,
+			i.created_at, e.id, e.xmin) then (to_jsonb(c) - 'inputs' - 'waited_since')::text end
+		from search_coverage_issues c
+		left join issues i on i.key = c.key
+		left join embeddings e on e.kind = 'issue' and e.id = c.key
+		where c.key like $1 || '-%' and ($2 or c.key <> $1 || '-1') order by c.key`
+	stockCoverage := finishedWindowNativeFingerprint(t, want, coverage, project, true)
+	shortCoverage := finishedWindowNativeFingerprint(t, got, coverage, project, false)
+	if stockCoverage.rows != count || shortCoverage.rows != count-1 || stockCoverage == shortCoverage {
+		t.Fatalf("native fixture coverage control failed: stock %v, with one row missing %v", stockCoverage, shortCoverage)
+	}
+	t.Logf("native fixture coverage control rejected %d rows against %d", shortCoverage.rows, stockCoverage.rows)
+	for _, inventory := range []struct {
+		name, query string
+		rows        int
+	}{
+		{"issues", `select case when updated_at = min(updated_at) over() and updated_at > closed_at
+			and updated_at <= clock_timestamp() then (to_jsonb(i) - 'updated_at')::text end
+			from issues i where project_key = $1 order by key`, count},
+		{"issue_folds", `select to_jsonb(f)::text from issue_folds f where key like $1 || '-%' order by key`, count},
+		{"issue_list_times", `select case when l.updated_at = i.updated_at then (to_jsonb(l) - 'updated_at')::text end
+			from issue_list_times l left join issues i using (key) where l.key like $1 || '-%' order by l.key`, count},
+		{"issues_never_appended", `select to_jsonb(n)::text from issues_never_appended n where key like $1 || '-%' order by key`, count},
+		{"issue_resolved", `select to_jsonb(r)::text from issue_resolved r where issue_key like $1 || '-%' order by issue_key`, count},
+		{"embeddings", `select case when e.created_at = i.updated_at and e.pending_since = e.created_at
+			and e.next_attempt_at = e.created_at and e.xmin = i.xmin
+			then (to_jsonb(e) - 'created_at' - 'next_attempt_at' - 'pending_since')::text end
+			from embeddings e left join issues i on i.key = e.id
+			where e.kind = 'issue' and e.id like $1 || '-%' order by e.id`, count},
+		{"embedding_queue", `select case when e.pending_since = i.updated_at and e.next_attempt_at = i.updated_at
+			then (to_jsonb(e) - 'pending_since' - 'next_attempt_at')::text end
+			from embedding_queue e left join issues i on i.key = e.id
+			where e.kind = 'issue' and e.id like $1 || '-%' order by e.id`, -1},
+		{"embedding_issue_sources", `select to_jsonb(s)::text from embedding_issue_sources s where key like $1 || '-%' order by key`, -1},
+		{"meaning_vectors_owner_repairs", `select (to_jsonb(r) - 'id' - 'queued_at')::text from meaning_vectors_owner_repairs r
+			where kind = 'issue' and owner_id like $1 || '-%' order by owner_id`, 0},
+		{"priority_members", `select to_jsonb(p)::text from priority_members p where issue_key like $1 || '-%' order by issue_key, priority_id`, 0},
+		{"search_coverage_issues", coverage, count},
+		{"search_items_queue", `select (to_jsonb(s) - 'id')::text from search_items_queue s
+			where kind = 'issue' and item_id like $1 || '-%' order by item_id`, count},
+		{"search_term_queue", `select case when s.xid::xid = i.xmin then (to_jsonb(s) - 'id' - 'xid')::text end
+			from search_term_queue s left join issues i on i.key = s.issue_key
+			where s.kind = 'issue' and s.issue_key like $1 || '-%' order by s.issue_key`, count},
+		{"task_progress_owed", `select case when o.owed_at = i.updated_at then (to_jsonb(o) - 'id' - 'owed_at')::text end
+			from task_progress_owed o left join issues i on i.key = o.issue_key
+			where o.issue_key like $1 || '-%' order by o.issue_key`, -1},
+		{"search_upkeep_marks", `select case when m.xid::xid = i.xmin and m.written_at = i.updated_at
+			then (to_jsonb(m) - 'id' - 'xid' - 'written_at')::text end from search_upkeep_marks m
+			left join issues i on i.key = m.key where m.kind = 'issue' and m.key like $1 || '-%'
+			order by m.key, m.source`, -1},
+	} {
+		args := []any{project}
+		if inventory.name == "search_coverage_issues" {
+			args = append(args, true)
+		}
+		gotRows := finishedWindowNativeFingerprint(t, got, inventory.query, args...)
+		wantRows := finishedWindowNativeFingerprint(t, want, inventory.query, args...)
+		if (inventory.rows >= 0 && wantRows.rows != inventory.rows) || gotRows != wantRows {
+			t.Fatalf("native fixture %s: bulk %v, trigger path %v, expected count %d", inventory.name, gotRows, wantRows, inventory.rows)
+		}
+		t.Logf("native fixture equivalence %s rows=%d sha256=%x", inventory.name, gotRows.rows, gotRows.digest)
+	}
+	const triggers = `select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger
+		where tgrelid in ('issues'::regclass, 'embeddings'::regclass, 'search_coverage_issues'::regclass,
+			'issue_resolved'::regclass) order by 1`
+	gotTriggers := finishedWindowNativeFingerprint(t, got, triggers)
+	wantTriggers := finishedWindowNativeFingerprint(t, want, triggers)
+	if wantTriggers.rows == 0 || gotTriggers != wantTriggers {
+		t.Fatalf("native fixture triggers: bulk %v, trigger path %v", gotTriggers, wantTriggers)
+	}
+	t.Logf("native fixture equivalence triggers rows=%d sha256=%x", gotTriggers.rows, gotTriggers.digest)
+}
+
+type finishedWindowNativeInventory struct {
+	rows   int
+	digest string
+}
+
+func finishedWindowNativeFingerprint(t *testing.T, q *store.Pool, statement string, args ...any) finishedWindowNativeInventory {
+	t.Helper()
+	rows, err := q.Query(t.Context(), statement, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	digest := sha256.New()
+	var count int
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(digest, row)
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return finishedWindowNativeInventory{rows: count, digest: string(digest.Sum(nil))}
 }
