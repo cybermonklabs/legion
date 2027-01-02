@@ -53,7 +53,6 @@ import {
   CLAUDE_ENVOY_USER_AGENT,
   createChannelDelivery,
   postDispatchReply,
-  sessionCapabilities,
   startChannelSession,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
@@ -556,7 +555,6 @@ async function paneSendHarness(
           state,
           warn: () => undefined,
           effortPicked: () => undefined,
-          inbox: async (input) => (await started.notifier.notification(input)) ?? "taken",
           refreshSettings: () => undefined,
           session: claude,
         })
@@ -1729,7 +1727,7 @@ it("a Codex status line that waits behind a notice names the session that it was
   const identity = new SessionIdentity("ses_left", "/tmp")
   const delivery = createChannelDelivery({
     identity,
-    notifier: codexCardNotifier(async ({ content, status }, _, session) => {
+    notifier: codexCardNotifier(async ({ content, status }, session) => {
       if (status === true) lines.push({ content, session })
       else await noticeTaken.promise
     }),
@@ -3594,12 +3592,6 @@ it("a refused NATS seed leaves the listener tools on, opens no NATS connection, 
     listener?.stop(true)
     await stopBroker?.()
   }
-})
-
-// If this test fails because it is brittle, delete it.
-it("a Legion pane takes Aside and Send from the start and gains BTW when its mod connects", () => {
-  expect(sessionCapabilities({ pane: true, mod: false })).toEqual(["aside", "steer"])
-  expect(sessionCapabilities({ pane: true, mod: true })).toEqual(["aside", "steer", "btw"])
 })
 
 for (const outcome of ["taken", "stored", "failed"] as const) {

@@ -150,19 +150,6 @@ test("the native path dials each wss server of its setting, and the relay none o
 })
 
 test.each([
-  { how: "with", server: {} },
-  { how: "without", server: NO_NATIVE_SERVER },
-] as const)("a session that Legion starts names no path and stays on the relay, $how a server for the native path", async (row) => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  const env = { ...run.managedRole(journal), ...row.server, NATS_AUTH: "broker" }
-  await run.start(journal, { env })
-  expect(run.subscribed()).toBe(true)
-  expect(await Promise.all(run.signatures)).toContain(true)
-  expect(pathsNamed(run.tokenRequests)).toEqual([])
-})
-
-test.each([
   { how: "after a stop", options: { native: { path: "legacy" } } },
   { how: "without a server for the native path", options: { env: NO_NATIVE_SERVER } },
 ] as const)("a follow made before the list came goes to the relay, a taken back one not, $how", async (row) => {

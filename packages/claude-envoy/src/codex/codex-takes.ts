@@ -11,13 +11,10 @@ import { HeldElsewhereError } from "../held-elsewhere"
 import { StartupDeferral } from "../startup-deferral"
 import {
   type CodexCommand,
-  type CodexQueueAdmission,
   type CodexQueueReader,
   CodexQueueRefusedError,
-  type CodexRelayBinding,
   codexQueueReader,
   fitArgument,
-  queueCodexRelayDelivery,
   queueMessage,
   saysRepeat,
 } from "./codex-cli"
@@ -43,7 +40,6 @@ import {
   type SessionStanding,
 } from "./codex-take-rule"
 import {
-  type CodexHandoffSpot,
   type CodexPlaces,
   codexWhereabouts,
   type InboxEntry,
@@ -52,20 +48,10 @@ import {
 } from "./codex-whereabouts"
 
 export interface CodexTakes {
-  queue(
-    thread: string,
-    item: CodexInboxItem,
-    relay?: {
-      readonly deliveryKey?: string | undefined
-      readonly signal: AbortSignal
-      readonly prepared?: CodexRelayBinding | undefined
-      readonly admission?: CodexQueueAdmission | undefined
-    },
-  ): Promise<void>
+  queue(thread: string, item: CodexInboxItem): Promise<void>
   settle(thread: string, item: CodexInboxItem, help: SettleHelp): Promise<Settled>
   movedFrom(item: CodexInboxItem, thread: string): HandledIdentity | undefined
   entry(held: InboxEntry, current: string): Promise<EntryAnswer>
-  whereIsEntry(held: InboxEntry): Promise<Whereabouts>
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
   takeBack(thread: string, identity: HandledIdentity, cameLate: () => void): Promise<boolean>
   mayHaveSeen(thread: string, identity: HandledIdentity): Promise<boolean>
@@ -88,7 +74,6 @@ export interface CodexTakeOptions {
   readonly sessionOf: (thread: string) => string
   readonly of: (sessionId: string) => CodexHostRecords
   readonly before: CodexSessionsBefore
-  readonly handoffs: (identity: HandledIdentity) => Promise<readonly CodexHandoffSpot[]>
   readonly hold: (sessionId: string) => StoreHold | undefined
   readonly process: () => CodexHeldInput["process"]
   readonly standing: (left: string) => SessionStanding
@@ -222,7 +207,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     records: options.of,
     ask,
     queue: { list: (thread) => reading((from) => from.list(thread)) },
-    handoffs: options.handoffs,
     process: options.process,
     adds: {
       isRunning: (id) => running.has(id),
@@ -240,7 +224,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     { thread, input, held }: QueuedCopy,
   ): Promise<boolean> => {
     const { id, clientId } = input
-    if (held !== undefined && held.clientId === undefined && clientId !== undefined) {
+    if (held.clientId === undefined && clientId !== undefined) {
       await ask(sessionId, () => options.of(sessionId).nameHeld(held, clientId))
     }
     return await reading((from) => from.remove(thread, id))
@@ -287,7 +271,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         )
       case "take away": {
         const { held, isSame, lane } = answer
-        if (await isOwned(held)) {
+        if (isOwned(held)) {
           return asked === "own session" ? { kind: "join", held: { ...held, isSame } } : wait
         }
         if (lane === "waiting") {
@@ -301,7 +285,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       }
       case "shown": {
         const { held, isSame } = answer
-        if (held !== undefined && !(await isOwned(held))) {
+        if (held !== undefined && !isOwned(held)) {
           forgetHookTakes(held.inbox, held.entry)
         }
         if (asked === "session before") {
@@ -435,7 +419,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
   const clearShown = async (sessionId: string, { isOwned }: SettleHelp): Promise<void> => {
     for (const held of await whereabouts.entriesWithHooks(sessionId)) {
       try {
-        if (await isOwned(held)) continue
+        if (isOwned(held)) continue
         if ((await whereabouts.whereIsEntry(held)).kind !== "shown") continue
         forgetHookTakes(held.inbox, held.entry)
       } catch (error) {
@@ -453,13 +437,11 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     new StartupDeferral("the message belongs to the Codex session before this one")
 
   return {
-    async queue(thread, item, relay) {
+    async queue(thread, item) {
       const argument = fitArgument(shownContent(item), join(stateDirectory, "codex-long-messages"))
       const sessionId = options.sessionOf(thread)
       const identity = itemIdentity(item)
       if (identity !== undefined && identity.sessionId !== sessionId) throw notOwn()
-      const clientId =
-        relay === undefined ? undefined : (relay.admission?.clientId ?? Bun.randomUUIDv7())
       const command = options.command()
       const store = (): CodexHostRecords => options.of(sessionId)
       const runId = crypto.randomUUID()
@@ -474,19 +456,18 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
             identity?.person === undefined
               ? undefined
               : await untilSaved(sessionId, () =>
-                  store().recordRun(identity, argument, clientId, runId),
+                  store().recordRun(identity, argument, runId),
                 )
           recordQueued(
             codexInboxDirectory(stateDirectory, thread),
             argument,
             item,
             undefined,
-            clientId,
             run?.runId,
           )
           if (identity !== undefined) {
             held = await untilSaved(sessionId, () =>
-              store().recordHeld(identity, argument, thread, options.process(), heldId, clientId),
+              store().recordHeld(identity, argument, thread, options.process(), heldId),
             )
           }
         } catch (error) {
@@ -500,22 +481,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       const add = Promise.withResolvers<HeldEnd>()
       if (held !== undefined) running.set(held, add)
       try {
-        if (relay === undefined) await queueMessage(command, thread, argument)
-        else {
-          const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
-          if (remote === undefined) throw new Error("The Codex relay has no private queue")
-          await queueCodexRelayDelivery(
-            remote,
-            command.codexHome,
-            thread,
-            argument,
-            relay.deliveryKey,
-            relay.signal,
-            relay.prepared,
-            relay.admission,
-            clientId,
-          )
-        }
+        await queueMessage(command, thread, argument)
       } catch (error) {
         if (error instanceof CodexQueueRefusedError) {
           if (held !== undefined) refused.add(held)
@@ -577,7 +543,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       const thread = held.thread === current ? "current" : "older"
       return decideEntry(where, { thread, ...options.standing(options.sessionOf(held.thread)) })
     },
-    whereIsEntry: (held) => whereabouts.whereIsEntry(held),
     async isLost(thread, identity, signal) {
       return await looking(async () => {
         let pause = lookAgainMs

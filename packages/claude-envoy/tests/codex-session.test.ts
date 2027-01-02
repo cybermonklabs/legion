@@ -1139,47 +1139,14 @@ describe("codex queue", () => {
     ])
   })
 
-  test("queues to the Legion worker's Unix app server", async () => {
-    const command = join(root, "codex-remote")
-    writeFileSync(
-      command,
-      '#!/bin/sh\n[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = unix:///worker/bridge.sock ]\n',
-      { mode: 0o755 },
-    )
-    await queueMessage(
-      {
-        codexHome: root,
-        env: { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" },
-        executable: command,
-      },
-      "thread-1",
-      "message",
-    )
-  })
-
-  test("refuses a network endpoint for the Legion worker", async () => {
-    await expect(
-      queueMessage(
-        {
-          codexHome: root,
-          env: { LEGION_CODEX_QUEUE_REMOTE: "ws://127.0.0.1:31415" },
-          executable: "/nonexistent/codex",
-        },
-        "thread-1",
-        "message",
-      ),
-    ).rejects.toThrow("must name an absolute Unix socket")
-  })
 })
 
-test.each([false, true])(
-  "a side question keeps its read-only profile and has no question tool (managed=%j)",
-  async (managed) => {
-    const calls = join(directory, `side-calls-${managed}`)
-    const executable = join(directory, `side-codex-${managed}`)
-    writeFileSync(
-      executable,
-      `#!/bin/sh
+test("a side question keeps its read-only profile and has no question tool", async () => {
+  const calls = join(directory, "side-calls")
+  const executable = join(directory, "side-codex")
+  writeFileSync(
+    executable,
+    `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" > '${calls}'
 IFS= read -r initialize
@@ -1193,19 +1160,15 @@ printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
   '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
   '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
 `,
-      { mode: 0o755 },
-    )
-    const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
-    expect(
-      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
-    ).toBe("fixture answer")
-    const [argv, fork] = readFileSync(calls, "utf8").split("\n")
-    expect(argv).toContain("--config tools.experimental_request_user_input.enabled=false")
-    expect(argv?.includes("--strict-config")).toBe(managed)
-    expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
-    expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
-  },
-)
+    { mode: 0o755 },
+  )
+  expect(
+    await askSideQuestion({ env: {}, executable, codexHome: directory }, "parent", "side question"),
+  ).toBe("fixture answer")
+  const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+  expect(argv).toContain("--config tools.experimental_request_user_input.enabled=false")
+  expect(JSON.parse(fork ?? "").params.sandbox).toBe("read-only")
+})
 
 describe("the Codex thread a tool call comes from", () => {
   test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {

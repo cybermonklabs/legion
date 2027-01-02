@@ -21,8 +21,11 @@ import type {
   ChannelTopicSubscription,
 } from "../src/channel-topics"
 import { claudeMailHarness } from "../src/claude-mail-harness"
-import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
-import { ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
+import {
+  type ChannelSession,
+  ROLE_CLAIM_WAIT_MS,
+  startChannelSession,
+} from "../src/envoy-channel-server"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
 import {

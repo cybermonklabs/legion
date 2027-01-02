@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises"
-import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey } from "@legion/envoy-client/host/identity"
@@ -8,11 +8,7 @@ import {
   type DeliveryWork,
   showsAgain,
 } from "@legion/envoy-client/host/records"
-import {
-  acceptUserTurn,
-  isUserTurnCandidate,
-  type UserTurnAcceptance,
-} from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
@@ -36,16 +32,6 @@ export interface CodexUserTurnOptions {
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   readonly ask: (question: string, sessionId: string) => Promise<string>
   readonly warn: (text: string) => void
-  readonly managedAcceptance?:
-    | ((sessionId: string) =>
-        | (UserTurnAcceptance & {
-            readonly handoff: (
-              delivery: DispatchDelivery,
-              item: CodexInboxItem & { readonly dispatchMessageId: string },
-            ) => Promise<void>
-          })
-        | undefined)
-    | undefined
 }
 
 export const CODEX_COMMAND_REFUSAL =
@@ -155,7 +141,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       }
       if (!isUserTurnCandidate(rendered)) return undefined
       const key = attemptKey(identity)
-      const retained = options.managedAcceptance?.(acceptingSessionId)
       const withdrawn: PreparedRecordedTurn = {
         kind: "stopped",
         work: () => work(async () => WITHDRAWN_AT_DISPATCH),
@@ -166,7 +151,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           work(async (admit) => {
             checked()
             start()
-            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             admit()
             const body = typedInputReply(command, { error: CODEX_COMMAND_REFUSAL })
             if (body === undefined) {
@@ -178,17 +162,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (key !== undefined && view.attempts.has(key)) {
         const shown = await readAttempt(options.dispatch, acceptingSessionId, delivery)
         checked()
-        if (shown?.delivery.withdrawn_at != null) {
-          await retained?.forget(delivery)
-          return withdrawn
-        }
+        if (shown?.delivery.withdrawn_at != null) return withdrawn
         if (shown?.delivery.accepted_at != null && shown.body.startsWith("/")) {
           if (shown.delivery.reply_id == null) return refusedCommand(shown.body)
-          await retained?.forget(delivery)
           const answered = answeredCommand(acceptingSessionId, delivery, runtime.now())
           return { kind: "stopped", work: () => work(async () => answered) }
         }
-        if (retained === undefined) return undefined
+        return undefined
       }
       checked()
       const accepted = await acceptUserTurn({
@@ -196,7 +176,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         checkRecipient: checked,
         dispatch: options.dispatch,
         frame,
-        handled: () => (key !== undefined && view.attempts.has(key)) || showsAgain(view, delivery),
+        handled: () => showsAgain(view, delivery),
         handle: async () => {
           checked()
           await runtime.append([
@@ -205,7 +185,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           checked()
         },
         rendered,
-        retained,
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))
@@ -225,7 +204,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const { delivery: acceptedDelivery, turn } = accepted
       if (turn.body.startsWith("/")) return refusedCommand(turn.body)
       const by = cameBy(rendered, frame, identity.sessionId)
-      const item: CodexInboxItem & { readonly dispatchMessageId: string } = {
+      const item: CodexInboxItem = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
         dispatchAttempt: acceptedDelivery.attempt,
@@ -242,10 +221,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           work(async (admit) => {
             checked()
             start()
-            if (retained !== undefined) {
-              await retained.handoff(acceptedDelivery, item)
-              checked()
-            }
             const handed = options.deliver(item)
             admit()
             await handed

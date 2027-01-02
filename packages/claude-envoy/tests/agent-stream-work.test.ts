@@ -23,7 +23,7 @@ import { followCodexChild } from "../src/codex/codex-child-rollouts"
 import { followRollout } from "../src/codex/codex-history"
 import { processStartedAt } from "../src/codex/codex-process-reads"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
-import { waitForTranscript } from "../src/legion-claim"
+import { waitForTranscript } from "../src/claude-session"
 import {
   CLEARED,
   conversationFrames,

@@ -502,8 +502,9 @@ for (const host of HOSTS) {
     const f = await fixture("what blocks it?", "btw")
     const cards: string[] = []
     const notifier: ChannelNotifier = {
-      async notification({ content, inputUuid: uuid = crypto.randomUUID() }) {
+      async notification({ content }) {
         cards.push(content)
+        const uuid = crypto.randomUUID()
         const line = { type: "user", sessionId, uuid, message: { role: "user", content } }
         await appendFile(join(f.configDir, `${sessionId}.jsonl`), `${JSON.stringify(line)}\n`)
       },
