@@ -1,9 +1,10 @@
 // The checks, with the engine's own scanDirectory and hashContent. Both return counts, never paths: the repository may
 // be private, and its paths must not reach stdout or a log.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { codegraphCli } from "./engine.mjs";
 
 function gitZ(root, args) {
   const [command, ...rest] = args;
@@ -95,9 +96,9 @@ export function alignStats({ db, root, differences: d, hidden = hiddenChanges(ro
   }
 }
 
-// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
-// names a file that is not scanned.
-export function contentCheck({ db, root, engine }) {
+// The content check's counts, and the set of paths it names (a hash mismatch, a missing row, an extra row), which no
+// caller prints.
+function contentFindings({ db, root, engine }) {
   const scanned = engine.scanDirectory(root);
   const scannedSet = new Set(scanned);
   const handle = new DatabaseSync(db, { readOnly: true });
@@ -112,6 +113,7 @@ export function contentCheck({ db, root, engine }) {
   } finally {
     handle.close();
   }
+  const named = new Set();
   let hashMismatches = 0;
   let missingRows = 0;
   let extraRows = 0;
@@ -121,20 +123,70 @@ export function contentCheck({ db, root, engine }) {
     const row = rows.get(file);
     if (hash === undefined) unreadable++;
     else if (hash === null) {
-      if (row !== undefined) extraRows++;
-    } else if (row === undefined) missingRows++;
-    else if (row !== hash) hashMismatches++;
+      if (row !== undefined) {
+        extraRows++;
+        named.add(file);
+      }
+    } else if (row === undefined) {
+      missingRows++;
+      named.add(file);
+    } else if (row !== hash) {
+      hashMismatches++;
+      named.add(file);
+    }
   }
-  for (const file of rows.keys()) if (!scannedSet.has(file)) extraRows++;
+  for (const file of rows.keys())
+    if (!scannedSet.has(file)) {
+      extraRows++;
+      named.add(file);
+    }
   const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && unreadable === 0;
   return {
-    ok,
-    scanned: scanned.length,
-    rows: rows.size,
-    hashMismatches,
-    missingRows,
-    extraRows,
-    unreadable,
+    named,
+    result: {
+      ok,
+      scanned: scanned.length,
+      rows: rows.size,
+      hashMismatches,
+      missingRows,
+      extraRows,
+      unreadable,
+    },
+  };
+}
+
+// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
+// names a file that is not scanned.
+export function contentCheck({ db, root, engine }) {
+  return contentFindings({ db, root, engine }).result;
+}
+
+// The check the acceptance runs: the content check; when it fails, the rows of the files it names get modified_at 0
+// and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's name), so sync
+// hashes each of those files and parses it again when it differs; then the content check runs again. The result is the
+// second check's counts with reindexed (the number of files named), syncExit and first (the first check's counts).
+export function checkIndex({ db, root, engine, env = process.env }) {
+  const first = contentFindings({ db, root, engine });
+  if (first.result.ok) return { ...first.result, reindexed: 0 };
+  const handle = new DatabaseSync(db);
+  try {
+    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    handle.exec("BEGIN");
+    for (const file of first.named) invalidate.run(file);
+    handle.exec("COMMIT");
+  } finally {
+    handle.close();
+  }
+  const sync = spawnSync(codegraphCli(env), ["sync", root], {
+    cwd: root,
+    env: { ...env, CODEGRAPH_DIR: path.basename(path.dirname(db)) },
+    stdio: "ignore",
+  });
+  return {
+    ...contentFindings({ db, root, engine }).result,
+    reindexed: first.named.size,
+    syncExit: sync.status,
+    first: first.result,
   };
 }
 

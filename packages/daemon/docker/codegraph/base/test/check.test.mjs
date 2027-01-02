@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { alignStats, contentCheck, differences } from "../lib/check.mjs";
+import { alignStats, checkIndex, contentCheck, differences } from "../lib/check.mjs";
 import { loadEngine } from "../lib/engine.mjs";
 import { checkoutAt, FAKE_CLI, FAKE_ENGINE, git, repo, tmpdir, write } from "./helpers.mjs";
 
@@ -239,4 +239,68 @@ test("the checks print no path: their results are counts", () => {
   for (const value of Object.values(result))
     assert.ok(typeof value === "number" || typeof value === "boolean", JSON.stringify(result));
   git(dir, "status");
+});
+
+// A checkout whose index misses one edit: a same-size edit of a.ts that carries its row's mtime, so stock sync skips it.
+function staleIndex() {
+  const { dir, commits } = repo(HISTORY);
+  const db = baseOf(dir, commits[0]);
+  const root = path.dirname(path.dirname(db));
+  const row = rows(db).get("a.ts");
+  const file = path.join(root, "a.ts");
+  fs.writeFileSync(file, "aX\n");
+  fs.utimesSync(file, row.modified_at / 1000, row.modified_at / 1000);
+  execFileSync(FAKE_CLI, ["sync", root], { stdio: "ignore" });
+  return { db, root };
+}
+
+test("when the content check fails, stock sync re-indexes the files it names, and the check runs again", () => {
+  const { db, root } = staleIndex();
+  assert.equal(
+    contentCheck({ db, root, engine }).hashMismatches,
+    1,
+    "CONTROL: sync missed the edit"
+  );
+  const result = checkIndex({
+    db,
+    root,
+    engine,
+    env: { ...process.env, CODEGRAPH_BASE_CLI: FAKE_CLI },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.reindexed, 1);
+  assert.equal(result.first.hashMismatches, 1);
+  assert.equal(result.hashMismatches, 0);
+  assert.equal(contentCheck({ db, root, engine }).ok, true);
+  for (const value of [...Object.values(result), ...Object.values(result.first)])
+    assert.ok(typeof value !== "string", "counts only, no path");
+});
+
+test("a re-index that does not repair the index leaves the check failed", () => {
+  const { db, root } = staleIndex();
+  const result = checkIndex({
+    db,
+    root,
+    engine,
+    env: { ...process.env, CODEGRAPH_BASE_CLI: FAKE_CLI, FAKE_SYNC_CORRUPT: "1" },
+  });
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.reindexed, 1);
+  assert.equal(result.hashMismatches, 1);
+});
+
+test("a passing content check runs no sync", () => {
+  const { dir, commits } = repo(HISTORY);
+  const db = baseOf(dir, commits[0]);
+  const root = path.dirname(path.dirname(db));
+  const log = path.join(tmpdir(), "cli.log");
+  const result = checkIndex({
+    db,
+    root,
+    engine,
+    env: { ...process.env, CODEGRAPH_BASE_CLI: FAKE_CLI, FAKE_CODEGRAPH_LOG: log },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.reindexed, 0);
+  assert.equal(fs.existsSync(log), false);
 });
