@@ -154,8 +154,8 @@ describe("upload", () => {
   test("keeps a row with more cells than the heading, and says that it reads back otherwise", () => {
     const wider = upload({ markdown: "| a | b |\n| --- | --- |\n| 1 | 2 | 3 |", opens: false });
     expect(wider.same).toBe(false);
-    const rows = wider.content[0]?.content ?? [];
-    expect(rows.map((row) => row.content?.length)).toEqual([2, 3]);
+    const [table] = wider.content as readonly { readonly content: readonly DocumentJSON[] }[];
+    expect(table?.content.map(({ content }) => content?.length)).toEqual([2, 3]);
   });
 
   test("reads a label that no footnote has as plain text", () => {
