@@ -89,6 +89,7 @@ function anewOver(
 function createSend(create: FrozenWrite, state: KeptState): KeptSend {
   const { isReadSince, login, now, tree } = state;
   if (create.reused === true) return { held: "maybeSaved" };
+  if (create.key !== "") return { go: create };
   const tellsAge = knownSince(create, now) !== undefined;
   if (!tellsAge && !isReadSince) return { held: "unread" };
   const write = tellsAge ? create : { ...create, triedAt: firstTryRead(tree, login, create, now) };
@@ -109,7 +110,7 @@ function editSend(edit: FrozenEdit, line: Line, state: KeptState): KeptSend {
   if (edit.mustName !== true && isKnownYoung(edit, now))
     return isOver ? { go: edit } : { held: "changed" };
   const revision = isOver ? revisionOf(row) : undefined;
-  return revision !== undefined && Number(revision) <= 1
+  return revision !== undefined
     ? { go: anewOver(edit, revision) }
     : { held: "maybeSaved" };
 }
