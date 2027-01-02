@@ -193,3 +193,43 @@ func TestTheRewritePhaseReadsOnceAMinuteForAtMostItsBound(t *testing.T) {
 		}
 	})
 }
+
+// refusedRewrite answers its first rewrite reading open, and each later one refused with code 497,
+// as where the server requires a grant for system tables and the schema login holds none.
+type refusedRewrite struct {
+	hangingCheck
+}
+
+func (r *refusedRewrite) Rewrite(context.Context) telemetry.CheckResult {
+	r.note(telemetry.CheckPhaseRewrite)
+	item := telemetry.CheckItem{State: telemetry.CheckUnknown, Code: 497, Differences: map[string]float64{}}
+	if len(r.seen()) == 1 {
+		item = telemetry.CheckItem{State: telemetry.CheckPartial, Differences: map[string]float64{"open": 1}}
+	}
+	return telemetry.CheckResult{Copies: []telemetry.CheckCopy{{Items: map[string]telemetry.CheckItem{telemetry.CheckRewrite: item}}}}
+}
+
+// A refused rewrite reading ends the rewrite phase: it is not sent again every minute for the rest
+// of the hour, and /metrics keeps the last counts as stale with the refusal's code. Control: the
+// first reading is open, so a phase that carried its open count forward would read again.
+func TestARefusedRewriteReadingEndsTheRewritePhase(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		check := &refusedRewrite{}
+		registry := metrics.New()
+		run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 1), nil, newStoreCheckSignals())
+		run.rewrite(t.Context())
+		if got := check.seen(); len(got) != 2 {
+			t.Errorf("the rewrite phase read %d times, want twice: the open reading and the refused one", len(got))
+		}
+		text := string(registry.Text(storeCheckOutcomeMetric, storeCheckCodeMetric))
+		for _, want := range []string{
+			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="stale"} 1`,
+			`envoy_dispatch_event_store_check_error_code{phase="rewrite",copy="0",item="rewrite"} 497`,
+		} {
+			if !strings.Contains(text, want+"\n") {
+				t.Errorf("/metrics lacks %s:\n%s", want, text)
+			}
+		}
+	})
+}
