@@ -106,8 +106,6 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 	return table
 }
 
-// endedRows is what the rule of each ended route names as its auth. No index names such a route, and
-// the build for tests mounts it.
 func endedRows() map[string]string {
 	ended := map[string]string{}
 	for _, declared := range slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{})) {
