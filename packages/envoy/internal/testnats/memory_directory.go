@@ -5,7 +5,10 @@ package testnats
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
