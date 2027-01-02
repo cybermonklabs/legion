@@ -262,7 +262,7 @@ func TestAReleaseRestartYieldsToNativeCustodyWhilePaced(t *testing.T) {
 		return token == h.token && held.Load(), nil
 	}
 	var due atomic.Int32
-	h.deps.TaskStartDue = func(c Claim) {
+	h.deps.TaskStartDue = func(c Claim, _ func()) {
 		if c.Token == h.token && c.State == StateQueued {
 			due.Add(1)
 		}
@@ -302,7 +302,7 @@ func TestAReleaseRestartThatFindsNativeCustodyQueuesTheClaimForTheRoster(t *test
 		return token == h.token && held.Load(), nil
 	}
 	var due atomic.Int32
-	h.deps.TaskStartDue = func(c Claim) {
+	h.deps.TaskStartDue = func(c Claim, _ func()) {
 		if c.Token == h.token && c.State == StateQueued && c.ProjectReleased() {
 			due.Add(1)
 		}
@@ -342,7 +342,7 @@ func TestAPacedReleaseRestartRecordsItsStartRowOnlyWhenItsTurnStartsTheProcess(t
 				return token == h.token && held.Load(), nil
 			}
 			var due atomic.Int32
-			h.deps.TaskStartDue = func(c Claim) {
+			h.deps.TaskStartDue = func(c Claim, _ func()) {
 				if c.Token == h.token && c.ProjectReleased() {
 					due.Add(1)
 				}
@@ -398,7 +398,7 @@ func TestAReleaseRestartRetriedAtItsProbeYieldsToNativeCustodyAsItsFirstTryDoes(
 		return false, nil
 	}
 	var due atomic.Int32
-	h.deps.TaskStartDue = func(c Claim) {
+	h.deps.TaskStartDue = func(c Claim, _ func()) {
 		if c.Token == h.token && c.ProjectReleased() {
 			due.Add(1)
 		}
@@ -504,7 +504,7 @@ func TestAnUnfinishedReleaseRestartKeepsTheClaimQueuedForItsTaskImport(t *testin
 		return token == h.token && native.Load(), nil
 	}
 	var roster atomic.Int32
-	h.deps.TaskStartDue = func(c Claim) {
+	h.deps.TaskStartDue = func(c Claim, _ func()) {
 		if c.Token == h.token && c.ProjectReleased() {
 			roster.Add(1)
 		}
@@ -576,7 +576,7 @@ func TestABareRootRestartAfterADaemonEndStartsTheArchitectUnlessNativeCustodyHol
 				return token == h.token && held.Load(), nil
 			}
 			var roster atomic.Int32
-			h.deps.TaskStartDue = func(c Claim) {
+			h.deps.TaskStartDue = func(c Claim, _ func()) {
 				if c.Token == h.token && c.State == StateQueued {
 					roster.Add(1)
 				}
@@ -664,7 +664,7 @@ func TestAReleaseRestartRefusedAtItsTurnGivesBackItsStartRowAndAPersonsStopHolds
 	}
 	var mu sync.Mutex
 	var handed []Claim
-	h.deps.TaskStartDue = func(c Claim) {
+	h.deps.TaskStartDue = func(c Claim, _ func()) {
 		if c.Token == h.token {
 			mu.Lock()
 			defer mu.Unlock()

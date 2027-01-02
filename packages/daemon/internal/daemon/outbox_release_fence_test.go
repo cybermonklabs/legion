@@ -98,7 +98,7 @@ func (r *releaseFenceRig) boot(t *testing.T, taskClaim func(context.Context, cla
 		RefreshGate:    supervise.NewRefreshGate(0),
 		Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		TaskClaim:      taskClaim,
-		TaskStartDue: func(c supervise.Claim) {
+		TaskStartDue: func(c supervise.Claim, _ func()) {
 			if c.Token == r.architect {
 				r.rosterAsk.Add(1)
 			}

@@ -18,6 +18,7 @@ import {
   putIssueState,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import { holdRequests } from "./doc-links-network";
 import {
   actionBar,
   barAction,
@@ -457,7 +458,7 @@ async function openOnAPhone(page: Page, title: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
-test("on a phone every button of the selection bar is in the window, and a tap on Comment opens the composer @phone @phone-only", async ({
+test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
@@ -471,7 +472,7 @@ test("on a phone every button of the selection bar is in the window, and a tap o
       await page.setViewportSize(screen);
       await expect
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toMatchObject({ buttons: everyButton, outOfReach: [] });
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
     const lines = await actionBar(page)
       .getByRole("button")
@@ -643,6 +644,45 @@ test("on a phone, closing a thread gives the focus back to the card that opened 
       await expect(card, `${close} lost the card`).toBeFocused();
       await expect(card, `${close} left the card out of sight`).toBeInViewport({ ratio: 1 });
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a comment seeded, its thread opened, resolved and reopened.
+test("on a phone, Resolve and Reopen in a document's thread keep the focus in it @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The quick brown fox waits here.",
+    title: "Thread reopened on a phone",
+  });
+  const comment = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown fox" },
+    body: "On the fox",
+  });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    await marginCard(page, comment.id).getByRole("button", { expanded: false }).tap();
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
+    const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
+    const focused = thread.locator("button:focus");
+    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/resolve"));
+    await resolve.tap();
+    await expect(reopen).toBeVisible();
+    await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);
+    await expect(reopen, "Reopen takes a press before Resolve is saved").toBeDisabled();
+    await saving.release();
+    await reopen.tap();
+    await expect(resolve).toBeVisible();
+    await expect(focused, "Reopen took the focus out of the thread").toHaveCount(1);
   } finally {
     await alice.close();
   }

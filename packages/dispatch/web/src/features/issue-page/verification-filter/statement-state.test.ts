@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "../../../api/types";
+import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "@legion/contracts";
 import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";

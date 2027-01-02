@@ -117,6 +117,7 @@ type followNews struct {
 	followsSlept  bool
 	listWasAsked  bool
 	listAskIsOver bool
+	hasLosses     bool
 	replaced      []ReplacedSession
 	leavesOut     *LeftOutSessions
 
@@ -194,6 +195,7 @@ type follows struct {
 	reconcile followNeed
 	differs   native.SessionListBase
 	restate   followNeed
+	unsettled bool
 
 	asksHost     bool
 	asked        bool
@@ -231,7 +233,9 @@ type follows struct {
 	newsAt time.Time
 
 	context      string
+	pathChange   *uint64
 	tokenAsked   bool
+	wantsToken   bool
 	rights       followRights
 	restated     map[followContexts]time.Time
 	restateAt    time.Time
@@ -530,6 +534,9 @@ func (f *follows) next(now time.Time, isHeld bool) (due followDue) {
 		}
 		f.given, due.news = true, f.news[0]
 	}
+	if f.online && f.wantsToken && !f.tokenAsked && !f.state().isTheEnd() {
+		f.tokenAsked, due.token = true, true
+	}
 	if !f.online || !f.call.isDue(now) || !f.goes(now) || f.tokenAsked || f.pausedUntil().After(now) {
 		return due
 	}
@@ -574,7 +581,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	r.Start, r.Base, r.NewSession = f.signs.is, f.sent.base, f.fresh
 	f.sent.start = r.Start
 	if r.Start {
-		r.PathChangeSaved = f.known.path
+		r.PathChange, r.PathChangeSaved = f.pathChange, f.known.path
 		r.Replaces = f.names.forStart(f.fresh || state == listGoesWhole)
 	}
 	switch {
@@ -642,7 +649,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			c.countsTry(f.sent.changes, -1)
 		}
 	}
-	if a != nil && a.Result != nil && a.Result.List != nil {
+	if a != nil && a.Result != nil && a.Result.List != nil && !(f.ending && f.handsOver && a.Result.Status == native.SessionListStatusChanged) {
 		f.listID = a.Result.List.ListID
 	}
 	state := f.state()
@@ -946,7 +953,7 @@ func (f *follows) listOf(l *native.SessionList) followed {
 }
 
 func (f *follows) tell(n followNews) {
-	if n.list == nil && len(n.answered)+len(n.changes)+len(n.replaced) == 0 && !n.gone && !n.listWasAsked && !n.listAskIsOver {
+	if n.list == nil && len(n.answered)+len(n.changes)+len(n.replaced) == 0 && !n.gone && !n.listWasAsked && !n.listAskIsOver && !n.hasLosses {
 		return
 	}
 	last := len(f.news) - 1
@@ -969,6 +976,10 @@ func (f *follows) tell(n followNews) {
 	f.numbers++
 	n.number = f.numbers
 	f.news = append(f.news, &n)
+}
+
+func (f *follows) hasNewsToCome() bool {
+	return len(f.news) > 1 || len(f.news) == 1 && !f.given
 }
 
 func (n *followNews) tellsAsOn() []string {

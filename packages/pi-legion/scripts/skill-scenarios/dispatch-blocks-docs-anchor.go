@@ -21,7 +21,7 @@ func SkillScenariosAnchor(live *pmdoc.Node, mark MarkSpec, quote string, occurre
 		return Anchored{}, err
 	}
 	fork.Transact(func(txn *crdt.Transaction) {
-		_, err = markQuoteInTxn(txn, fragment, live, quote, occurrence, nil, mark)
+		err = skillScenariosMarkQuote(txn, fragment, live, quote, occurrence, mark)
 	})
 	if err != nil {
 		return Anchored{}, joinedSchemaError(err, func() error { return nil })
