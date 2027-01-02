@@ -20,6 +20,8 @@ import {
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
+  ompEnv,
+  ompFlags,
   type Request,
   type Rpc,
   resumeId,
@@ -366,6 +368,7 @@ export interface CardSession {
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
   restart(signal?: NodeJS.Signals): Promise<void>;
+  printRun(words: string): Promise<{ exit: number; out: string; err: string }>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
@@ -988,6 +991,43 @@ export default function (pi) {
       return writtenLines(read, writer)
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
+    },
+    async printRun(words) {
+      const ending = live;
+      live = undefined;
+      await ending?.end();
+      const slow = path.join(root, "slow-start.ts");
+      await writeFile(
+        slow,
+        'export default function (pi) { pi.on("session_start", () => new Promise((r) => setTimeout(r, 3000))); }\n'
+      );
+      const where = { extensions: [...(await extensionsFor()), slow], home, workspace, sessions };
+      const child = Bun.spawn(
+        [binary, "-p", words, ...ompFlags(where), "--resume", await resumeId(sessions)],
+        {
+          cwd: workspace,
+          env: {
+            ...ompEnv({ ...where, env: {} } as never),
+            ENVOY_URL: base,
+            ENVOY_NATS_URL: nats,
+            DISPATCH_URL: base,
+            DISPATCH_TOKEN,
+          },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      cleanup.push(async () => {
+        child.kill("SIGKILL");
+        await child.exited;
+      });
+      const [exit, out, err] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { exit, out, err };
     },
     async restart(signal) {
       const ending = live;

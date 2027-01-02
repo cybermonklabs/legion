@@ -543,7 +543,7 @@ export function spawnRpc(
   };
 }
 
-function ompFlags(options: {
+export function ompFlags(options: {
   readonly extensions: readonly string[];
   readonly workspace: string;
   readonly sessions: string;
@@ -565,7 +565,7 @@ function ompFlags(options: {
 
 const OMP_POOL_THREADS = "4";
 
-function ompEnv(options: { readonly home: string; readonly bin?: string }): Record<string, string> {
+export function ompEnv(options: { readonly home: string; readonly bin?: string }): Record<string, string> {
   return {
     ...bunCacheOff,
     HOME: options.home,
