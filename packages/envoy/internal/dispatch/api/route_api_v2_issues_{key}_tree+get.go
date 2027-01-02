@@ -58,6 +58,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
 			"that attempt for each such mention, as the comment's own read gives it. " +
+			"A requirement carries served_by_descendants where a check of an issue below this one serves it: " +
+			"each such check in the order they were made, with its address, its issue, its words, its author, " +
+			"made_at, state, revision, the requirements it serves that the reader sees, and its check fields. " +
+			"A check that is gone, one the reader may not see and one of an issue the reader may not see are left out, " +
+			"and so is every issue below one the reader may not see. " +
 			"A supersession of a branch is no node: supersession on the branch's head carries it, with of answer where the head is the " +
 			"ask's current answer, superseded on each row of the branch names it, and superseded_answers on an ask lists each answer " +
 			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +

@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "display_trees_routes.go",
         "display_trees_routes_seed.go",
+        "display_trees_routes_seed_serving.go",
         "doc.go",
         "module_agents.go",
         "module_api.go",

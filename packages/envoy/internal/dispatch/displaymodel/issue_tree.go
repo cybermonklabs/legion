@@ -159,6 +159,11 @@ type IssueTreeDocumentNode struct {
 // are its current values but its text, its rank and its node's state, visibility, project and
 // parties: a check's are its check fields.
 //
+// DescendantChecks is on a requirement in the conversation view, absent where it holds none:
+// each check of an issue below this one that serves the requirement, in the order they were made,
+// as IssueTreeServingCheck gives it. A check that is gone, one the reader may not see and one of an
+// issue the reader may not see are left out, and so is every issue below one the reader may not see.
+//
 // A supersession (graphstore.KindSupersession) is no node of the read. Supersession is the mark on the
 // head of its branch: an ask or a comment, or, with of answer, an ask whose current answer is
 // the head and that has no mark of its own. Superseded is on each row of a branch, the head included:
@@ -210,6 +215,7 @@ type IssueTreeNode struct {
 	WordsRevision    string                  `json:"words_revision,omitempty"`
 	Serves           []string                `json:"serves,omitempty"`
 	InformedBy       []string                `json:"informed_by,omitempty"`
+	DescendantChecks []IssueTreeServingCheck `json:"served_by_descendants,omitempty"`
 	On               *IssueTreeOn            `json:"on,omitempty"`
 	Under            string                  `json:"under,omitempty"`
 	RespondsTo       string                  `json:"responds_to,omitempty"`

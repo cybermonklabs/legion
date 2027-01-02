@@ -36,7 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without after stands after every node under under made before it, and after each node an earlier op of the same write " +
 			"placed under under, so creates keep the order of their ops; a move without after stands after every node under " +
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
-			"400 UNDER_INPUT. In serves and under of a create, op:N names the node that op N of the same write made, N counting " +
+			"400 UNDER_INPUT. serves names a requirement that is not gone, of this issue or of an issue above it that " +
+			"the writer reads; any other requirement, one of an unrelated issue, one that is gone and one the writer " +
+			"may not read alike, is 400 NODE_OPERATION_INPUT, each with the same words. A check of an issue below " +
+			"stands in its own issue's tree: under names a source of its own issue, or a requirement of its own issue it serves. " +
+			"In serves and under of a create, op:N names the node that op N of the same write made, N counting " +
 			"from 1, so one write proposes a requirement and the check that serves it. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
@@ -72,9 +76,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
 			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
 			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
-			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"the issue without after. A write that leaves a check it changes, or a check serving a requirement of the issue it " +
+			"changes, serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
-			"restored, in one write. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
+			"restored, in one write. A delete of a requirement that a check of an issue below serves is no such write: that check " +
+			"keeps it, and that issue's tree draws it as removed. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
 			"ask or a comment of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +
 			"current answer of the ask under names. The branch is the head, what stands under it, and each ask and comment that " +
 			"responds to a row of the branch, with what stands under it; the read GET /api/v2/issues/{key}/tree?view=conversation names " +

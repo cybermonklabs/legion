@@ -84,14 +84,16 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		_, err := tx.Exec(ctx, statement)
 		return err
 	})
-	var probeSource, probeGone, probeRequirement, probeCheck, probeConstraint string
+	var probeSource, probeGone, probeRequirement, probeCheck, probeConstraint, probeGoneRequirement string
 	if err := tx.QueryRow(ctx, `
 		select (select source from seed_requirements where issue = $1 limit 1),
 		       (select string_agg(id, ',' order by id) from seed_checks where issue = $1 and n = $2),
 		       (select id from seed_requirements where issue = $1 and n = 1),
 		       (select id from seed_checks where issue = $1 and n = 1 and k = 1),
-		       md5('constraint-' || substr($1, length('SEED-') + 1))::uuid::text
-	`, conversationPlanProbe, conversationPlanRequirements).Scan(&probeSource, &probeGone, &probeRequirement, &probeCheck, &probeConstraint); err != nil {
+		       md5('constraint-' || substr($1, length('SEED-') + 1))::uuid::text,
+		       (select id from seed_requirements where issue = $1 and n = $2)
+	`, conversationPlanProbe, conversationPlanRequirements).Scan(&probeSource, &probeGone, &probeRequirement, &probeCheck,
+		&probeConstraint, &probeGoneRequirement); err != nil {
 		t.Fatalf("read the probe issue's nodes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -121,7 +123,8 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		t.Fatalf("the places under the probe's source are %s, want %s", got, want)
 	}
 	keys := []any{[]string{KindRequirement, KindCheck}, []string{probeRequirement, probeCheck}}
-	rows, err := database.Pool.Query(ctx, conversationStrandedSQL, keys...)
+	strandedKeys := []any{[]string{KindRequirement}, []string{probeGoneRequirement}}
+	rows, err := database.Pool.Query(ctx, conversationStrandedSQL, strandedKeys...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +182,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		nested    bool
 	}{
 		{"siblingsSQL", explaintest.Statement{SQL: siblingsSQL, Args: []any{KindComment, probeSource}}, []string{"t.to_id = $2::text"}, false},
-		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
+		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: strandedKeys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},
 		{"CurrentValuesSQL", explaintest.Statement{SQL: CurrentValuesSQL, Args: checkKey}, []string{"t.from_id = $2"}, false},
@@ -192,7 +195,8 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		{"conversationRestoredSQL", explaintest.Statement{SQL: conversationRestoredSQL, Args: keys}, []string{"t.from_id = key.id", "o.from_id = linked.id"}, false},
 		{"conversationLinksSQL of a part_of to a constraint", links(link(KindRequirement, probeRequirement, TuplePartOf, KindConstraint, probeConstraint)), []string{"p.from_id = k.id", "p.to_id = issue.key"}, false},
 		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
-		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
+		{"conversationServesSQL of a serves", explaintest.Statement{SQL: conversationServesSQL,
+			Args: link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)}, []string{"o.from_id = q.id", "o.to_id = any"}, false},
 		{"nodesBeneath a requirement, as WriteState writes it gone, joined by nested loops", beneath(KindRequirement, probeRequirement), []string{"t.to_id = walked.node_id"}, true},
 		{"nodesBeneath the requirements' source, as WriteState writes it gone, joined by nested loops", beneath(KindMessage, probeSource), []string{"t.to_id = walked.node_id"}, true},
 	} {

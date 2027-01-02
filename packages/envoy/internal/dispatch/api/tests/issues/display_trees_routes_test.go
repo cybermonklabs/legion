@@ -166,6 +166,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{
 		Row: displaymodel.IssueTreeNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
 	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
+	{Row: displaymodel.IssueTreeServingCheck{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},

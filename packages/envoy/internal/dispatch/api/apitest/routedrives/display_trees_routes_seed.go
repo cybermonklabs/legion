@@ -420,6 +420,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	named := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves-and-named.md", serves).Artifact
 	write("a comment of the issue naming a document that serves its spec", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
+	w.seedServingCheck(t, write, serving)
 
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
 		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))

@@ -45,6 +45,9 @@ func (b *batch) servesChanges(ctx context.Context, key nodeKey, addresses []stri
 	if err != nil {
 		return nil, err
 	}
+	if err := b.mayServe(ctx, key, wanted); err != nil {
+		return nil, err
+	}
 	served, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TupleServes})
 	if err != nil {
 		return nil, err

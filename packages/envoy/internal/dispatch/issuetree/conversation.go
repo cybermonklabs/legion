@@ -48,7 +48,7 @@ const (
 )
 
 func conversationNodeSeen(alias string) string {
-	return refs.VisibleRow(alias, "$2") + ` and ` + access.ProjectClause(alias+`.project_key`, "$3")
+	return conversationNodeSeenAt(alias, "$2", "$3")
 }
 
 func conversationNodeShown(alias string) string {
@@ -263,7 +263,9 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 	`k.kind = '`+graphstore.KindCheck+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = 'serves'
 				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-		) s where s.asserted
+		) s where s.asserted and exists (
+			select 1 from graph_nodes rq
+			where rq.kind = s.to_kind and rq.id = s.to_id and ` + conversationNodeSeenAt("rq", "$5", "$6") + `)
 	) served on true
 	left join lateral (
 		select array_agg(case when s.to_kind = '` + graphstore.KindConstraint + `' then 'dispatch://' || s.to_kind || '/' || s.to_id

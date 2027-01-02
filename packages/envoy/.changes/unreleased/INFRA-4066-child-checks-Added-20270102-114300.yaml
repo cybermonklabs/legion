@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  A check of an issue below may serve a statement of an issue above it, and the tree of the issue
+  above draws it under that statement. `POST /api/v2/issues/{key}/node-operations` takes in `serves`
+  a requirement, that is not gone, of this issue or of an issue above it that the writer reads; a
+  requirement of an unrelated issue, one that is gone and one the writer may not read are refused
+  400 NODE_OPERATION_INPUT in the same words as one no node holds. The check still stands in its own
+  issue's tree, under a source of its own issue. `GET
+  /api/v2/issues/{key}/tree?view=conversation` gives each requirement `served_by_descendants`, the
+  checks of the issues below that serve it, in the order they were made, each with its address, its
+  issue, its words, its author, `made_at`, `state`, `revision`, the requirements it serves that the
+  reader sees and its check fields; it is absent where there is none. A check that is gone, one the
+  reader may not see and one of an issue the reader may not see are left out, and a read names no
+  requirement the reader may not see. A delete of a requirement that a check of an issue below
+  serves is no longer refused: that check keeps it, and its own tree draws the statement as removed.
+time: 2027-01-02T11:43:00.000000Z
+custom:
+  Issue: INFRA-4066
