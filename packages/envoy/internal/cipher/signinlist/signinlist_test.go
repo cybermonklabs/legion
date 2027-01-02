@@ -260,6 +260,52 @@ func TestAnEndIsForGoodAndCutOnce(t *testing.T) {
 	require.Equal(t, "h2", value[string](t, s, `select history from signin_list_positions`))
 }
 
+func TestASecondEndOfARecordMovesThePositionAndKeepsTheFirstEnd(t *testing.T) {
+	t.Parallel()
+	const first = `select to_jsonb(e)::text from signin_list_ends e where record = 'token-1'`
+	t.Run("in a later reply", func(t *testing.T) {
+		t.Parallel()
+		s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+		service.End("token", "token-1")
+		following(t, s, service)
+		before := value[string](t, s, first)
+		second := service.End("token", "token-1")
+		require.NoError(t, read(t, s, service))
+		start, _, err := s.Start(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, signinends.Position{History: "h1", Number: 2, EntryID: second.ID}, start.Position)
+		require.Positive(t, standing(t, s).Left)
+		require.Equal(t, before, value[string](t, s, first))
+		require.Equal(t, []string{"token token-1 signin_list"}, cuts(t, s))
+	})
+	t.Run("on a later page", func(t *testing.T) {
+		t.Parallel()
+		s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+		ended := service.End("token", "token-1")
+		service.End("token", "token-2")
+		service.End("token", "token-1")
+		following(t, s, service)
+		require.Equal(t, ended.ID, value[string](t, s, `select entry from signin_list_ends where record = 'token-1'`))
+		require.Equal(t, 3, value[int](t, s, `select number from signin_list_positions`))
+		require.Equal(t, []string{"token token-1 signin_list", "token token-2 signin_list"}, cuts(t, s))
+	})
+}
+
+func TestAnUnchangedConfirmationRenewsTheTimeAlone(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	service.End("token", "token-1")
+	following(t, s, service)
+	const sent = `select sent_at from signin_list_positions`
+	position, before, ended := service.Position(), value[time.Time](t, s, sent), cuts(t, s)
+	require.NoError(t, read(t, s, service))
+	start, confirmed, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, position, start.Position)
+	require.True(t, confirmed.After(before), "the confirmation of %s did not renew that of %s", confirmed, before)
+	require.Equal(t, ended, cuts(t, s))
+}
+
 func TestAStopOutlivesARestartUntilTheWholeListIsConfirmed(t *testing.T) {
 	t.Parallel()
 	dsn := storetest.URL(t)

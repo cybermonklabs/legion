@@ -385,7 +385,6 @@ func TestPagesThatMakeNoWholeListBreakIt(t *testing.T) {
 		"no entry 1":                  {{Position: at(3), Entries: entries(2, 3), Last: true}},
 		"a missing entry":             {{Position: at(3), Entries: entries(1, 3), Last: true}},
 		"a last page too early":       {{Position: at(3), Entries: entries(1, 2), Last: true}},
-		"an entry ID again":           {first, {Position: signinends.Position{History: "h1", Number: 3, EntryID: "e1"}, Entries: again("e1", 3, nil), Last: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -394,6 +393,36 @@ func TestPagesThatMakeNoWholeListBreakIt(t *testing.T) {
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, []string{"broken [] at 0"}, steps)
 			require.Contains(t, c.replies[0].Why, "the pages make no whole list")
+		})
+	}
+}
+
+func TestARepeatedEntryIDAtAPageBoundaryIsRefused(t *testing.T) {
+	t.Parallel()
+	ending := func(id string) signinends.Position {
+		return signinends.Position{History: "h1", Number: 3, EntryID: id}
+	}
+	for name, pages := range map[string][]signinends.Page{
+		"the last ID of the page before": {
+			{Position: ending("e2"), Entries: entries(1, 2), Next: signinends.Cursor{At: ending("e2"), After: 2}},
+			{Position: ending("e2"), Entries: again("e2", 3, nil), Last: true},
+		},
+		"an earlier ID of the page before": {
+			{Position: ending("e1"), Entries: entries(1, 2), Next: signinends.Cursor{At: ending("e1"), After: 2}},
+			{Position: ending("e1"), Entries: again("e1", 3, nil), Last: true},
+		},
+		"the list's last ID at another number": {
+			{Position: ending("e3"), Entries: again("e3", 2, entries(1)), Next: signinends.Cursor{At: ending("e3"), After: 2}},
+			{Position: ending("e3"), Entries: entries(3), Last: true},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := &consumer{stored: signinends.Start{Asked: asked}}
+			steps, err := c.read(t, &scripted{pages: pages})
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.Equal(t, []string{"broken [] at 0"}, steps)
+			require.Contains(t, c.replies[0].Why, "entry 3 has the ID of another entry")
 		})
 	}
 }
