@@ -19,67 +19,53 @@ import (
 type outsideStood string
 
 const (
-	stoodInTaskTurn     outsideStood = "in a turn of its confirmed task"
-	stoodInEntryTurn    outsideStood = "in a turn of its confirmed task of a workflow entry"
-	stoodOwingTask      outsideStood = "ready holding its task sent and not confirmed"
-	stoodInMessageTurn  outsideStood = "in a message's turn"
-	stoodHoldingNothing outsideStood = "holding nothing"
+	stoodInTurn         outsideStood = "in the first turn of its session"
+	stoodInMessageTurn  outsideStood = "in a later turn"
+	stoodHoldingNothing outsideStood = "ready with no turn begun"
 )
 
-type takeBackWrite string
+type endWrite string
 
 const (
-	takeBackNone          takeBackWrite = "none"
-	takeBackTaken         takeBackWrite = "taken"
-	takeBackRefused       takeBackWrite = "refused"
-	takeBackUnknownLanded takeBackWrite = "unknown, landed"
-	takeBackUnknownLost   takeBackWrite = "unknown, not landed"
+	writeTaken         endWrite = "taken"
+	writeRefused       endWrite = "refused"
+	writeUnknownLanded endWrite = "of unknown outcome, landed"
+	writeUnknownLost   endWrite = "of unknown outcome, not landed"
 )
 
-func (w takeBackWrite) failed() bool {
-	return w == takeBackRefused || w == takeBackUnknownLanded || w == takeBackUnknownLost
-}
+func (w endWrite) stored() bool { return w == writeTaken || w == writeUnknownLanded }
 
 type nextEvent string
 
 const (
-	atReplay                nextEvent = "the boot's replay"
-	atReplayAtPlace         nextEvent = "the boot's replay at the place its pass took"
-	atReportOutside         nextEvent = "the report read again as outside"
-	atReportNeither         nextEvent = "the report read neither way"
-	atReportRefused         nextEvent = "the report read neither way, its relaunch refused"
-	atReportTakeBackRefused nextEvent = "the report read neither way, its take-back refused"
-	atReportOutsideRefused  nextEvent = "a minute on, the report read as outside, its relaunch refused"
-	atReportOutsideQueued   nextEvent = "the report read as outside, behind another claim's wake"
+	atReplay               nextEvent = "the boot's replay"
+	atReplayAtPlace        nextEvent = "the boot's replay at the place its pass took"
+	atReportOutside        nextEvent = "the report read again as outside"
+	atReportNeither        nextEvent = "the report read neither way"
+	atReportRefused        nextEvent = "the report read neither way, its relaunch refused"
+	atReportOutsideRefused nextEvent = "a minute on, the report read as outside, its relaunch refused"
+	atReportOutsideQueued  nextEvent = "the report read as outside, behind another claim's wake"
 )
 
 type outsideCell struct {
-	recordStored   bool
-	takeBack       takeBackWrite
-	decisionStored bool
-	restart        bool
-	replayFirst    bool
-	outside        bool
+	stood       outsideStood
+	write       endWrite
+	restart     bool
+	replayFirst bool
+	outside     bool
 }
 
 func (c outsideCell) cannotHappen() string {
 	switch {
-	case c.decisionStored && !c.recordStored:
-		return "I1"
-	case c.decisionStored && c.takeBack.failed():
-		return "I2"
 	case c.replayFirst && !c.restart:
-		return "I3"
-	case c.replayFirst && !c.decisionStored:
-		return "I4"
-	case c.recordStored && c.takeBack == takeBackNone && !c.decisionStored:
-		return "I5"
+		return "a replay with no boot"
+	case c.replayFirst && !c.write.stored():
+		return "a replay of no stored end"
 	}
 	return ""
 }
 
 func (c outsideCell) String() string {
-	stored := map[bool]string{true: "stored", false: "not stored"}
 	restart, first, reading := "no restart", "first -", "read outside"
 	if c.restart {
 		restart, first = "restart", "report first"
@@ -90,19 +76,13 @@ func (c outsideCell) String() string {
 	if !c.outside {
 		reading = "read neither way"
 	}
-	return fmt.Sprintf("record %s, take-back %s, decision %s, %s, %s, %s",
-		stored[c.recordStored], c.takeBack, stored[c.decisionStored], restart, first, reading)
+	return fmt.Sprintf("%s, the write of the end %s, %s, %s, %s", c.stood, c.write, restart, first, reading)
 }
 
 func (c outsideCell) order(n int) outsideOrder {
-	o := outsideOrder{name: fmt.Sprintf("row %d: %s", n, c), stood: stoodInTaskTurn,
-		recordStored: c.recordStored, takeBack: c.takeBack, decisionStored: c.decisionStored,
-		restart: c.restart, told: endFromOutside}
-	switch {
-	case c.takeBack == takeBackNone:
-		o.stood, o.told = stoodOwingTask, ""
-	case c.recordStored && c.takeBack == takeBackTaken && !c.decisionStored:
-		o.stood = stoodInEntryTurn
+	o := outsideOrder{name: fmt.Sprintf("row %d: %s", n, c), stood: c.stood, write: c.write, restart: c.restart, told: endFromOutside}
+	if c.stood == stoodHoldingNothing {
+		o.told = ""
 	}
 	report := atReportOutside
 	if !c.outside {
@@ -111,14 +91,14 @@ func (c outsideCell) order(n int) outsideOrder {
 	switch {
 	case c.replayFirst:
 		o.at = []nextEvent{atReplay, report}
-	case c.restart && c.decisionStored:
+	case c.restart && c.write.stored():
 		o.at = []nextEvent{report, atReplay}
 	default:
 		o.at = []nextEvent{report}
 	}
-	if c.restart && !c.recordStored && !c.outside {
+	if c.restart && !c.write.stored() && !c.outside {
 		o.death = true
-		if o.stood != stoodOwingTask {
+		if c.stood != stoodHoldingNothing {
 			o.told = "the process died"
 		}
 	}
@@ -129,112 +109,100 @@ func possibleOrders(t *testing.T) []outsideOrder {
 	t.Helper()
 	var orders []outsideOrder
 	ruled := map[string]int{}
-	takeBacks := []takeBackWrite{takeBackNone, takeBackTaken, takeBackRefused, takeBackUnknownLanded, takeBackUnknownLost}
-	for _, recordStored := range []bool{true, false} {
-		for _, takeBack := range takeBacks {
-			for _, decisionStored := range []bool{true, false} {
-				for _, restart := range []bool{false, true} {
-					for _, replayFirst := range []bool{false, true} {
-						for _, outside := range []bool{true, false} {
-							c := outsideCell{recordStored, takeBack, decisionStored, restart, replayFirst, outside}
-							if rule := c.cannotHappen(); rule != "" {
-								ruled[rule]++
-								continue
-							}
-							orders = append(orders, c.order(len(orders)+1))
+	for _, stood := range []outsideStood{stoodInTurn, stoodHoldingNothing} {
+		for _, write := range []endWrite{writeTaken, writeRefused, writeUnknownLanded, writeUnknownLost} {
+			for _, restart := range []bool{false, true} {
+				for _, replayFirst := range []bool{false, true} {
+					for _, outside := range []bool{true, false} {
+						c := outsideCell{stood, write, restart, replayFirst, outside}
+						if rule := c.cannotHappen(); rule != "" {
+							ruled[rule]++
+							continue
 						}
+						orders = append(orders, c.order(len(orders)+1))
 					}
 				}
 			}
 		}
 	}
-	want := map[string]int{"I1": 40, "I2": 24, "I3": 24, "I4": 20, "I5": 4}
-	if !maps.Equal(ruled, want) || len(orders) != 48 {
-		t.Fatalf("the product leaves %d cells, its rules taking %v; want the table's 48, the rules taking %v",
+	want := map[string]int{"a replay with no boot": 16, "a replay of no stored end": 8}
+	if !maps.Equal(ruled, want) || len(orders) != 40 {
+		t.Fatalf("the product leaves %d cells, its rules taking %v; want the table's 40, the rules taking %v",
 			len(orders), ruled, want)
 	}
 	return orders
 }
 
 func besideTheProduct() []outsideOrder {
-	decided := func(o outsideOrder) outsideOrder {
-		o.recordStored, o.decisionStored, o.restart = true, true, true
-		return o
-	}
 	return []outsideOrder{
-		decided(outsideOrder{
-			name:  "beside the product: holding nothing, the decision stored, restart, the report read neither way, then the replay",
-			stood: stoodHoldingNothing, takeBack: takeBackNone, at: []nextEvent{atReportNeither, atReplay},
-		}),
-		decided(outsideOrder{
-			name:  "beside the product: in a message's turn, the decision stored, restart, the report read neither way, then the replay",
-			stood: stoodInMessageTurn, takeBack: takeBackNone, at: []nextEvent{atReportNeither, atReplay}, told: endFromOutside,
-		}),
-		decided(outsideOrder{
+		{
+			name:  "beside the product: ready with no turn begun, restart, the report read neither way, then the replay",
+			stood: stoodHoldingNothing, write: writeTaken, restart: true, at: []nextEvent{atReportNeither, atReplay},
+		},
+		{
+			name:  "beside the product: in a later turn, restart, the report read neither way, then the replay",
+			stood: stoodInMessageTurn, write: writeTaken, restart: true, at: []nextEvent{atReportNeither, atReplay}, told: endFromOutside,
+		},
+		{
 			name:  "beside the product: the relaunch refused at D1 and at D2, then the report read neither way",
-			stood: stoodInTaskTurn, takeBack: takeBackTaken, refused: true,
+			stood: stoodInTurn, write: writeTaken, refused: true, restart: true,
 			at: []nextEvent{atReportRefused, atReportNeither}, told: endFromOutside,
-		}),
-		decided(outsideOrder{
+		},
+		{
 			name:  "beside the product: the earlier daemon's cause, restart, the replay alone",
-			stood: stoodInTaskTurn, takeBack: takeBackTaken, cause: earlierOutsideWords,
+			stood: stoodInTurn, write: writeTaken, cause: earlierOutsideWords, restart: true,
 			at: []nextEvent{atReplay}, told: earlierOutsideWords,
-		}),
-		decided(outsideOrder{
+		},
+		{
 			name:  "beside the product: the earlier daemon's cause, restart, the report read neither way, then the replay",
-			stood: stoodInTaskTurn, takeBack: takeBackTaken, cause: earlierOutsideWords,
+			stood: stoodInTurn, write: writeTaken, cause: earlierOutsideWords, restart: true,
 			at: []nextEvent{atReportNeither, atReplay}, told: earlierOutsideWords,
-		}),
+		},
 		{
-			name:  "beside the product: the take-back refused, restart, the replay at its place over no decision, then the report read outside",
-			stood: stoodInTaskTurn, takeBack: takeBackRefused, restart: true,
+			name:  "beside the product: the write refused, restart, the replay at its place over no decision, then the report read outside",
+			stood: stoodInTurn, write: writeRefused, restart: true,
 			at: []nextEvent{atReplayAtPlace, atReportOutside}, told: endFromOutside,
 		},
 		{
-			name:  "beside the product: the take-back of unknown outcome not landed, restart, the replay at its place over no decision, then the report read outside",
-			stood: stoodInTaskTurn, takeBack: takeBackUnknownLost, restart: true,
+			name:  "beside the product: the write of unknown outcome not landed, restart, the replay at its place over no decision, then the report read outside",
+			stood: stoodInTurn, write: writeUnknownLost, restart: true,
 			at: []nextEvent{atReplayAtPlace, atReportOutside}, told: endFromOutside,
 		},
 		{
-			name:  "beside the product: the first report read neither way, its take-back refused, then the report read as outside, its relaunch refused, then the report read as outside behind another claim's wake",
-			stood: stoodInTaskTurn, firstNeither: true, takeBack: takeBackRefused,
+			name:  "beside the product: the first report read neither way and judged and not decided, then the report read as outside, its relaunch refused, then the report read as outside behind another claim's wake",
+			stood: stoodInTurn, firstNeither: true, undecided: true, write: writeTaken,
 			at:    []nextEvent{atReportOutsideRefused, atReportOutsideQueued},
 			death: true, told: "the process died",
 		},
 		{
 			name:  "beside the product: the first report read neither way, its relaunch refused, then the report read as outside three times a minute apart, its relaunch refused",
-			stood: stoodInTaskTurn, firstNeither: true, takeBack: takeBackTaken, decisionStored: true, refused: true,
+			stood: stoodInTurn, firstNeither: true, write: writeTaken, refused: true,
 			at:    []nextEvent{atReportOutsideRefused, atReportOutsideRefused, atReportOutsideRefused, atReportOutsideQueued},
 			death: true, told: "the process died",
 		},
 		{
-			name:  "beside the product: holding nothing, the first report read neither way, restart, the report read as outside, then the replay at the place the boot's pass took",
-			stood: stoodHoldingNothing, firstNeither: true, takeBack: takeBackNone, decisionStored: true, restart: true,
+			name:  "beside the product: ready with no turn begun, the first report read neither way, restart, the report read as outside, then the replay at the place the boot's pass took",
+			stood: stoodHoldingNothing, firstNeither: true, write: writeTaken, restart: true,
 			at: []nextEvent{atReportOutside, atReplayAtPlace}, death: true,
 		},
 		{
 			name:  "beside the product: displaced first, its relaunch refused, restart, the report read as outside, its relaunch refused, then the report read as outside behind another claim's wake",
-			stood: stoodInTaskTurn, displacedFirst: true, takeBack: takeBackTaken, refused: true, restart: true,
+			stood: stoodInTurn, displacedFirst: true, write: writeTaken, refused: true, restart: true,
 			at: []nextEvent{atReportOutsideRefused, atReportOutsideQueued}, told: endDisplaced,
 		},
 		{
-			name:  "beside the product: displaced first, its take-back refused, restart, the report read neither way, its take-back refused, then the report read neither way",
-			stood: stoodInTaskTurn, displacedFirst: true, takeBack: takeBackRefused, restart: true,
-			at: []nextEvent{atReportTakeBackRefused, atReportNeither}, told: endDisplaced,
-		},
-		{
-			name:  "beside the product: displaced first, its take-back refused, restart, then the report read neither way",
-			stood: stoodInTaskTurn, displacedFirst: true, takeBack: takeBackRefused, restart: true,
-			at: []nextEvent{atReportNeither}, told: endDisplaced,
+			name:  "beside the product: displaced first, its relaunch refused, restart, the report read neither way, its relaunch refused, then the report read neither way",
+			stood: stoodInTurn, displacedFirst: true, write: writeTaken, refused: true, restart: true,
+			at: []nextEvent{atReportRefused, atReportNeither}, told: endDisplaced,
 		},
 		{
 			name:  "beside the product: displaced first, its relaunch refused, restart, then the report read neither way",
-			stood: stoodInTaskTurn, displacedFirst: true, takeBack: takeBackTaken, refused: true, restart: true,
+			stood: stoodInTurn, displacedFirst: true, write: writeTaken, refused: true, restart: true,
 			at: []nextEvent{atReportNeither}, told: endDisplaced,
 		},
 		{
-			name:  "beside the product: holding nothing, displaced first, its relaunch refused, restart, then the report read neither way",
-			stood: stoodHoldingNothing, displacedFirst: true, takeBack: takeBackNone, refused: true, restart: true,
+			name:  "beside the product: ready with no turn begun, displaced first, its relaunch refused, restart, then the report read neither way",
+			stood: stoodHoldingNothing, displacedFirst: true, write: writeTaken, refused: true, restart: true,
 			at: []nextEvent{atReportNeither},
 		},
 	}
@@ -243,10 +211,9 @@ func besideTheProduct() []outsideOrder {
 type outsideOrder struct {
 	name           string
 	stood          outsideStood
-	recordStored   bool
-	takeBack       takeBackWrite
-	decisionStored bool
+	write          endWrite
 	refused        bool
+	undecided      bool
 	firstNeither   bool
 	displacedFirst bool
 	cause          string
@@ -265,18 +232,13 @@ type unknownOutcomeStore struct {
 	landed bool
 }
 
-var errOutcomeUnknown = errors.New("the commit's answer was lost")
-
-func (s *unknownOutcomeStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+func (s *unknownOutcomeStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if s.landed {
+		if _, err := s.memStore.PutClaim(ctx, c); err != nil {
+			return false, err
+		}
 	}
-	return errOutcomeUnknown
-}
-
-type claimRefusedStore struct{ *memStore }
-
-func (claimRefusedStore) PutClaim(context.Context, Claim) (bool, error) {
-	return false, errStoreRefused
+	return false, brokenConnection()
 }
 
 func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *testing.T) {
@@ -288,7 +250,7 @@ func TestAnEndFromOutsideMetAgainIsContinuedUnchargedInEveryPossibleOrder(t *tes
 
 func (o outsideOrder) walk(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
-	task := o.stand(h)
+	o.stand(h)
 	queueAhead(h, 1)
 	ended, read := h.locator(), h.generation()
 
@@ -304,20 +266,20 @@ func (o outsideOrder) walk(t *testing.T) {
 	if want := o.d1Fails(); (err != nil) != want {
 		t.Fatalf("the end at D1 answered %v, want an error %v", err, want)
 	}
-	if !o.takeBack.failed() && !o.refused {
+	raised := !o.undecided && !o.refused
+	if raised {
 		h.wantWaitingWake(WakeLaunch)
 	}
-	raised := !o.takeBack.failed() && !o.refused
 	answerEveryWrite(h)
-	if o.displacedFirst || o.recordStored && o.takeBack.failed() {
+	if o.displacedFirst {
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Uncertain, At: h.clock.Now()}})
 	}
-	if o.firstNeither && !o.takeBack.failed() {
+	if o.firstNeither && !o.undecided {
 		o.wantCharged(h, "the end at D1", raised)
 	} else {
 		h.wantNothingCharged("the end at D1")
 	}
-	o.wantStoredAtD1(h, task, read)
+	o.wantStoredAtD1(h, read)
 	if o.cause != "" {
 		c := h.store.load(h.token)
 		c.EndedWork.Cause = o.cause
@@ -348,8 +310,8 @@ func (o outsideOrder) walk(t *testing.T) {
 	}
 	for _, ev := range o.at {
 		o.reach(h, ev, ended, read, boot)
-		raised = raised || !slices.Contains([]nextEvent{atReportRefused, atReportOutsideRefused, atReportTakeBackRefused}, ev)
-		want(string(ev), notHeld(h, task), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
+		raised = raised || !slices.Contains([]nextEvent{atReportRefused, atReportOutsideRefused}, ev)
+		want(string(ev), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
 		o.wantCharged(h, string(ev), raised)
 		want(string(ev), turnEnd.see(h))
 	}
@@ -364,7 +326,7 @@ func (o outsideOrder) walk(t *testing.T) {
 	if decides := !o.displacedFirst || o.readsOutside(); turnEnd.claim.decided != decides {
 		t.Fatalf("a repeated report: the claim reads deathCharged=%v, want the end decided %v", h.claim().DeathCharged, decides)
 	}
-	want("a repeated report", turnEnd.see(h), notHeld(h, task), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
+	want("a repeated report", turnEnd.see(h), outsideEndQueued(h), o.deathStands(h, read), deathUnjudged(h, ended))
 
 	h.wantWaitingWake(WakeLaunch)
 	h.advanceToTurn(h.m)
@@ -374,56 +336,43 @@ func (o outsideOrder) walk(t *testing.T) {
 			resume.Spec, resume.Previous)
 	}
 	o.wantCharged(h, "the relaunch", raised)
-	want("the relaunch", notHeld(h, task), turnEnd.see(h))
+	want("the relaunch", turnEnd.see(h))
 	o.wantRecord(h, read, "the relaunch")
 
+	o.wantTold(h)
 	h.relaunched()
 	if o.death {
 		h.wantBudgets(Budgets{Deaths: o.deaths()})
 	} else {
 		h.wantNothingCharged("the relaunch's ready")
 	}
-	want("the relaunch's ready", notHeld(h, task), turnEnd.see(h))
+	want("the relaunch's ready", turnEnd.see(h))
 }
 
-func (o outsideOrder) stand(h *harness) string {
+func (o outsideOrder) stand(h *harness) {
 	h.t.Helper()
 	switch o.stood {
-	case stoodInTaskTurn:
+	case stoodInTurn:
 		h.reach(StateWorking)
-		return owedTask
-	case stoodInEntryTurn:
-		h.reach(StateReady)
-		h.must(StreamTurnStart{Claim: h.token})
-		return owedTask
-	case stoodOwingTask:
-		h.reach(StateReady)
-		h.wantOwed(owedTask)
-		return owedTask
 	case stoodInMessageTurn:
 		h.reach(StateIdle)
 		h.advance(time.Minute)
 		h.must(StreamTurnStart{Claim: h.token})
 		h.advance(time.Minute)
-		return ""
+	default:
+		h.reach(StateReady)
 	}
-	h.reach(StateReady)
-	return ""
 }
 
 func (o outsideOrder) breakD1(h *harness) {
-	switch o.takeBack {
-	case takeBackRefused:
-		h.store.fail("PutDelivery", errStoreRefused)
-	case takeBackUnknownLanded, takeBackUnknownLost:
-		h.m.deps.Store = &unknownOutcomeStore{memStore: h.store, landed: o.takeBack == takeBackUnknownLanded}
-	}
-	switch {
-	case o.decisionStored || o.takeBack.failed() || o.displacedFirst:
-	case o.recordStored:
-		h.m.deps.Store = claimRefusedStore{h.store}
-	default:
+	switch o.write {
+	case writeRefused:
 		h.store.fail("PutClaim", errStoreRefused)
+	case writeUnknownLanded, writeUnknownLost:
+		h.m.deps.Store = &unknownOutcomeStore{memStore: h.store, landed: o.write == writeUnknownLanded}
+	}
+	if o.undecided {
+		h.m.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return false, errStoreRefused }
 	}
 	if o.refused {
 		h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -431,22 +380,21 @@ func (o outsideOrder) breakD1(h *harness) {
 }
 
 func (o outsideOrder) d1Fails() bool {
-	return o.takeBack.failed() || !o.decisionStored || o.refused
+	return o.write != writeTaken || o.undecided || o.refused
 }
 
-func (o outsideOrder) wantStoredAtD1(h *harness, task string, read uint64) {
+func (o outsideOrder) wantStoredAtD1(h *harness, read uint64) {
 	h.t.Helper()
 	stored := h.store.load(h.token)
 	recorded := stored.EndedWork.FromOutside && stored.EndedWork.Generation == read
-	if recorded != o.recordStored || stored.DeathCharged != o.decisionStored {
-		h.t.Fatalf("D1's store holds the record %+v and deathCharged=%v, want the record of the end stored %v and the decision stored %v",
-			stored.EndedWork, stored.DeathCharged, o.recordStored, o.decisionStored)
+	wantRecord := o.write.stored() && !o.firstNeither && !o.displacedFirst
+	wantDecision := o.write.stored() && !o.undecided && !o.displacedFirst
+	if recorded != wantRecord || stored.DeathCharged != wantDecision {
+		h.t.Fatalf("D1's store holds the record %+v and deathCharged=%v, want the record of the end from outside stored %v and a decision stored %v",
+			stored.EndedWork, stored.DeathCharged, wantRecord, wantDecision)
 	}
 	if got := stored.EndedWork; o.displacedFirst && (got.Cause != endDisplaced || !got.Displaced || got.Generation != read) {
 		h.t.Fatalf("D1's store holds the record %+v, want displaced's record of the ended launch %d", got, read)
-	}
-	if task == "" {
-		return
 	}
 }
 
@@ -481,12 +429,6 @@ func (o outsideOrder) reach(h *harness, ev nextEvent, ended runtime.Locator, rea
 			h.t.Fatal("the relaunch the report raised was taken, want the lifecycle recheck's refusal of it")
 		}
 		store.failing = false
-	case atReportTakeBackRefused:
-		h.store.fail("PutDelivery", errStoreRefused)
-		if err := h.handle(RuntimeObservation{Observation: neither}); err == nil {
-			h.t.Fatal("the take-back the report made was written, want the store's refusal of it")
-		}
-		h.store.fail("PutDelivery", nil)
 	}
 }
 
@@ -522,13 +464,6 @@ func (w *turnEndWatch) restarted(h *harness) {
 	if !h.claim().DeathCharged {
 		w.claim = turnEndSide{}
 	}
-}
-
-func notHeld(h *harness, task string) string {
-	if task == "" {
-		return ""
-	}
-	return ""
 }
 
 func outsideEndQueued(h *harness) string {
@@ -584,8 +519,8 @@ func continuedLines(h *harness) int {
 }
 
 func answerEveryWrite(h *harness) {
-	h.store.fail("PutDelivery", nil)
 	h.store.fail("PutClaim", nil)
+	h.m.deps.TaskClaim = nil
 	h.m.deps.Store = h.store
 }
 
@@ -643,15 +578,26 @@ func (o outsideOrder) wantRecord(h *harness, read uint64, when string) {
 	}
 }
 
-func (o outsideOrder) wantTold(h *harness, sent int, task string) {
+func (o outsideOrder) wantTold(h *harness) {
 	h.t.Helper()
-	if task == "" && o.told == "" {
+	e := h.claim().EndedWork
+	if o.told == "" {
+		if e.Tells() {
+			h.t.Fatalf("the relaunched claim records %+v, want nothing told of an end that cut off no work", e)
+		}
 		return
 	}
 	says := "ended because " + o.told
 	if !o.death {
 		says += "."
 	}
+	words := RelaunchSentence(e)
 	switch {
+	case !e.Tells() || !strings.Contains(words, says):
+		h.t.Fatalf("the relaunched claim's record says %q, want it to tell %q", words, says)
+	case !o.death && strings.Contains(words, "the process died"):
+		h.t.Fatalf("the relaunched claim's record says %q, want an end from outside the pod never told as a death", words)
+	case o.death && strings.Contains(words, endFromOutside):
+		h.t.Fatalf("the relaunched claim's record says %q, want a death never told as an end from outside the pod", words)
 	}
 }

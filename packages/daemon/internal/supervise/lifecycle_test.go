@@ -147,14 +147,6 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 			retire: func(h *harness) { h.advance(deadline) },
 			state:  StateRegistered, kept: Budgets{}, retired: Budgets{},
 		},
-		{
-			name: "a prompt retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-			},
-			retire: func(h *harness) { h.advance(testRPC) },
-			state:  StateReady, kept: Budgets{}, retired: Budgets{},
-		},
 	}
 	refusals := []struct {
 		name    string
@@ -240,7 +232,7 @@ func TestARegistrationDeadlineTheTreeLifecycleRefusesIsTriedAgainAtTheProbeInter
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
-func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAtTheProbeInterval(t *testing.T) {
+func TestARetirementWhoseRelaunchTheStoreDoesNotCheckRelaunchesAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name             string
@@ -254,14 +246,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			},
 			retire: func(h *harness) { h.advance(deadline) },
 			left:   Budgets{}, relaunched: Budgets{LaunchFailures: 1},
-		},
-		{
-			name: "a prompt retirement",
-			reach: func(h *harness) {
-				h.reach(StateReady)
-			},
-			retire: func(h *harness) { h.advance(testRPC) },
-			left:   Budgets{}, relaunched: Budgets{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +265,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 					left.State, left.Generation, left.Locator, left.Budgets, generation, tc.left)
 			}
 			if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator != nil {
-				t.Fatalf("stored %s with locator %+v and pending, want launching with no process and the phase's task", stored.State, stored.Locator)
+				t.Fatalf("stored %s with locator %+v, want launching with no process", stored.State, stored.Locator)
 			}
 
 			h.advance(testProbe)
@@ -290,9 +274,6 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 			if c := h.claim(); c.State != StateLaunching || c.Locator != nil || c.Budgets != tc.left {
 				t.Fatalf("after a retry the store did not answer the claim is %s with locator %+v and budgets %+v; want launching with none and %+v",
 					c.State, c.Locator, c.Budgets, tc.left)
-			}
-			if lines := h.logs.lines("probed with no process to probe"); len(lines) != 1 {
-				t.Errorf("logged %v, want the close's probe to find no process once", lines)
 			}
 
 			h.advance(testProbe)
@@ -504,7 +485,7 @@ func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLogged
 	}
 }
 
-func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAtTheProbeInterval(t *testing.T) {
+func TestARetirementWhoseRelaunchTheStoreDoesNotWriteRelaunchesAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateRegistered)
@@ -537,7 +518,7 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotWriteKeepsItsTaskAndRelaunchesAt
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	if stored := h.store.load(h.token); stored.State != StateLaunching || stored.Locator == nil {
-		t.Fatalf("stored %s with locator %+v and pending, want the relaunch's process and the phase's task", stored.State, stored.Locator)
+		t.Fatalf("stored %s with locator %+v, want the relaunch's process", stored.State, stored.Locator)
 	}
 	h.relaunched()
 }
@@ -569,25 +550,4 @@ func TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer(t *testing
 	if _, ok := h.m.timers[TimerRelaunch]; ok || h.m.relaunch != nil {
 		t.Errorf("after the stop the timers are %v with relaunch %t, want the retry and its relaunch both gone", h.m.timers, h.m.relaunch != nil)
 	}
-}
-
-func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFailure(t *testing.T) {
-	t.Parallel()
-	store := &lifecycleStore{}
-	h := lifecycleHarness(t, store, queuedClaim())
-	h.reach(StateReady)
-	store.reserved = true
-	h.advance(testRPC)
-	h.wantCalls("Stop", 0)
-	h.wantState(StateReady)
-	h.wantBudgets(Budgets{})
-
-	store.reserved = false
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-
-	h.wantCalls("Stop", 1)
-	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
 }

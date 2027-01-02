@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
+func TestAReplacementHoldOutlastsTheEndOfTheTurnAndARestart(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []string{"prepared", "aborted result persisted"} {
+	for _, stage := range []string{"prepared", "the turn has ended"} {
 		t.Run(stage, func(t *testing.T) {
 			h := newHarness(t)
 			h.inPod(testRoundPod)
@@ -20,24 +20,27 @@ func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 				t.Fatal(err)
 			}
-			if stage == "aborted result persisted" {
-				if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
-					t.Fatal(err)
-				}
+			if stage == "the turn has ended" {
+				h.must(StreamTurnEnd{Claim: h.token})
 			}
 			h.restart()
-			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
-				t.Fatal(err)
-			}
+			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+			if c := h.claim(); !c.PodReplacement.Matches(c.Locator) || c.Locator.Incarnation != ended.Incarnation {
+				t.Fatalf("after the restart the claim holds %+v over %+v, want the hold of the process that the replacement ends", c.PodReplacement, c.Locator)
+			}
 			h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
 			h.observeDisplaced(runtime.Gone)
 			h.relaunched()
+			h.wantBudgets(Budgets{})
+			if hold := h.store.load(h.token).PodReplacement; hold != (PodReplacementHold{}) {
+				t.Fatalf("the relaunched claim keeps the hold %+v", hold)
+			}
 		})
 	}
 }
 
-func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *testing.T) {
+func TestAReplacementHoldSurvivesARefusedDeparture(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
@@ -60,7 +63,7 @@ func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *te
 	h.restart()
 	c := h.claim()
 	if !c.PodReplacement.Matches(c.Locator) || c.Locator.Incarnation != ended.Incarnation {
-		t.Fatalf("refused departure/restart lost the process-bound preparation or interrupted task: %+v", c)
+		t.Fatalf("the refused departure or the restart lost the hold of the process: %+v", c)
 	}
 	h.clock.setNow(h.clock.Now().Add(testProbe))
 	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})

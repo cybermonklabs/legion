@@ -343,14 +343,6 @@ func TestAClaimWriteTakesTheOverMarkTheStoreTells(t *testing.T) {
 		h.must(RequestEnd{Claim: h.token})
 		wantOver(t, h, "the repair")
 	})
-	t.Run("the retirement of a task after its issue left", func(t *testing.T) {
-		t.Parallel()
-		h := newHarness(t)
-		const run, entry = 5, 3
-		h.store.leaveWorkflow(h.claim().Issue)
-		h.settle(h.m)
-		wantOver(t, h, "the retirement")
-	})
 	t.Run("a release of names after its issue left", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)

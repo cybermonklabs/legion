@@ -2,25 +2,26 @@ package supervise
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntimesDetail(t *testing.T) {
+func TestPlainCauseADeathForMemoryOrDiskIsToldBeforeTheRuntimesDetail(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	quoted := strconv.Quote("gone: " + detail)
 	for _, tc := range []struct {
-		name                 string
-		cause                runtime.DeathCause
-		outOfMemory          bool
-		told, note, recorded string
+		name           string
+		cause          runtime.DeathCause
+		outOfMemory    bool
+		told, recorded string
 	}{
 		{
 			name:  "the roles container killed for memory",
 			cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 19 << 30}, outOfMemory: true,
-			told: "Your process ended because the pod's roles container, which runs every role of this issue, was killed because it used " +
+			told: "Your previous process ended because the pod's roles container, which runs every role of this issue, was killed because it used " +
 				"more than its 19 GiB memory limit. The runtime's detail: " + quoted + ".",
 			recorded: "the pod's roles container, which runs every role of this issue, was killed because it used more than its 19 GiB " +
 				"memory limit. The runtime's detail: gone: " + detail,
@@ -29,7 +30,7 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			name: "a node-pressure eviction of the pod's own memory use",
 			cause: runtime.DeathCause{Kind: runtime.DeathMemoryRequest, Container: runtime.IssuePodContainer,
 				Use: 9437188 << 10, Request: 8 << 30},
-			told: "Your process ended because the kubelet evicted the pod for node memory pressure because its roles container was using 9 GiB, " +
+			told: "Your previous process ended because the kubelet evicted the pod for node memory pressure because its roles container was using 9 GiB, " +
 				"more than its 8 GiB memory request. The runtime's detail: " + quoted + ".",
 			recorded: "the kubelet evicted the pod for node memory pressure because its roles container was using 9 GiB, more than its 8 GiB " +
 				"memory request. The runtime's detail: gone: " + detail,
@@ -38,7 +39,7 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			name: "a node-pressure eviction of the pod's own disk use over its request",
 			cause: runtime.DeathCause{Kind: runtime.DeathDiskRequest, Container: runtime.IssuePodContainer,
 				Use: 7 << 30, Request: 6 << 30},
-			told: "Your process ended because the kubelet evicted the pod for node disk pressure because its roles container was using 7 GiB " +
+			told: "Your previous process ended because the kubelet evicted the pod for node disk pressure because its roles container was using 7 GiB " +
 				"of its own disk, outside $TMPDIR, more than its 6 GiB ephemeral storage request. " +
 				"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: " + quoted + ".",
 			recorded: "the kubelet evicted the pod for node disk pressure because its roles container was using 7 GiB of its own disk, " +
@@ -47,7 +48,7 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 		{
 			name:  "an eviction for the pod's own disk",
 			cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30},
-			told: "Your process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
+			told: "Your previous process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
 				"That limit counts the container's logs, what is written in the container's own layer and each role's ~/.config, " +
 				"and a role's home layer, /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. " +
 				"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: " + quoted + ".",
@@ -56,12 +57,12 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 		},
 		{
 			name:     "an out-of-memory end the daemon names no limit of",
-			told:     "Your process ended because the process died: " + quoted + ".",
+			told:     "Your previous process ended because the process died: " + quoted + ".",
 			recorded: "gone: " + detail, outOfMemory: true,
 		},
 		{
 			name:     "a death the daemon names no cause of",
-			told:     "Your process ended because the process died: " + quoted + ".",
+			told:     "Your previous process ended because the process died: " + quoted + ".",
 			recorded: "gone: " + detail,
 		},
 	} {
@@ -75,6 +76,13 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			}})
 			h.relaunched()
 
+			words := RelaunchSentence(h.claim().EndedWork)
+			if opens := tc.told + " The turn you were in was interrupted."; !strings.HasPrefix(words, opens) {
+				t.Fatalf("the relaunched claim's record says %q, want it to open with %q", words, opens)
+			}
+			if says := strings.Count(words, "ran out of memory") + strings.Count(words, "memory limit"); says > 1 {
+				t.Errorf("the relaunched claim's record says %d times that its pod ran out of memory, want once at most: %q", says, words)
+			}
 			if got := h.claim().LastDeathCause; got != tc.recorded {
 				t.Errorf("the claim records its death as %q, want %q", got, tc.recorded)
 			}
@@ -88,11 +96,11 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 	}
 }
 
-func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.T) {
+func TestPlainCauseADeathOfAnIdleAgentIsToldWithNoTurnCutOff(t *testing.T) {
 	t.Parallel()
 	const detail = "no pod of sandbox legion-legion-legion-208 (operatingMode Running)"
 	h := newHarness(t)
-	h.reach(StateReady)
+	h.reach(StateIdle)
 
 	h.must(RuntimeObservation{Observation: runtime.Observation{
 		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,
@@ -100,17 +108,15 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 	}})
 	h.relaunched()
 
-	if deaths := h.budgets().Deaths; deaths != 1 {
-		t.Errorf("the death charged %d deaths, want 1: the claim held a task", deaths)
+	if deaths := h.budgets().Deaths; deaths != 0 {
+		t.Errorf("the death charged %d deaths, want none: no turn was cut off", deaths)
 	}
-	for _, says := range []string{
-		"Your previous process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
-			"That limit counts the container's logs, what is written in the container's own layer and each role's ~/.config, " +
-			"and a role's home layer, /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. " +
-			"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: " + strconv.Quote("gone: "+detail) + ".",
-		"You were not in a turn then.",
-	} {
-	}
+	wantSays(t, RelaunchSentence(h.claim().EndedWork),
+		"Your previous process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. "+
+			"That limit counts the container's logs, what is written in the container's own layer and each role's ~/.config, "+
+			"and a role's home layer, /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. "+
+			"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: "+strconv.Quote("gone: "+detail)+".",
+		saysNoTurn)
 }
 
 func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) {
@@ -127,8 +133,19 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 	}})
 	h.relaunched()
 
+	words := RelaunchSentence(h.claim().EndedWork)
+	start, end := strings.Index(words, lead), strings.Index(words, "The runtime's detail:")
+	if start < 0 || end < start {
+		t.Fatalf("the relaunched claim's record says %q, want the death's sentence %q and then the runtime's detail", words, lead)
+	}
+	note := words[start+len(lead) : end]
 	for _, name := range []string{"each role's ~/.config", "a role's home layer", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
+		in := note
 		if name == "/tmp" {
+			in = strings.ReplaceAll(note, "/var/tmp", "")
+		}
+		if !strings.Contains(in, name) {
+			t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
 		}
 	}
 }

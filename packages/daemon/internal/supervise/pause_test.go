@@ -231,12 +231,12 @@ func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
 	})
 }
 
-func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
+func TestATurnThatEndedWhileThePauseHeldARepointIsNotToldAsCutOff(t *testing.T) {
 	t.Parallel()
 	h, flag := pauseHarness(t, queuedClaim())
 	h.reach(StateWorking)
 	original := h.locator()
-	_ = h.generation()
+	generation := h.generation()
 
 	const pause = 7
 	flag.set(pause)
@@ -253,6 +253,7 @@ func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
 	flag.set(0)
 	h.must(ResumePause{Claim: h.token, Pause: pause})
 	h.wantStarts(h.token, 2)
+	h.wantEnded(EndedWork{At: h.clock.Now(), Cause: endRepointed, Generation: generation})
 	h.relaunched()
 }
 
@@ -500,29 +501,6 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 	})
 }
 
-func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.T) {
-	t.Parallel()
-	t.Run("a phase worker's task waits for the resume", func(t *testing.T) {
-		h, flag := pauseHarness(t, queuedClaim())
-		h.reach(StateReady)
-		flag.set(7)
-
-		h.observe(runtime.Alive)
-
-		flag.set(0)
-		h.must(ResumePause{Claim: h.token, Pause: 7})
-
-	})
-
-	t.Run("the controller's task goes", func(t *testing.T) {
-		controller := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
-		h, flag := pauseHarness(t, controller)
-		h.reach(StateReady)
-		flag.set(7)
-
-	})
-}
-
 func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	other := func() Claim {
@@ -546,15 +524,6 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		h.wantState(StateLaunching)
 		h.wantNoEnd()
 		h.wantStarts(h.token, 0)
-	})
-
-	t.Run("its task waits for the resume", func(t *testing.T) {
-		h, flag := pauseHarness(t, other())
-		h.reach(StateReady)
-		flag.set(7)
-
-		flag.set(0)
-		h.must(ResumePause{Claim: h.token, Pause: 7})
 	})
 }
 
@@ -643,53 +612,39 @@ func TestAPausesEndThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) 
 }
 
 func TestAResumeWhileAPausesEndRuntimeCallRunsStillEndsTheSession(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		task bool
-	}{
-		{name: "a role that holds a task keeps it", task: true},
-		{name: "a role that holds none"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gated := &gatedRuntime{entered: make(chan struct{}, 1), release: make(chan struct{})}
-			h, flag := pauseHarness(t, queuedClaim(), func(d *Deps) {
-				gated.Runtime = d.Runtime.(*fake.Runtime)
-				d.Runtime = gated
-			})
-			h.reach(StateIdle)
-			flag.set(7)
-			if tc.task {
-			}
+	gated := &gatedRuntime{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	h, flag := pauseHarness(t, queuedClaim(), func(d *Deps) {
+		gated.Runtime = d.Runtime.(*fake.Runtime)
+		d.Runtime = gated
+	})
+	h.reach(StateIdle)
+	flag.set(7)
 
-			stopped := make(chan error, 1)
-			go func() { stopped <- h.m.Handle(h.ctx, pauseEnd(h.token, 7)) }()
-			select {
-			case <-gated.entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the end never reached the runtime")
-			}
-			flag.set(0)
-			resumed := make(chan error, 1)
-			go func() { resumed <- h.m.Handle(h.ctx, ResumePause{Claim: h.token, Pause: 7}) }()
-			select {
-			case err := <-resumed:
-				t.Fatalf("the resume's event was decided (%v) while the end's runtime call still ran", err)
-			case <-time.After(50 * time.Millisecond):
-			}
-			close(gated.release)
-			if err := testwait.Receive(t, "the end's answer", stopped); err != nil {
-				t.Fatalf("the end = %v", err)
-			}
-			if err := testwait.Receive(t, "the resume's answer", resumed); err != nil {
-				t.Fatalf("the resume's event = %v", err)
-			}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-			h.wantSessionEnded(session)
-			if tc.task {
-			}
-		})
+	stopped := make(chan error, 1)
+	go func() { stopped <- h.m.Handle(h.ctx, pauseEnd(h.token, 7)) }()
+	select {
+	case <-gated.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end never reached the runtime")
 	}
+	flag.set(0)
+	resumed := make(chan error, 1)
+	go func() { resumed <- h.m.Handle(h.ctx, ResumePause{Claim: h.token, Pause: 7}) }()
+	select {
+	case err := <-resumed:
+		t.Fatalf("the resume's event was decided (%v) while the end's runtime call still ran", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gated.release)
+	if err := testwait.Receive(t, "the end's answer", stopped); err != nil {
+		t.Fatalf("the end = %v", err)
+	}
+	if err := testwait.Receive(t, "the resume's answer", resumed); err != nil {
+		t.Fatalf("the resume's event = %v", err)
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+	h.wantSessionEnded(session)
 }
 
 func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing.T) {

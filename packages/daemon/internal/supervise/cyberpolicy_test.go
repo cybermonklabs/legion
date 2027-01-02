@@ -8,29 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func (h *harness) outlivesTheRefusal(before Claim, live bool) bool {
-	h.t.Helper()
-	c := h.claim()
-	if !live {
-		if c.State != StateFailed || c.FailureCause != CauseProviderError {
-			h.t.Fatalf("the claim is %s with cause %q, want it failed under %q", c.State, c.FailureCause, CauseProviderError)
-		}
-		return false
-	}
-	h.wantNoFailure()
-	if c.State == StateFailed || c.Session != before.Session || c.Generation != before.Generation {
-		h.t.Fatalf("the claim is %s in session %q at generation %d, want it live in session %q at generation %d",
-			c.State, c.Session, c.Generation, before.Session, before.Generation)
-	}
-	return true
-}
-
 const heldForCyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
 func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	h.t.Helper()
-	h.wantState(StateFailed)
 	c := h.store.load(h.token)
+	c.State, c.Locator = StateFailed, nil
 	c.FailureCause, c.Failure = cause, heldForCyberPolicyFailure
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		h.t.Fatal(err)
@@ -62,6 +45,41 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 	}
 }
 
+func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
+		for _, tc := range []struct {
+			name    string
+			stopped bool
+			retry   Event
+		}{
+			{"the daemon's own retry", false, RequestRetry{Claim: testToken}},
+			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken}},
+			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
+			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByController}},
+		} {
+			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				h.reach(StateIdle)
+				failedByAnEarlierDaemon(h, cause)
+				if tc.stopped {
+					h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+					h.wantState(StateQueued)
+				}
+				resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
+				h.must(tc.retry)
+				h.wantState(StateLaunching)
+				h.wantNoFailure()
+				h.wantCalls("Resume", resumes+1)
+				h.wantCalls("Spawn", spawns)
+				if c := h.claim(); c.Session != session || c.Abandoned.Session != "" {
+					t.Fatalf("the retried claim records session %q and abandoned %+v, want %q resumed", c.Session, c.Abandoned, session)
+				}
+			})
+		}
+	}
+}
+
 func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
 	t.Parallel()
 	stopped := retiredClaim()
@@ -76,7 +94,7 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 	}
 	after := h.m.Claim()
 	if after.Session != before.Session || after.SessionFile != before.SessionFile || after.Abandoned.Session != "" || after.FailureCause != before.FailureCause || after.State != before.State {
-		t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q, provider-error turns and cause %q; want it as it was: %s, %q (%s), nothing abandoned,, %q",
+		t.Fatalf("the refused retry left the live claim %s with session %q (%s), abandoned %q and cause %q; want it as it was: %s, %q (%s), nothing abandoned, %q",
 			after.State, after.Session, after.SessionFile, after.Abandoned.Session, after.FailureCause,
 			before.State, before.Session, before.SessionFile, before.FailureCause)
 	}
@@ -90,7 +108,7 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 	store.reserved = false
 	h.must(retry)
 	if c := h.m.Claim(); c.State != StateLaunching || c.Session != "" || c.Abandoned.Session != before.Session {
-		t.Fatalf("the admitted retry left the claim %s with session %q, abandoned %q and provider-error turns; want it launching in a new session, %q abandoned, the run at 0",
+		t.Fatalf("the admitted retry left the claim %s with session %q and abandoned %q; want it launching in a new session, %q abandoned",
 			c.State, c.Session, c.Abandoned.Session, before.Session)
 	}
 	if spawns := len(h.rt.CallsOf("Spawn")); spawns != 1 || len(h.rt.CallsOf("Resume")) != 0 {

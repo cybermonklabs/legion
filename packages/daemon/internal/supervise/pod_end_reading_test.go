@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.PodEndReading) {
@@ -18,11 +17,9 @@ func (h *harness) observePodEnd(kind runtime.ObservationKind, reading runtime.Po
 	}})
 }
 
-const owedTask = "implement the plan"
-
 func farPastTheLimit() int { return testLimits().LaunchFailures + 5 }
 
-func TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain(t *testing.T) {
+func TestAnEvictedPodsRoleIsContinuedInItsSessionChargingNoDeath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -35,7 +32,7 @@ func TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain(t *testi
 		for _, kind := range outsideEndClaims {
 			for _, observed := range []runtime.ObservationKind{runtime.Gone, runtime.NotRecordedProcess} {
 				t.Run(tc.name+"/"+kind.name+"/"+string(observed), func(t *testing.T) {
-					h := owingTask(t, kind.claim(), kind.task)
+					h := inATurn(t, kind.claim())
 					ended := h.locator()
 
 					h.observePodEnd(observed, tc.reading)
@@ -65,7 +62,7 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 		{name: "a relaunch's replacement of the pod", displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := owingTask(t, queuedClaim(), owedTask)
+			h := inATurn(t, queuedClaim())
 
 			h.must(RuntimeObservation{Observation: runtime.Observation{
 				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
@@ -79,25 +76,24 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 }
 
 var outsideEndClaims = []struct {
-	name   string
-	claim  func() Claim
-	task   string
-	record bool
+	name  string
+	claim func() Claim
 }{
-	{name: "an issue's role", claim: queuedClaim, task: owedTask, record: true},
-	{name: "the project controller", claim: controllerClaim, task: "Legion controller start"},
+	{name: "an issue's role", claim: queuedClaim},
+	{name: "the project controller", claim: controllerClaim},
 }
 
-func owingTask(t *testing.T, c Claim, task string) *harness {
+func inATurn(t *testing.T, c Claim) *harness {
 	t.Helper()
 	h := newHarnessOf(t, c)
-	h.reach(StateReady)
-	h.wantOwed(task)
+	h.reach(StateWorking)
 	return h
 }
 
-func (h *harness) wantOwed(task string) {
+func (h *harness) turnStarts() {
 	h.t.Helper()
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
 }
 
 func (h *harness) wantNothingCharged(when string) {
@@ -112,14 +108,14 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtThe
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name+"/no disruption target", func(t *testing.T) {
-			h := owingTask(t, kind.claim(), kind.task)
+			h := inATurn(t, kind.claim())
 			for death := 1; death < limit; death++ {
 				h.observePodEnd(runtime.Gone, "")
 
 				h.wantState(StateLaunching)
 				h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: death})
 				h.relaunched()
-				h.wantOwed(kind.task)
+				h.turnStarts()
 			}
 
 			h.observePodEnd(runtime.Gone, "")
@@ -131,35 +127,34 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtThe
 			}
 		})
 		t.Run(kind.name+"/a disruption target", func(t *testing.T) {
-			h := owingTask(t, kind.claim(), kind.task)
+			h := inATurn(t, kind.claim())
 
 			h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs)
 
 			h.wantState(StateLaunching)
 			h.wantNothingCharged("the end")
 			h.relaunched()
-			h.wantOwed(kind.task)
 		})
 	}
 }
 
-func TestEndsFromOutsideFarPastTheLimitNeverFailAReadyAgentHoldingItsTask(t *testing.T) {
+func TestEndsFromOutsideFarPastTheLimitNeverFailAnAgentInATurn(t *testing.T) {
 	t.Parallel()
 	ends := farPastTheLimit()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
-			h := owingTask(t, kind.claim(), kind.task)
+			h := inATurn(t, kind.claim())
 			for end := 1; end <= ends; end++ {
 				if end == ends/2 {
 					h.restart()
-					h.wantState(StateReady)
+					h.wantState(StateWorking)
 				}
 				h.observePodEnd(runtime.Gone, runtime.PodEndNotOurs)
 
 				h.wantState(StateLaunching)
 				h.wantNothingCharged("end " + strconv.Itoa(end))
 				h.relaunched()
-				h.wantOwed(kind.task)
+				h.turnStarts()
 			}
 			h.wantNoFailure()
 		})
@@ -186,15 +181,9 @@ func TestEndsFromOutsideFarPastTheLimitNeverFailAnIdleClaim(t *testing.T) {
 	}
 }
 
-func (h *harness) relaunchRecordRuns(record bool) {
+func (h *harness) turnRuns() {
 	h.t.Helper()
-	h.wantState(StateReady)
-	if !record {
-		if ended := h.claim().EndedWork; !ended.Tells() {
-		}
-		return
-	}
-	h.must(StreamTurnStart{Claim: h.token})
+	h.turnStarts()
 	h.advance(time.Minute)
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
@@ -229,7 +218,7 @@ func TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t 
 
 			for end := 1; end <= ends; end++ {
 				if end > 1 {
-					h.relaunchRecordRuns(kind.record)
+					h.turnRuns()
 				}
 				h.messageTurnEndedWithItsPod(runtime.PodEndNotOurs)
 
@@ -263,20 +252,7 @@ func (h *harness) startEndsNeverCharged() {
 	h.wantState(StateReady)
 }
 
-func TestAStartEndedFromOutsideFarPastTheLimitNeverFailsAClaimHoldingItsTask(t *testing.T) {
-	t.Parallel()
-	for _, kind := range outsideEndClaims {
-		t.Run(kind.name, func(t *testing.T) {
-			h := newHarnessOf(t, kind.claim())
-			h.launch()
-
-			h.startEndsNeverCharged()
-			h.wantOwed(kind.task)
-		})
-	}
-}
-
-func TestAStartWithNoTaskEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *testing.T) {
+func TestAStartEndedFromOutsideFarPastTheLimitNeverFailsTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, kind := range outsideEndClaims {
 		t.Run(kind.name, func(t *testing.T) {
@@ -324,8 +300,8 @@ func TestEachClaimLogsWhatItGotForAnEndFromOutsideItsPod(t *testing.T) {
 		reach    func(h *harness)
 		starting bool
 	}{
-		{name: "an agent ready with work outstanding", reach: func(h *harness) {
-			h.reach(StateReady)
+		{name: "an agent in a turn", reach: func(h *harness) {
+			h.reach(StateWorking)
 		}},
 		{name: "an idle agent", reach: func(h *harness) { h.reach(StateIdle) }},
 		{name: "an agent still starting", reach: func(h *harness) { h.launch() }, starting: true},
@@ -357,7 +333,7 @@ func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T)
 		{name: "read neither way once the reading expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := owingTask(t, queuedClaim(), owedTask)
+			h := inATurn(t, queuedClaim())
 			dead := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 			h.m.deps.Store = store
@@ -379,7 +355,6 @@ func TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath(t *testing.T)
 			h.wantNothingCharged("the second report")
 			h.relaunched()
 			h.wantNothingCharged("the relaunch's ready")
-			h.wantOwed(owedTask)
 		})
 	}
 }
@@ -433,7 +408,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 				h.reach(StateIdle)
 			} else {
 				h.reach(StateWorking)
-				want.Turn, want.TaskTurn = true, true
+				want.Turn = true
 			}
 			h.reportActivity("subagent")
 			if tc.held {
@@ -456,11 +431,12 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			} else {
 				h.relaunched()
 			}
+			wantSays(t, RelaunchSentence(h.claim().EndedWork), "ended because "+tc.cause+".")
 		})
 	}
 }
 
-func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnEndFromOutside(t *testing.T) {
+func TestAGoneProcessWhoseRelaunchWasRefusedIsChargedNothingMoreWhileItWaits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -475,7 +451,7 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 	} {
 		t.Run(tc.name+"/refused at the report", func(t *testing.T) {
 			h := newHarness(t)
-			h.reach(StateReady)
+			h.reach(StateWorking)
 			ended := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 			h.m.deps.Store = store
@@ -487,15 +463,16 @@ func TestAGoneProcessWithARefusedRelaunchDisarmsTheTurnStartTimerForADeathAndAnE
 			h.advance(2 * testRPC)
 			h.wantBudgets(tc.wantDirect)
 			if stored := h.store.load(h.token).Budgets; stored != tc.wantDirect {
-				t.Fatalf("stored budgets = %+v, want %+v: no prompt failure for a gone process", stored, tc.wantDirect)
+				t.Fatalf("stored budgets = %+v, want %+v: the wait charges a gone process nothing more", stored, tc.wantDirect)
 			}
 			store.failing = false
 			h.must(RuntimeObservation{Observation: obs})
+			h.wantBudgets(tc.wantParked)
 			h.relaunched()
 		})
 		t.Run(tc.name+"/refused at the parked relaunch's turn", func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
-			h.reach(StateReady)
+			h.reach(StateWorking)
 			queueAhead(h, 1)
 			ended := h.locator()
 			store := &unansweredCheckLaunchStore{memStore: h.store}

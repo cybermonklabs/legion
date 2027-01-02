@@ -37,7 +37,7 @@ type StreamTurnStart struct {
 	NoWork     bool
 }
 
-// StreamTurnEnd is the end of the claim's turn. Generation is the launch that ended it, 0 from a stream that does not say it.
+// StreamTurnEnd is the end of the claim's turn.
 type StreamTurnEnd struct {
 	Claim claim.Token
 }

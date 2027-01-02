@@ -30,8 +30,7 @@ func TestADeadWorkerIsRestartedInItsSessionAndToldWhyItDied(t *testing.T) {
 	if resumed.Spec.ResumeSessionFile != sessionFile {
 		t.Fatalf("the restart was %+v, want a resume of the claim's own session %s", resumed.Spec, sessionFile)
 	}
-	for _, want := range []string{detail, "tool calls in flight were never answered", "subagents and background jobs of that turn are gone", "implement the plan"} {
-	}
+	wantSays(t, RelaunchSentence(h.claim().EndedWork), detail, "tool calls in flight were never answered", "subagents and background jobs of that turn are gone")
 	if got := h.claim().LastReady; !got.Equal(h.clock.Now()) {
 		t.Errorf("the relaunched claim's ready time is %s, want the moment its new agent said it was ready, %s", got, h.clock.Now())
 	}

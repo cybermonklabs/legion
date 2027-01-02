@@ -45,7 +45,7 @@ func TestAProcessEndedWithAPodTheDaemonReplacedIsRelaunchedChargingNothing(t *te
 	}
 }
 
-func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testing.T) {
+func TestReplacementsMidTurnNeverFailTheClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -61,9 +61,8 @@ func TestReplacementsMidTurnInterruptTheTaskWithoutEverFailingTheClaim(t *testin
 	}
 }
 
-func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
+func TestAReplacementsHoldRelaunchesTheSessionOfTheCutOffTurn(t *testing.T) {
 	t.Parallel()
-	const task = "push work 2 and verify"
 	h := newHarness(t)
 	h.inPod(testRoundPod)
 	h.openUpdate(testRound, testReasons)
@@ -85,9 +84,10 @@ func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != ended || resume.Spec.ResumeSessionFile != sessionFile {
 		t.Fatalf("resumed %+v from %+v, want the claim's own session after the replaced incarnation", resume.Spec, resume.Previous)
 	}
+	h.wantBudgets(Budgets{})
 }
 
-func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
+func TestAReleasedHoldLeavesTheClaimAfterTheTurnThatEndedUnderIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.inPod(testRoundPod)
@@ -125,21 +125,22 @@ func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
 	h.must(RoundHoldReleased{Claim: h.token, Hold: PodReplacementHold{Incarnation: incarnation, Operation: "replacement-0", PodUID: testRoundPod}})
 
 	hold := h.claim().PodReplacement
+	if hold.Operation != "replacement-1" || !hold.Matches(h.claim().Locator) {
+		t.Fatalf("the claim holds %+v after a release of another replacement, want replacement-1 still holding its process", hold)
+	}
 	if err := h.store.ReleasePodReplacement(h.ctx, h.token, hold); err != nil {
 		t.Fatal(err)
 	}
 	h.must(RoundHoldReleased{Claim: h.token, Hold: hold})
+	if left := h.claim().PodReplacement; left != (PodReplacementHold{}) {
+		t.Fatalf("the claim holds %+v after its hold was released, want none", left)
+	}
+	h.wantState(StateIdle)
 }
 
-func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
+func TestAReplacementsHoldSurvivesAFailedDeparture(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{"owed write", errBoom},
-		{"refused write and rebuild", checkRefusal()},
-	} {
+	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.inPod(testRoundPod)
@@ -153,13 +154,14 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			h.store.fail("PutDelivery", tc.err)
+			h.store.fail("PutClaim", tc.err)
 			gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
 			if err := h.handle(gone); !errors.Is(err, tc.err) {
-				t.Fatalf("the failed take-back returned %v, want %v", err, tc.err)
+				t.Fatalf("the failed departure returned %v, want %v", err, tc.err)
 			}
-			h.store.fail("PutDelivery", nil)
-			for where, c := range map[string]Claim{"memory": h.claim(), "store": h.store.load(h.token)} {
+			h.store.fail("PutClaim", nil)
+			if c := h.store.load(h.token); c.PodReplacement.Operation != "replacement-1" || !c.PodReplacement.Matches(c.Locator) {
+				t.Fatalf("the store holds %+v after the failed departure, want replacement-1 still holding the process", c.PodReplacement)
 			}
 			h.wantCalls("Resume", 0)
 
@@ -167,6 +169,10 @@ func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
 			h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
 			h.must(gone)
 			h.relaunched()
+			h.wantBudgets(Budgets{})
+			if hold := h.store.load(h.token).PodReplacement; hold != (PodReplacementHold{}) {
+				t.Fatalf("the relaunched claim still stores the hold %+v", hold)
+			}
 		})
 	}
 }

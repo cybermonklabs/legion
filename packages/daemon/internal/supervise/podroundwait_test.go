@@ -438,7 +438,7 @@ func endedArchitectWithATask(t *testing.T, stands func() (bool, error)) *harness
 	h.token = c.Token
 	var exact atomic.Bool
 	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return exact.Load(), nil }
-	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands() }
+	h.deps.StepStands = func(context.Context, Claim, StartTask) (bool, error) { return stands() }
 	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}

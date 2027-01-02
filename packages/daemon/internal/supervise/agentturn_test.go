@@ -25,16 +25,6 @@ func TestATurnOfAnAgentWithoutAShimConnectionMovesTheClaimWorkingAndIdle(t *test
 	h.wantState(StateIdle)
 }
 
-func TestATurnOfAnAgentWithoutAShimConnectionSendsNothingAndHoldsNoDelivery(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.readyWithoutAShim()
-
-	h.must(StreamTurnStart{Claim: testToken})
-	h.must(StreamTurnEnd{Claim: testToken})
-
-}
-
 func TestOnlyAnAgentRunReportsIdleWithoutATaskAndOnlyWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	for _, agentRun := range []bool{false, true} {

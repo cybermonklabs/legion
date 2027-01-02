@@ -65,7 +65,7 @@ func TestAnAgentThatDiesWithWorkOutstandingIsExhaustedAtTheLimit(t *testing.T) {
 			h.wantBudgets(Budgets{Deaths: limit})
 			stored := h.store.load(testToken)
 			if stored.State != StateExhausted || stored.Budgets.Deaths != limit {
-				t.Errorf("stored claim %s with budgets %+v and pending, want it exhausted at %d deaths with its task kept",
+				t.Errorf("stored claim %s with budgets %+v want it exhausted at %d deaths",
 					stored.State, stored.Budgets, limit)
 			}
 		})
@@ -78,18 +78,14 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		before int
-		task   bool
 	}{
-		{"the claim's first death", 0, true},
-		{"the death its budget would run out on", limit - 2, true},
-		{"a death in a turn no delivery is owed for, and a task given after it", 0, false},
+		{"the claim's first death", 0},
+		{"the death its budget would run out on", limit - 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			deaths := row.before + 1
 			h := newHarness(t)
 			h.reach(StateReady)
-			if row.task {
-			}
 			h.must(StreamTurnStart{Claim: testToken})
 			for range row.before {
 				h.observe(runtime.Gone)
@@ -110,8 +106,6 @@ func TestADeathReportedAgainOverTheKeptProcessIsChargedOnce(t *testing.T) {
 			if got := h.claim(); got.Locator == nil || *got.Locator != dead || !got.ProcessGone {
 				t.Fatalf("the refused claim records %+v with ProcessGone %v, want the dead process it kept, %+v, reported gone",
 					got.Locator, got.ProcessGone, dead)
-			}
-			if !row.task {
 			}
 
 			store.failing = false
@@ -220,7 +214,7 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 	h.wantState(StateExhausted)
 	h.wantBudgets(Budgets{Deaths: limit})
 	if stored := h.store.load(testToken); stored.State != StateExhausted {
-		t.Fatalf("stored claim %s with pending, want it exhausted at the deaths limit with its task kept",
+		t.Fatalf("stored claim %s, want it exhausted at the deaths limit",
 			stored.State)
 	}
 }
@@ -243,7 +237,7 @@ func TestADeathBeforeReadyIsALaunchFailureNotADeath(t *testing.T) {
 	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 1})
 }
 
-func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
+func TestATurnThatEndsClearsTheDeaths(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -733,167 +727,6 @@ func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	h.wantCalls("Resume", 2)
 }
 
-func TestPromptFailuresRetireAndRelaunchThenExhaust(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	retiring := h.locator()
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{})
-
-	h.advance(testRPC)
-
-	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != retiring {
-		t.Errorf("suspended %+v, want the pane that took the prompts", suspend.Locator)
-	}
-	resume := h.wantCalls("Resume", 1)[0]
-	if resume.Previous == nil || *resume.Previous != retiring || resume.Spec.ResumeSessionFile != sessionFile {
-		t.Errorf("relaunched %+v after %+v, want the same session after the retired pane", resume.Spec, resume.Previous)
-	}
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{})
-
-	h.relaunched()
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-
-	h.wantState(StateExhausted)
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 2)
-	h.wantCalls("Resume", 1)
-}
-
-func TestASuspendThatFailsAtThePromptLimitChargesNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.rt.FailStop(errBoom)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-
-	h.advance(testRPC)
-
-	h.wantCalls("Stop", 1)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateReady)
-	if lines := h.logs.lines("stop"); len(lines) == 0 || !strings.Contains(strings.Join(lines, "\n"), errBoom.Error()) {
-		t.Errorf("logged %v, want the failed stop named", lines)
-	}
-	h.observe(runtime.Alive)
-
-	h.rt.FailStop(nil)
-	h.advance(testRPC)
-	h.wantCalls("Stop", 2)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateLaunching)
-}
-
-func TestAStartedTurnResetsBothPromptBudgets(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	for range 2 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	h.advance(testRPC)
-	h.relaunched()
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{})
-
-	h.must(StreamTurnStart{Claim: testToken})
-
-	h.wantBudgets(Budgets{})
-	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {
-		t.Errorf("stored budgets %+v, want the reset persisted", got)
-	}
-}
-
-func TestAnAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.wantBudgets(Budgets{})
-
-	h.conn.RefusePrompt("the model provider refused the request")
-	h.observe(runtime.Alive)
-
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 0)
-	h.wantState(StateReady)
-
-	h.conn.FailPrompt(nil)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 0)
-
-	h.advance(testRPC)
-
-	h.wantCalls("Stop", 1)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateLaunching)
-
-	h.relaunched()
-	h.advance(testRPC)
-	h.wantBudgets(Budgets{})
-	h.conn.RefusePrompt("the model provider refused the request")
-	h.observe(runtime.Alive)
-	h.wantBudgets(Budgets{})
-
-	h.conn.FailPrompt(nil)
-	for range 2 {
-		h.observe(runtime.Alive)
-		h.advance(testRPC)
-	}
-	h.wantBudgets(Budgets{})
-	h.wantCalls("Stop", 1)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-
-	h.wantCalls("Stop", 2)
-	h.wantCalls("Resume", 1)
-	h.wantBudgets(Budgets{})
-	h.wantState(StateExhausted)
-}
-
-func TestATurnOfTheAgentsOwnResetsTheRetirementCount(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	for range 2 {
-		h.advance(testRPC)
-		h.observe(runtime.Alive)
-	}
-	h.advance(testRPC)
-	h.wantBudgets(Budgets{})
-	h.conn.RefusePrompt("the model provider refused the request")
-	h.relaunched()
-	h.wantBudgets(Budgets{})
-
-	h.must(StreamTurnStart{Claim: testToken})
-
-	h.wantBudgets(Budgets{})
-	if got := h.store.load(testToken).Budgets; got != (Budgets{}) {
-		t.Errorf("stored budgets %+v, want the reset persisted", got)
-	}
-}
-
 func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -903,14 +736,15 @@ func TestEveryLimitAndTimeoutIsAConstructorParameter(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
-	h.reach(StateReady)
+	h.reach(StateLaunching)
 
-	h.advance(testRPC)
+	h.advance(7*testBoot - time.Second)
+	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	h.advance(testRPC)
+	h.advance(time.Second)
 
 	h.wantState(StateExhausted)
-	h.wantBudgets(Budgets{})
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantCalls("Stop", 1)
 }
 
@@ -918,8 +752,6 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 	t.Parallel()
 	for name, mutate := range map[string]func(*Deps){
 		"LaunchFailures":        func(d *Deps) { d.Limits.LaunchFailures = 0 },
-		"PromptFailures":        func(d *Deps) {},
-		"PromptRetires":         func(d *Deps) {},
 		"Boot":                  func(d *Deps) { d.Timeouts.Boot = 0 },
 		"RegistrationIntervals": func(d *Deps) { d.Timeouts.RegistrationIntervals = 0 },
 		"RPC":                   func(d *Deps) { d.Timeouts.RPC = 0 },

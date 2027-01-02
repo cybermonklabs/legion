@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -100,54 +99,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			cause:   CauseNeverRegistered,
 			detail:  "launch failures ran out",
 			budgets: Budgets{LaunchFailures: limit},
-		}, {
-			name: "a relaunch onto the daemon's own plugin contract that runs out",
-			ends: StateExhausted,
-			drive: func(t *testing.T) (*harness, time.Time) {
-				h := newHarness(t)
-				h.launch()
-				register := func() {
-					t.Helper()
-					err := h.handle(RequestRegister{
-						Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-						CapabilityHash: []byte("capability"),
-					})
-					var refusal claim.Refusal
-					if !errors.As(err, &refusal) {
-						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
-					}
-				}
-				for range limit {
-					register()
-				}
-				at := h.clock.Now()
-				register()
-				return h, at
-			},
-			cause:   CauseStalePlugin,
-			detail:  "launch failures ran out",
-			budgets: Budgets{LaunchFailures: limit},
-		}, {
-			name: "prompt retirements that run out",
-			ends: StateExhausted,
-			drive: func(t *testing.T) (*harness, time.Time) {
-				h := newHarness(t)
-				h.reach(StateReady)
-				h.advance(testRPC)
-				h.relaunched()
-				at := h.clock.Now()
-				h.advance(testRPC)
-				return h, at
-			},
-			cause:   CausePromptRetiresExhausted,
-			detail:  "prompt retirements ran out",
-			budgets: Budgets{},
-		}, {
-			name:    "a provider error that cannot clear",
-			ends:    StateFailed,
-			cause:   CauseProviderError,
-			detail:  "a provider error that cannot clear ended this claim's turn",
-			budgets: Budgets{},
 		}} {
 			t.Run(row.name, func(t *testing.T) {
 				h, at := row.drive(t)

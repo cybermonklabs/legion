@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconfirmedTask(t *testing.T) {
+func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchOrAChargedDeath(t *testing.T) {
 	t.Parallel()
 	const pause = int64(7)
 	for _, tc := range []struct {
@@ -28,9 +28,6 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 			h.wantStarts(h.token, 1)
 			h.wantState(StateLaunching)
 		}},
-		{name: "an unconfirmed task", owed: true, reach: func(h *harness) {
-			h.reach(StateReady)
-		}},
 		{name: "a charged death", owed: true, reach: func(h *harness) {
 			h.reach(StateReady)
 			queueAhead(h, 1)
@@ -38,23 +35,17 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 			h.wantWaitingWake(WakeLaunch)
 			h.restart()
 			if c := h.claim(); c.Locator == nil || !c.DeathCharged {
-				h.t.Fatalf("the restored claim records %+v, want a charged death with a locator and no task: the case's own premise", c)
+				h.t.Fatalf("the restored claim records %+v, want a charged death with a locator: the case's own premise", c)
 			}
 		}},
-		{name: "a dead turn over a confirmed task", owed: true, reach: func(h *harness) {
-			deadTurn(h)
-			if c := h.claim(); c.DeathCharged {
-				h.t.Fatalf("the dead turn's claim records %+v, want a confirmed task and no charged death: the case's own premise", c)
-			}
-		}},
-		{name: "control: ready with no task", reach: func(h *harness) {
+		{name: "control: ready with no turn", reach: func(h *harness) {
 			h.reach(StateReady)
 		}},
-		{name: "control: registered with no task", reach: func(h *harness) {
+		{name: "control: registered", reach: func(h *harness) {
 			h.reach(StateRegistered)
 			noDebtPremise(h)
 		}},
-		{name: "control: a dead turn with no task", reach: func(h *harness) {
+		{name: "control: a dead turn", reach: func(h *harness) {
 			h.reach(StateReady)
 			h.must(StreamTurnStart{Claim: h.token})
 			h.wantState(StateWorking)
@@ -217,72 +208,7 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 	}
 }
 
-func TestAPauseTimerWhoseDecisionFailsBeforeItsFenceStillTriesTheOwedWriteAtTheNextProbe(t *testing.T) {
-	t.Parallel()
-	const pause = int64(7)
-	owed := &owedLaunches{}
-	var writeFaults, writes, lookFaults, looks atomic.Int32
-	writeFaults.Store(2)
-	var flag *pauseFlag
-	start := &cutAtTheStart{entered: make(chan struct{}, 1), cut: func() { flag.set(0) }}
-	h, f := pauseHarness(t, queuedClaim(), owed.deps, func(d *Deps) {
-		d.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
-			writes.Add(1)
-			if writeFaults.Add(-1) >= 0 {
-				return brokenConnection()
-			}
-			return owed.record(ctx, c, p, write)
-		}
-		d.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
-			looks.Add(1)
-			if lookFaults.Add(-1) >= 0 {
-				return false, errors.New("planted: the database does not answer the read of the check look")
-			}
-			return true, nil
-		}
-		start.Runtime = d.Runtime.(*fake.Runtime)
-		d.Runtime = start
-	})
-	flag = f
-	launched := make(chan error, 1)
-	go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
-	testwait.Receive(t, "the launch reaching the runtime", start.entered)
-	flag.set(pause)
-	answered := make(chan error, 1)
-	go func() { answered <- h.m.Handle(h.ctx, pauseEnd(h.token, pause)) }()
-	testwait.Receive(t, "the cut-short launch's answer", launched)
-	endErr := testwait.Receive(t, "the end's answer", answered)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if stored := h.store.load(h.token); endErr == nil || writes.Load() != 1 || stored.State != StateLaunching || h.claim().State != StateQueued {
-		t.Fatalf("the premise: the end answered %v after %d write(s) and left the claim stored %s, %s in memory; want the first write failed with the store launching and the claim queued",
-			endErr, writes.Load(), stored.State, h.claim().State)
-	}
-	h.m.mu.Lock()
-	h.m.mu.Unlock()
-	lookFaults.Store(1)
-	failedDecisions := len(h.records.of(timerLine))
-
-	h.advance(h.deps.Timeouts.Probe)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if writes.Load() != 2 || looks.Load() != 1 || len(h.records.of(timerLine)) == failedDecisions {
-		t.Fatalf("the premise: the first probe tried the write %d time(s) in all and read the check look %d time(s), with %d failed timer decision(s); want 2, 1 and one: the probe's decision fails its read before its fence",
-			writes.Load(), looks.Load(), len(h.records.of(timerLine))-failedDecisions)
-	}
-	for range 3 {
-		h.advance(h.deps.Timeouts.Probe)
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	}
-	if got, stored := writes.Load(), h.store.load(h.token); got != 3 || stored.State != StateQueued {
-		t.Fatalf("three probes after the database came back tried the write %d time(s) in all and left the claim stored %s; want 3 and queued: the probe after the failed read tries the write once, and it lands\nlog:\n%s",
-			got, stored.State, h.logs.String())
-	}
-	owed.want(t, pause, true)
-	if lines := h.logs.lines("supervise: dropped a stale event"); len(lines) != 0 {
-		t.Fatalf("the probes dropped events as stale: %v", lines)
-	}
-}
-
-func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAfterAProbeThatFailsBeforeItsFence(t *testing.T) {
+func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAtTheNextProbe(t *testing.T) {
 	t.Parallel()
 	const pause = int64(7)
 	owed := &owedLaunches{}
@@ -319,24 +245,7 @@ func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAfterAProbeThat
 	}
 	flag.set(0)
 
-	h.store.mu.Lock()
-	h.store.failures["RetireDelivery"] = brokenConnection()
-	h.store.mu.Unlock()
-	h.m.mu.Lock()
-	h.m.mu.Unlock()
-	failedDecisions := len(h.records.of(timerLine))
-
-	h.advance(h.deps.Timeouts.Probe)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if got := len(h.records.of(timerLine)) - failedDecisions; got != 1 || len(h.records.of(owedAfterTheResumeLine)) != 0 {
-		t.Fatalf("the premise: the first probe made %d failed timer decision(s) and owed %d launch(es); want one failed decision and none owed: the probe's decision fails its write of the finished task before its fence\nlog:\n%s",
-			got, len(h.records.of(owedAfterTheResumeLine)), h.logs.String())
-	}
-	h.store.mu.Lock()
-	delete(h.store.failures, "RetireDelivery")
-	h.store.mu.Unlock()
-
-	for range 3 {
+	for range 2 {
 		h.advance(h.deps.Timeouts.Probe)
 		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	}
@@ -344,7 +253,7 @@ func TestACutShortEndWhoseFirstTryFailsAtThePauseReadIsTriedAgainAfterAProbeThat
 	recorded := slices.Clone(owed.pauses)
 	owed.mu.Unlock()
 	if c, stored := h.claim(), h.store.load(h.token); c.State != StateQueued || stored.State != StateQueued || len(recorded) != 1 || recorded[0] != pause {
-		t.Fatalf("three probes after the database came back left the claim %s, stored %s, with the launches owed %v; want it queued in memory and in the store and pause %d owing its launch once: the probe after the failed decision ends the start again\nlog:\n%s",
+		t.Fatalf("the next probes left the claim %s, stored %s, with the launches owed %v; want it queued in memory and in the store and pause %d owing its launch once: the probe ends the start again\nlog:\n%s",
 			c.State, stored.State, recorded, pause, h.logs.String())
 	}
 	if got := len(h.records.of(owedAfterTheResumeLine)); got != 1 {
@@ -432,7 +341,7 @@ func noDebtPremise(h *harness) {
 	met := h.m.launchMet()
 	h.m.mu.Unlock()
 	if c := h.claim(); c.DeathCharged || met {
-		h.t.Fatalf("the %s claim records task, charged death %t and a held launch %t, want none: the case's own premise",
+		h.t.Fatalf("the %s claim records a charged death %t and a held launch %t, want none: the case's own premise",
 			c.State, c.DeathCharged, met)
 	}
 }

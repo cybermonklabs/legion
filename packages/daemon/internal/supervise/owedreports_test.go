@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -200,6 +200,19 @@ func requireOverReport(t *testing.T, seen []reported, over bool) {
 	}
 }
 
+type failsOnceStore struct {
+	Store
+	err error
+}
+
+func (s *failsOnceStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	if err := s.err; err != nil {
+		s.err = nil
+		return false, err
+	}
+	return s.Store.PutClaim(ctx, c)
+}
+
 func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 	t.Parallel()
 	t.Run("two decisions' reports are made in the order they were owed", func(t *testing.T) {
@@ -234,26 +247,26 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
 		h.reach(StateReady)
-		h.store.fail("PutDelivery", brokenConnection())
+		h.store.fail("PutClaim", brokenConnection())
 
 		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
-			t.Fatal("the confirmation whose write failed returned no error")
+			t.Fatal("the turn start whose write failed returned no error")
 		}
 		if h.m.owedWrite == nil {
-			t.Fatal("the failed confirmation left no mark")
+			t.Fatal("the failed turn start left no mark")
 		}
-		_ = h.handle(StreamTurnEnd{Claim: testToken})
+		h.store.fail("PutClaim", nil)
+		h.must(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantState(StateWorking)
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking, StateWorking}) {
-			t.Fatalf("the daemon was told %v, want the ready, the confirmation's owed working, and the foreign turn's own", seen)
+			t.Fatalf("the daemon was told %v, want the ready, the first turn's owed working, and the next turn's own", seen)
 		}
 		if h.m.owedWrite != nil {
 			t.Fatal("the claim write that landed left the write owed; a landing claim write is the repair")
 		}
 
-		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
 
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking, StateWorking}) {
@@ -275,20 +288,20 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 		h.wantState(StateWorking)
 		if h.m.owedWrite == nil {
-			t.Fatal("the delivery's own write cleared the mark the two failed decisions left")
+			t.Fatal("a later write cleared the mark the two failed decisions left")
 		}
 		if seen := reports(); len(seen) != 0 {
 			t.Fatalf("the daemon was told %v while the writes were still owed", states(seen))
 		}
 
 		h.store.fail("PutClaim", nil)
-		h.store.fail("PutDelivery", brokenConnection())
+		counted.Store = &failsOnceStore{Store: counted.Store, err: brokenConnection()}
 		attempted := counted.mark()
 
 		h.must(RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
 
-		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaimAndDelivery", "PutClaim"}) {
-			t.Fatalf("the decision asked for %v, want the repair of both rows, refused, and then its own claim write", asked)
+		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim", "PutClaim"}) {
+			t.Fatalf("the decision asked for %v, want the repair, refused, and then its own claim write", asked)
 		}
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking, StateReady}) {
 			t.Fatalf("the daemon was told %v, want the owed ready and working, in that order, and the landing decision's own ready last", seen)
@@ -360,6 +373,9 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		refusal := &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint", Severity: "ERROR"}
 		h.store.fail("PutClaim", refusal)
 		attempted := counted.mark()
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, refusal) {
+			t.Fatalf("the turn end whose repair the server refused returned %v, want the refusal", err)
+		}
 
 		if h.m.owedWrite != nil {
 			t.Fatal("the repair the server refused kept the mark; that write would be made again at every decision for the life of the daemon")

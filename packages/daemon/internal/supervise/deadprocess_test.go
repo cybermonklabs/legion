@@ -296,11 +296,9 @@ func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote
 					t.Errorf("the claim records its last death as %q, want the read's own account %q", c, cause)
 				}
 				ended := h.claim().EndedWork
-				if ended.Cause != endDied(read) || !ended.Turn || !ended.TaskTurn || !ended.Tells() {
-					t.Errorf("the claim records the let-go's end as %+v, want the read's death %q, with the dead turn and its task, untold",
+				if ended.Cause != endDied(read) || !ended.Turn || !ended.Tells() {
+					t.Errorf("the claim records the let-go's end as %+v, want the read's death %q, with the dead turn, untold",
 						ended, endDied(read))
-				}
-				if verdict.outOfMemory {
 				}
 				h.wantBudgets(Budgets{})
 			})
@@ -326,7 +324,7 @@ func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSend
 	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 }
 
-func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
+func TestAnEndOverADeadProcessWhoseWriteTheStoreRefusesSendsNoStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -351,15 +349,15 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 			if cause == gone {
 				t.Fatalf("the claim already records its last death as %q, the cause the read finds, so its restore would show nothing", cause)
 			}
-			h.store.fail("PutDelivery", tc.err)
+			h.store.fail("PutClaim", tc.err)
 
 			err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
 			if !errors.Is(err, tc.err) {
-				t.Fatalf("the suspension whose take-back the store did not take returned %v, want the store's error", err)
+				t.Fatalf("the suspension whose write the store did not take returned %v, want the store's error", err)
 			}
 			if len(*stopped) != 0 {
-				t.Errorf("stopped sessions %v after the failed take-back, want none: nothing was stopped", *stopped)
+				t.Errorf("stopped sessions %v after the failed write, want none: nothing was stopped", *stopped)
 			}
 			h.wantState(StateWorking)
 			h.wantCalls("Stop", 0)
@@ -368,17 +366,17 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 				wantCause, wantAt = gone, h.clock.Now()
 			}
 			if c := h.claim(); c.LastDeathCause != wantCause || !c.LastDeathAt.Equal(wantAt) {
-				t.Errorf("the claim records its last death as %q at %v after the failed take-back, want %q at %v",
+				t.Errorf("the claim records its last death as %q at %v after the failed write, want %q at %v",
 					c.LastDeathCause, c.LastDeathAt, wantCause, wantAt)
 			}
 			h.m.mu.Lock()
 			owed := h.m.owedWrite != nil
 			h.m.mu.Unlock()
 			if owed != tc.owed {
-				t.Errorf("the claim write is owed = %t after the failed take-back, want %t", owed, tc.owed)
+				t.Errorf("the claim write is owed = %t after the failed write, want %t", owed, tc.owed)
 			}
 
-			h.store.fail("PutDelivery", nil)
+			h.store.fail("PutClaim", nil)
 			if !tc.owed {
 				h.advance(testProbe)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})

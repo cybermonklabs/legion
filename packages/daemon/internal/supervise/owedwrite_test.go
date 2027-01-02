@@ -416,18 +416,6 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 		}
 	})
 
-	t.Run("a write of the delivery alone leaves the mark standing", func(t *testing.T) {
-		h, counted := owedTurnStart(t)
-		attempted := counted.mark()
-
-		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim", "PutDelivery"}) {
-			t.Fatalf("the deliver decision asked for %v, want the owed claim write and the delivery's own", asked)
-		}
-		if h.m.owedWrite == nil {
-			t.Fatal("the delivery's write cleared the mark the claim write left")
-		}
-	})
-
 	t.Run("the repair writes the claim the machine holds then", func(t *testing.T) {
 		h, counted := owedTurnStart(t)
 

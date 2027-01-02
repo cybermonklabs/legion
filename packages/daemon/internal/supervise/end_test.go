@@ -40,32 +40,6 @@ func TestTheDaemonsEndKeepsTheSessionAndLeavesTheClaimQueued(t *testing.T) {
 	h.wantCalls("Resume", resumes+1)
 }
 
-func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		state   ClaimState
-		retired bool
-	}{
-		{name: "a claim an end left queued", state: StateQueued, retired: true},
-		{name: "control: a launch under way", state: StateLaunching},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newBareHarness(t)
-			stored := queuedClaim()
-			stored.State, stored.Generation, stored.Session = tc.state, 1, session
-			if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
-				t.Fatal(err)
-			}
-			h.start(h.store.load(stored.Token))
-
-			h.must(MessageMarked{Claim: stored.Token, At: h.clock.Now()})
-
-		})
-	}
-}
-
 func TestTheDaemonsEndOfAClaimInATurnChangesNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

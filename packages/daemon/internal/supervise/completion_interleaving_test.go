@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) {
-	t.Helper()
-	h.store.mu.Lock()
-	defer h.store.mu.Unlock()
-	row := h.store.claims[h.token]
-	row.CompletedPhase = completion
-	h.store.claims[h.token] = row
-}
-
 func seedCompletedWork(h *harness, completion PhaseCompletion) {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -52,29 +43,31 @@ func TestAPausesEndCannotCertifyLostBackgroundWork(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		background bool
-	}{{"background work dies", true}} {
+	}{{"background work dies", true}, {"no background work", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag := pauseHarness(t, queuedClaim())
 			h.reach(StateReady)
 			h.must(StreamTurnStart{Claim: h.token})
-			if tc.background {
-				h.reportActivity("subagent")
-			} else {
-				h.reportActivity()
-			}
 			flag.set(7)
 			if err := h.handle(pauseEnd(h.token, 7)); !errors.Is(err, ErrInTurn) {
 				t.Fatalf("the pause's end of a claim in a turn returned %v, want ErrInTurn", err)
 			}
 			h.must(StreamTurnEnd{Claim: h.token})
+			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+			seedCompletedWork(h, completion)
+			if tc.background {
+				h.reportActivity("subagent")
+			} else {
+				h.reportActivity()
+			}
 			h.must(pauseEnd(h.token, 7))
 			h.wantState(StateQueued)
 			got := h.store.load(h.token).CompletedPhase
 			if tc.background && got.Session != "" {
 				t.Fatalf("the pause's end certified %+v after losing background work", got)
 			}
-			if !tc.background && got.Session == "" {
-				t.Fatal("the pause's end discarded a completion without background loss")
+			if !tc.background && got != completion {
+				t.Fatalf("the pause's end left %+v of the completion %+v, and no background work was lost", got, completion)
 			}
 		})
 	}

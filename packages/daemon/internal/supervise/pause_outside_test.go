@@ -21,7 +21,6 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 		t.Helper()
 		h, flag := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
-		h.wantOwed(owedTask)
 		ended := h.locator()
 		flag.set(7)
 

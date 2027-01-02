@@ -80,35 +80,3 @@ func TestAnUnknownActivityReportCannotPreserveCompletedWork(t *testing.T) {
 		})
 	}
 }
-
-func TestALateRetirementDoesNotRestoreCompletionAfterBackgroundLoss(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.store.fail("RetireDelivery", errBoom)
-	h.m.mu.Lock()
-	if h.m.owedWrite == nil {
-		h.m.mu.Unlock()
-		t.Fatal("the successful retirement was not left owed")
-	}
-	generation := h.m.claim.Generation
-	h.m.mu.Unlock()
-	h.reportActivity("subagent")
-	h.observe(runtime.Gone)
-	if h.claim().Generation == generation {
-		t.Fatal("the old process was not let go")
-	}
-	h.store.mu.Lock()
-	row := h.store.claims[h.token]
-	h.store.claims[h.token] = row
-	h.store.mu.Unlock()
-	h.store.fail("RetireDelivery", nil)
-	h.observe(runtime.Alive)
-	stored := h.store.load(h.token)
-	current := h.claim()
-	if current.WorkRevision != stored.WorkRevision {
-		t.Fatalf("the rebuilt claim has work revision %d, want stored revision %d", current.WorkRevision, stored.WorkRevision)
-	}
-}

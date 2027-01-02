@@ -14,28 +14,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 var liveStates = []ClaimState{StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
 
 func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 	t.Parallel()
-	base := func() Deps {
-		h := newBareHarness(t)
-		return h.deps
-	}
-	for _, field := range []string{"Limits.LaunchFailures", "Limits.PromptFailures", "Limits.PromptRetires", "Timeouts.RegistrationIntervals", "PluginContract"} {
+	for field, unset := range map[string]func(*Deps){
+		"Limits.LaunchFailures":          func(deps *Deps) { deps.Limits.LaunchFailures = 0 },
+		"Timeouts.RegistrationIntervals": func(deps *Deps) { deps.Timeouts.RegistrationIntervals = 0 },
+	} {
 		t.Run(field, func(t *testing.T) {
-			deps := base()
-			switch field {
-			case "Limits.LaunchFailures":
-				deps.Limits.LaunchFailures = 0
-			case "Limits.PromptFailures":
-			case "Limits.PromptRetires":
-			case "Timeouts.RegistrationIntervals":
-				deps.Timeouts.RegistrationIntervals = 0
-			case "PluginContract":
+			deps := newBareHarness(t).deps
+			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err != nil {
+				t.Fatalf("control: new machine over the harness's deps = %v", err)
 			}
+			unset(&deps)
 			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err == nil || !strings.Contains(err.Error(), field) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)
 			}
@@ -318,31 +313,6 @@ func TestAProcessFoundGoneIsRelaunchedAsTheSameSession(t *testing.T) {
 	}
 }
 
-func TestAClosedStreamIsJudgedByAProbe(t *testing.T) {
-	t.Parallel()
-	for _, state := range liveStates {
-		t.Run(string(state)+"/gone", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			closed := h.locator()
-			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-
-			if probe := h.wantCalls("Probe", 1)[0]; probe.Locator != closed {
-				t.Errorf("probed %+v, want the claim's process", probe.Locator)
-			}
-			h.wantState(StateLaunching)
-			h.wantBudgets(deathCharged(state))
-		})
-		t.Run(string(state)+"/alive", func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-
-			h.wantState(state)
-			h.wantBudgets(Budgets{})
-		})
-	}
-}
-
 func TestUncertainIsNeitherAliveNorGone(t *testing.T) {
 	t.Parallel()
 	for _, state := range liveStates {
@@ -496,20 +466,6 @@ func TestAStartAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	}
 }
 
-func TestADeliveryToAnEndedClaimWaitsForItsStart(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateIdle)
-	h.reportActivity()
-	h.ended()
-
-	h.wantCalls("Resume", 0)
-	h.wantState(StateQueued)
-	h.must(RequestSpawn{Claim: testToken})
-	h.wantCalls("Resume", 1)
-	h.relaunched()
-}
-
 func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, state := range liveStates {
@@ -608,7 +564,7 @@ func TestAWorkerClaimsExitReleasesItAndRecordsWhy(t *testing.T) {
 	}
 }
 
-func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing.T) {
+func TestAnEndRevokesTheCapability(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -627,23 +583,20 @@ func TestASuspensionWhoseTaskCannotBeRetiredStillRevokesTheCapability(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.c)
 			h.reach(StateReady)
-			h.store.fail("RetireDelivery", errBoom)
-
-			if err := h.handle(tc.end(h)); !errors.Is(err, errBoom) {
-				t.Fatalf("the suspension returned %v, want the store's failure reported", err)
+			if h.claim().CapabilityHash == nil {
+				t.Fatal("control: the registered claim records no capability")
 			}
+
+			h.must(tc.end(h))
 
 			h.wantState(StateQueued)
-			if c := h.claim(); c.CapabilityHash != nil || c.Locator != nil {
-				t.Errorf("claim %+v, want the capability revoked and no process recorded", c)
-			}
-			if stored := h.store.load(h.token); stored.State != StateQueued || stored.CapabilityHash != nil || stored.Locator != nil {
-				t.Errorf("stored %+v, want the suspension persisted with the capability revoked", stored)
-			}
-
-			h.store.fail("RetireDelivery", nil)
 			if tc.restart {
 				h.restart()
+			}
+			for where, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+				if c.State != StateQueued || c.CapabilityHash != nil || c.Locator != nil {
+					t.Errorf("%s holds %+v, want the end with the capability revoked and no process recorded", where, c)
+				}
 			}
 			h.must(RequestSpawn{Claim: h.token, Exempt: true})
 			h.relaunched()
@@ -742,8 +695,8 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("suspend never reached the runtime")
 	}
-	delivered := make(chan error, 1)
-	go func() {}()
+	started := make(chan error, 1)
+	go func() { started <- h.m.Handle(h.ctx, RequestSpawn{Claim: testToken}) }()
 	time.Sleep(50 * time.Millisecond)
 	if resumes := h.calls("Resume"); len(resumes) != 0 {
 		t.Fatal("resumed while the suspension was still in the runtime")
@@ -752,11 +705,10 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 	if err := testwait.Receive(t, "the suspension's answer", suspended); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	if err := testwait.Receive(t, "the delivery's answer", delivered); err != nil {
+	if err := testwait.Receive(t, "the start's answer", started); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.must(RequestSpawn{Claim: testToken})
 
 	methods := h.rt.Methods()
 	if slices.Index(methods, "Resume") < slices.Index(methods, "Stop") {
@@ -796,17 +748,6 @@ func TestAstraDuplicateObservations(t *testing.T) {
 	h.observe(runtime.Alive)
 	h.wantState(StateReady)
 	h.wantCalls("Resume", 1)
-}
-
-func TestAfterARestartAnIdleAgentIsSentTheSameDelivery(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-
-	h.restart()
-	h.connect()
-
-	h.wantState(StateReady)
 }
 
 func TestAstraAnExhaustedClaimStaysExhaustedAcrossARestart(t *testing.T) {
@@ -920,4 +861,16 @@ func TestATurnStartReportsTheWorkingClaim(t *testing.T) {
 	if !slices.Equal(observed, []ClaimState{StateReady, StateWorking}) {
 		t.Fatalf("reported states = %v, want ready then working", observed)
 	}
+}
+
+type refusableCheckLaunchStore struct {
+	*memStore
+	refuse bool
+}
+
+func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) error {
+	if s.refuse {
+		return treelifecycle.ErrCleanupReserved
+	}
+	return s.memStore.CheckLaunch(ctx, c)
 }

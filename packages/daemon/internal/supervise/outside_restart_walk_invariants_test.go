@@ -49,15 +49,12 @@ func (w *outsideWalk) check() {
 	h := w.h
 	c, stored := h.claim(), h.store.load(h.token)
 	budgets, storedBudgets := beyond(c.Budgets, w.base), beyond(stored.Budgets, w.base)
-	if w.reads > 0 || w.sweeps > 0 {
-	}
+	e := c.EndedWork
 	if w.alive && !w.closing && c.Generation != w.generation {
 		w.fail("a launch replaced the process a running verdict found running, want no launch to let it go for the death that verdict ended")
 	}
 	if c.State == StateQueued || c.Generation != w.generation || c.Locator == nil {
 		w.alive = false
-	}
-	if w.alive || w.closing {
 	}
 	switch {
 	case !w.lost && !w.diedFirst && (budgets != Budgets{} || storedBudgets != Budgets{}):
@@ -66,16 +63,32 @@ func (w *outsideWalk) check() {
 	case !atMostDeaths(budgets, w.judged) || !atMostDeaths(storedBudgets, w.judged):
 		w.fail("the claim carries budgets %+v (%+v stored), want at most %d deaths and a launch failure for each",
 			c.Budgets, stored.Budgets, w.judged)
+	case e.Tells() && e.Turn && !w.cutAts[e.At.UnixNano()]:
+		w.fail("the claim's record %+v tells a turn cut off, want none told where no end cut one off", e)
+	case e.Generation == w.generation && w.judgedCause != "" && e.Cause != "" && e.Cause != w.judgedCause && e.Cause != w.earlierCause:
+		w.fail("the claim's record %+v holds the cause %q, want the cause of the end that first judged the launch, %q",
+			e, e.Cause, w.judgedCause)
 	case c.Generation == w.generation && c.Locator != nil &&
 		(w.judgedCause == endDisplaced && !c.recordedDisplaced() || w.judgedCause == endFromOutside && !c.recordedFromOutside()):
-	}
-	switch {
-	case w.earlierCause == "":
+		w.fail("the claim's record %+v is not typed as the judgement that first judged the launch, %q", e, w.judgedCause)
+	case w.judgedAfterRead && e.Generation == w.generation && e.Told && e.ToldBy == "" &&
+		(e.Turn || e.Background || len(e.Kinds) > 0 || e.Reported):
+		w.fail("the claim's record %+v of the end judged after a running verdict, a read's or a sweep's, tells nothing and holds facts of an end, want none of the death that verdict ended",
+			e)
+	case w.alive && (e.Tells() && e.Generation == w.generation || stored.EndedWork.Tells() && stored.EndedWork.Generation == w.generation):
+		w.fail("the claim's record %+v (%+v stored) tells while the process a running verdict found running lives, want no end told that did not happen",
+			e, stored.EndedWork)
+	case w.alive && w.earlierCause != "" && (e.Cause != w.earlierCause || e.Tells() == w.earlierTold):
+		w.fail("the claim's record %+v while the process a running verdict found running lives, want the earlier launch's end under %q, told %t: a false death erases nothing",
+			e, w.earlierCause, w.earlierTold)
+	case e.Tells() && w.toldOutlived(e.Cause) != "" || stored.EndedWork.Tells() && w.toldOutlived(stored.EndedWork.Cause) != "":
+		w.fail("the claim's record %+v (%+v stored) tells the death a running verdict ended, want no end told that did not happen",
+			e, stored.EndedWork)
 	}
 	if c.Generation == w.generation {
 		w.outside = c.decidedFromOutside()
 	}
-	if wrong := cmp.Or(notHeld(h, w.task), w.turnEnd.see(h), outsideEndQueued(h), w.deathStands(), w.displacementStands(),
+	if wrong := cmp.Or(w.turnEnd.see(h), outsideEndQueued(h), w.deathStands(), w.displacementStands(),
 		deathUnjudged(h, w.ended)); wrong != "" {
 		w.fail("%s", wrong)
 	}

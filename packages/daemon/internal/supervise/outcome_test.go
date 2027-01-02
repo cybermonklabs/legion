@@ -65,24 +65,10 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 	}
 }
 
-func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
-		h.m.mu.Lock()
-		h.m.mu.Unlock()
-		if Charges(o) {
-			want = 1
-		}
-	}
-}
-
 func TestTheDeathBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.conn.FailPrompt(errBoom)
 	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
 		h.m.mu.Lock()
 		before := h.m.claim.Budgets.Deaths
@@ -119,37 +105,5 @@ func TestTheLaunchBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 		if charged != want || spent {
 			t.Errorf("chargeLaunch(%q) counted %d launch failures (spent %t), want %d and not spent", o, charged, spent, want)
 		}
-	}
-}
-
-func TestABusyAnswerOnEachPromptPathKeepsTheClaimAndTheTaskWaitsUnread(t *testing.T) {
-	t.Parallel()
-	for _, path := range []struct {
-		name   string
-		answer func(h *harness)
-	}{
-		{name: "refused", answer: func(h *harness) {
-			h.conn.FailPrompt(busyRefusal())
-			h.observe(runtime.Alive)
-			h.conn.FailPrompt(nil)
-		}},
-		{name: "lateRefused", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-		}},
-		{name: "promptResulted", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-		}},
-		{name: "noTurn", answer: func(h *harness) {
-			h.observe(runtime.Alive)
-			h.advance(2 * testRPC)
-		}},
-	} {
-		t.Run(path.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			_ = h.locator()
-			h.conn.FailPrompt(errBoom)
-			h.conn.FailPrompt(nil)
-		})
 	}
 }

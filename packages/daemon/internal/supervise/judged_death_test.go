@@ -1,28 +1,35 @@
 package supervise
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-func judgedOverARefusedTakeBack(t *testing.T) (*harness, runtime.Locator) {
+func (h *harness) observeUndecided(observation runtime.Observation) {
+	h.t.Helper()
+	h.m.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return false, errStoreRefused }
+	defer func() { h.m.deps.TaskClaim = nil }()
+	if err := h.handle(RuntimeObservation{Observation: observation}); !errors.Is(err, errStoreRefused) {
+		h.t.Fatalf("the death was answered %v, want the store's refusal of the read between its record and its charge", err)
+	}
+}
+
+func judgedAndNotDecided(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	queueAhead(h, 1)
 	ended := h.locator()
-	h.store.fail("PutDelivery", errStoreRefused)
-	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.NotRecordedProcess, At: h.clock.Now()}}); err == nil {
-		t.Fatal("the take-back was written, want the store's refusal of it")
-	}
-	h.store.fail("PutDelivery", nil)
+	h.observeUndecided(runtime.Observation{Locator: ended, Kind: runtime.NotRecordedProcess, At: h.clock.Now()})
 	if c := h.claim(); !c.judgedDeath() || c.DeathCharged {
 		t.Fatalf("the claim reads deathCharged=%v over the record %+v, want a death judged and not decided", c.DeathCharged, c.EndedWork)
 	}
@@ -59,16 +66,12 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 		{name: "a death decided, its relaunch refused at its turn; the sweep finds the process running; a restart",
 			stand: workingOverTheProcessItsRefusedRelaunchKept, read: func(t *testing.T, h *harness) { h.observe(runtime.Alive) },
 			between: restartBehindAWave},
-		{name: "a death judged, its take-back refused; a read finds the process running",
-			stand: judgedOverARefusedTakeBack, read: readRunning},
-		{name: "a death judged, its take-back refused; a read finds the process running; a report read neither way, its take-back refused",
-			stand: judgedOverARefusedTakeBack, read: readRunning, death: true,
+		{name: "a death judged and not decided; a read finds the process running",
+			stand: judgedAndNotDecided, read: readRunning},
+		{name: "a death judged and not decided; a read finds the process running; a report read neither way, judged and not decided",
+			stand: judgedAndNotDecided, read: readRunning, death: true,
 			between: func(t *testing.T, h *harness) {
-				h.store.fail("PutDelivery", errStoreRefused)
-				if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.NotRecordedProcess, At: h.clock.Now()}}); err == nil {
-					t.Fatal("the take-back was written, want the store's refusal of it")
-				}
-				h.store.fail("PutDelivery", nil)
+				h.observeUndecided(runtime.Observation{Locator: h.locator(), Kind: runtime.NotRecordedProcess, At: h.clock.Now()})
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -109,6 +112,10 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 
 			h.advanceToTurn(h.m)
 			h.relaunched()
+			words := RelaunchSentence(h.claim().EndedWork)
+			if !h.claim().EndedWork.Tells() || !strings.Contains(words, "ended because "+told) || !row.death && strings.Contains(words, "the process died") {
+				t.Fatalf("the relaunched claim's record says %q, want it to tell %q", words, told)
+			}
 		})
 	}
 }
@@ -150,7 +157,7 @@ func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t 
 			}
 			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
 				if got := c.EndedWork; got.Generation == read || got.Tells() {
-					t.Fatalf("%s holds the record %+v and the delivery, want no record of the ended launch and nothing to tell", whose, got)
+					t.Fatalf("%s holds the record %+v, want no record of the ended launch and nothing to tell", whose, got)
 				}
 			}
 			h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -161,6 +168,9 @@ func TestALaterReadOfADeathDecidedFirstWritesNoRecordOfAnEndFromOutsideThePod(t 
 			}
 			h.relaunched()
 			h.wantBudgets(Budgets{})
+			if got := h.claim().EndedWork; got.Tells() {
+				t.Fatalf("the relaunched claim holds the record %+v, want nothing to tell", got)
+			}
 		})
 	}
 }
@@ -169,14 +179,16 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 	t.Parallel()
 	oom := runtime.Observation{Kind: runtime.Gone, Detail: "the pod's roles container was OOMKilled",
 		Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}
-	t.Run("a displacement, its take-back refused, a restart, then a report read neither way", func(t *testing.T) {
-		h, ended := judgedOverARefusedTakeBack(t)
+	t.Run("a displacement, its relaunch refused, a restart, then a report read neither way", func(t *testing.T) {
+		h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
 		readRunning(t, h)
-		h.store.fail("PutDelivery", errStoreRefused)
+		charged := h.budgets()
+		store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+		h.m.deps.Store = store
 		if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}); err == nil {
-			t.Fatal("the take-back was written, want the store's refusal of it")
+			t.Fatal("the relaunch was taken, want the lifecycle recheck's refusal of it")
 		}
-		h.store.fail("PutDelivery", nil)
+		store.failing = false
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Uncertain, At: h.clock.Now()}})
 		if got := h.store.load(h.token).EndedWork; !got.Displaced || got.Died || got.Cause != endDisplaced || got.Death != "" {
 			t.Fatalf("the store holds the record %+v, want displaced's under %q", got, endDisplaced)
@@ -185,7 +197,7 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 		restartBehindAWave(t, h)
 		dying := len(h.logs.lines(diedLine, "claim="+string(h.token)))
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.NotRecordedProcess, At: h.clock.Now()}})
-		h.wantBudgets(Budgets{})
+		h.wantBudgets(charged)
 		if lines := len(h.logs.lines(diedLine, "claim="+string(h.token))); lines != dying {
 			t.Fatalf("the report read neither way reached died, %d lines after %d, want it taken as the displacement", lines, dying)
 		}
@@ -195,10 +207,12 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 		}
 		h.advanceToTurn(h.m)
 		h.relaunched()
-		h.wantBudgets(Budgets{})
+		if words := RelaunchSentence(h.claim().EndedWork); !h.claim().EndedWork.Tells() || !strings.Contains(words, "ended because "+endDisplaced+".") || strings.Contains(words, "the process died") {
+			t.Fatalf("the relaunched claim's record says %q, want it to tell the replacement", words)
+		}
 	})
 	t.Run("a later death of the process with a plain cause", func(t *testing.T) {
-		h, ended := judgedOverARefusedTakeBack(t)
+		h, ended := judgedAndNotDecided(t)
 		readRunning(t, h)
 		death := oom
 		death.Locator, death.At = ended, h.clock.Now()
@@ -208,6 +222,9 @@ func TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause(t *testing.T)
 		}
 		h.advanceToTurn(h.m)
 		h.relaunched()
+		if words := RelaunchSentence(h.claim().EndedWork); !h.claim().EndedWork.Tells() || !strings.Contains(words, "8 GiB memory limit") {
+			t.Fatalf("the relaunched claim's record says %q, want the plain words of the death that killed its process", words)
+		}
 	})
 }
 
@@ -242,6 +259,10 @@ func TestAnEndThatCutOffNothingKeepsTheWordsOfAnEarlierDeathStillUntold(t *testi
 				t.Fatalf("the end that cut off nothing left the record %+v, want its own type over the death's untold record and words", got)
 			}
 			h.relaunched()
+			words := RelaunchSentence(h.claim().EndedWork)
+			if !h.claim().EndedWork.Tells() || !strings.Contains(words, "8 GiB memory limit") || strings.Contains(words, endDisplaced) || strings.Contains(words, endFromOutside) {
+				t.Fatalf("the relaunched claim's record says %q, want the plain words of the death that killed its process", words)
+			}
 		})
 	}
 }
@@ -263,18 +284,18 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 			h.must(StreamTurnEnd{Claim: h.token})
 			h.must(StreamTurnStart{Claim: h.token})
 			h.must(StreamTurnEnd{Claim: h.token})
-			const task = "the next task"
 			h.must(StreamTurnStart{Claim: h.token})
 			end := tc.end
 			end.Locator, end.At = ended, h.clock.Now()
 			h.must(RuntimeObservation{Observation: end})
-			if got := h.claim().EndedWork; !got.Tells() || !got.Turn || !got.TaskTurn || !strings.HasPrefix(got.Cause, tc.cause) {
+			if got := h.claim().EndedWork; !got.Tells() || !got.Turn || !strings.HasPrefix(got.Cause, tc.cause) {
 				t.Fatalf("the end left the record %+v, want its own record of the turn it cut off, untold, under %q", got, tc.cause)
 			}
 			if h.m.View().WakeWaiting != nil {
 				h.advanceToTurn(h.m)
 			}
 			h.relaunched()
+			wantSays(t, RelaunchSentence(h.claim().EndedWork), "ended because "+tc.cause, "The turn you were in was interrupted.")
 		})
 	}
 }
@@ -286,7 +307,7 @@ func TestAnEndAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) 
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamTurnStart{Claim: h.token})
 	if !h.claim().EndedWork.Told {
-		t.Fatalf("the task sent again is under the record %+v, want it confirmed and the death's record told", h.claim().EndedWork)
+		t.Fatalf("the next turn is under the record %+v, want the cleared death's record told", h.claim().EndedWork)
 	}
 	h.reportActivity()
 	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
@@ -303,6 +324,9 @@ func TestAnEndAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) 
 		h.advanceToTurn(h.m)
 	}
 	h.relaunched()
+	if got := h.claim().EndedWork; got.Tells() {
+		t.Fatalf("the relaunched claim holds the record %+v, want nothing to tell", got)
+	}
 }
 
 func idleAfterARunningRead(t *testing.T) (*harness, runtime.Locator) {
@@ -313,7 +337,7 @@ func idleAfterARunningRead(t *testing.T) (*harness, runtime.Locator) {
 	h.reportActivity()
 	c := h.claim()
 	if c.State != StateIdle || !c.EndedWork.Outlived || c.EndedWork.Tells() {
-		t.Fatalf("the claim is %s holding over the record %+v, want it idle with its task sent and unconfirmed and the cleared death's record told",
+		t.Fatalf("the claim is %s over the record %+v, want it idle and the cleared death's record told",
 			c.State, c.EndedWork)
 	}
 	return h, ended
@@ -327,6 +351,9 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 			h.advanceToTurn(h.m)
 		}
 		h.relaunched()
+		if got := h.claim().EndedWork; got.Tells() {
+			t.Fatalf("the relaunched claim holds the record %+v, want nothing to tell of an end that cut off nothing", got)
+		}
 	}
 	t.Run("a displacement, its relaunch refused, a restart, then a report read neither way", func(t *testing.T) {
 		h, ended := idleAfterARunningRead(t)
@@ -338,7 +365,7 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 		store.failing = false
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Uncertain, At: h.clock.Now()}})
 		if got := h.store.load(h.token).EndedWork; !got.Displaced || got.Died || got.Cause != endDisplaced || got.Death != "" || got.Tells() || got.ToldBy != "" {
-			t.Fatalf("the store holds the record %+v, want displaced's under %q, told by no delivery", got, endDisplaced)
+			t.Fatalf("the store holds the record %+v, want displaced's under %q, already told", got, endDisplaced)
 		}
 		restartBehindAWave(t, h)
 		charged, dying := h.budgets(), len(h.logs.lines(diedLine, "claim="+string(h.token)))
@@ -370,7 +397,6 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTypesTheRecordUnderItsOwnCause(
 
 func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 	t.Parallel()
-	const task = "implement the plan"
 	const lost = "No result of that work will come to you. Your transcript does not say so. "
 	const outside = "its pod was ended from outside it"
 	t.Run("a later end that cuts off the turn in flight", func(t *testing.T) {
@@ -391,14 +417,11 @@ func TestARunningReadLeavesNoTurnOfTheDeathItEnded(t *testing.T) {
 
 func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeath(t *testing.T) {
 	t.Parallel()
-	const task = "implement the plan"
-	sends := func(t *testing.T, withTask, falseDeath bool, end runtime.Observation) (*harness, []string) {
+	told := func(t *testing.T, falseDeath bool, end runtime.Observation) string {
 		t.Helper()
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateReady)
 		h.must(StreamTurnStart{Claim: h.token})
-		if withTask {
-		}
 		h.reportActivity("subagent")
 		if falseDeath {
 			store := &unansweredCheckLaunchStore{memStore: h.store}
@@ -426,8 +449,10 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeat
 			h.advanceToTurn(h.m)
 		}
 		h.relaunched()
-		var sent []string
-		return h, sent
+		if e := h.claim().EndedWork; e.Tells() {
+			return RelaunchSentence(e)
+		}
+		return ""
 	}
 	for _, end := range []struct {
 		name        string
@@ -437,228 +462,73 @@ func TestAnEndThatCutsOffNothingAfterARunningReadTellsWhatItWouldWithNoFalseDeat
 		{"a displacement", runtime.Observation{Kind: runtime.Gone, Displaced: true}},
 		{"an end from outside the pod", runtime.Observation{Kind: runtime.Gone, EndReading: runtime.PodEndNotOurs}},
 	} {
-		for _, withTask := range []bool{true, false} {
-			name := end.name + ", a role holding its task"
-			if !withTask {
-				name = end.name + ", a role holding no task"
+		t.Run(end.name, func(t *testing.T) {
+			if want := told(t, false, end.observation); want != "" {
+				t.Fatalf("premise: with no false death the relaunched claim tells %q, want nothing: its turn ended and it reported no background work", want)
 			}
-			t.Run(name, func(t *testing.T) {
-				_, want := sends(t, withTask, false, end.observation)
-				_, got := sends(t, withTask, true, end.observation)
-				if withTask && len(want) != 2 {
-					t.Fatalf("premise: with no false death the role was sent %q and holds, want its task at the turn's end and at the relaunch's ready where it holds one, and nothing where it holds none",
-						want)
-				}
-				if !slices.Equal(got, want) {
-					t.Fatalf("after the false death and the read the role was sent\n%q\nwant what the same steps send with no false death\n%q", got, want)
-				}
-			})
-		}
+			if got := told(t, true, end.observation); got != "" {
+				t.Fatalf("after the false death and the read the relaunched claim tells %q, want nothing", got)
+			}
+		})
 	}
 }
 
 func TestARunningReadTellsNothingOfTheDeathItEnded(t *testing.T) {
 	t.Parallel()
-	const task, next = "implement the plan", "the next task"
-	told := func(t *testing.T, h *harness) {
-		t.Helper()
-		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-			if e := c.EndedWork; e.Tells() || e.ToldBy != "" || !e.Outlived {
-				t.Fatalf("%s holds the record %+v after the read, want the death's record told by no delivery", whose, e)
-			}
-		}
-	}
-	_ = func(t *testing.T, h *harness, want string, do ...Event) {
-		t.Helper()
-		for _, ev := range do {
-			h.must(ev)
-		}
-	}
-	t.Run("its take-back never landed", func(t *testing.T) {
-		h, _ := judgedOverARefusedTakeBack(t)
-		readRunning(t, h)
-		told(t, h)
-	})
-	for _, restart := range []bool{false, true} {
-		name := "its take-back landed"
-		if restart {
-			name += "; a restart before the task goes again"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
+	for _, tc := range []struct {
+		name    string
+		stand   func(t *testing.T) (*harness, runtime.Locator)
+		restart bool
+	}{
+		{name: "the death was judged and not decided", stand: judgedAndNotDecided},
+		{name: "the death was decided", stand: workingOverTheProcessItsRefusedRelaunchKept},
+		{name: "the death was decided; a restart", stand: workingOverTheProcessItsRefusedRelaunchKept, restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := tc.stand(t)
 			readRunning(t, h)
-			if restart {
+			if tc.restart {
 				h.restart()
 			}
-			told(t, h)
+			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+				if e := c.EndedWork; e.Tells() || e.ToldBy != "" || !e.Outlived {
+					t.Fatalf("%s holds the record %+v after the read, want the death outlived and nothing to tell", whose, e)
+				}
+			}
 		})
 	}
 }
 
-func TestARunningReadAfterARefusedTakeBackLeavesTheTaskAsTheDeathFoundIt(t *testing.T) {
+func TestACleanTurnAfterAFalseDeathLeavesNothingToTell(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateWorking)
-	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: true}})
-	h.relaunched()
-	h.must(StreamTurnStart{Claim: h.token})
-	h.store.fail("PutDelivery", errStoreRefused)
-	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
-		t.Fatal("the take-back was written, want the store's refusal of it")
-	}
-	h.store.fail("PutDelivery", nil)
-	readRunning(t, h)
-	for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-	}
-}
-
-func TestARunningReadAfterARefusedTakeBackKeepsTheMarksOfAnEndTheStoreLost(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateWorking)
-	refused := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-	h.m.deps.Store = refused
-	h.store.fail("PutClaim", errStoreRefused)
-	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-		OutOfMemory: true}}); err == nil {
-		t.Fatal("the death's claim write was taken, want the store's refusal of it")
-	}
-	h.store.fail("PutClaim", nil)
-	h.restart()
-	if c := h.claim(); c.EndedWork.Cause != "" || c.DeathCharged {
-		t.Fatalf("premise: the restart restored the record %+v, charged=%v, over the task, want no record and no charge over the task the death took back, marked",
-			c.EndedWork, c.DeathCharged)
-	}
-	h.must(StreamTurnEnd{Claim: h.token})
-	h.must(StreamTurnStart{Claim: h.token})
-	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-	h.store.fail("PutDelivery", errStoreRefused)
-	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
-		t.Fatal("the second death's take-back was written, want the store's refusal of it")
-	}
-	h.store.fail("PutDelivery", nil)
-	readRunning(t, h)
-	for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-	}
-}
-
-func landsAFalseDeath(t *testing.T, h *harness, ran string) string {
-	t.Helper()
-	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-	h.m.deps.Store = store
-	_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-		Detail: "a false death"}})
-	store.failing = false
-	c := h.claim()
-	readRunning(t, h)
-	return c.EndedWork.Cause
-}
-
-func TestAResultOfThePromptADeathReplacedIsStaleUntilTheTaskGoesAgain(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateWorking)
-
-	h.must(StreamTurnEnd{Claim: h.token})
-
-}
-
-func TestATaskSentAgainAfterACleanResultSaysNothingOfAnInterruption(t *testing.T) {
-	t.Parallel()
-	const oomDetail = "the pod's roles container was OOMKilled"
-	sends := func(t *testing.T, falseDeath bool) ([]string, string) {
-		t.Helper()
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-			Detail: oomDetail, OutOfMemory: true, Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}})
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: h.token})
-		_ = h.claim().EndedWork
-		var falseCause string
-		if falseDeath {
-			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-			}
-		}
-		h.must(StreamTurnEnd{Claim: h.token})
-		h.reportActivity()
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-			EndReading: runtime.PodEndNotOurs}})
-		if h.m.View().WakeWaiting != nil {
-			h.advanceToTurn(h.m)
-		}
-		h.relaunched()
-		var got []string
-		return got, falseCause
-	}
-	if want, _ := sends(t, false); len(want) != 0 {
-		t.Fatalf("premise: with no false death the role was sent %q after the clean result, want nothing", want)
-	}
-	got, _ := sends(t, true)
-	main := []string{}
-	want := []string{}
-	t.Logf("the role was sent\n%q\nmain sends\n%q", got, main)
-	if !slices.Equal(got, want) {
-		t.Errorf("after the clean result, the false death and the read the role was sent\n%q\nwant main's text with the false death's sentence replaced by the sentence of a task sent again, then without it\n%q\nmain sends\n%q",
-			got, want, main)
-	}
-}
-
-func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing.T) {
-	t.Parallel()
-	const oomDetail = "the pod's roles container was OOMKilled"
-	type then int
-	const (
-		laterDeath then = iota
-		endFromOutside
-		nothing
-	)
-	type result int
-	const (
-		providerError result = iota
-		notInvoked
-		clean
-	)
-	sends := func(t *testing.T, inTurn bool, r result, next then, falseDeath bool) (EndedWork, []string, string, string) {
-		t.Helper()
-		h := newHarness(t)
-		if inTurn {
+	for _, falseDeath := range []bool{false, true} {
+		t.Run(fmt.Sprintf("false death=%t", falseDeath), func(t *testing.T) {
+			h := newHarness(t)
+			h.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+			h.m.deps.AgentRun = h.deps.AgentRun
 			h.reach(StateWorking)
 			h.reportActivity("subagent")
-		} else {
-			h.reach(StateReady)
-		}
-		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-			Detail: oomDetail, OutOfMemory: true, Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}})
-		earlier := h.claim().EndedWork
-		if h.m.View().WakeWaiting != nil {
-			h.advanceToTurn(h.m)
-		}
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: h.token})
-		h.restart()
-		var falseCause string
-		if falseDeath {
-			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-				if e := c.EndedWork; e.Cause != earlier.Cause || e.Generation != earlier.Generation || !e.Tells() {
-					t.Errorf("%s holds the record %+v after the read, want G-1's, put back untold", whose, e)
+			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+				Detail: "the pod's roles container was OOMKilled", OutOfMemory: true, Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}})
+			h.relaunched()
+			told := h.claim().EndedWork
+			if told.Cause == "" || told.Tells() {
+				t.Fatalf("the relaunched claim holds the record %+v, want the death's, told by its agent's runner", told)
+			}
+			h.must(StreamTurnStart{Claim: h.token})
+			if falseDeath {
+				h.observeUndecided(runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: "a false death"})
+				if e := h.claim().EndedWork; !e.Tells() || e.Earlier == nil {
+					t.Fatalf("the false death left the record %+v, want its own over the earlier one", e)
+				}
+				readRunning(t, h)
+				for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+					if !reflect.DeepEqual(c.EndedWork, told) {
+						t.Fatalf("%s holds the record %+v after the read, want the earlier death's, told: %+v", whose, c.EndedWork, told)
+					}
 				}
 			}
-		}
-		switch r {
-		case providerError:
-		case clean:
-		}
-		h.must(StreamTurnEnd{Claim: h.token})
-		var note string
-		switch next {
-		case laterDeath:
-			h.must(StreamTurnStart{Claim: h.token})
-			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-				Detail: "a later death"}})
-			h.relaunched()
-		case endFromOutside:
+			h.must(StreamTurnEnd{Claim: h.token})
 			h.reportActivity()
 			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 				EndReading: runtime.PodEndNotOurs}})
@@ -666,63 +536,8 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 				h.advanceToTurn(h.m)
 			}
 			h.relaunched()
-		}
-		var got []string
-		return earlier, got, note, falseCause
-	}
-	for _, row := range []struct {
-		name   string
-		inTurn bool
-		r      result
-		next   then
-	}{
-		{"G-1's death in its task's turn, a result not invoked, a later death", true, notInvoked, laterDeath},
-		{"G-1's death in its task's turn, a provider error, a later death", true, providerError, laterDeath},
-		{"G-1's death in its task's turn, a provider error, an end from outside the pod", true, providerError, endFromOutside},
-		{"G-1's death in its task's turn, a clean result, an end from outside the pod", true, clean, endFromOutside},
-		{"G-1's death in ready, a provider error", false, providerError, nothing},
-		{"G-1's death in ready, a clean result", false, clean, nothing},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, want, note, _ := sends(t, row.inTurn, row.r, row.next, false)
-			_, got, _, _ := sends(t, row.inTurn, row.r, row.next, true)
-			if note != "" {
-				for i := range want {
-					want[i] = strings.Replace(want[i], note+"\n\n", "", 1)
-				}
-			}
-			if row.inTurn {
-			}
-			said := []string{}
-			switch row.next {
-			case laterDeath:
-				if len(want) != 2 {
-					t.Fatalf("premise: with no false death the role was sent %q, want the retry and the next process's prompt", want)
-				}
-				said = append(said, strings.TrimSuffix(want[1], owedTask))
-			case endFromOutside:
-			}
-			main := make([]string, len(said))
-			wantGot := make([]string, len(said))
-			for i := range said {
-			}
-			t.Logf("the role was sent\n%q\nmain sends\n%q", got, main)
-			if !slices.Equal(got, wantGot) {
-				t.Fatalf("after the false death and the read the role was sent\n%q\nwant main's text with the false death's sentence replaced by G-1's end, the later death's joined to it, and the sentence of a task sent again in the first\n%q\nmain sends\n%q",
-					got, wantGot, main)
-			}
-			if row.r == clean {
-				if len(want) != 0 {
-					t.Fatalf("premise: with no false death the role was sent %q after a clean result, want nothing", want)
-				}
-				return
-			}
-			lessSentAgain := make([]string, len(got))
-			for i, p := range got {
-			}
-			if !slices.Equal(lessSentAgain, want) {
-				t.Fatalf("after the false death and the read the role was sent, less the sentence of a task sent again,\n%q\nwant what the same steps send with no false death, less the provider-error note of the replaced prompt\n%q",
-					lessSentAgain, want)
+			if e := h.claim().EndedWork; e.Tells() {
+				t.Fatalf("after the clean turn the relaunched claim holds the record %+v, want nothing to tell", e)
 			}
 		})
 	}
@@ -732,66 +547,50 @@ func TestADeathThatStandsTellsNothingOfTheToldRecordItKeeps(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, olderToldClaim())
 	h.reach(StateWorking)
+	h.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	h.m.deps.AgentRun = h.deps.AgentRun
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 		Detail: "the death that stands"}})
 	first := h.claim().EndedWork
 	if first.Earlier == nil || first.Earlier.Cause != olderCause || !first.Earlier.Told || !first.Tells() {
 		t.Fatalf("premise: the death left the record %+v, want its own, untold, keeping the older told record whole", first)
 	}
-	h.relaunched()
-	if e := h.claim().EndedWork; !e.Tells() || e.Cause != first.Cause || strings.Contains(RelaunchSentence(e), olderCause) {
-		t.Fatalf("at the relaunch's ready the claim holds the record %+v, telling %q, want the death's own, which tells nothing of the older record",
-			e, RelaunchSentence(e))
+	if words := RelaunchSentence(first); !strings.Contains(words, "ended because "+first.Cause+". ") || strings.Contains(words, olderCause) {
+		t.Fatalf("the death's record says %q, want %q and nothing of the older record", words, first.Cause)
 	}
-	h.must(StreamTurnStart{Claim: h.token})
+	h.relaunched()
 	h.restart()
 	for whose, c := range map[string]Claim{"the restored claim": h.claim(), "the store": h.store.load(h.token)} {
 		if e := c.EndedWork; e.Tells() || e.Cause != first.Cause || e.Earlier == nil || !e.Earlier.Told {
-			t.Fatalf("after the relaunch's turn and a restart %s holds the record %+v, want the death's own, told, keeping the older record told",
+			t.Fatalf("after the relaunch and a restart %s holds the record %+v, want the death's own, told, keeping the older record told",
 				whose, e)
 		}
 	}
+	h.must(StreamTurnStart{Claim: h.token})
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 		Detail: "a later death"}})
 	later := h.claim().EndedWork
 	if later.Earlier == nil || later.Earlier.Cause != first.Cause || later.Earlier.Earlier != nil {
 		t.Fatalf("the later death left the record %+v, want its own keeping the first death's, which keeps nothing", later)
 	}
-	h.relaunched()
-	for i, cause := range []string{first.Cause, later.Cause} {
+	if words := RelaunchSentence(later); !strings.Contains(words, "ended because "+later.Cause+". ") || strings.Contains(words, first.Cause) || strings.Contains(words, olderCause) {
+		t.Fatalf("the later death's record says %q, want %q and nothing of the earlier records", words, later.Cause)
 	}
 }
 
 func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 	t.Parallel()
-	const next = "the next task"
 	const oomDetail = "the pod's roles container was OOMKilled"
 	const memory = "the pod's roles container, which runs every role of this issue, was killed because it used more than its " +
 		`8 GiB memory limit. The runtime's detail: "gone: ` + oomDetail + `"`
 	const noLimit = `the process died: "gone: ` + oomDetail + `"`
-	const cut = "Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. " +
-		"So the subagents and background jobs of that turn are gone. " +
-		"Every other subagent and background job that you started in that process is gone too. " +
-		"No result of that work will come to you. Your transcript does not say so. "
-	const interrupted = "Your previous turn on this task was interrupted. Your process ended because "
-	const instruction = "Before you do any of that work again, check what it already did. Then continue the task.\n\n"
-	taskTurn := func(h *harness, _ fake.Prompt) { h.must(StreamTurnStart{Claim: h.token}) }
 	for _, row := range []struct {
-		name     string
-		turn     func(h *harness, ready fake.Prompt)
-		noLimit  bool
-		tookBack bool
-		want     string
+		name  string
+		cause runtime.DeathCause
+		words string
 	}{
-		{name: "a turn the agent was in when its task came",
-			turn: func(h *harness, ready fake.Prompt) {
-				h.must(StreamTurnStart{Claim: h.token})
-			},
-			want: afterEarlierEnd + owedTask},
-		{name: "the task's own turn, its prompt's result still to come", tookBack: true,
-			turn: taskTurn},
-		{name: "the task's own turn after an OOM kill with no recorded limit", tookBack: true, noLimit: true,
-			turn: taskTurn},
+		{"an OOM kill at a recorded limit", runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}, memory},
+		{"an OOM kill with no recorded limit", runtime.DeathCause{}, noLimit},
 	} {
 		for _, v := range []struct{ waits, restart bool }{{}, {restart: true}, {waits: true}, {waits: true, restart: true}} {
 			name := row.name
@@ -804,19 +603,15 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h := pacedHarness(t, wakeRate)
 				h.reach(StateWorking)
-				cause := runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}
-				wantCause := memory
-				if row.noLimit {
-					cause, wantCause = runtime.DeathCause{}, noLimit
-				}
 				h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
-					Detail: oomDetail, OutOfMemory: true, Cause: cause}})
+					Detail: oomDetail, OutOfMemory: true, Cause: row.cause}})
 				earlier := h.claim().EndedWork
-				if !earlier.Tells() || earlier.Cause != wantCause || earlier.Death != cause.Kind {
-					t.Fatalf("G-1's death left %+v, want cause %q and kind %q", earlier, wantCause, cause.Kind)
+				if !earlier.Tells() || earlier.Cause != row.words || earlier.Death != row.cause.Kind {
+					t.Fatalf("G-1's death left %+v, want cause %q and kind %q", earlier, row.words, row.cause.Kind)
 				}
 				h.advanceToTurn(h.m)
 				h.relaunched()
+				h.must(StreamTurnStart{Claim: h.token})
 
 				store := &unansweredCheckLaunchStore{memStore: h.store}
 				h.m.deps.Store = store
@@ -829,13 +624,12 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 				handed := h.claim()
 				for whose, c := range map[string]Claim{"the claim": handed, "the store": h.store.load(h.token)} {
-					if e := c.EndedWork; !e.Died || e.Generation != c.Generation || !e.Turn || !e.Tells() || e.Earlier == nil || !reflect.DeepEqual(*e.Earlier, earlier) || e.TookBackEarlierTask != row.tookBack || e.TookBackEarlierOutOfMemory != row.tookBack {
-						t.Fatalf("%s holds the record %+v over the task after the false death, want it joined over G-1's, which it keeps whole, naming the task where it took it back",
-							whose, e)
+					if e := c.EndedWork; !e.Died || e.Generation != c.Generation || !e.Turn || !e.Tells() || e.Earlier == nil || !reflect.DeepEqual(*e.Earlier, earlier) {
+						t.Fatalf("%s holds the record %+v after the false death, want it joined over G-1's, which it keeps whole", whose, e)
 					}
 				}
 				handed.EndedWork.Earlier.Cause = "a copy's"
-				if kept := h.claim().EndedWork.Earlier; kept.Cause != wantCause {
+				if kept := h.claim().EndedWork.Earlier; kept.Cause != row.words {
 					t.Fatalf("a copy of the claim shares G-1's record with the machine, which now holds %+v", *kept)
 				}
 				if v.restart {
@@ -847,9 +641,7 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 					}
 				}
 				if v.waits {
-					h.conn.SetStreaming(true)
 					h.observe(runtime.Alive)
-					h.conn.SetStreaming(false)
 					if held := h.m.View().WakeWaiting; held != nil {
 						t.Fatalf("the claim still holds wake %+v after the sweep found G running, want the false death's relaunch dropped", *held)
 					}
@@ -858,19 +650,12 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 				h.must(StreamTurnEnd{Claim: h.token})
 				for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-					want := earlier
-					if row.tookBack {
-					}
-					if !reflect.DeepEqual(c.EndedWork, want) {
-						t.Fatalf("%s holds the record %+v after the read, want G-1's put back, untold: %+v", whose, c.EndedWork, want)
+					if !reflect.DeepEqual(c.EndedWork, earlier) {
+						t.Fatalf("%s holds the record %+v after the read, want G-1's put back, untold: %+v", whose, c.EndedWork, earlier)
 					}
 				}
-
-				h.must(StreamTurnStart{Claim: h.token})
-				if e := h.claim().EndedWork; e.Tells() {
-					t.Fatalf("the turn of the task left the record %+v, want it told by", e)
-				}
-				h.must(StreamTurnEnd{Claim: h.token})
+				wantSays(t, RelaunchSentence(h.claim().EndedWork), "ended because "+row.words+".", "The turn you were in was interrupted.",
+					"Your tool calls in flight were never answered.", "No result of that work will come to you.")
 			})
 		}
 	}
