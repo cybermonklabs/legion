@@ -46,7 +46,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/asks/rows/select.go, SnoozedUnchecked":                             "it reads the snooze, which needs no part",
 	"internal/dispatch/asof/absent.go, ReasonThreadMarks":                                 noRead,
 	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesDismissed":                     onlyAPartIsMuted,
-	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                         "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
+	"internal/dispatch/inbox/inboxsql/threads.go, myRepliesOwnerRows":                     "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
 	"internal/dispatch/inbox/statement.go, buildThreadParts":                              theInboxLeavesItOut,
 	"internal/dispatch/inbox/statement.go, pageRowsJoined":                                theInboxLeavesItOut,
 	"internal/dispatch/marks/mutes.go, UnmuteThread":                                      onlyAPartIsMuted,
