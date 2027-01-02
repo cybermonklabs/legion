@@ -139,7 +139,6 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
         "GET /api/v1/issues/{key}/coverage",
-        "GET /api/v1/references",
         "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
@@ -189,7 +188,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of a comment prints its body and the block a reply answers as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.comment, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [
         "the bodies of posts deleted or edited since",
@@ -215,7 +214,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of an ask prints its wording and a reply's body the records at the cut cannot give as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.ask, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [...ASK_WORDING_FIELDS, "the bodies of posts deleted or edited since"],
     });

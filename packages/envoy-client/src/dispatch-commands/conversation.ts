@@ -263,7 +263,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
     return withWriteRecipients(
       {
-        text: `Left the thread of comment ${id}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and an agent the issue is routed to keeps getting them while the route names it.`,
+        text: `Left the thread of comment ${id}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does an agent the issue is routed to.`,
         details: { comment: id },
       },
       answer

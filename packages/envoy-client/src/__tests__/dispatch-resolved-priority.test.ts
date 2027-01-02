@@ -188,12 +188,9 @@ const server = Bun.serve({
       if (version === "v2" && part === "") return Response.json(issueBody(key));
       if (part === "/events") return Response.json([]);
       if (part === "/coverage") return Response.json({ gaps: [] });
-      if (part === "/references") {
-        return Response.json({ node: { kind: "issue", id: key }, edges: [], members: [] });
-      }
     }
-    if (pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "ACME-1" }, items: [], total: 0 });
     }
     if (pathname === "/api/v1/asks/open") {
       return Response.json({
