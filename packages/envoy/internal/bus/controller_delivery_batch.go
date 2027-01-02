@@ -130,7 +130,7 @@ func (b *answerBook) giveAutomatic(s *answerSlot, err error, handed bool) {
 			err = unsentBy(err)
 		}
 	}
-	b.giveLocked(s, err)
+	b.giveLocked(s, time.Time{}, err)
 }
 
 func (w *window) settleUnlessStopped(settle func()) bool {
@@ -317,7 +317,7 @@ func (w *window) storeAutomaticBatch(batchCtx, parent context.Context, items []A
 				stored = append(stored, effects[i].slot)
 			}
 		}
-		w.answers.cover(stored)
+		w.answers.cover(stored, c.windowClock.Now())
 	}
 	commitAttempted, sendErr := published.commitAttempted, err
 	if !w.settleUnlessStopped(func() { c.settleAutomaticBatch(parent, ordered, effects, messages, commitAttempted, sendErr) }) {
@@ -488,14 +488,14 @@ func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, mess
 			}
 			if err == nil {
 				published.sequence = ack.Sequence
-				c.observeAcknowledgedSend(time.Since(began))
+				c.observeAcknowledgedSend(AcknowledgedSend{Subject: message.Subject, RoundTrip: time.Since(began)})
 			}
 			return published, err
 		}
 		if len(reply.Data) != 0 {
 			return published, checkedDeliveryPermitAck(reply.Data, id, uint64(count))
 		}
-		c.observeAcknowledgedSend(time.Since(began))
+		c.observeAcknowledgedSend(AcknowledgedSend{Subject: message.Subject, RoundTrip: time.Since(began)})
 	}
 	return published, ErrBatchStopped
 }

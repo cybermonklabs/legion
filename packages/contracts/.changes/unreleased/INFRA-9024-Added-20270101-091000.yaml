@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `fixtures/native-session-grant.json`, the NATS rights of a session on the path `native`, gains the
+  publish of `read` on the session's own subject at the read service.
+time: 2027-01-01T09:10:00Z
+custom:
+  Issue: INFRA-9024

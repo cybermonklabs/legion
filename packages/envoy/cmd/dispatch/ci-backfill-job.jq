@@ -4,13 +4,14 @@
 # arguments after `--args --`:
 #
 #   kubectl -n <namespace> get deployment <hostname> -o json |
-#     jq -f ci-backfill-job.jq --args -- --steady-hour <owner>=<core_used> --hours <HH-HH> |
+#     jq -f ci-backfill-job.jq --args -- --hours <HH-HH> |
 #     kubectl -n <namespace> create -f -
 #
+# Nothing after `--args --` is a full run, and `--compare` alone compares the record with GitHub.
+#
 # Kubernetes never starts it again: backoffLimit 0 makes a failed pod the Job's end, and
-# restartPolicy Never keeps the kubelet from running the container again. A second run that starts
-# within 60 minutes of this one's last call would spend that hour's allowance a second time, so the
-# operator starts the next run by hand, no sooner.
+# restartPolicy Never keeps the kubelet from running the container again. The operator reads the
+# run's output and starts the next run by hand.
 #
 # The pod reaches the database, NATS and GitHub as the app's pod does. It runs as the app's
 # service account, with the app's pod security context, beside the app's Cloud SQL Auth Proxy (the

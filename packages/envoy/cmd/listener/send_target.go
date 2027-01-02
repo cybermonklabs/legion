@@ -46,8 +46,12 @@ func taskSubagentRefusal(sourceSession, targetSession string, plain bool) error 
 }
 
 // sendRefusal is why item, which goes out on subject under msgID, is refused before anything acts on it or reads
-// its target. The send route and the endpoint sends_resolve have no list of their own, so what one refuses the
-// other refuses too. ofCaller is the route's refusal of its caller, or nil. It is answered in its place among the
+// its target. The send route and the endpoint sends_resolve both ask it, and each asks sendProjectRefusal,
+// taskSubagentRefusal and blankSenderRefusal by itself, in this order. A refusal that the route alone asks lets
+// Dispatch hand off a send that the route would refuse.
+//
+// ofCaller is the route's refusal of its caller, or nil. For the source dispatch it says only that the caller may
+// not write as Dispatch, since the check of the source is left out then. It is answered in its place among the
 // others, since that place decides which of two refusals a caller reads: one that may not write as Dispatch is
 // told so, and not that its sender is forged.
 func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string, ofCaller error) error {
@@ -106,25 +110,25 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
-	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
+	target := sendTargetOf(d, sessionID, entry, state, err)
 	if errors.Is(err, bus.ErrRefused) {
 		return target, err
 	}
-	if errors.Is(err, nats.ErrKeyNotFound) && recordErr == nil && !target.recorded && !d.known.BucketMissing() {
-		target.known, target.recorded, recordErr = d.known.Read(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) && target.recordErr == nil && !target.recorded && !d.known.BucketMissing() {
+		target.known, target.recorded, target.recordErr = d.known.Read(ctx, sessionID)
 	}
-	if recordErr != nil {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
+	if target.recordErr != nil {
+		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, target.recordErr)
 	}
 	return target, err
 }
 
-func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
-	target = sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) sendTarget {
+	target := sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
 	if errors.Is(entryErr, nats.ErrKeyNotFound) {
-		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
+		target.known, target.recorded, target.recordErr = d.known.Lookup(sessionID)
 	}
-	return target, recordErr
+	return target
 }
 
 func (t sendTarget) verdict(address, payload string) forwardVerdict {

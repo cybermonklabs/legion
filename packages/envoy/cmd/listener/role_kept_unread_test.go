@@ -30,8 +30,9 @@ func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T
 		cursor bool
 		damage func(reads *bustest.UnreadableReads, kept uint64)
 	}{
-		{"the lane's last message", false, func(reads *bustest.UnreadableReads, _ uint64) {
+		{"the lane's last message", false, func(reads *bustest.UnreadableReads, kept uint64) {
 			reads.Fail(bustest.LastRead, lane.subject(), -1)
+			reads.Damage(lane.subject(), kept)
 		}},
 		{"the lane's next message", false, func(reads *bustest.UnreadableReads, kept uint64) { reads.Damage(lane.subject(), kept) }},
 		{"the lane's cursor", true, func(reads *bustest.UnreadableReads, _ uint64) {
@@ -93,7 +94,12 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 					if _, err := wait(); err != nil {
 						return bus.StoredAck{}, err
 					}
+					newest, err := delivery.client.LastStoredMessage(ctx, unreadable)
+					if err != nil {
+						return bus.StoredAck{}, err
+					}
 					reads.Fail(bustest.LastRead, unreadable, -1)
+					reads.Damage(unreadable, newest.Sequence)
 					return bus.StoredAck{}, errPassAckLost
 				}, nil
 			}
@@ -119,6 +125,7 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 				if err != nil {
 					return ack, err
 				}
+				reads.Damage(subject, ack.Sequence)
 				cursor, err := json.Marshal(bus.KeptRoleCursor{ForwardUnconfirmed: ack.Sequence})
 				if err != nil {
 					return ack, err

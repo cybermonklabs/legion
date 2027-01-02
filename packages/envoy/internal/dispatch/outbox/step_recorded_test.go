@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes with -tags testhooks, task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes, and controller-feed-expiry-successor-frames.json from the frames TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt finds on the successor's subject, or packages/envoy/cmd/listener/testdata/dispatch-outbox-frames.json, with -tags testhooks, and dispatch-kept-copies.json")
+var update = flag.Bool("update", false, "rewrite the fixture of each test -run names rather than compare with it: packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes with -tags testhooks, task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes, and controller-feed-expiry-successor-frames.json from the frames TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt finds on the successor's subject, or packages/envoy/cmd/listener/testdata/dispatch-outbox-frames.json, with -tags testhooks, and the files of dispatch-kept-copies")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -172,7 +172,7 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			id := recorded[0].id
 			if tc.backedOff {
 				if _, err := database.Pool.Exec(ctx,
-					`update events set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
+					`update event_delivery_state set attempt_count = 1, next_attempt_at = now() - interval '1 second' where id = $1`, id); err != nil {
 					t.Fatalf("back off record event %d: %v", id, err)
 				}
 			}

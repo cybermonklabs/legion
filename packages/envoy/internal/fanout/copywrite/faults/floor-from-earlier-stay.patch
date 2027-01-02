@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -269,7 +269,7 @@
- 	switch {
- 	case removal && r.isRemoval() && own:
- 		return true
--	case r.stay() != req.stay():
-+	case r.stay() != req.stay() && r.number() <= req.message.Seq:
- 		return false
- 	case req.copy.Kind == native.SessionLiveGap:
- 		return r.isGap() && own
+@@ -408,7 +408,7 @@
+ func (e entries) floor(req request) (Result, bool) {
+ 	var highest *Result
+ 	for i := range e {
+-		if e[i].stay() == req.stay() && e[i].reaches(req.message) && (highest == nil || e[i].number() > highest.number()) {
++		if e[i].reaches(req.message) && (highest == nil || e[i].number() > highest.number()) {
+ 			highest = &e[i]
+ 		}
+ 	}

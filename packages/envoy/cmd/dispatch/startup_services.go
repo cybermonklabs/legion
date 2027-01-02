@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	runtimemetrics "runtime/metrics"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -27,27 +28,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 	"golang.org/x/oauth2/google"
 )
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
+	counter.SetUntaggedLog(slog.New(serverlog.NewHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(logging.NewCloudHandler(startup.diagnostics)), time.Now))
+		slog.New(serverlog.NewHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 
@@ -75,8 +76,9 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := events.NewBroker()
-	broker.Count(startup.met)
+	broker := newBroker(boot)
+	startup.stopCount = broker.Count(startup.met, database.Pool)
+	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
@@ -85,6 +87,7 @@ func (startup *startupState) prepareServices() {
 		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
+		RoomSeal:    startup.roomSeal(signingKey),
 	})
 	if err := applyRoomSettings(boot, documentService); err != nil {
 		slog.Error("dispatch: apply the test process's room settings", "error", err)
@@ -97,8 +100,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.people = people
 	startup.signingKey = signingKey
@@ -160,6 +161,8 @@ func (startup *startupState) configureRuntime() {
 		IdentityCache:  identityCache,
 		SignIn:         signIn,
 		Store:          database,
+		System:         database,
+		Requests:       startup.requests,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
@@ -183,10 +186,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.GitHubConditional = gitHubConditional
 	built.AwaitPrivateListed = startup.awaitPrivateListed
-	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
+	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -227,6 +227,11 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	met.NewGaugeFunc("envoy_dispatch_live_heap_bytes", "Bytes of this process's Go heap that the last collection found in use", func() int64 {
+		heap := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		runtimemetrics.Read(heap)
+		return int64(heap[0].Value.Uint64())
+	})
 
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
@@ -260,6 +265,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxDocConnections = boot.MaxDocConnections
+	built.OpenDocumentsLimit = boot.OpenDocumentsLimit
 	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
@@ -306,17 +312,19 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
+	built.DeployRecorderOrigin = boot.DeployRecorderOrigin
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchReranking = boot.Reranker
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
+	built.SearchLiveMean = boot.SearchLiveMean
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
@@ -335,7 +343,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 }
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
 }
 
 // postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process
@@ -345,4 +353,15 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
 		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}
+}
+
+// newBroker is the broker that the server and migrate append through. The commands that a person
+// runs by hand use one of their own, which records no recipient: the outbox looks up those of an
+// event with no mark.
+func newBroker(boot bootConfig) *events.Broker {
+	broker := events.NewBroker()
+	if boot.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
+	return broker
 }

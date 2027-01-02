@@ -278,8 +278,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
-	require.Equal(t, "string", hub.InputProperties["waitingItemsMetricsImage"].Type)
-	require.True(t, hub.InputProperties["waitingItemsMetricsImage"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
 	require.Equal(t, "array", staticPublishDeny.Type)
 	require.Equal(t, "string", staticPublishDeny.Items.Type)
@@ -298,7 +296,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
-	require.Equal(t, "boolean", hub.InputProperties["dropSharedAuthConf"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -452,6 +449,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		{"azureChatEndpoint", "string"}, {"azureChatDeployment", "string"},
 		{"azureChatApiVersion", "string"}, {"azureChatScope", "string"},
 		{"azureChatTokensPerMinute", "integer"},
+		{"azureRerankEndpoint", "string"}, {"azureRerankDeployment", "string"}, {"rerankTimeout", "string"},
+		{"rerankEverySearch", "boolean"},
 		{"chatEndpoint", "string"}, {"chatModel", "string"}, {"chatTokenSecret", "string"},
 	} {
 		require.Equal(t, input.typ, dispatch.InputProperties[input.name].Type, input.name)
@@ -485,7 +484,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects", "sessionMoveConsumers"} {
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects", "sessionMoveConsumers", "nativeNatsUrls"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -697,6 +696,8 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	require.Equal(t, "string", dispatch.InputProperties["image"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["ownReplyInbox"].Type)
+	require.Equal(t, "array", dispatch.InputProperties["nativeNatsUrls"].Type)
+	require.Equal(t, "string", dispatch.InputProperties["nativeNatsUrls"].Items.Type)
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}

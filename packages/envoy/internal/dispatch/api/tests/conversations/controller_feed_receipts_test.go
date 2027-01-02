@@ -127,8 +127,8 @@ func TestAFreshEventsStartNamesThePublicPredecessor(t *testing.T) {
 		t.Errorf("events_start from a known public cursor = %+v, want %d and complete replay", start, public)
 	}
 	guessed := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	if start := testserver.SubscribeEventsStart(t, guessed, "guessed", &private); start.Since != strconv.FormatInt(public, 10) || start.ReplayComplete {
-		t.Errorf("events_start from a guessed private cursor = %+v, want public predecessor %d and incomplete replay", start, public)
+	if start := testserver.SubscribeEventsStart(t, guessed, "guessed", &private); start.Since != strconv.FormatInt(private, 10) || !start.ReplayComplete {
+		t.Errorf("events_start from a controller feed cursor = %+v, want that cursor %d and complete replay", start, private)
 	}
 
 	apitest.RenameIssue(t, rig.Handler, issue, "Public event after the private feed")
@@ -142,6 +142,36 @@ func TestAFreshEventsStartNamesThePublicPredecessor(t *testing.T) {
 			t.Errorf("%s first event after events_start = %s, want public issue update %d", reader.sub, frame.Event, next)
 		}
 	}
+}
+
+// A resume from a controller.feed event's id, a cursor an older reader may hold, is replayed in full from
+// that id, and no controller.feed event written after the cursor reaches the reader, in the replay or live.
+func TestAResumeFromAControllerFeedCursorSendsNoLaterControllerFeed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	const project = "CURSOR"
+	testserver.CreatePlainIssue(t, rig.Handler, project)
+	publishController(t, rig.Database, project)
+	_, _, cursor := fileIssueItsControllerHears(t, rig.Handler, rig.Database, project, "alice")
+	issue, created, replayedFeed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, project, "alice")
+	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after a feed the replay owes")
+	renamed := lastUpdate(t, rig.Database, issue)
+	client := rig.Dial(t, apitest.WithBearer("agent-token"))
+	if start := testserver.SubscribeEventsStart(t, client, "events", &cursor); start.Since != strconv.FormatInt(cursor, 10) || !start.ReplayComplete {
+		t.Fatalf("events_start from the controller feed %d = %+v, want that cursor and complete replay", cursor, start)
+	}
+	requireNext := func(part string, feed int64, want ...int64) {
+		t.Helper()
+		for _, id := range want {
+			if frame, event := testserver.NextEvent(t, client, "events"); event.ID != id || event.Type == model.ControllerFeedEventType {
+				t.Fatalf("the %s after the controller feed cursor %d sent %s, want event %d and never the feed %d", part, cursor, frame.Event, id, feed)
+			}
+		}
+	}
+	requireNext("replay", replayedFeed, created, renamed)
+	liveIssue, liveCreated, liveFeed := fileIssueItsControllerHears(t, rig.Handler, rig.Database, project, "alice")
+	apitest.RenameIssue(t, rig.Handler, liveIssue, "Renamed after a feed written live")
+	requireNext("live stream", liveFeed, liveCreated, lastUpdate(t, rig.Database, liveIssue))
 }
 
 func TestAV2PositionRefusalNamesThePublicPredecessor(t *testing.T) {

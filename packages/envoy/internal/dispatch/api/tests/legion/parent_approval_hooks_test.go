@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -31,9 +30,9 @@ func TestParentApprovalNamesAnUnreadableStoredVersion(t *testing.T) {
 
 // Where an issue's published design gate is its spec alone, an approval of its Verification
 // document, a request for one and a parent's approval each read the requirements that the tasks of
-// its selected plan name. A stored plan outside the document schema, here one nested too deep,
-// makes each 409 DOC_SCHEMA as a problem, and none leaves a review.
-func TestAnApprovalOverASelectedPlanOutsideTheSchemaIsRefused(t *testing.T) {
+// its selected plan name. A stored plan this build cannot read (unreadablePlans) refuses each as a
+// problem, and none leaves a review.
+func TestAnApprovalOverAnUnreadableSelectedPlanIsRefused(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
 	child := f.Child(t, f.ParentRequirementRef())
@@ -43,10 +42,8 @@ func TestAnApprovalOverASelectedPlanOutsideTheSchemaIsRefused(t *testing.T) {
 	f.SelectPlan(t, child.Key, plan.ID, "work")
 	apitest.SeedExec(t, f.Rig.Database, "the child's published design gate is its spec", `
 		insert into design_gates (issue, step, artifact_id) values ($1, 'spec', $2)`, child.Key, child.PrimaryArtifactID)
-	apitest.SeedExec(t, f.Rig.Database, "the stored plan nests more blocks than a document holds", `
-		update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, plan.ID, strings.Repeat("> ", 1000)+"deep\n")
 	document := "/api/v2/artifacts/" + verification
-	for _, approval := range []struct {
+	approvals := []struct {
 		name string
 		send func() *httptest.ResponseRecorder
 	}{
@@ -63,11 +60,17 @@ func TestAnApprovalOverASelectedPlanOutsideTheSchemaIsRefused(t *testing.T) {
 				"carries": map[string]string{"carried": f.ParentCheckRef()},
 			})
 		}},
-	} {
-		response := approval.send()
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "DOC_SCHEMA" ||
-			response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
-			t.Errorf("%s: %d %s %s, want a 409 DOC_SCHEMA problem", approval.name, response.Code, response.Header().Get("Content-Type"), response.Body)
+	}
+	for _, unreadable := range unreadablePlans {
+		apitest.SeedExec(t, f.Rig.Database, "the stored plan "+unreadable.detail, `
+			update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, plan.ID, unreadable.text)
+		for _, approval := range approvals {
+			response := approval.send()
+			if code, _ := testserver.RefusalOf(t, response); response.Code != unreadable.status || code != unreadable.code.Name() ||
+				response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				t.Errorf("%s over a plan that %s: %d %s %s, want a %d %s problem", approval.name, unreadable.detail,
+					response.Code, response.Header().Get("Content-Type"), response.Body, unreadable.status, unreadable.code.Name())
+			}
 		}
 	}
 	for _, artifactID := range []string{child.PrimaryArtifactID, verification} {

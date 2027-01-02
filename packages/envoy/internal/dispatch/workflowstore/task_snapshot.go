@@ -23,7 +23,6 @@ import (
 
 type (
 	TaskSlot         = report.TaskSlot
-	TaskChild        = report.TaskChild
 	TaskArchive      = report.TaskArchive
 	AttemptInput     = report.AttemptInput
 	AttemptLaunch    = report.AttemptLaunch
@@ -52,6 +51,7 @@ type taskAttemptState struct {
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
 	revokedByFold    bool
+	imported         bool
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.
@@ -76,6 +76,7 @@ type taskCheckState struct {
 	pullChecks         *PublishedPullChecks
 	scopePending       bool
 	scopeStampMismatch bool
+	basisOwed          bool
 }
 
 // PublishedPullChecks records which published states belong to each pull.
@@ -130,12 +131,14 @@ type taskPullID struct {
 type taskPullState struct {
 	applicabilityBranch, applicabilityRepository    string
 	carriedReceipts, joinedReceipts, landedReceipts []string
-	keptReceipts                                    []string
+	keptReceipts, provedReceipts                    []string
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	namedObservationOnly                            bool
+	reviewCheckPolicy                               *taskPullWindowReadiness
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -153,6 +156,8 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	namedPullObservations []TaskPull
+	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
 	blockedBy             []string
@@ -162,6 +167,8 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+
+	forwardMergeManualResults bool
 }
 
 // FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
@@ -213,6 +220,22 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 		}
 	} else if slot.DeliveryReady != nil && *slot.DeliveryReady {
 		return w.DeliveryMerge(pull)
+	}
+	return ""
+}
+
+// ExpectedTaskCloseMerge returns the merge that TaskCloseMerge can return once the workflow records which merges
+// include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
+func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
+	attempt := w.TaskResultAttempt(slot)
+	if attempt == nil {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if pull := w.ReportedPull(attempt); pull != nil && pull.Protected && pull.State == "merged" {
+		return pull.Merge
 	}
 	return ""
 }
@@ -308,6 +331,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 			FailureRounds: []TaskFailureRound{}, Checks: []TaskCheckSet{}, PullRequests: []TaskPull{},
 			Defects: []TaskDefect{}, CIFailures: []TaskCIFailure{}},
 		byAttempt: map[string]taskAttemptState{}, byTaskKey: map[string]taskSlotState{}, bySlug: map[string]int{},
+		forwardMergeManualResults: forwardMergeManualResultsOf(ctx),
 	}
 	if err := q.QueryRow(ctx, `
 		select i.project_key, i.closed_at is null, i.last_seq, i.status,
@@ -339,7 +363,7 @@ func readTaskWorkflowFacts(ctx context.Context, q store.Queryer, issue string) (
 	if err != nil {
 		return nil, err
 	}
-	w.OpeningGitHubReference, err = ReadOpeningGitHubReference(ctx, q, issue, w.Repository)
+	w.OpeningGitHubReference, w.openingInIssueRepo, err = readOpeningGitHubReference(ctx, q, issue, w.Repository)
 	if err != nil {
 		return nil, err
 	}
@@ -704,6 +728,11 @@ func (w *TaskWorkflow) launchBinding(attempt string, number int64) string {
 	return w.byAttempt[attempt].launchBindings[number]
 }
 
+// LaunchHasBinding compares an input with the saved binding without exposing it on the snapshot.
+func (w *TaskWorkflow) LaunchHasBinding(attempt string, number int64, binding string) bool {
+	return binding != "" && w.launchBinding(attempt, number) == binding
+}
+
 // Slot finds the custody slot by its stable task key, not its current slug.
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if key == PlanningTaskKey {
@@ -741,7 +770,8 @@ func (w *TaskWorkflow) MatchTask(key string) (*TaskSlot, *PlanTask) {
 func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) error {
 	issue := w.Issue
 	w.PlanCustody = &TaskSlot{ID: PlanningTaskKey, Key: PlanningTaskKey, Role: "planner", ReadinessRevision: 1}
-	if w.Plan.TaskForm() {
+	taskForm := w.Plan.TaskForm()
+	if taskForm {
 		for i := range w.Plan.Tasks {
 			w.bySlug[w.Plan.Tasks[i].ID] = i
 		}
@@ -796,6 +826,13 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		       ), exists (
 		          select 1 from workflow_task_failure_rounds released
 		          where released.issue_key = a.issue_key and a.id = any(released.released)
+		       ), exists (
+		          select 1 from workflow_task_imports i
+		          cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
+		          where i.issue_key = a.issue_key and imported.attempt->>'id' = a.id::text
+		       ) or exists (
+		          select 1 from workflow_task_import_continuations c
+		          where c.issue_key = a.issue_key and c.run_id = a.id
 		       )
 		from workflow_task_attempts a left join workflow_task_failure_rounds round
 		  on round.issue_key = a.issue_key and round.id = a.failure_round
@@ -803,20 +840,21 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		var a TaskAttempt
 		var stored storedTaskDefinition
 		var round string
-		var custodyReleased bool
+		var custodyReleased, imported bool
 		if err := row.Scan(&a.ID, &a.Task, &a.TaskKey, &a.TeamRun, &a.TeamProject, &a.PlanID, &a.PlanVersion, &stored, &a.Previous,
-			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased); err != nil {
+			&a.StartedAt, &a.FixCheck, &round, &a.Findings, &custodyReleased, &imported); err != nil {
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, launchRoleTypes: stored.LaunchRoleTypes,
-			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold}
+			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
+			imported: imported && taskForm}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
 		return err
 	}
-	if w.Plan.TaskForm() {
+	if taskForm {
 		if err := w.readPreparedTaskPlacements(ctx, q); err != nil {
 			return err
 		}
@@ -966,7 +1004,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
-		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
+		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
@@ -980,7 +1018,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
-			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
+			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked, &r.ReceivedAt); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
@@ -1078,6 +1116,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests, s.pull_checks, s.event_seq, coalesce(s.check_artifact_id::text, ''),
 		       exists (select from check_state_pull_scope_owed o where o.issue_key = s.issue_key),
 		       coalesce(s.verification_serial <= v.verification_serial and v.basis_owed is null and v.parent_verification_owed is null, false),
+		       v.basis_owed is not null or v.parent_verification_owed is not null,
 		       ids.id, coalesce(c.state, 'unknown'), coalesce(c.reason, ''), coalesce(c.ci_case, ''), coalesce(c.event_seq, 0),
 		       c.ci_result_id, c.ci_log_url, c.ci_job_name
 		from check_state_sets s left join check_state_serials v using (issue_key)
@@ -1086,14 +1125,14 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 		where s.issue_key = $1 order by s.repo, s.head_sha, ids.id`, func(row pgx.Rows) error {
 		var repo, head, artifact string
 		var serial int64
-		var current, scopePending bool
+		var current, scopePending, basisOwed bool
 		var pullRequests []int
 		var scope *PublishedPullChecks
 		var scopeSeq int64
 		var id *string
 		var check TaskCheck
 		var ci taskCIObservation
-		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &id, &check.State, &check.Reason,
+		if err := row.Scan(&repo, &head, &serial, &pullRequests, &scope, &scopeSeq, &artifact, &scopePending, &current, &basisOwed, &id, &check.State, &check.Reason,
 			&check.CI, &check.Cursor, &ci.resultID, &ci.logURL, &ci.jobName); err != nil {
 			return err
 		}
@@ -1104,7 +1143,7 @@ func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 				w.checkState = make(map[taskCheckHead]taskCheckState)
 			}
 			w.checkState[taskCheckHead{repo, head}] = taskCheckState{pullRequests: pullRequests, checkArtifact: artifact, pullChecks: scope,
-				scopePending: scopePending, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
+				scopePending: scopePending, basisOwed: basisOwed, scopeStampMismatch: scope != nil && (scopeSeq == 0 || scope.EventSeq != scopeSeq)}
 		}
 		if id != nil {
 			check.ID = *id
@@ -1349,9 +1388,12 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 	case opening != nil:
 		original = ReportPullIdentity{RepositoryID: opening.RepositoryID, PullID: opening.PullID}
 	case review.Definition.PullRequest > 0:
-		err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
-			from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
-			placement.Repository, placement.PullRequest, w.Issue, review.TaskKey).Scan(&original.RepositoryID, &original.PullID)
+		repository := review.Definition.Repository
+		if repository == "" {
+			repository = placement.Repository
+		}
+		var err error
+		original, err = TaskBoundPullIdentity(ctx, q, w.Issue, review.TaskKey, repository, review.Definition.PullRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if review.PreparedPlacement == nil {
 				return nil, nil
@@ -1376,6 +1418,10 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 // failure it also names each applicable check, other than CI, that did not pass, in order, and the
 // attested inputs whose own pull requests hold a failed check.
 func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string) (report.TaskDecision, int64, TestingResult) {
+	return w.testingDecision(a, placement, head, false)
+}
+
+func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placement, head string, usePublishedScope bool) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
 	result := TestingResult{Head: head}
 	var notPassed, failedInputs []string
@@ -1388,6 +1434,11 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 			serial = max(serial, set.Serial)
 		}
 		facts := w.checkFacts(set)
+		if set != nil && usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
+			published := *set
+			facts.scopePending, published.Current = false, !facts.basisOwed
+			set = &published
+		}
 		if !scopeCurrent(set, facts) || set.Serial == 0 {
 			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
 			return
@@ -1503,9 +1554,13 @@ func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
 // Pull returns the latest observation stored under the pull's lowercased name; PullRequests can hold
 // several spellings of one name, each its own observation.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
+	return w.pullByName(w.PullRequests, repo, number)
+}
+
+func (w *TaskWorkflow) pullByName(pulls []TaskPull, repo string, number int) *TaskPull {
 	var found *TaskPull
-	for i := range w.PullRequests {
-		p := &w.PullRequests[i]
+	for i := range pulls {
+		p := &pulls[i]
 		if strings.EqualFold(p.Repository, repo) && p.Number == number {
 			if w.pullFacts(p).latest {
 				return p
@@ -1532,6 +1587,10 @@ func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
 	}
 	pull.RepositoryID, pull.PullID = facts.repositoryID, facts.pullRequestID
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+	if facts.namedObservationOnly {
+		w.namedPullObservations = append(w.namedPullObservations, pull)
+		return
+	}
 	w.PullRequests = append(w.PullRequests, pull)
 }
 
@@ -1541,6 +1600,40 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	return w.Pull(pull.Repository, pull.Number)
+}
+
+func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
+	pull := ResultPullRequest(attempt)
+	if pull == nil {
+		return nil
+	}
+	current := w.Pull(pull.Repository, pull.Number)
+	if w.pullFacts(current).latest {
+		return current
+	}
+	if observation := w.pullByName(w.namedPullObservations, pull.Repository, pull.Number); observation != nil {
+		return observation
+	}
+	return current
+}
+
+func (w *TaskWorkflow) ReportedPullMergeObserved(attempt *TaskAttempt) bool {
+	if attempt == nil {
+		return false
+	}
+	pull := w.ReportedPullObservation(attempt)
+	if pull != nil && w.DeliveryMerge(pull) != "" {
+		return true
+	}
+	if w.DeliveryPull(attempt) != nil {
+		return false
+	}
+	if pull == nil {
+		if reported := ResultPullRequest(attempt); reported != nil {
+			pull = w.pullByName(w.otherPullObservations, reported.Repository, reported.Number)
+		}
+	}
+	return pull != nil && pull.State == "merged" && pull.Merge != ""
 }
 
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
@@ -1712,12 +1805,22 @@ func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 }
 
 func (w *TaskWorkflow) InputsCurrent(a *TaskAttempt) bool {
+	return w.inputsCurrent(a, false)
+}
+
+// ReportInputsCurrent checks the recorded inputs of a report against the last published scope
+// during pull scope settlement. Task readiness still requires the current scope.
+func (w *TaskWorkflow) ReportInputsCurrent(a *TaskAttempt) bool {
+	return w.inputsCurrent(a, true)
+}
+
+func (w *TaskWorkflow) inputsCurrent(a *TaskAttempt, usePublishedScope bool) bool {
 	if w.dependencies != nil && w.Plan.TaskByKey(a.TaskKey) != nil && !w.DependencyBasisCurrent(a) {
 		return false
 	}
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if input == nil || !w.inputStillStands(input) || !w.InputsCurrent(input) {
+		if input == nil || !w.inputStillStands(input, usePublishedScope) || !w.inputsCurrent(input, usePublishedScope) {
 			return false
 		}
 	}
@@ -1728,28 +1831,73 @@ func selectedAttempt(slot *TaskSlot, attempt *TaskAttempt) bool {
 	return slot != nil && slot.Attempt == attempt.ID && !slot.Cancelled
 }
 
-func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
+func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bool) bool {
 	slot := w.Slot(input.TaskKey)
 	fix := w.TaskResultAttempt(slot)
 	if fix == nil || input.Report == nil {
 		return false
 	}
 	if fix == input {
-		return input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed
+		if input.Delivered {
+			return true
+		}
+		if w.byTaskKey[slot.Key].failedWhenClosed {
+			return false
+		}
+		return input.Decision == report.TaskPass || usePublishedScope && w.testPassBeforeScopeSettlement(input)
 	}
 	if slot.ClosedAt != nil {
 		return false
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
+	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
 		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
 }
 
+func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
+	if a.Decision != report.TaskWaiting || w.byAttempt[a.ID].decision != report.TaskPass ||
+		a.CheckSerial == 0 || !w.testingInputsMatchPlan(a) {
+		return false
+	}
+	launch := a.LatestLaunch()
+	if launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
+		return false
+	}
+	decision, serial, _ := w.testingDecision(a, launch.Placement, testedHead(a, launch.Placement), true)
+	return decision == report.TaskPass && serial >= a.CheckSerial
+}
+
+// reportedBefore returns the nearest attempt before a, of a's task, that has a report, or the first
+// attempt of another task on the way. It returns nil when no such attempt precedes a.
+func (w *TaskWorkflow) reportedBefore(a *TaskAttempt) *TaskAttempt {
+	for previous := range w.earlierAttempts(a) {
+		if previous.Report != nil || previous.TaskKey != a.TaskKey {
+			return previous
+		}
+	}
+	return nil
+}
+
+// earlierAttempts yields the attempts that a follows through Previous, nearest first. An import
+// can store attempts that name each other as their previous attempt, as it checks only that both
+// are attempts of one task, so the walk ends at an attempt it has already passed.
+func (w *TaskWorkflow) earlierAttempts(a *TaskAttempt) iter.Seq[*TaskAttempt] {
+	return func(yield func(*TaskAttempt) bool) {
+		passed := map[string]bool{a.ID: true}
+		for previous := w.Attempt(a.Previous); previous != nil && !passed[previous.ID]; previous = w.Attempt(previous.Previous) {
+			passed[previous.ID] = true
+			if !yield(previous) {
+				return
+			}
+		}
+	}
+}
+
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the
-// report of each joined input: the gate's joined carry before the merge, or the post-merge proof
-// (UnheldJoinedInputs), shows that the joined head or the protected merge commit holds that input's
-// passed commit. A joined delivery delivers its inputs' work too, and unknown evidence is not
-// delivery (R51). Each set of inputs is read before any delivery changes, so the order of the
-// attempts changes nothing.
+// report of each joined input (pullHoldsJoinedInput): the gate's joined carry before the merge, or
+// the post-merge proof (UnheldJoinedInputs), shows that the joined head or the protected merge
+// commit holds that input's passed commit. A joined delivery delivers its inputs' work too, and
+// unknown evidence is not delivery (R51). Each set of inputs is read before any delivery changes, so
+// the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
 	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
@@ -1760,12 +1908,17 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 	for a, contributors := range joined {
 		pull := w.DeliveryPull(a)
 		for _, input := range contributors {
-			if input != a && !w.pullHoldsReport(pull, input.Report) {
+			if input != a && !w.pullHoldsJoinedInput(pull, input.Report) {
 				a.Delivered = false
 				break
 			}
 		}
 	}
+}
+
+func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Receipt) bool {
+	return w.pullHoldsReport(pull, receipt) &&
+		(pull.Head == receipt.Commit || pull.State != "merged" || slices.Contains(w.pullFacts(pull).provedReceipts, receipt.ID))
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
@@ -1776,23 +1929,24 @@ type JoinedInputProof struct {
 }
 
 // UnheldJoinedInputs returns, sorted by receipt, the joined inputs of source that its protected
-// merged pull request does not hold yet. A post-merge read of each against the protected merge
-// commit, the tree that landed, lets the pull request hold them (R51: a verified merge can deliver
-// another task's work). It returns nil when no post-merge proof applies: pull is not source's
-// protected merge at the head source reported or at a merge inclusion proof of the commit source
-// reported (as deriveAttempts counts delivery), source is delivered already, or the gate's joined
-// carry owns that head (HasJoinedApproval, also when the gate withdrew it). It also returns nil
-// when an input has no standing pass, or no launch review base to read from: that input stays
-// unknown, so the delivery stays held.
+// merged pull request does not hold yet (pullHoldsJoinedInput). A post-merge read of each against
+// the protected merge commit, the tree that landed, lets the pull request hold them (R51: a verified
+// merge can deliver another task's work). It returns nil when no post-merge proof applies: pull does
+// not hold source's report and holds no merge inclusion proof of the commit source reported (as
+// deriveAttempts counts delivery), source is delivered already, or the gate's joined carry owns that
+// head (HasJoinedApproval, also when the gate withdrew it). A carry of source's receipt that the
+// gate recorded while a check waited holds source's report, as it does for a delivery of one task,
+// but not the inputs': the read here proves them. It also returns nil when an input has no standing
+// pass, or no launch review base to read from: that input stays unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
 	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || pull.Head != source.Report.Commit && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
+		w.DeliveryMerge(pull) == "" || !w.pullHoldsReport(pull, source.Report) && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
 		w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof
 	for _, input := range w.MergeContributors(source) {
-		if input == source || w.pullHoldsReport(pull, input.Report) {
+		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}
 		launch := reportLaunch(input, pull.Repository)
@@ -1958,6 +2112,9 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 	if task.Repository != "" {
 		return task.Repository
 	}
+	if opening, _ := w.TaskOpeningPull(task); opening != nil {
+		return opening.Repository
+	}
 	if w.Repository != nil {
 		return *w.Repository
 	}
@@ -2055,6 +2212,17 @@ func (w *TaskWorkflow) derive() {
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if a.Definition.Role != "merger" && !GeneratedMerger(a.TaskKey) {
+			continue
+		}
+		held := ""
+		if work := w.HeldWork(a); work != nil {
+			held = work.ID
+		}
+		a.HeldWork = &held
 	}
 }
 

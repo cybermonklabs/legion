@@ -114,8 +114,8 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 		words = append(words, filler[index%len(filler)])
 	}
 	picked := pickTerms(t, srv, "CAP", strings.Join(words, " "), searchkit.RelatedExclusionForTest{})
-	if len(picked.Terms) != searchkit.RelatedTermLimitForTest {
-		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), searchkit.RelatedTermLimitForTest)
+	if len(picked.Terms) != 25 {
+		t.Fatalf("picked %d terms %v, want 25 of the 30 rare words", len(picked.Terms), termLexemes(picked))
 	}
 }
 
@@ -583,14 +583,7 @@ func TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead(t *testing.T) {
 	testserver.SeedMember(t, database, deps, "bob", "full", "")
 	apitest.CreateSearchIssue(t, handler, "VAULT", "Vault ledger audit", "")
 	apitest.CreateSearchIssue(t, handler, "VAULT", "Vault ledger rota", "")
-	apitest.AccessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx) error {
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
-		return err
-	})
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 	apitest.DrainSearchItems(t, ctx, database)
 	const text = "Vault ledger audit"
 	pick := func(login string, drop bool) searchkit.RelatedTermsForTest {

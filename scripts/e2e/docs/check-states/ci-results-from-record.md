@@ -14,20 +14,20 @@ Each row waits for its states on the `check.state_changed` events Dispatch appen
 
 The group's issues are filed in `acme/widgets`, and the daemon runs over the fake runtime; no agent runs.
 A run that ends is delivered whole: its `check_run`, then its workflow run's and its suite's `completed`, since Dispatch's record reads a GitHub Actions run as unread until it holds the run's suite.
-It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
+It reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<project>.<key>.…`, each settlement as the listener publishes it on `notifications.github.acme.widgets.pr.<n>.checks`, Dispatch's `check_states`, the CI record's bucket, and the cutoff of each CI repair pass in Dispatch's log.
 
 The stand-in logs each request's path and identifies receipt recovery and backfill by their User-Agent values `envoy-dispatch-ci-repair` and `envoy-dispatch-ci-backfill`.
 It identifies App installation lookups and token mints by the App credential, and daemon requests by the daemon's workflow token.
 Dispatch's delivery and API callers share an installation token.
 For those callers, the stand-in records and answers 500 to reads of a commit's check runs, check suites or statuses, or of an individual check run or check suite.
 The driver waits for a delivery reconcile pass before driving a head.
-Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and `GET /rate_limit`, which the backfill reads its allowance from, is left out of every count.
+Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and `GET /rate_limit` is left out of every count.
 The listener is given no GitHub address and reads nothing from GitHub.
 
 Some inputs differ from a deployment's, so a row sees in minutes what a deployment sees in days.
 The CI record's bucket is made before the listener starts with an age limit of three minutes in place of seven days: the listener opens a bucket it finds as it is.
 Dispatch runs its delivery reconcile, and so its CI repair step, at its start and every five seconds, with the repair's waits of two seconds ([`check-states.sh`](../check-states.md)).
-The backfill runs as an operator runs it, with the server's binary, database, broker, App and GitHub and `--steady-hour acme=0`, so its allowance is 40 % of the stand-in's limit.
+The backfill runs as an operator runs it, with the server's binary, database, broker, App and GitHub.
 
 | row | driven by | read back as |
 | :--- | :--- | :--- |
@@ -35,7 +35,7 @@ The backfill runs as an operator runs it, with the server's binary, database, br
 | `record-only` | #n opened at H; `acme-unit`'s terminal success, its workflow run and its suite | `k3` at H yes, CI case `success`, in Dispatch's `check_states` too (`yes`) |
 | `late-terminal` | #n opened at H; `acme-unit`'s check run started; ten seconds; its terminal success, its workflow run and its suite | no yes in the ten seconds, and Dispatch holds `k3` at H not yes (`no-yes-before-terminal`); then yes, CI case `success` (`yes-after-terminal`) |
 | `former-head` | `acme-unit` in progress at H1 and #n opened there; #n's `synchronize` from H1 to H2; `acme-unit`'s workflow run and suite at H2, and its terminal success at H2 lost as [CI from events](./ci-from-events.md) says | receipt recovery reads H2's check run once (`h2-receipt-repair`), then `k3` at H2 yes (`h2-yes`); `k3` at H1 never yes, and not yes in Dispatch (`no-yes-at-h1`); no request read H1 (`no-read-of-h1`) |
-| `recovered-current` | #e opened at He before the second row with `acme-unit` in progress; #c opened at Hc, no webhook of `acme-unit` there, GitHub holding its success; He's workflow run and suite, and its terminal success lost as [CI from events](./ci-from-events.md) says; then `envoy-dispatch ci-backfill --steady-hour acme=0` run once | receipt recovery reads He's check run once (`current-receipt-repair`), then `k3` at He yes (`expired-yes`); nothing read Hc and `k3` there unknown for `read_failed` (`no-read-of-hc`); then `k3` at Hc yes (`current-yes`) after the backfill's read of Hc and never before (`backfill-read`); He's record gone from the listener's bucket (`expired`), Dispatch still holding `k3` at He yes, and that one read still the only repair read of He (`repair-reads`) |
+| `recovered-current` | #e opened at He before the second row with `acme-unit` in progress; #c opened at Hc, no webhook of `acme-unit` there, GitHub holding its success; He's workflow run and suite, and its terminal success lost as [CI from events](./ci-from-events.md) says; then `envoy-dispatch ci-backfill` run once | receipt recovery reads He's check run once (`current-receipt-repair`), then `k3` at He yes (`expired-yes`); nothing read Hc and `k3` there unknown for `read_failed` (`no-read-of-hc`); then `k3` at Hc yes (`current-yes`) after the backfill's read of Hc and never before (`backfill-read`); He's record gone from the listener's bucket (`expired`), Dispatch still holding `k3` at He yes, and that one read still the only repair read of He (`repair-reads`) |
 
 In every row the stand-in's log holds no request attributable to state settlement (`settler-requests`).
 Neither yes of `recovered-current` waits on a listener settlement: the listener holds no record of Hc, and Dispatch keeps He's yes once the listener's record of He is gone.

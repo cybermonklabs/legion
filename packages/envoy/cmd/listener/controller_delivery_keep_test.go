@@ -512,11 +512,8 @@ func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 				require.Equal(t, contracts.ControllerDeliveryDeliberate, frame.Envelope().DispatchDeliveryClass())
 				if fault == "refused" {
 					progress := readKeptWriteFaultCursor(t, reader, lane)
-					require.Less(t, progress.Kept, first.Sequence)
-					require.NotNil(t, progress.Progress)
-					require.Equal(t, later.Sequence, progress.Progress.Through)
-					require.Len(t, progress.Progress.Owed, 1)
-					require.Equal(t, first.Sequence, progress.Progress.Owed[0].Sequence)
+					require.Equal(t, later.Sequence, progress.Kept)
+					require.Equal(t, []uint64{first.Sequence}, progress.deferred())
 					claimRoleFor(t, restarted.registry, restarted.sessions, successor, role, nil)
 					standing, err := restarted.registry.RoleClaimFromLeader(ctx, role)
 					require.NoError(t, err)
@@ -576,21 +573,30 @@ func TestKeptRoleDeliberateCopyPassesARefusedWrite(t *testing.T) {
 				require.Len(t, stored(faultSubject), 1)
 				settled := readKeptWriteFaultCursor(t, reader, lane)
 				require.Equal(t, later.Sequence, settled.Kept)
-				require.Nil(t, settled.Progress)
+				require.Empty(t, settled.Gaps)
 			})
 		}
 	}
 }
 
 type keptWriteFaultCursor struct {
-	Kept     uint64 `json:"kept"`
-	EndID    string `json:"end_id"`
-	Progress *struct {
-		Through uint64 `json:"through"`
-		Owed    []struct {
-			Sequence uint64 `json:"sequence"`
-		} `json:"owed"`
-	} `json:"progress"`
+	Kept  uint64 `json:"kept"`
+	EndID string `json:"end_id"`
+	Gaps  []struct {
+		From     uint64 `json:"from"`
+		Through  uint64 `json:"through"`
+		Deferred bool   `json:"deferred"`
+	} `json:"gaps"`
+}
+
+func (c keptWriteFaultCursor) deferred() []uint64 {
+	var deferred []uint64
+	for _, gap := range c.Gaps {
+		if gap.Deferred && gap.From == gap.Through {
+			deferred = append(deferred, gap.Through)
+		}
+	}
+	return deferred
 }
 
 func readKeptWriteFaultCursor(t *testing.T, reader *bus.Client, lane keptLane) keptWriteFaultCursor {
@@ -638,11 +644,8 @@ func walkKeptRoleWithLostCursorAck(t *testing.T, cfg listenerDeliveryHandlerConf
 		t.Fatal("the deliberate forward did not reach cursor settlement")
 	}
 	landed := readKeptWriteFaultCursor(t, reader, lane)
-	require.Less(t, landed.Kept, first, "the earlier refused copy is still owed")
-	require.NotNil(t, landed.Progress)
-	require.Equal(t, later, landed.Progress.Through, "the broker's exact cursor has already finished the deliberate copy")
-	require.Len(t, landed.Progress.Owed, 1)
-	require.Equal(t, first, landed.Progress.Owed[0].Sequence)
+	require.Equal(t, later, landed.Kept, "the broker's exact cursor has already finished the deliberate copy")
+	require.Equal(t, []uint64{first}, landed.deferred(), "the earlier refused copy is still owed")
 	require.NotEmpty(t, landed.EndID)
 	cutMainConnection(t, replies, cfg.client)
 	defer replies.Restore()
@@ -1033,15 +1036,15 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			require.Empty(t, expired)
 			var owed bus.NoticeIdentity
 			if fault != "healthy" {
-				require.Less(t, debt.Cursor.Kept, first.Sequence)
+				require.Equal(t, later.Sequence, debt.Cursor.Kept)
 				require.Zero(t, debt.Cursor.Claiming)
-				require.NotNil(t, debt.Cursor.Progress)
-				require.Len(t, debt.Cursor.Progress.Owed, 1)
-				owed = debt.Cursor.Progress.Owed[0].Notice
+				require.Len(t, debt.Cursor.Gaps, 1)
+				owed = debt.Cursor.Gaps[0].Notice
 				require.NotEmpty(t, owed.Nonce, "the owed copy must keep the identity its dead letter is stored under")
-				require.Equal(t, &bus.KeptRoleProgress{Through: later.Sequence, Owed: []bus.KeptRoleOwedCopy{
-					{Sequence: first.Sequence, ExpiryClaim: "expired", DroppedAt: start.UnixMilli(), DroppedWithHolder: true, Notice: owed},
-				}}, debt.Cursor.Progress)
+				require.Equal(t, []bus.KeptGap{{
+					From: first.Sequence, Through: first.Sequence, Deferred: true, Unconfirmed: first.Sequence, DeadLetter: "expired",
+					Notice: owed, DroppedAt: start.UnixMilli(), DroppedWithHolder: true,
+				}}, debt.Cursor.Gaps)
 			}
 			require.Len(t, letters, 1)
 			requireLetterKey(letters[0].MsgID)
@@ -1059,7 +1062,7 @@ func TestKeptRoleDeliberateCopyPassesADeadLetterAwaitingAuthority(t *testing.T) 
 			settled, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 			require.NoError(t, err)
 			require.Equal(t, later.Sequence, settled.Cursor.Kept)
-			require.Nil(t, settled.Cursor.Progress)
+			require.Empty(t, settled.Cursor.Gaps)
 		})
 	}
 }
@@ -1100,8 +1103,8 @@ func TestKeptRoleDrainPassesAnOwedCopyRemovedByRetention(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, lane.subject(), first.Subject)
 	require.Equal(t, removed, first.Sequence)
-	debt := bus.KeptRoleCursor{Progress: &bus.KeptRoleProgress{
-		Through: kept, Owed: []bus.KeptRoleOwedCopy{{Sequence: removed}, {Sequence: kept}},
+	debt := bus.KeptRoleCursor{Kept: kept, Gaps: []bus.KeptGap{
+		{From: removed, Through: removed, Deferred: true}, {From: kept, Through: kept, Deferred: true},
 	}}
 	initial := writeCursorOn(t, reader, lane, debt, 0)
 	cfg.keptScanMax = 1
@@ -1162,13 +1165,13 @@ func TestKeptRoleDrainPassesAnOwedCopyRemovedByRetention(t *testing.T) {
 		require.NoError(t, err)
 		cursor, err := reader.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())
 		require.NoError(t, err)
-		t.Logf("pass=%d cursor=%s kept=%d progress=%+v parked_subject=%s copies=%d result=%+v",
-			pass, lane.cursorSubject(), cursor.Cursor.Kept, cursor.Cursor.Progress, ordinary.subject(), len(parked), result)
+		t.Logf("pass=%d cursor=%s kept=%d gaps=%+v parked_subject=%s copies=%d result=%+v",
+			pass, lane.cursorSubject(), cursor.Cursor.Kept, cursor.Cursor.Gaps, ordinary.subject(), len(parked), result)
 		if pass == 1 {
 			require.Empty(t, parked, "one walk can only reconcile the first owed sequence")
 			require.Equal(t, roleKeepWorkLeft, result.end, "retiring absent debt must schedule an immediate follow-up")
 			require.Equal(t, 1, result.ended)
-			require.Equal(t, &bus.KeptRoleProgress{Through: kept, Owed: []bus.KeptRoleOwedCopy{{Sequence: kept}}}, cursor.Cursor.Progress)
+			require.Equal(t, []bus.KeptGap{{From: kept, Through: kept, Deferred: true}}, cursor.Cursor.Gaps)
 			continue
 		}
 		require.Len(t, parked, 1, "the next walk must park the surviving owed copy")
@@ -1177,7 +1180,7 @@ func TestKeptRoleDrainPassesAnOwedCopyRemovedByRetention(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, frame.Envelope())
 		require.Equal(t, kept, cursor.Cursor.Kept)
-		require.Nil(t, cursor.Cursor.Progress)
+		require.Empty(t, cursor.Cursor.Gaps)
 	}
 }
 
@@ -1258,7 +1261,9 @@ func TestKeptRoleControllerDeliveryCommit(t *testing.T) {
 				item.SourceSession = holder
 			}
 			if row.repeat {
-				cfg.dedupeCache.Record(bus.MsgIDKey(item), holder)
+				attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(item).String(), holder)
+				require.NoError(t, err)
+				require.NoError(t, cfg.ledger.Record(attempt))
 			}
 			seed, err := reader.PublishStoredAckKeptFor(ctx, lane.subject(), item, "kept-commit-fixture", bus.Keep{})
 			require.NoError(t, err)

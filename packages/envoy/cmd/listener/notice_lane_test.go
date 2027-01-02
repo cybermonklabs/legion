@@ -37,6 +37,16 @@ func requireNoticeIdentity(t *testing.T, stored bus.StoredMessage) contracts.Env
 	}
 	return letter
 }
+
+func storedKeptCopy(t *testing.T, client *bus.Client, role string, seq uint64) bus.StoredMessage {
+	t.Helper()
+	kept, err := client.KeptCopyAt(t.Context(), role, seq)
+	if err := errors.Join(err, kept.Refused); err != nil {
+		t.Fatal(err)
+	}
+	return kept.Stored
+}
+
 func walkNoticeRole(t *testing.T, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
 	t.Helper()
 	return walkNoticeRoleFor(t, cfg, role, "", now)
@@ -114,10 +124,7 @@ func testNoticesFollowTheStreamsCurrentCapture(t *testing.T, options ...bus.Conn
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-		if err != nil {
-			t.Fatal(err)
-		}
+		stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 		rig.holdClock(stored.Time.Add(2 * time.Hour))
 		if err := walkNoticeRole(t, listener.cfg, role, rig.now); err != nil {
 			t.Fatal(err)
@@ -176,10 +183,7 @@ func TestTwoRecordsOfTheSameMessageMintDifferentNoticeIDs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-		if err != nil {
-			t.Fatal(err)
-		}
+		stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 		rig.holdClock(stored.Time.Add(2 * time.Hour))
 		if err := drainKeptRole(t.Context(), rig.listeners[0].cfg, role, rig.now); err != nil {
 			t.Fatal(err)
@@ -353,10 +357,7 @@ func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, 
 				if err != nil {
 					t.Fatal(err)
 				}
-				stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-				if err != nil {
-					t.Fatal(err)
-				}
+				stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 				rig.holdClock(stored.Time.Add(2 * time.Hour))
 				send = func(listener *hourListener) error { return walkNoticeRole(t, listener.cfg, role, rig.now) }
 			} else {

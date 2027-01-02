@@ -6,7 +6,6 @@ Merging the code does not change the running deployment.
 Once the classified writer and listener are running with `DISPATCH_CONTROLLER_DELIVERY_GATE=off`, deliberately addressed sends can proceed while routine delivery waits for admission.
 Routine automatic sends stay owed or parked until the reservation authority can admit them. Origin-size notices use the listener log while the gate is off.
 Production and staging run with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` from before this change merges.
-Leave controller feed writes off until their separate rollout checks pass.
 
 An older Dispatch writer omits the delivery class on direct sends and role publishes.
 During a transition, give the old workload's account to `ENVOY_LEGACY_DISPATCH_PRINCIPAL` and give the classified workload a distinct `ENVOY_DISPATCH_PRINCIPAL`.

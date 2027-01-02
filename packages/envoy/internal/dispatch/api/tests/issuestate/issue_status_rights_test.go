@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -30,17 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func childStatusRig(t *testing.T) *testserver.LegionStatusRig {
-	t.Helper()
-	return childStatusRigOn(t, testserver.TestServerOptions{})
-}
-
-func childStatusRigOn(t *testing.T, serving testserver.TestServerOptions) *testserver.LegionStatusRig {
-	t.Helper()
-	serving.ParentStatusRuleProjects = []string{apitest.BrokerTestProject}
-	return testserver.ProvenSessionsRigOn(t, serving)
-}
-
 type childStatusRoute struct {
 	name, method, version, suffix string
 	cascade, marked, state        bool
@@ -51,7 +40,6 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
 	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
-	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
 	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
 	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
@@ -169,17 +157,16 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 
 func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, root, issues.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
-	tag, err := rig.Database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
-		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, apitest.ChildStatusArchitect)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("change the legacy holder's role: rows=%d err=%v", tag.RowsAffected(), err)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into issue_role_holders (issue_key, role, session, daemon_proven)
+		values ($1, 'architect', $2, true)`, root, apitest.ChildStatusArchitect); err != nil {
+		t.Fatalf("name the session architect in the older table: %v", err)
 	}
 	mirrored := testserver.ReadRoleHolderSessionSet(t, rig.Handler, root).Holders
 	if len(mirrored) != 1 || mirrored[0].Session != apitest.ChildStatusArchitect || mirrored[0].Role != "architect" {
-		t.Fatalf("the legacy update mirrored %+v; want the same session as architect", mirrored)
+		t.Fatalf("the older table's write mirrored %+v; want the same session as architect", mirrored)
 	}
 	child := rig.Issue(t, nil, root, "triage")
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -188,7 +175,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 
 func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
@@ -253,7 +240,7 @@ func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T
 
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	root := rig.Issue(t, []string{"Legion"}, "", "in_progress")
 	rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
@@ -586,7 +573,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 
 func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	controller := rig.ProvenSession(t, apitest.ChildStatusController)
 	for _, version := range []string{"v1", "v2"} {
@@ -645,7 +632,7 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	child := rig.Issue(t, nil, "", "triage")
 	parent := rig.Issue(t, nil, "", "triage")
 	var order int
@@ -707,7 +694,7 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 // changes nothing, and a move any agent may make (the root's todo) commits and names no controller.
 func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	caller := testserver.NewBrokerCaller(t)
 	token := apitest.LiveNamedToken(caller.Jkt)
 	token.Session = apitest.ChildStatusController
@@ -770,7 +757,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 // on no owner lock of an issue above that chain in another project.
 func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
 	}
@@ -822,7 +809,7 @@ func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 // child is named status_role controller from the reopen gate's decision.
 func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "done")
 	caller := testserver.NewBrokerCaller(t)
@@ -849,7 +836,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 // takes the move.
 func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")
 	caller := testserver.NewBrokerCaller(t)
@@ -870,7 +857,7 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 
 func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")
 	path := "/api/v1/issues/" + child + "/status-change"
@@ -890,7 +877,7 @@ func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
 		{"user actor", fmt.Sprintf(`{"status":"done","actor":{"kind":"user","id":%q}}`, apitest.BrokerTestPerson)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requireStatusChangeRefusal(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
+			apitest.RequireRefused(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
 			requireChildStatusUnchanged(t, rig, before, root, child)
 		})
 	}
@@ -907,7 +894,7 @@ func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
 
 func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")
 	path := "/api/v1/issues/" + child + "/status-change"
@@ -921,7 +908,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 		{"kind": "user", "id": apitest.BrokerTestPerson},
 	} {
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done", "actor": actor}))
-		requireStatusChangeRefusal(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+		apitest.RequireRefused(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
 		requireChildStatusUnchanged(t, rig, before, root, child)
 	}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done"}))
@@ -932,7 +919,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 
 func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}), http.StatusCreated)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
@@ -954,7 +941,7 @@ func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T
 	before := childStatusSnapshotOf(t, rig, root, child)
 	body := map[string]any{"status": "backlog"}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "other-project-controller", body))
-	requireStatusChangeRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+	apitest.RequireRefused(t, response, http.StatusForbidden, "PROJECT_SCOPE")
 	requireChildStatusUnchanged(t, rig, before, root, child)
 
 	response = rig.Serve(caller.Presenting(t, http.MethodPost, path, "own-project-controller", body))
@@ -964,7 +951,7 @@ func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T
 
 func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	server := httptest.NewServer(rig.Handler)
 	t.Cleanup(server.Close)
 	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
@@ -998,14 +985,6 @@ func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
 	})
 }
 
-func requireStatusChangeRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Errorf("status=%d body=%s; want %d %s", response.Code, response.Body, status, code)
-	}
-}
-
 func requireStatusCloseActor(t *testing.T, rig *testserver.LegionStatusRig, issue, session string, proven bool) {
 	t.Helper()
 	var actor model.Actor
@@ -1023,7 +1002,7 @@ func requireStatusCloseActor(t *testing.T, rig *testserver.LegionStatusRig, issu
 
 func TestIssueLabelWriteRecordsOnlyAnActualLegionTransition(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	issue := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	caller := testserver.NewBrokerCaller(t)
 	person := apitest.PersonScopedTokenAnswer(caller.Jkt)

@@ -6,38 +6,50 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 type pendingEvent struct {
-	event                       model.Event
-	owner                       string
-	due                         bool
-	nextAttempt                 *time.Time
-	attempts                    int
-	destinations                []string
-	refused                     map[string]string
-	slug                        string
-	routing                     routing
-	candidates                  []int64
-	windowSize                  int
-	ownerSeq                    int
-	failure                     error
-	failureLog                  string
-	record                      *recordIssue
-	mayBeSent                   bool
-	asksUnfollow                bool
-	reachesNobody               bool
-	anyPrivate                  bool
-	somebodyMisses              bool
+	event          model.Event
+	owner          string
+	due            bool
+	nextAttempt    *time.Time
+	attempts       int
+	destinations   []string
+	marked         bool
+	recipients     []eventRecipient
+	refused        map[string]string
+	slug           string
+	routing        routing
+	candidates     []int64
+	windowSize     int
+	ownerSeq       int
+	failure        error
+	failureLog     string
+	undecoded      error
+	record         *recordIssue
+	mayBeSent      bool
+	asksUnfollow   bool
+	reachesNobody  bool
+	anyPrivate     bool
+	somebodyMisses bool
+	roleTriedFor   map[string]float64
+	readAt         time.Time
+	earlierTrace   bool
+	protected      access.ProtectedProjects
+	// replacesLimited says that the event's answer took the place of a limited member's, which the event carries too.
+	replacesLimited             bool
 	architectOnly               bool
 	architectCustodyUnavailable bool
 	rowVersion                  string
@@ -68,8 +80,6 @@ type recordIssue struct {
 const recordLanePrefix = "record-event:"
 
 const controllerFeedOwnerPrefix = "controller-feed:"
-const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
-const inFlightOwnerSQL = `(case when ` + controllerFeedSQL + ` then $5 else '' end || coalesce(issue_key, artifact_id::text, project_key, ''))`
 
 type routing struct {
 	route    *string
@@ -77,10 +87,19 @@ type routing struct {
 }
 
 const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
-const architectFactEligibility = `(e.owed_keys is distinct from ` + architectFactOnly + `
-	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect
+
+// architectOnlyEvent finds the event that e stands for when the event is owed to the issue's
+// architect alone. The partial index events_owed_issue_architect_only (migration 20270102021635)
+// holds those rows and no others, so for any other event the claim pays a probe that finds no
+// entry and reads no row of events. It reads events by id, not event_delivery: a join of the
+// outstanding rows to event_delivery made the claim read events whole
+// (TestTheClaimSkipsPendingCommandsAndBackedOffRows). Until the background job has built the
+// index, the probe reads the event by events_pkey and checks owed_keys on the row.
+const architectOnlyEvent = `select from events a where a.id = e.id and a.owed_keys = ` + architectFactOnly
+const architectFactEligibility = `not exists (` + architectOnlyEvent + `
+	and not exists (` + selectIssueArchitect + `a.issue_key` + eligibleIssueArchitect
 const architectFactReady = architectFactEligibility + `))`
-const architectFactNotOwed = `e.owed_keys is distinct from ` + architectFactOnly
+const architectFactNotOwed = `not exists (` + architectOnlyEvent + `)`
 const architectHandoverSubjectsSQL = `select r.subject from public.outbox_architect_returns r
 	where r.event_id = e.id and r.handover and r.processed_at is not null`
 
@@ -97,11 +116,48 @@ const architectReoffersSQL = `
 		order by r.subject, r.returned_at desc, r.stream_id desc, r.stream_sequence desc
 	) latest`
 
-var readBatchSQL = fmt.Sprintf(readBatchTemplate, architectFactReady, "null::text[]", "null::jsonb")
-var readBatchWithArchitectHandoversSQL = fmt.Sprintf(readBatchTemplate, architectHandoverFactReady,
+var readBatchSQL = readBatchQuery(architectFactReady, "null::text[]", "null::jsonb")
+var readBatchWithArchitectHandoversSQL = readBatchQuery(architectHandoverFactReady,
 	"case when e.issue_key is not null and e.notify then array("+architectHandoverSubjectsSQL+") end",
 	"case when e.issue_key is not null and e.notify then ("+architectReoffersSQL+") end")
-var readBatchBeforeArchitectCustodySQL = fmt.Sprintf(readBatchTemplate, architectFactNotOwed, "null::text[]", "null::jsonb")
+var readBatchBeforeArchitectCustodySQL = readBatchQuery(architectFactNotOwed, "null::text[]", "null::jsonb")
+
+func readBatchQuery(architectReady, handovers, reoffers string) string {
+	return strings.NewReplacer("%[1]s", architectReady, "%[2]s", handovers, "%[3]s", reoffers).Replace(readBatchTemplate)
+}
+
+// protectionUnread stands for the columns of access.ProtectedProjectsSQL and access.LoginsSQL, and for replacesLimited, in a
+// read whose events are not sent.
+const protectionUnread = `'{}'::text[], false, null::text[], null::jsonb, false`
+
+func eventRowsSQL(from, recordTypes, protection string) string {
+	return eventRowsWithPayloadSQL(from, recordTypes, "*", "e.payload", "e.payload ->> 'issue'", protection)
+}
+
+func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, protection string) string {
+	return `
+	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
+	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
+	       e.seq, e.type, e.actor, e.notify, e.created_at, ` + payload + `, e.attempt_count,
+	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
+	       ` + recipients.IssueSessionClaimantSQL + `,
+	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
+	       ` + roleTriedForSQL + `,
+	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
+	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb,
+	       ` + protection + `
+	from ` + from + ` r
+	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
+	left join issues i on i.key = e.issue_key
+	left join artifacts ar on ar.id = e.artifact_id
+	left join issues ai on ai.key = ar.issue_key
+	left join projects p on p.key = e.project_key
+	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
+	  and e.type = any(` + recordTypes + `::text[]) and ri.key = ` + recordKey + `
+`
+}
 
 var readBatchTemplate = `
 	with held as materialized (
@@ -110,21 +166,19 @@ var readBatchTemplate = `
 			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
 		) as mine
 	), fresh as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events e
-		where (select mine from held) and published_at is null and next_attempt_at is null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding e
+		where (select mine from held) and next_attempt_at is null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and %[1]s
 		order by id
 		limit $1
 	), retried as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
-		from events e
-		where (select mine from held) and published_at is null and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
+		select id, owner, next_attempt_at, feed
+		from event_delivery_outstanding e
+		where (select mine from held) and next_attempt_at is not null
+		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		  and %[1]s
@@ -146,11 +200,8 @@ var readBatchTemplate = `
 		from owners o
 		cross join lateral (
 			select e.id, e.next_attempt_at
-			from events e
-			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
-			  and (e.` + controllerFeedSQL + `) = o.feed
-			  and e.published_at is null
-			  and (e.payload ->> 'pending') is distinct from 'true'
+			from event_delivery_outstanding e
+			where e.owner = o.owner and e.feed = o.feed
 			  and %[1]s
 			order by e.id
 			limit $1
@@ -166,26 +217,54 @@ var readBatchTemplate = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	)
-	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
-	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
-	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
-	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-	       ` + threadreach.IssueSessionClaimantSQL + `,
-	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
-	       coalesce(e.owed_keys = ` + architectFactOnly + `, false), %[2]s, %[3]s, e.xmin::text
-	from ranked r
-	cross join lateral (select candidate.*, candidate.xmin from events candidate where candidate.id = r.id limit 1) e
-	left join issues i on i.key = e.issue_key
-	left join artifacts ar on ar.id = e.artifact_id
-	left join issues ai on ai.key = ar.issue_key
-	left join projects p on p.key = e.project_key
-	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
-	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
+	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
+	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
+	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
+	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`),
+	       coalesce(e.owed_keys = `+architectFactOnly+`, false), %[2]s, %[3]s,
+	       coalesce((select s.xmin::text from event_delivery_state s where s.id = e.id), '')`) + `
+	cross join lateral (
+		select subject_project, owner, target_project_keys, copied_project_keys from events where id = r.id limit 1
+	) item
+	` + eventShownJoin + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
+
+var eventShownJoin = access.ShownJoin(askrows.EventAskersSQL("e.id"), askrows.EventCommentersSQL, askrows.EventQuotedSQL)
+
+const replacedAnswererSQL = `public.user_threads_login(e.payload->'previous_answer'->>'user')`
+
+func eventLoginsSQL(project string) string {
+	return access.LoginsSQL(askrows.EventWriterLoginsSQL, "array["+replacedAnswererSQL+"]", project)
+}
+
+// Catch-up rows describe prior deliveries and decide nothing; including them would add copies.
+const eventRecipientsSQL = `exists (select from event_recipients_written w where w.event_id = e.id),
+	       (select jsonb_agg(jsonb_build_object('addressee_kind', r.addressee_kind, 'addressee', r.addressee, 'reason', r.reason,
+	                                            'follows_thread', r.follows_thread, 'undecided', r.place < 0)
+	                         order by abs(r.place), r.addressee_kind, r.addressee)
+	        from event_recipients r where r.event_id = e.id and r.reason <> '` + model.RecipientReasonPublished + `')`
+
+type eventRecipient struct {
+	Kind      string `json:"addressee_kind"`
+	Addressee string `json:"addressee"`
+	Reason    string `json:"reason"`
+	Follows   bool   `json:"follows_thread"`
+	Undecided bool   `json:"undecided"`
+	Place     int    `json:"-"`
+	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
+	Batched bool `json:"-"`
+
+	try *roleTry
+}
+
+func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
+	if raw == nil {
+		return nil
+	}
+	return json.Unmarshal(raw, recipients)
+}
 
 func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pendingEvent, stopped, excluded bool, err error) {
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
@@ -210,6 +289,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			architectCustodyUnavailable = true
 		}
 	}
+	readAt := deps.now()
 	rows, err := deps.Store.Pool.Query(ctx, query, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
@@ -217,89 +297,21 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		item := pendingEvent{architectCustodyUnavailable: architectCustodyUnavailable}
-		var actor, payload, refused []byte
-		var destinations []pgtype.Text
-		var owner, recordKey, recordProject *string
-		if err := rows.Scan(
-			&item.event.ID,
-			&item.ownerSeq,
-			&item.event.IssueKey,
-			&item.event.ArtifactID,
-			&item.event.Project,
-			&item.event.Seq,
-			&item.event.Type,
-			&actor,
-			&item.event.Notify,
-			&item.event.CreatedAt,
-			&payload,
-			&item.attempts,
-			&destinations,
-			&refused,
-			&item.slug,
-			&item.routing.route,
-			&item.routing.claimant,
-			&owner,
-			&item.due,
-			&item.nextAttempt,
-			&item.candidates,
-			&item.windowSize,
-			&recordKey,
-			&recordProject,
-			&item.anyPrivate,
-			&item.somebodyMisses,
-			&item.architectOnly,
-			&item.architectHandoverSubjects,
-			&item.architectReoffers,
-			&item.rowVersion,
-		); err != nil {
-			item.failure = fmt.Errorf("read event: %w", err)
-			item.failureLog = "dispatch outbox: read event"
-			item.due = true
-			pending = append(pending, item)
+		var architectOnly bool
+		var handovers []string
+		var reoffers []architectReoffer
+		var rowVersion string
+		item, scanned := scanEvent(rows, &architectOnly, &handovers, &reoffers, &rowVersion)
+		item.readAt = readAt
+		item.architectOnly, item.architectHandoverSubjects, item.architectReoffers = architectOnly, handovers, reoffers
+		item.rowVersion, item.architectCustodyUnavailable = rowVersion, architectCustodyUnavailable
+		if scanned {
+			item.mayBeSent = deps.prior.mayInclude(item.event.ID)
+			if item.undecoded != nil && item.due {
+				deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", item.undecoded)
+			}
+		} else {
 			stopped = true
-			continue
-		}
-		item.mayBeSent = deps.prior.mayInclude(item.event.ID)
-		if owner != nil {
-			item.owner = *owner
-			if item.event.Type == model.ControllerFeedEventType {
-				item.owner = controllerFeedOwnerPrefix + item.owner
-			}
-		}
-		if recordKey != nil && recordProject != nil {
-			item.record = &recordIssue{key: *recordKey, project: *recordProject}
-			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
-		}
-		for _, destination := range destinations {
-			if !destination.Valid {
-				item.failure = errors.New("read event: published_destinations holds a null")
-				item.failureLog = "dispatch outbox: read event"
-				break
-			}
-			item.destinations = append(item.destinations, destination.String)
-		}
-		if item.failure == nil {
-			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
-				item.failure = fmt.Errorf("decode event actor: %w", err)
-				item.failureLog = "dispatch outbox: decode event actor"
-			} else {
-				var decodeErr error
-				item.event.Payload, decodeErr = model.DecodeEventPayload(item.event.Type, payload)
-				if decodeErr != nil {
-					if item.due {
-						deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
-					}
-					item.event.Payload = model.UndecodedEventPayload(payload)
-				}
-				item.event, item.asksUnfollow = asPublished(item.event)
-				if refused != nil {
-					if err := json.Unmarshal(refused, &item.refused); err != nil {
-						item.failure = fmt.Errorf("decode event refused destinations: %w", err)
-						item.failureLog = "dispatch outbox: decode event refused destinations"
-					}
-				}
-			}
 		}
 		pending = append(pending, item)
 	}
@@ -319,4 +331,98 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		}
 	}
 	return pending, stopped, nil
+}
+
+func decodeStoredPayload(kind string, raw []byte) (any, error) {
+	payload, err := model.DecodeEventPayload(kind, raw)
+	if err != nil {
+		return model.UndecodedEventPayload(raw), err
+	}
+	return payload, nil
+}
+
+func scanEvent(rows pgx.Rows, extra ...any) (item pendingEvent, scanned bool) {
+	var actor, payload, refused, recorded []byte
+	var destinations []pgtype.Text
+	var owner, recordKey, recordProject *string
+	if err := rows.Scan(append([]any{
+		&item.event.ID,
+		&item.ownerSeq,
+		&item.event.IssueKey,
+		&item.event.ArtifactID,
+		&item.event.Project,
+		&item.event.Seq,
+		&item.event.Type,
+		&actor,
+		&item.event.Notify,
+		&item.event.CreatedAt,
+		&payload,
+		&item.attempts,
+		&destinations,
+		&refused,
+		&item.slug,
+		&item.routing.route,
+		&item.routing.claimant,
+		&owner,
+		&item.due,
+		&item.nextAttempt,
+		&item.candidates,
+		&item.windowSize,
+		&recordKey,
+		&recordProject,
+		&item.marked,
+		&recorded,
+		&item.anyPrivate,
+		&item.somebodyMisses,
+		&item.roleTriedFor,
+		&item.earlierTrace,
+		&item.protected.Keys,
+		&item.protected.Undecided,
+		&item.protected.Login,
+		&item.protected.Own,
+		&item.replacesLimited,
+	}, extra...)...); err != nil {
+		item.failure = fmt.Errorf("read event: %w", err)
+		item.failureLog = "dispatch outbox: read event"
+		item.due = true
+		return item, false
+	}
+	if owner != nil {
+		item.owner = *owner
+		if item.event.Type == model.ControllerFeedEventType {
+			item.owner = controllerFeedOwnerPrefix + item.owner
+		}
+	}
+	if recordKey != nil && recordProject != nil {
+		item.record = &recordIssue{key: *recordKey, project: *recordProject}
+		item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
+	}
+	for _, destination := range destinations {
+		if !destination.Valid {
+			item.failure = errors.New("read event: published_destinations holds a null")
+			item.failureLog = "dispatch outbox: read event"
+			return item, true
+		}
+		item.destinations = append(item.destinations, destination.String)
+	}
+	if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
+		item.failure = fmt.Errorf("decode event actor: %w", err)
+		item.failureLog = "dispatch outbox: decode event actor"
+		return item, true
+	}
+	item.event.Payload, item.undecoded = decodeStoredPayload(item.event.Type, payload)
+	item.event, item.asksUnfollow = asPublished(item.event)
+	if refused != nil {
+		if err := json.Unmarshal(refused, &item.refused); err != nil {
+			item.failure = fmt.Errorf("decode event refused destinations: %w", err)
+			item.failureLog = "dispatch outbox: decode event refused destinations"
+		}
+	}
+	if item.failure == nil {
+		if err := decodeRecipients(recorded, &item.recipients); err != nil {
+			item.failure = fmt.Errorf("decode event recipients: %w", err)
+			item.failureLog = "dispatch outbox: decode event recipients"
+		}
+	}
+	return item, true
 }

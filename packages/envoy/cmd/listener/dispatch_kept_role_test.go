@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -128,31 +129,32 @@ func publishedEventAt(t *testing.T, database *dispatchstore.Store, eventID int64
 	return published
 }
 
-const dispatchKeptCopiesFile = "testdata/dispatch-kept-copies.json"
+func dispatchKeptCopiesFile(t *testing.T) string {
+	return "testdata/dispatch-kept-copies/" + strings.ReplaceAll(t.Name(), "/", ".") + ".json"
+}
 
 type dispatchKeptCopies struct {
 	Copies []contracts.Envelope `json:"copies"`
 	Keys   map[string]string    `json:"keys"`
 }
 
-var readDispatchKeptCopies = sync.OnceValues(func() (map[string]dispatchKeptCopies, error) {
-	var kept map[string]dispatchKeptCopies
-	data, err := os.ReadFile(dispatchKeptCopiesFile)
-	if err != nil {
-		return nil, err
-	}
-	return kept, json.Unmarshal(data, &kept)
-})
-
 func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
 	t.Helper()
-	all, err := readDispatchKeptCopies()
-	if err != nil {
-		t.Fatalf("read %s: %v", dispatchKeptCopiesFile, err)
+	return readDispatchKeptCopies(t, dispatchKeptCopiesFile(t), count)
+}
+
+func readDispatchKeptCopies(t *testing.T, file string, count int) dispatchKeptCopies {
+	t.Helper()
+	var kept dispatchKeptCopies
+	data, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(data, &kept)
 	}
-	kept, ok := all[t.Name()]
-	if !ok || len(kept.Copies) != count {
-		t.Fatalf("%s holds %+v under %s, want %d copies", dispatchKeptCopiesFile, kept, t.Name(), count)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if len(kept.Copies) != count {
+		t.Fatalf("%s holds %+v, want %d copies", file, kept, count)
 	}
 	return kept
 }
@@ -430,7 +432,13 @@ func TestAKeptRoutineDispatchNoticeWaitsForAnOrdinaryHolder(t *testing.T) {
 				routine.SourceSession = dual
 			}
 			if tc.seenByHolder {
-				listener.cfg.dedupeCache.Record(bus.MsgIDKey(routine), dual)
+				attempt, err := listener.cfg.ledger.Attempt(bus.MsgIDKey(routine).String(), dual)
+				if err == nil {
+					err = listener.cfg.ledger.Record(attempt)
+				}
+				if err != nil {
+					t.Fatalf("record an earlier forward of the routine notice to %s in the delivery ledger: %v", dual, err)
+				}
 			}
 			held := rig.keep(role, routine)
 
@@ -579,14 +587,14 @@ func TestADeferredRoutineNoticeWaitsWhenItsHolderClaimsControllerAtCursorAck(t *
 	if got := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(got) != 0 {
 		t.Fatalf("holder that acquired a controller role at the cursor acknowledgment received %d prohibited copies, want 0", len(got))
 	}
-	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || cursor.Cursor != previous {
+	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || !reflect.DeepEqual(cursor.Cursor, previous) {
 		t.Fatalf("deferred cursor after the ineligible holder = %+v (%v), want released claim %+v", cursor.Cursor, err, previous)
 	}
 
 	rig.claim(first, successor, role, liveRoleActEntry)
 	rig.settle(role)
 	want := bus.KeptRoleCursor{Kept: sequence}
-	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || cursor.Cursor != want {
+	if cursor, err := client.ReadKeptRoleCursorAt(rig.ctx, role, cursorSubject); err != nil || !reflect.DeepEqual(cursor.Cursor, want) {
 		t.Fatalf("deferred cursor after successor = %+v (%v), want %+v", cursor.Cursor, err, want)
 	}
 	copies := rig.envelopesOn(contracts.LegacyAgentSubject(successor))
@@ -947,7 +955,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, mentionKey := kept.Copies[0], kept.Keys["mention"]
 	if item.Topic != roleTopic || item.MentionDedupeKeys[holder] != mentionKey || !strings.Contains(mentionKey, holder) {
-		t.Fatalf("%s holds a copy on %q with the mention keys %v and the key %q, want the role topic with %s's own key", dispatchKeptCopiesFile, item.Topic, item.MentionDedupeKeys, mentionKey, holder)
+		t.Fatalf("%s holds a copy on %q with the mention keys %v and the key %q, want the role topic with %s's own key", dispatchKeptCopiesFile(t), item.Topic, item.MentionDedupeKeys, mentionKey, holder)
 	}
 	keepAsTheOutbox(t, harness.client, role, item)
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)

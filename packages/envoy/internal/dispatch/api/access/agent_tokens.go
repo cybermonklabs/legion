@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -98,32 +100,35 @@ func agentTokenInReach(every, own, sees string) string {
 	return `(` + every + `::boolean or id::text = ` + own + `::text or projects <@ ` + sees + `::text[])`
 }
 
+func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach agentTokenReach) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	var held bool
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (
+			select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
+			union all
+			select 1 from agent_read_tokens where id = $1 and owner = $2
+		)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the agent token exists: %w", err)
+	}
+	return held, nil
+}
+
 func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
 	reach, err := s.agentTokenReachOf(r)
+	held, id := false, r.PathValue("id")
+	if err == nil && uuid.Validate(id) == nil {
+		held, err = s.holdsAgentToken(r.Context(), id, owner, reach)
+	}
+	if err == nil && !held {
+		err = missing
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return reach, false
 	}
-	held, id := false, r.PathValue("id")
-	if _, err := uuid.Parse(id); err == nil {
-		stop := core.AuthTimeOf(r.Context()).Span()
-		err := store.AsOwnerIn(r.Context(), s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
-			return q.QueryRow(r.Context(), `select exists (
-				select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
-				union all
-				select 1 from agent_read_tokens where id = $1 and owner = $2
-			)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
-		})
-		stop()
-		if err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("read whether the agent token exists: %w", err))
-			return reach, false
-		}
-	}
-	if !held {
-		s.WriteHandlerError(w, r, missing)
-	}
-	return reach, held
+	return reach, err == nil
 }
 
 func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Request, missing error) bool {
@@ -135,8 +140,8 @@ func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Reques
 	return held
 }
 
-func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
+func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
@@ -152,7 +157,7 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, tokens)
+	routing.WriteJSON(w, http.StatusOK, tokens)
 }
 
 // agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
@@ -199,11 +204,8 @@ type createAgentTokenInput struct {
 	// from one that asks for the default. A token holds p0, settings or issue-create only where its
 	// body names it and its maker holds it. A set that holds read is a read-only token's: read
 	// alone, or read beside person, never beside approve, p0, settings or issue-create.
-	Scopes *[]string `json:"scopes" enum:"person,approve,p0,settings,issue-create,read"`
-	// Projects is the projects the new token lists, each one the request's credential sees
-	// (tokenProjects). Omitted, null and an empty array alike list none; a restricted member's
-	// token lists at least one, and a read-only token lists none.
-	Projects []string `json:"projects"`
+	Scopes   *[]string `json:"scopes" enum:"person,approve,p0,settings,issue-create,read"`
+	Projects []string  `json:"projects"`
 	// ExpiresAt is the moment the new token stops working, an RFC 3339 time after the database's
 	// now and at most 366 days after it. A body that names none, or null, gets 90 days after the
 	// mint, the column's default (agentTokenInsert).
@@ -294,7 +296,7 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, fmt.Errorf("create agent token: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
+	routing.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
@@ -340,10 +342,7 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 // /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
 // token keeps its expires_at: a change of scopes never extends a token. A token of another
 // person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
-// answered its own 404 for one already. A personal token that lists projects reaches those that
-// list none too, and gives one no scope that it does not hold, or it would widen a token that its
-// own limit does not bind: 400 PROJECTS_REQUIRED. The update's own statement holds that rule, so
-// no other change comes between the scopes it judges and the write.
+// answered its own 404 for one already.
 func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		core.WriteError(w, r, apicode.TokenScopesInput,
@@ -365,6 +364,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	listsProjects := credentialListsProjects(r)
 	var token model.AgentToken
 	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
 		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
@@ -372,17 +372,18 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
 				and (not $7::boolean or projects <> '{}' or $3::text[] <@ scopes)
-			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, credentialListsProjects(r)))
+			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, reach.every, reach.own, reach.sees, listsProjects))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		var readOnly, listsNone bool
+		var readOnly, widensUnlisted bool
 		stop := core.AuthTimeOf(r.Context()).Span()
 		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
 				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2),
-					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`)
-			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees).Scan(&readOnly, &listsNone)
+					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
+						and $6::boolean and projects = '{}')
+			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)
 		})
 		stop()
 		if err != nil {
@@ -394,7 +395,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 				"this token is read only, and a read-only token keeps the scopes it was made with. A person makes a new token for other scopes, and revokes this one")
 			return
 		}
-		if listsNone {
+		if widensUnlisted {
 			core.WriteError(w, r, apicode.ProjectsRequired,
 				"this request's token lists projects, so it gives a token that lists none no scope that the other does not hold already")
 			return
@@ -415,7 +416,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, token)
+	routing.WriteJSON(w, http.StatusOK, token)
 }
 
 // tokenWords is the set the personal token APIs accept, including the read-only marker.
@@ -503,16 +504,6 @@ func callerScopes(actor model.Actor) []string {
 // own check holds the column to.
 const maxTokenProjects = 16
 
-// tokenProjects is the list a mint gives a token: the projects requested names, sorted and each
-// named once, and [] for none. It writes its own refusal and answers false for a list the token
-// may not hold, judged against what the request's own credential sees (callerViewer), so a token
-// never lists a project its maker could not read: a list of more than maxTokenProjects, or one
-// naming a project the credential does not see, which is answered as one no project holds, 400
-// TOKEN_PROJECTS_INPUT; any list on a read-only token, whose table keeps none, 400
-// TOKEN_PROJECTS_INPUT; no list from a restricted member, 400 PROJECTS_REQUIRED, since such a
-// token reads only the projects it lists (access.CredentialCovers); and no list from a personal
-// token that lists projects itself and asks for a writing one, 400 PROJECTS_REQUIRED too, or a
-// token kept to its projects would mint one that is not.
 func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested []string, readOnly bool) ([]string, bool) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
@@ -552,7 +543,7 @@ func (s *Server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 
 func credentialListsProjects(r *http.Request) bool {
 	caller, _, _ := core.AdmittedCallerOf(r)
-	return caller.Credential != nil && len(caller.Credential.Projects) > 0
+	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
@@ -588,14 +579,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// revokeAgentTokenOf marks the token id names revoked by the person by, where it is in reach and rule
-// lets that person end it, and reports whether that is so: store.OwnerManagesPersonalTokens a token of
-// their own, store.OwnerRevokesAnyPersonalToken anybody's. A token revoked already keeps its first
-// revoked_at and revoked_by and still counts as held. The update runs in a transaction of the shared
-// pool, so a keyed DELETE of /api/v2 marks its key committed with it (MarkRequestKeyCommitted). Once
-// the revoke commits it drops the token's entry from the process's identity cache, so this process
-// refuses the token at its next request; another process refuses it once its own entry ends.
-func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
+func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return false, err

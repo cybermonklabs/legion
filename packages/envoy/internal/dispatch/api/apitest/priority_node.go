@@ -11,7 +11,7 @@ import (
 
 func CreateTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", body, login)
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", body, login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create priority %v: status=%d body=%s", body["id"], response.Code, response.Body.String())
 	}

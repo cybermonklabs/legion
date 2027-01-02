@@ -9,10 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
 )
 
 const (
@@ -42,11 +39,11 @@ const (
 	kindTLSSecret = "nats-websocket-tls"
 	kindRoll      = 6 * time.Minute
 	kindAttempt   = 20 * time.Second
-	kubeletSync   = 100 * time.Second
 )
 
 type kindServer struct {
 	Pod, Container  string
+	Restarts        int32
 	Volumes         []string
 	AuthConf        string
 	NatsConf        string
@@ -120,7 +117,7 @@ func (h *kindHub) deploy(t *testing.T, name string, partition int, args *gcp.Clu
 	require.Equal(t, settings.AuthConf, now.AuthConf)
 	hub, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
 	require.NoError(t, err)
-	require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec), "the volume of the file before is gone")
+	require.Equal(t, volumeOf(now), hubVolumes(hub.Spec.Template.Spec), "the pod template has the volume of this hub's form alone")
 	if first, seen := h.files[name]; seen {
 		require.Equal(t, first, now, "the file %s is the same each time", name)
 	}
@@ -156,7 +153,7 @@ func (h *kindHub) server(t *testing.T, i int) (kindServer, error) {
 	s := kindServer{Pod: string(pod.UID), Volumes: hubVolumes(pod.Spec)}
 	for _, status := range pod.Status.ContainerStatuses {
 		if status.Name == "nats" {
-			s.Container = status.ContainerID
+			s.Container, s.Restarts = status.ContainerID, status.RestartCount
 		}
 	}
 	const parted = "\n=====\n"
@@ -240,7 +237,15 @@ func (h *kindHub) shared(t *testing.T) map[string]string {
 
 func (h *kindHub) settled(t *testing.T, names ...string) [3]kindServer {
 	t.Helper()
-	testwait.Pause(kubeletSync)
+	testwait.WithinPolling(t, kindRoll, time.Second, "the StatefulSet to end its roll", func() bool {
+		hub, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
+		if err != nil {
+			t.Logf("not yet: %v", err)
+			return false
+		}
+		status := hub.Status
+		return status.ObservedGeneration == hub.Generation && status.ReadyReplicas == 3 && status.UpdatedReplicas == int32(3-h.partition)
+	})
 	return h.servers(t, names...)
 }
 
@@ -262,28 +267,6 @@ func (h *kindHub) killContainer(t *testing.T, i int, before kindServer) {
 		after, err := h.server(t, i)
 		return err == nil && after.Container != before.Container
 	})
-}
-
-func (h *kindHub) compared(t *testing.T, name string) {
-	t.Helper()
-	digest, err := natslayout.DeclaredGraphDigestOf([]byte(h.files[name].AuthConf))
-	require.NoError(t, err)
-	_, err = h.client.CoreV1().ConfigMaps(h.namespace).Create(t.Context(), &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: natsproof.ProofsConfigMap}, Data: map[string]string{natsproof.LayoutKey: digest},
-	}, metav1.CreateOptions{})
-	require.NoError(t, err)
-}
-
-func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
-	t.Helper()
-	dir, only := gcp.WebsocketTLS(t)
-	files := map[string][]byte{}
-	for _, name := range []string{"tls.crt", "tls.key"} {
-		text, err := os.ReadFile(filepath.Join(dir, name))
-		require.NoError(t, err)
-		files[name] = text
-	}
-	return files, only
 }
 
 func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
@@ -318,67 +301,46 @@ func (h *kindHub) presents(t *testing.T, i int, only *tls.Config) error {
 	return conn.Close()
 }
 
-// TestHubFileOnKubernetes takes one hub of three servers through the first file with accounts and the ones
-// after it, on a real Kubernetes. scripts/e2e/hub-file-restart-kind.sh makes the cluster and runs it.
+// TestHubFileOnKubernetes takes a hub of three servers without accounts, and one with accounts from its first
+// start, through changes of their files on a real Kubernetes. scripts/e2e/hub-file-restart-kind.sh makes the
+// cluster and runs it.
 func TestHubFileOnKubernetes(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
-	h := newKindHub(t, kindNamespace)
+	flat, h := newKindHub(t, "envoy-flat"), newKindHub(t, kindNamespace)
 	step := func(name string, run func(t *testing.T)) {
 		began := time.Now()
 		if !t.Run(name, func(t *testing.T) {
-			h.t = t
+			flat.t, h.t = t, t
 			run(t)
 		}) {
 			t.FailNow()
 		}
 		t.Logf("%s: %s", name, time.Since(began).Round(time.Second))
 	}
-	flat := func() *gcp.ClusteredNatsHubArgs { return flatHub("example.more") }
 	fileA := func() *gcp.ClusteredNatsHubArgs { return accountsHub("example.a") }
 	fileB := func() *gcp.ClusteredNatsHubArgs {
 		args := accountsHub("example.b")
 		args.MaxFileStoreGb = pulumi.IntRef(5)
 		return args
 	}
-	dropped := func(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredNatsHubArgs {
-		args.DropSharedAuthConf = true
-		return args
-	}
 	var before [3]kindServer
-	var old map[string]string
 
 	step("a hub without accounts reloads a changed file", func(t *testing.T) {
-		h.deploy(t, "first", 0, flatHub())
-		first := h.servers(t, "first", "first", "first")
-		h.deploy(t, "flat", 0, flat())
-		h.servers(t, "flat", "flat", "flat")
-		before = h.settled(t, "flat", "flat", "flat")
-		for i := range before {
-			require.NotEqual(t, first[i].Loaded, before[i].Loaded, "server %d reloads the file", i)
-			require.Equal(t, first[i].Pod, before[i].Pod)
-			require.Equal(t, first[i].Started, before[i].Started)
+		_, err := flat.client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: flat.namespace}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+		flat.deploy(t, "first", 0, flatHub())
+		first := flat.servers(t, "first", "first", "first")
+		flat.deploy(t, "flat", 0, flatHub("example.more"))
+		var after [3]kindServer
+		testwait.WithinPolling(t, kindRoll, time.Second, "each server to reload the file", func() bool {
+			after = flat.settled(t, "flat", "flat", "flat")
+			return after[0].Loaded != first[0].Loaded && after[1].Loaded != first[1].Loaded && after[2].Loaded != first[2].Loaded
+		})
+		for i := range after {
+			require.Equal(t, first[i].Pod, after[i].Pod)
+			require.Equal(t, first[i].Started, after[i].Started)
 		}
-		old = h.shared(t)
-		require.Equal(t, h.files["flat"].AuthConf, old["auth.conf"])
-	})
-
-	step("the first roll is held after one server", func(t *testing.T) {
-		h.deploy(t, "a", 2, fileA())
-		h.servers(t, "flat", "flat", "a")
-		after := h.settled(t, "flat", "flat", "a")
-		require.NotEqual(t, after[0].Accounts, after[2].Accounts, "the file brings accounts")
-		require.Equal(t, before[:2], after[:2], "a held server neither restarts nor reloads, and keeps its accounts")
-		require.Equal(t, old, h.shared(t), "the old place is as it was")
-		held, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
-		require.NoError(t, err)
-		h.compared(t, "a")
-		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "2 of 3 servers do not have the StatefulSet's pod template of now")
-		require.NoError(t, h.client.CoreV1().ConfigMaps(h.namespace).Delete(t.Context(), natsproof.ProofsConfigMap, metav1.DeleteOptions{}))
-		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
-		again, err := h.client.AppsV1().StatefulSets(h.namespace).Get(t.Context(), kindHubName, metav1.GetOptions{})
-		require.NoError(t, err)
-		require.Equal(t, held.Generation, again.Generation)
-		require.Equal(t, old, h.shared(t))
+		require.Equal(t, flat.files["flat"].AuthConf, flat.shared(t)["auth.conf"])
 	})
 
 	restarts := func(t *testing.T, names ...string) [3]kindServer {
@@ -394,76 +356,57 @@ func TestHubFileOnKubernetes(t *testing.T) {
 		}
 		return now
 	}
-	step("each server that restarts in the held first roll keeps its file", func(t *testing.T) {
-		before = restarts(t, "flat", "flat", "a")
-	})
-
-	step("the way back from the middle of the first roll", func(t *testing.T) {
-		h.deploy(t, "flat", 0, flat())
-		after := h.settled(t, "flat", "flat", "flat")
-		require.Equal(t, before[:2], after[:2], "a server that never left the file does not restart")
-		require.Equal(t, old, h.shared(t))
-	})
-
-	step("the first roll", func(t *testing.T) {
+	step("a hub starts with accounts", func(t *testing.T) {
 		h.deploy(t, "a", 0, fileA())
-		before = h.servers(t, "a", "a", "a")
-		require.Equal(t, old, h.shared(t))
+		before = h.settled(t, "a", "a", "a")
+		require.NotContains(t, h.shared(t), "auth.conf")
 	})
 
-	step("the old place loses the file after the comparison", func(t *testing.T) {
-		h.refused(h.args(dropped(fileA())), "dropSharedAuthConf", "has no key layout")
-		h.compared(t, "a")
-		h.deploy(t, "a", 0, dropped(fileA()))
-		require.Equal(t, []string{"nats.conf"}, slices.Collect(maps.Keys(h.shared(t))))
-		require.Equal(t, before, h.settled(t, "a", "a", "a"), "no server restarts for it")
-		h.replacePod(t, 1, before[1])
-		before = h.servers(t, "a", "a", "a")
-	})
-
-	step("a later roll is held after one server", func(t *testing.T) {
-		h.deploy(t, "b", 2, dropped(fileB()))
+	step("a roll is held after one server", func(t *testing.T) {
+		h.deploy(t, "b", 2, fileB())
 		require.NotEqual(t, h.files["a"].NatsConf, h.files["b"].NatsConf)
-		h.servers(t, "a", "a", "b")
 		after := h.settled(t, "a", "a", "b")
-		require.Equal(t, before[:2], after[:2])
+		require.Equal(t, before[:2], after[:2], "a held server neither restarts nor reloads, and keeps its accounts")
+	})
+
+	step("each server that restarts in the held roll keeps its file", func(t *testing.T) {
 		before = restarts(t, "a", "a", "b")
 	})
 
-	step("the way back from the middle of a later roll", func(t *testing.T) {
-		h.deploy(t, "a", 0, dropped(fileA()))
-		after := h.servers(t, "a", "a", "a")
+	step("the way back from the middle of the roll", func(t *testing.T) {
+		h.deploy(t, "a", 0, fileA())
+		after := h.settled(t, "a", "a", "a")
 		require.Equal(t, before[:2], after[:2], "a server that never left the file does not restart")
 	})
 
 	step("a held roll is let go", func(t *testing.T) {
-		h.deploy(t, "b", 2, dropped(fileB()))
-		held := h.servers(t, "a", "a", "b")
-		h.deploy(t, "b", 0, dropped(fileB()))
-		after := h.servers(t, "b", "b", "b")
+		h.deploy(t, "b", 2, fileB())
+		held := h.settled(t, "a", "a", "b")
+		h.deploy(t, "b", 0, fileB())
+		after := h.settled(t, "b", "b", "b")
 		require.Equal(t, held[2], after[2], "the server that has the file does not restart")
 	})
 
 	step("back to a file whose object is gone, and forward again", func(t *testing.T) {
 		require.NoError(t, h.client.CoreV1().ConfigMaps(h.namespace).Delete(t.Context(), h.files["a"].ConfigMap, metav1.DeleteOptions{}))
-		h.deploy(t, "a", 0, dropped(fileA()))
-		h.servers(t, "a", "a", "a")
-		h.deploy(t, "b", 0, dropped(fileB()))
-		h.servers(t, "b", "b", "b")
+		h.deploy(t, "a", 0, fileA())
+		h.settled(t, "a", "a", "a")
+		h.deploy(t, "b", 0, fileB())
+		h.settled(t, "b", "b", "b")
 		require.NotContains(t, h.shared(t), "auth.conf")
 	})
 
 	step("a renewed certificate reaches each server by the reloader", func(t *testing.T) {
-		first, onlyFirst := kindCertificate(t)
-		renewed, onlyRenewed := kindCertificate(t)
+		first, onlyFirst := websocketTLSSecret(t)
+		renewed, onlyRenewed := websocketTLSSecret(t)
 		secrets := h.client.CoreV1().Secrets(h.namespace)
 		held, err := secrets.Create(t.Context(), &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, Data: first,
+			ObjectMeta: metav1.ObjectMeta{Name: kindTLSSecret}, Type: corev1.SecretTypeTLS, StringData: first,
 		}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		args := fileB()
 		args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: kindListener, TLSSecretName: kindTLSSecret}
-		h.deploy(t, "listener", 0, dropped(args))
+		h.deploy(t, "listener", 0, args)
 		before := h.servers(t, "listener", "listener", "listener")
 		present := func(what string, only *tls.Config) {
 			for i := range before {
@@ -477,7 +420,7 @@ func TestHubFileOnKubernetes(t *testing.T) {
 			}
 		}
 		present("the first certificate", onlyFirst)
-		held.Data = renewed
+		held.StringData = renewed
 		_, err = secrets.Update(t.Context(), held, metav1.UpdateOptions{})
 		require.NoError(t, err)
 		present("the renewed certificate", onlyRenewed)
@@ -487,21 +430,5 @@ func TestHubFileOnKubernetes(t *testing.T) {
 			after[i].Loaded = before[i].Loaded
 		}
 		require.Equal(t, before, after, "no server restarts for it, and each keeps its file and its accounts")
-	})
-
-	step("the way back to a file without accounts", func(t *testing.T) {
-		h.deploy(t, "flat", 0, flat())
-		h.servers(t, "flat", "flat", "flat")
-		require.Equal(t, old, h.shared(t))
-	})
-
-	step("a new hub that began with accounts goes back before anything updates it", func(t *testing.T) {
-		created := newKindHub(t, "envoy-new")
-		_, err := h.client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: created.namespace}}, metav1.CreateOptions{})
-		require.NoError(t, err)
-		created.deploy(t, "a", 0, fileA())
-		created.servers(t, "a", "a", "a")
-		created.deploy(t, "flat", 0, flat())
-		created.servers(t, "flat", "flat", "flat")
 	})
 }

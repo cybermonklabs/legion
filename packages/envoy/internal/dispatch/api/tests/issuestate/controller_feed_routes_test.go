@@ -5,7 +5,6 @@ package issuestate_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,12 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type feedMutationFixture struct {
@@ -35,14 +36,15 @@ func feedMutationFixtures() []feedMutationFixture {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		add(http.MethodPost, prefix+"/issues", exerciseFeedIssueCreate)
 		add(http.MethodPatch, prefix+"/issues/{key}", exerciseFeedIssuePatch)
-		add(http.MethodPost, prefix+"/issues/{key}/status-writes", exerciseFeedMarkedClose)
-		add(http.MethodPost, prefix+"/priorities", exerciseQuietPriorityCreate)
 		add(http.MethodPatch, prefix+"/priorities/{id}", exerciseFeedPriorityPatch)
-		add(http.MethodDelete, prefix+"/priorities/{id}", exerciseFeedPriorityDelete)
 	}
 	add(http.MethodPost, "/api/v1/issues/{key}/status-change", exerciseFeedStatusChange)
+	add(http.MethodPost, "/api/v2/issues/{key}/status-writes", exerciseFeedMarkedClose)
+	add(http.MethodPost, "/api/v2/priorities", exerciseQuietPriorityCreate)
+	add(http.MethodDelete, "/api/v2/priorities/{id}", exerciseFeedPriorityDelete)
 	add(http.MethodPost, "/api/v2/issues/{key}/close", exerciseFeedIssueClose)
 	add(http.MethodPost, "/api/v2/projects/{key}/legion-outages", exerciseFeedOutage)
+	add(http.MethodPost, "/api/internal/projects/{key}/outages", exerciseFeedOutage)
 	add(http.MethodPut, "/api/v2/going-runs/{id}/reversal", exerciseFeedGoingReversal)
 	return fixtures
 }
@@ -116,9 +118,14 @@ func TestControllerFeedMutationRouteCensus(t *testing.T) {
 	t.Logf("recognized %d mounted routes with HTTP fixtures: %v", len(inventory), inventory)
 }
 
+// TestControllerFeedMutationRoutes writes through each mounted route that creates or closes an
+// issue or changes a priority. Main's trigger gives each project the write affects exactly one
+// controller.feed, naming the issues the write touches and no priority, also when the write is
+// replayed; a refused close, a dry run, an outage join, a priority creation and an edit of a
+// priority's owner and description give none.
 func TestControllerFeedMutationRoutes(t *testing.T) {
 	t.Parallel()
-	rig := newFeedRig(t)
+	rig := newTriggerFeedRig(t)
 	for _, fixture := range feedMutationFixtures() {
 		t.Run(fixture.Method+" "+fixture.Pattern, func(t *testing.T) {
 			fixture.write(t, rig, fixture.MountedRoute)
@@ -140,69 +147,115 @@ func feedMutationVersion(route api.MountedRoute) string {
 	return version
 }
 
-func feedClosed(issue model.Issue, before string) model.ControllerFeedChange {
-	return model.ControllerFeedChange{Kind: "closed", Issue: issue.Key, Title: issue.Title, Before: &before, After: new("done")}
+type feedStep struct {
+	eventType, issue, text string
+}
+
+func requireFeedSequence(t *testing.T, database *store.Store, what string, since int64, project string, steps ...feedStep) {
+	t.Helper()
+	feeds := feedsSince(t, database, since)
+	if len(feeds) != 1 || len(feeds[project]) != len(steps) {
+		t.Fatalf("%s: feeds %+v, want %d to %s alone, one per source write", what, feeds, len(steps), project)
+	}
+	for i, step := range steps {
+		feed := feeds[project][i]
+		if source := sourceEventID(t, database, step.issue, step.eventType); feed.payload.Write.EventType != step.eventType || feed.payload.Write.EventID != source {
+			t.Errorf("%s: feed %d names the write %s %d, want %s %d of %s", what, i, feed.payload.Write.EventType, feed.payload.Write.EventID, step.eventType, source, step.issue)
+		}
+		requireFeedText(t, what, feed, step.text)
+	}
+}
+
+func requireOneIssueFeed(t *testing.T, database *store.Store, what string, since int64, eventType, project, issue, kind, text string) {
+	t.Helper()
+	feeds := requireOneFeedEach(t, database, what, since, eventType, sourceEventID(t, database, issue, eventType), kind, map[string][]string{project: {issue}})
+	requireFeedText(t, what, feeds[project], text)
+}
+
+// requirePriorityFeeds holds that the latest write of the priority id since wrote one feed to each
+// project of members, that says "A strategic priority of KEYS changed" of that project's issues
+// that serve it, holds each of those issues alone, and names neither the priority nor any of hidden.
+func requirePriorityFeeds(t *testing.T, database *store.Store, what string, since int64, id string, members map[string][]string, hidden ...string) {
+	t.Helper()
+	feeds := requireOneFeedEach(t, database, what, since, "priority.updated", latestPriorityWrite(t, database, id), "priority", members)
+	for project, feed := range feeds {
+		requireFeedText(t, what, feed, "A strategic priority of "+strings.Join(members[project], ", ")+" changed")
+		for _, change := range feed.payload.Changes {
+			if change != (model.ControllerFeedChange{Kind: change.Kind, Issue: change.Issue}) {
+				t.Errorf("%s: %s's feed holds the change %+v, want an issue alone", what, project, change)
+			}
+		}
+		requireFeedOmits(t, what, feed, append([]string{id}, hidden...)...)
+	}
+}
+
+func priorityRank(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var rank string
+	if err := database.Pool.QueryRow(t.Context(), `select attributes->>'rank' from priority_nodes where id = $1 and kind = 'priority'`, id).Scan(&rank); err != nil {
+		t.Fatalf("read the rank of priority %s: %v", id, err)
+	}
+	return rank
 }
 
 func exerciseFeedIssueCreate(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
 	priority := "create-membership-" + feedMutationVersion(route)
-	feedPriority(t, rig, priority, "The new issue serves this priority")
+	createFeedPriority(t, rig, priority, "The new issue serves this priority")
 	parent := rig.Issue(t, apitest.OtherControllerProject, "Parent of the new issue", map[string]any{"advances": []string{priority}})
 	for _, fields := range []map[string]any{{"parent": parent.Key}, {"external": "example/widgets-" + feedMutationVersion(route) + "#147"}} {
 		const title = "Issue filed through the selected route"
-		from := apitest.LastEventID(t, rig.Database)
+		since := newestEventID(t, rig.Database)
 		body := apitest.ControllerIssueBody(apitest.BrokerTestProject, title, fields)
 		created := apitest.CreatedIssue(t, "create the issue", sendFeedMutation(t, rig, route, "", body))
-		changes := []model.ControllerFeedChange{{Kind: "created", Issue: created.Key, Title: title, After: new("triage")}}
-		if fields["parent"] != nil {
-			changes = append(changes, feedMembership(created, priority, true))
-		} else {
+		if fields["external"] != nil {
 			replay := sendFeedMutation(t, rig, route, "", body)
 			apitest.RequireTaken(t, "import the same GitHub issue again", replay, http.StatusOK)
 			if again := apitest.DecodeBody[model.Issue](t, replay); again.Key != created.Key {
 				t.Fatalf("the repeated import returned %s, want %s", again.Key, created.Key)
 			}
 		}
-		requireFeedChanges(t, rig.Database, from, "issue.created", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: changes})
+		requireOneIssueFeed(t, rig.Database, "a create", since, "issue.created", apitest.BrokerTestProject, created.Key, "created", "Created "+created.Key+": "+title)
 	}
 }
 
 func exerciseFeedIssuePatch(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
 	const project = apitest.BrokerTestProject
 	version := feedMutationVersion(route)
-	priority, added := "patch-membership-"+version, "explicit-membership-"+version
-	feedPriority(t, rig, priority, "Priority inherited from a parent")
-	feedPriority(t, rig, added, "Priority explicitly served by the child")
-	parent := rig.Issue(t, project, "Priority inherited here", map[string]any{"priority": 3, "advances": []string{priority}})
+	inherited, added := "patch-membership-"+version, "explicit-membership-"+version
+	createFeedPriority(t, rig, inherited, "Priority inherited from a parent")
+	createFeedPriority(t, rig, added, "Priority explicitly served by the child")
+	parent := rig.Issue(t, project, "Priority inherited here", map[string]any{"priority": 3, "advances": []string{inherited}})
 	child := rig.Issue(t, project, "Issue changed through the selected PATCH", nil)
-	from := apitest.LastEventID(t, rig.Database)
-	apitest.RequireTaken(t, "gain the parent's level and membership", sendFeedMutation(t, rig, route, child.Key, map[string]any{"parent": parent.Key}), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "issue.updated", map[string][]model.ControllerFeedChange{
-		project: {feedLevel(child, "resolved_priority", nil, new("3")), feedMembership(child, priority, true)},
-	})
-	from = apitest.LastEventID(t, rig.Database)
-	apitest.RequireTaken(t, "add explicit priority membership", sendFeedMutation(t, rig, route, child.Key, map[string]any{"advances": []string{added}}), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "issue.updated", map[string][]model.ControllerFeedChange{
-		project: {feedMembership(child, added, true)},
-	})
-	from = apitest.LastEventID(t, rig.Database)
-	apitest.RequireTaken(t, "give the issue its own priority level", sendFeedMutation(t, rig, route, child.Key, map[string]any{"priority": 2}), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "issue.updated", map[string][]model.ControllerFeedChange{
-		project: {feedLevel(child, "priority", nil, new("2")), feedLevel(child, "resolved_priority", new("3"), new("2"))},
-	})
-	from = apitest.LastEventID(t, rig.Database)
-	apitest.RequireTaken(t, "close the issue", sendFeedMutation(t, rig, route, child.Key, map[string]any{"status": "done"}), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{project: {feedClosed(child, "triage")}})
+	patch := func(what string, fields map[string]any) int64 {
+		t.Helper()
+		since := newestEventID(t, rig.Database)
+		apitest.RequireTaken(t, what, sendFeedMutation(t, rig, route, child.Key, fields), http.StatusOK)
+		return since
+	}
+
+	since := patch("gain the parent's priority and membership", map[string]any{"parent": parent.Key})
+	requireOneIssueFeed(t, rig.Database, "a move under a parent", since, "issue.updated", project, child.Key, "level",
+		"The priority of "+child.Key+" is now P3\nThe strategic priorities of "+child.Key+" changed")
+
+	since = patch("serve a priority explicitly", map[string]any{"advances": []string{added}})
+	requireOneIssueFeed(t, rig.Database, "an explicit membership", since, "issue.updated", project, child.Key, "membership",
+		"The strategic priorities of "+child.Key+" changed")
+
+	since = patch("give the issue its own priority", map[string]any{"priority": 2})
+	requireOneIssueFeed(t, rig.Database, "an own priority", since, "issue.updated", project, child.Key, "level", "The own priority of "+child.Key+" is now P2")
+
+	since = patch("close the issue", map[string]any{"status": "done"})
+	requireOneIssueFeed(t, rig.Database, "a close", since, "issue.closed", project, child.Key, "closed", "Closed "+child.Key+": Issue changed through the selected PATCH")
 
 	t.Run("fold", func(t *testing.T) {
 		f := newFoldRig(t)
-		api.ServerDepsForTest(f.rig.Served).ControllerFeedWrites = true
-		issue := apitest.NewestEventPayload[model.IssueEventPayload](t, f.rig.Database, "issue.updated", f.child).Issue
-		from := apitest.LastEventID(t, f.rig.Database)
+		publishFeeds(t, f.rig.Database, project)
+		title := apitest.NewestEventPayload[model.IssueEventPayload](t, f.rig.Database, "issue.updated", f.child).Title
+		since := newestEventID(t, f.rig.Database)
 		for range 2 {
 			apitest.RequireTaken(t, "fold the child", f.owner.Send(t, route.Method, feedMutationPath(route, f.child), f.fold), http.StatusOK)
 		}
-		requireFeedChanges(t, f.rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{project: {feedClosed(issue, "testing")}})
+		requireOneIssueFeed(t, f.rig.Database, "a fold and its replay", since, "issue.closed", project, f.child, "closed", "Closed "+f.child+": "+title)
 	})
 	if route.Pattern == "/api/v2/issues/{key}" {
 		exerciseFeedStatusChange(t, rig, route)
@@ -210,137 +263,122 @@ func exerciseFeedIssuePatch(t *testing.T, rig *testserver.ControllerAPIRig, rout
 }
 
 func exerciseFeedStatusChange(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
+	const project = apitest.BrokerTestProject
 	if route.Method == http.MethodPost {
-		issue := rig.Issue(t, apitest.BrokerTestProject, "Close one issue through the status change form", nil)
-		from := apitest.LastEventID(t, rig.Database)
+		const title = "Close one issue through the status change form"
+		issue := rig.Issue(t, project, title, nil)
+		since := newestEventID(t, rig.Database)
 		apitest.RequireTaken(t, "apply the status change without options", sendFeedMutation(t, rig, route, issue.Key, map[string]any{"status": "done"}), http.StatusOK)
-		requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {feedClosed(issue, "triage")}})
+		requireOneIssueFeed(t, rig.Database, "a status change", since, "issue.closed", project, issue.Key, "closed", "Closed "+issue.Key+": "+title)
 	}
 	for _, option := range []string{"include_children", "unlink_children"} {
 		t.Run(option, func(t *testing.T) {
-			const project = apitest.BrokerTestProject
-			parent := rig.Issue(t, project, "Close the parent through the status change form", map[string]any{"priority": 3})
-			child := rig.Issue(t, project, "Apply the selected option to the child", map[string]any{"parent": parent.Key})
-			from := apitest.LastEventID(t, rig.Database)
+			const parentTitle, childTitle = "Close the parent through the status change form", "Apply the selected option to the child"
+			parent := rig.Issue(t, project, parentTitle, map[string]any{"priority": 3})
+			child := rig.Issue(t, project, childTitle, map[string]any{"parent": parent.Key})
+			since := newestEventID(t, rig.Database)
 			body := map[string]any{"status": "done", option: true, "dry_run": true}
 			apitest.RequireTaken(t, "preview the status change", sendFeedMutation(t, rig, route, parent.Key, body), http.StatusOK)
-			requireFeedChanges(t, rig.Database, from, "", nil)
+			requireNoFeeds(t, rig.Database, "a dry run", since)
 			delete(body, "dry_run")
 			apitest.RequireTaken(t, "apply the status change", sendFeedMutation(t, rig, route, parent.Key, body), http.StatusOK)
-			wantChild, childEvent := feedClosed(child, "triage"), "issue.closed"
+			first := feedStep{"issue.closed", child.Key, "Closed " + child.Key + ": " + childTitle}
 			if option == "unlink_children" {
-				wantChild, childEvent = feedLevel(child, "resolved_priority", new("3"), nil), "issue.updated"
+				first = feedStep{"issue.updated", child.Key, "The priority of " + child.Key + " is now none"}
 			}
-			requireFeedMutationWrites(t, project, feedEvents(t, rig.Database, from),
-				feedMutationWrite{childEvent, wantChild},
-				feedMutationWrite{"issue.closed", feedClosed(parent, "triage")},
-			)
+			requireFeedSequence(t, rig.Database, option, since, project, first, feedStep{"issue.closed", parent.Key, "Closed " + parent.Key + ": " + parentTitle})
 		})
 	}
 }
 
-type feedMutationWrite struct {
-	event  string
-	change model.ControllerFeedChange
-}
-
-func requireFeedMutationWrites(t *testing.T, project string, feeds []model.ControllerFeedEventPayload, writes ...feedMutationWrite) {
-	t.Helper()
-	if len(feeds) != len(writes) {
-		t.Fatalf("got %d feeds, want one per source write (%d): %+v", len(feeds), len(writes), feeds)
-	}
-	var previous int64
-	for i, write := range writes {
-		feed := feeds[i]
-		if feed.Project != project || feed.Write.EventType != write.event || !reflect.DeepEqual(feed.Changes, []model.ControllerFeedChange{write.change}) {
-			t.Fatalf("feed %d = %+v, want one %s copy in %s for %+v", i, feed, write.event, project, write.change)
-		}
-		if feed.Write.EventID <= previous {
-			t.Fatalf("feed %d claims source event %d after source event %d, want a later source event", i, feed.Write.EventID, previous)
-		}
-		previous = feed.Write.EventID
-	}
-}
-
 func exerciseFeedMarkedClose(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
-	issue := rig.Issue(t, apitest.BrokerTestProject, "Close through a marked status write", nil)
-	from := apitest.LastEventID(t, rig.Database)
+	const title = "Close through a marked status write"
+	issue := rig.Issue(t, apitest.BrokerTestProject, title, nil)
+	since := newestEventID(t, rig.Database)
 	writeID := uuid.NewString()
 	body := map[string]any{"status": "done", "expected_sequence": apitest.IssueLastSeq(t, rig.Database, issue.Key), "write_id": writeID}
 	apitest.RequireTaken(t, "close with the current sequence and a write ID", sendFeedMutation(t, rig, route, issue.Key, body), http.StatusOK)
 	if source := apitest.NewestEventPayload[model.IssueEventPayload](t, rig.Database, "issue.closed", issue.Key); source.WriteID != writeID {
 		t.Fatalf("source close carried write_id %q, want %q", source.WriteID, writeID)
 	}
-	requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {feedClosed(issue, "triage")}})
+	requireOneIssueFeed(t, rig.Database, "a marked close", since, "issue.closed", apitest.BrokerTestProject, issue.Key, "closed", "Closed "+issue.Key+": "+title)
 }
 
 func exerciseFeedIssueClose(t *testing.T, _ *testserver.ControllerAPIRig, route api.MountedRoute) {
 	t.Run("verified", func(t *testing.T) {
 		rig := testserver.NewCloseRig(t, "FEEDCLOSE")
-		api.ServerDepsForTest(rig.Served).ControllerFeedWrites = true
+		publishFeeds(t, rig.Database, rig.Project)
 		rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 		rig.ProtectedMerge(t, 70)
 		rig.Record(t, "k1", "pass", apitest.HeadCommit)
-		from := apitest.LastEventID(t, rig.Database)
+		since := newestEventID(t, rig.Database)
 		endpoint := core.ApiRoute{RouteRow: core.RouteRow{Method: route.Method, Pattern: feedMutationPath(route, rig.Issue)}}
-		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}
-		request := testserver.TourRequest{As: rig.Daemon, Body: body}
+		request := testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}}
 		first := rig.Serve(rig.Request(t, endpoint, request, ""))
 		testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest)
 		if again := rig.Serve(rig.Request(t, endpoint, request, "")); !sameCloseRecord(again, first) {
 			t.Fatalf("verified close replay answered %d %s, want %d %s", again.Code, again.Body, first.Code, first.Body)
 		}
-		issue := model.Issue{Key: rig.Issue, Title: "A verified close"}
-		requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{rig.Project: {feedClosed(issue, "triage")}})
+		requireOneIssueFeed(t, rig.Database, "a verified close and its replay", since, "issue.closed", rig.Project, rig.Issue, "closed", "Closed "+rig.Issue+": A verified close")
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		f := newFoldRig(t)
-		api.ServerDepsForTest(f.rig.Served).ControllerFeedWrites = true
+		publishFeeds(t, f.rig.Database, apitest.BrokerTestProject)
+		send := func(body map[string]any) *httptest.ResponseRecorder {
+			return f.owner.Send(t, route.Method, feedMutationPath(route, f.child), body)
+		}
+		cancel := func() map[string]any {
+			return map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child), "reason": "The parent cancels this work."}
+		}
+		since := newestEventID(t, f.rig.Database)
+		testserver.WantCloseRefused(t, send(cancel()), apicode.CloseChildOpen, f.grandchild)
+		requireNoFeeds(t, f.rig.Database, "a cancelled close refused for an open child", since)
+
 		f.rig.MoveAsPerson(t, f.grandchild, "done")
-		issue := apitest.NewestEventPayload[model.IssueEventPayload](t, f.rig.Database, "issue.updated", f.child).Issue
-		from := apitest.LastEventID(t, f.rig.Database)
-		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child), "reason": "The parent cancels this work."}
-		first := f.owner.Send(t, route.Method, feedMutationPath(route, f.child), body)
+		title := apitest.NewestEventPayload[model.IssueEventPayload](t, f.rig.Database, "issue.updated", f.child).Title
+		since = newestEventID(t, f.rig.Database)
+		body := cancel()
+		first := send(body)
 		testserver.WantClosed(t, first, core.CloseOutcomeClosedForTest)
-		if again := f.owner.Send(t, route.Method, feedMutationPath(route, f.child), body); !sameCloseRecord(again, first) {
+		if again := send(body); !sameCloseRecord(again, first) {
 			t.Fatalf("cancelled close replay answered %d %s, want %d %s", again.Code, again.Body, first.Code, first.Body)
 		}
-		requireFeedChanges(t, f.rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {feedClosed(issue, "testing")}})
+		requireOneIssueFeed(t, f.rig.Database, "a cancelled close and its replay", since, "issue.closed", apitest.BrokerTestProject, f.child, "closed", "Closed "+f.child+": "+title)
 	})
 }
 
 func exerciseFeedOutage(t *testing.T, _ *testserver.ControllerAPIRig, route api.MountedRoute) {
 	rig := testserver.NewOutageRig(t)
-	path := feedMutationPath(route, apitest.BrokerTestProject)
-	api.ServerDepsForTest(rig.Served).ControllerFeedWrites = true
-	from := apitest.LastEventID(t, rig.Database)
+	const project = apitest.BrokerTestProject
+	path := feedMutationPath(route, project)
+	publishFeeds(t, rig.Database, project)
+	since := newestEventID(t, rig.Database)
 	opened := rig.SendTo(t, route.Method, path, "open", apitest.OutageJoin(1, 11, "first", "Cannot start the first worker"))
 	apitest.RequireTaken(t, "open a new outage issue", opened, http.StatusOK)
-	issue := model.Issue{Key: apitest.DecodeBody[core.LegionOutageRecord](t, opened).Issue, Title: "Legion outage 1"}
-	requireFeedChanges(t, rig.Database, from, "issue.created", map[string][]model.ControllerFeedChange{
-		apitest.BrokerTestProject: {{Kind: "created", Issue: issue.Key, Title: issue.Title, After: new("triage")}},
-	})
-	from = apitest.LastEventID(t, rig.Database)
+	key := apitest.DecodeBody[core.LegionOutageRecord](t, opened).Issue
+	requireOneIssueFeed(t, rig.Database, "an outage opened", since, "issue.created", project, key, "created", "Created "+key+": Legion outage 1")
+
+	since = newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "join the existing outage", rig.SendTo(t, route.Method, path, "join", apitest.OutageJoin(1, 12, "second", "Cannot start the second worker")), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "", nil)
+	requireNoFeeds(t, rig.Database, "an outage join", since)
 	end := map[string]any{"action": "end", "item": 1, "effect": 13}
 	apitest.RequireTaken(t, "end the outage", rig.SendTo(t, route.Method, path, "end", end), http.StatusOK)
 	apitest.RequireTaken(t, "replay the ended effect under a new key", rig.SendTo(t, route.Method, path, "repeat-end", end), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "issue.closed", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {feedClosed(issue, "triage")}})
+	requireOneIssueFeed(t, rig.Database, "an outage ended and replayed", since, "issue.closed", project, key, "closed", "Closed "+key+": Legion outage 1")
 }
 
 func exerciseFeedGoingReversal(t *testing.T, _ *testserver.ControllerAPIRig, route api.MountedRoute) {
 	w := testserver.NewCommandWitness(t)
-	api.ServerDepsForTest(w.Server).ControllerFeedWrites = true
 	const project = apitest.CommandWitnessProject
-	parent := testserver.CreateTestIssue(t, w.Alice, project, "Tide forecast")
+	parent := testserver.CreateTestIssue(t, w.Alice, project, "Tide forecast") // the witness's project exists from here
+	publishFeeds(t, w.Db, project)
 	apitest.RequireCommandStatus(t, "give the parent a priority", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
 		"/api/v2/issues/"+parent, map[string]any{"priority": 3}, ""), http.StatusOK)
 	const childTitle, createdTitle = "Check pier depth", "Publish the sailing timetable"
-	child := model.Issue{Key: w.NewChild(t, childTitle, parent), Title: childTitle}
+	child := w.NewChild(t, childTitle, parent)
 	path, client := w.Propose(t, "File timetable work and detach the pier check",
 		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{"project": project, "title": createdTitle})},
-		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{"issue": child.Key, "parent": nil})},
+		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{"issue": child, "parent": nil})},
 	)
 	plan := w.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve both writes", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
@@ -350,8 +388,8 @@ func exerciseFeedGoingReversal(t *testing.T, _ *testserver.ControllerAPIRig, rou
 	if index < 0 {
 		t.Fatalf("the finished Going run did not create an open issue called %q: %+v", createdTitle, issues)
 	}
-	created := model.Issue{Key: issues[index].Key, Title: createdTitle}
-	from := apitest.LastEventID(t, w.Db)
+	created := issues[index].Key
+	since := newestEventID(t, w.Db)
 	for range 2 {
 		answer := httptest.NewRecorder()
 		w.Alice.ServeHTTP(answer, httptest.NewRequest(route.Method, feedMutationPath(route, plan.Run), nil))
@@ -361,66 +399,54 @@ func exerciseFeedGoingReversal(t *testing.T, _ *testserver.ControllerAPIRig, rou
 			t.Fatalf("reversal did not return both rows: %s", answer.Body)
 		}
 	}
-	requireFeedMutationWrites(t, project, feedEvents(t, w.Db, from),
-		feedMutationWrite{"issue.updated", feedLevel(child, "resolved_priority", nil, new("3"))},
-		feedMutationWrite{"issue.closed", feedClosed(created, "triage")},
+	requireFeedSequence(t, w.Db, "a Going reversal and its replay", since, project,
+		feedStep{"issue.updated", child, "The priority of " + child + " is now P3"},
+		feedStep{"issue.closed", created, "Closed " + created + ": " + createdTitle},
 	)
 }
 
 func exerciseQuietPriorityCreate(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
 	id := "quiet-create-" + feedMutationVersion(route)
-	from := apitest.LastEventID(t, rig.Database)
+	since := newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "create a named priority with no members", sendFeedMutation(t, rig, route, "", map[string]any{"id": id, "title": "New priority"}), http.StatusCreated)
-	if n := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = 'priority.updated' and payload->>'id' = $2 and payload->>'change' = 'created'`, from, id); n != 1 {
+	if n := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = 'priority.updated' and payload->>'id' = $2 and payload->>'change' = 'created'`, since, id); n != 1 {
 		t.Fatalf("priority create wrote %d ordinary events, want one", n)
 	}
-	requireFeedChanges(t, rig.Database, from, "", nil)
+	requireNoFeeds(t, rig.Database, "a priority creation", since)
 }
 
 func exerciseFeedPriorityPatch(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
 	id, anchor := "edit-"+feedMutationVersion(route), "first-"+feedMutationVersion(route)
-	feedPriority(t, rig, anchor, "Earlier priority")
-	feedPriority(t, rig, id, "Old name")
+	createFeedPriority(t, rig, anchor, "Earlier priority")
+	createFeedPriority(t, rig, id, "Old name")
+	members := map[string][]string{}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.OtherControllerProject} {
-		rig.Issue(t, project, "Issue serving the edited priority", map[string]any{"advances": []string{id}})
+		members[project] = []string{rig.Issue(t, project, "Issue serving the edited priority", map[string]any{"advances": []string{id}}).Key}
 	}
-	from := apitest.LastEventID(t, rig.Database)
+	since := newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "edit only the owner and description", sendFeedMutation(t, rig, route, id, map[string]any{"owner": "bob", "description": "New details."}), http.StatusOK)
-	requireFeedChanges(t, rig.Database, from, "", nil)
+	requireNoFeeds(t, rig.Database, "an edit of a priority's owner and description", since)
 
-	from = apitest.LastEventID(t, rig.Database)
+	since = newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "rename the priority", sendFeedMutation(t, rig, route, id, map[string]any{"title": "New name"}), http.StatusOK)
-	title := model.ControllerFeedChange{Kind: "priority", Priority: id, Title: "New name", Field: "title", Before: new("Old name"), After: new("New name")}
-	requireFeedChanges(t, rig.Database, from, "priority.updated", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {title}, apitest.OtherControllerProject: {title}})
+	requirePriorityFeeds(t, rig.Database, "a priority rename", since, id, members, "Old name", "New name")
 
-	rank := func() string {
-		t.Helper()
-		var result string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select attributes->>'rank' from priority_nodes where id = $1 and kind = 'priority'`, id).Scan(&result); err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
-	before := rank()
-	body := map[string]any{"rank": map[string]any{"before": anchor}}
-	from = apitest.LastEventID(t, rig.Database)
-	apitest.RequireTaken(t, "reorder the priority without renaming it", sendFeedMutation(t, rig, route, id, body), http.StatusOK)
-	after := rank()
+	before := priorityRank(t, rig.Database, id)
+	since = newestEventID(t, rig.Database)
+	apitest.RequireTaken(t, "reorder the priority without renaming it", sendFeedMutation(t, rig, route, id, map[string]any{"rank": map[string]any{"before": anchor}}), http.StatusOK)
+	after := priorityRank(t, rig.Database, id)
 	if after == "" || after >= before {
 		t.Fatalf("priority order moved from %q to %q, want an earlier rank", before, after)
 	}
-	change := model.ControllerFeedChange{Kind: "priority", Priority: id, Title: "New name", Field: "rank", Before: &before, After: &after}
-	requireFeedChanges(t, rig.Database, from, "priority.updated", map[string][]model.ControllerFeedChange{apitest.BrokerTestProject: {change}, apitest.OtherControllerProject: {change}})
+	requirePriorityFeeds(t, rig.Database, "a priority move", since, id, members, "New name", anchor, "Earlier priority")
 }
 
 func exerciseFeedPriorityDelete(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
 	id := "delete-" + feedMutationVersion(route)
 	const title = "Priority to be deleted"
-	feedPriority(t, rig, id, title)
-	rig.Issue(t, apitest.BrokerTestProject, "Issue serving the deleted priority", map[string]any{"advances": []string{id}})
-	from := apitest.LastEventID(t, rig.Database)
+	createFeedPriority(t, rig, id, title)
+	member := rig.Issue(t, apitest.BrokerTestProject, "Issue serving the deleted priority", map[string]any{"advances": []string{id}})
+	since := newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "delete a priority with a member", sendFeedMutation(t, rig, route, id, nil), http.StatusNoContent)
-	requireFeedChanges(t, rig.Database, from, "priority.updated", map[string][]model.ControllerFeedChange{
-		apitest.BrokerTestProject: {{Kind: "priority", Priority: id, Title: title, Field: "deleted", Before: new("live"), After: new("gone")}},
-	})
+	requirePriorityFeeds(t, rig.Database, "a priority deletion", since, id, map[string][]string{apitest.BrokerTestProject: {member.Key}}, title)
 }

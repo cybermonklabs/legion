@@ -5,7 +5,7 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
 	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
 	// stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+	SearchRecordMissing = shared("search record missing", SearchRecordNotFound)
 )
 
 var (
@@ -52,9 +52,6 @@ var (
 )
 
 var (
-	// SearchIntakeDestinationMoved is a Search capture's first message (POST
-	// /api/v2/issues/{key}/search-intake) whose session is not the configured one when the write commits.
-	SearchIntakeDestinationMoved = Condition{"the configured search intake session changed"}
 	// SearchIntakeReaderUnavailable is a Search capture's first message while the outbox holder is a
 	// relay that cannot read the search-intake reason.
 	SearchIntakeReaderUnavailable = Condition{"the outbox holder cannot relay search intake messages"}

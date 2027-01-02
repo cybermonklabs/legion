@@ -5,10 +5,10 @@
 # must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -276,7 +276,7 @@
+@@ -271,7 +271,7 @@
+ 				}
  			}
  		}
- 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 -		for _, read := range natsgrant.DispatchControlReads() {
 +		for _, read := range natsgrant.DispatchControlReads()[:1] {
  			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})

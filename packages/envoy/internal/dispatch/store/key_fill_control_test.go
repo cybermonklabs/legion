@@ -160,6 +160,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	changeRow(t, database, asksAsStepTwo)
 	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)

@@ -62,8 +62,8 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   await hand.grab();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -733,7 +733,8 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrites\/stream(?:\?|$)/u, (route) => {
+    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrite(?:\?|$)/u, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),
@@ -750,6 +751,36 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
     await expect(hand.question).toContainText(REWRITTEN);
     expect(refused).toBeGreaterThan(0);
   } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a decision block's rewrite, which the stand-in holds after its code.
+test("code in the draft of a decision block's rewrite is 12 px on lines of 20 px", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const rest = "The rest of the draft.";
+  const text = await keptRewrite(seeded.askId, (question) =>
+    question.replace(
+      QUESTION,
+      `${REWRITTEN}\n\n\`\`\`sh\nlegion status CORE\nlegion run CORE\n\`\`\`\n\n${rest}`
+    )
+  );
+  const rule = rewriteRule(text);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter: text.indexOf(rest) } }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "decision block", seeded);
+    await pressRewrite(page, hand, seeded.askId);
+    const code = hand.frame.locator("[data-dispatch-ask-question] pre");
+    await expect(code.locator("code")).toContainText("legion run CORE", { timeout: 20_000 });
+    await expect(code.locator("code")).toHaveCSS("font-size", "12px");
+    await expect(code).toHaveCSS("line-height", "20px");
+  } finally {
+    await resetFakeModel();
     await alice.close();
   }
 });

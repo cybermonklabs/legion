@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    An idle session's next message after a node loss now reaches the session within 15 s. The
+    lost pod's pull request stays on the session's consumer for up to 30 s while the server still
+    counts the lost connection, and the pod that took the lease over kept that consumer when no
+    message awaited an ack, so the request took the next message, which came back only after the
+    60 s ack wait and behind later ones. Where a pod took the lease from an expired record, as the
+    take-over after a node loss does, a relay that the gain of its receive term starts now makes
+    the session's consumer again at its ack floor where a pull request waits on it, until a restart
+    of that relay works, which ends the lost request; a consumer that the gain's list read with a
+    waiting request is not kept as listed. A term taken from a released record keeps the consumer
+    beside a request that waits, which is another listener's.
+time: 2026-12-31T23:46:35.000000000Z
+custom:
+    Issue: pr2404

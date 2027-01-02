@@ -1,0 +1,17 @@
+# nats-calls-removed-project-is-a-hidden-copy: the word that a project is gone counts as a hidden copy for the session that replaced its reader, and nobody hears that mail is missing.
+# package: ./internal/catchup/calls/
+# must fail: TestTheWordOfAGoneProjectIsALossForAnyOther
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -202,9 +202,8 @@
+ 		b.hidden = append(b.hidden, entry.Seq)
+ 	case copies.RemovedForAnother:
+ 		at := step.Position
+-		b.loses(mailrules.Gap{LastLost: entry.Seq, Since: int64(entry.Removed.FirstAt)}, &at)
+-		step.Disposition = "noted_fanout_gap"
+-		b.seen = append(b.seen, entry.Seq)
++		b.hidden = append(b.hidden, at.Seq)
++		step.Disposition = "hidden"
+ 	}
+ 	return judged.Disposition != ""
+ }

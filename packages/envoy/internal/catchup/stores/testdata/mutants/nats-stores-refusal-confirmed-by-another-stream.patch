@@ -1,0 +1,14 @@
+# nats-stores-refusal-confirmed-by-another-stream: the writes of a refusal take the confirmation of another stream.
+# package: ./internal/catchup/stores/
+# must fail: TestARefusalTakesOnlyAConfirmationOfTheLog/ENVOY_MAILBOXES
+--- a/packages/envoy/internal/catchup/stores/refusals.go
++++ b/packages/envoy/internal/catchup/stores/refusals.go
+@@ -47,7 +47,7 @@
+ 	}
+ 	defer cancel()
+ 	_, err = s.publish(publishing, bus.Stream, func(conn *nats.Conn) (uint64, error) {
+-		return kvpublish.Once(publishing, conn, bus.Stream, subject, id, value)
++		return kvpublish.Once(publishing, conn, "", subject, id, value)
+ 	})
+ 	var refused *jetstream.APIError
+ 	underWay := errors.As(err, &refused) && refused.ErrorCode == bus.StreamDuplicateInProcess

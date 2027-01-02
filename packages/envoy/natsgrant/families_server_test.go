@@ -86,11 +86,11 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
 		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.example", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.sign.example"},
-		"$KV.envoy_fanout.newest.>":                            {"$KV.envoy_fanout.newest.example"},
-		"$KV.envoy_fanout.behind.>":                            {"$KV.envoy_fanout.behind.example"},
+		"$KV.envoy_fanout.newest.>":                            {"$KV.envoy_fanout.newest.example", "$KV.envoy_fanout.newest.0.example"},
+		"$KV.envoy_fanout.behind.>":                            {"$KV.envoy_fanout.behind.example", "$KV.envoy_fanout.behind.0.example"},
 		"$KV.envoy_fanout.place.>":                             {"$KV.envoy_fanout.place.example"},
 		"$KV.envoy_fanout.owner.>":                             {"$KV.envoy_fanout.owner.example"},
-		"$KV.envoy_fanout.loss.>":                              {"$KV.envoy_fanout.loss.example"},
+		"$KV.envoy_fanout.loss.>":                              {"$KV.envoy_fanout.loss.example", "$KV.envoy_fanout.loss.log"},
 		"$KV.envoy_fanout.mail.>":                              {"$KV.envoy_fanout.mail.example"},
 		"$KV.envoy_fanout.projects.>":                          {"$KV.envoy_fanout.projects.example"},
 		"$KV.envoy_fanout.checkpoint.>":                        {"$KV.envoy_fanout.checkpoint.example"},
@@ -202,12 +202,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 	subjects := earlyFamilySubjects()
 	for _, row := range earlyFamilyRows() {
 		require.NotEmpty(t, subjects[row.deny], "no subject of %s", row.deny)
-		require.True(t, natsserver.SubjectMatchesFilter(subjects[row.deny][0], row.deny), "%s is outside %s", subjects[row.deny][0], row.deny)
-		for _, other := range earlyFamilyRows() {
-			if natsserver.SubjectMatchesFilter(subjects[row.deny][0], other.deny) {
-				require.True(t, natsserver.SubjectMatchesFilter(row.deny, other.deny), "%s, the sample of %s, is in %s too", subjects[row.deny][0], row.deny, other.deny)
-			}
+		for _, subject := range subjects[row.deny] {
+			require.True(t, natsserver.SubjectMatchesFilter(subject, row.deny), "%s is outside %s", subject, row.deny)
 		}
+		require.True(t, slices.ContainsFunc(subjects[row.deny], func(subject string) bool {
+			return !slices.ContainsFunc(earlyFamilyRows(), func(other earlyFamilyRow) bool {
+				return natsserver.SubjectMatchesFilter(subject, other.deny) && !natsserver.SubjectMatchesFilter(row.deny, other.deny)
+			})
+		}), "another row denies each sample of %s, so no refusal here shows that this row does", row.deny)
 	}
 	const notice, fence = "notifications.envoy.notice._.s", "notifications.envoy.kept.fence.r"
 
@@ -249,8 +251,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
-		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox,
-		"WithinProjects(Daemon)":            natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
+		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -388,8 +390,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"kind:" + natsgrant.KindRoleStorage: {
 			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
-			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.example",
+			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_outcomes.example",
 		},
+		"kind:" + natsgrant.KindFanout: {"notifications.legion.INFRA.wake", "notifications.legion.wake", "private.INFRA.notifications.legion.wake"},
 	} {
 		for _, subject := range written {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)

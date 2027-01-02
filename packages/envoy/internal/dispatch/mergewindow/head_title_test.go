@@ -258,10 +258,18 @@ func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
 	t.Parallel()
 	pull := func(number int, head, branch, base, rank string) PullRequest {
 		place := deliveryrank.Base{Board: rank}
+		baseHead := "base"
+		if base == "one" {
+			baseHead = "lower"
+		}
 		return PullRequest{
 			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
-			Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
-			Approvals: []Approval{{Reviewer: "alice", Commit: head}}, StackKnown: true,
+			Rank:       DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+			StackKnown: true,
+			GitHubReadiness: &GitHubReadiness{
+				Head: head, BaseRef: base, Base: baseHead, Review: "APPROVED", Conflict: MergeableYes,
+				Rules: &GitHubReadinessRules{Ref: "main", Checks: BranchRules{Read: true}},
+			},
 		}
 	}
 	lower, upper := pull(1, "lower", "one", "main", "50"), pull(2, "upper", "two", "one", "50")
@@ -299,5 +307,93 @@ func TestTheNewWordsOfANotJudgedTitlePatchThePostedRun(t *testing.T) {
 	creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
 	if len(creates) != 0 || len(patches) != 1 || patches[0].row.id != 7 || patches[0].verdict.Title != "Not judged: #15268 waits for the checks of #6887 at 534ef73" {
 		t.Fatalf("the plan creates %+v and patches %+v, want one patch of run 7 to the new title and no create", creates, patches)
+	}
+}
+
+// TestABaseConflictTitleKeepsToTheLimit: a pull request that conflicts with the default branch gets
+// a title within GitHub's 255 bytes whatever the branch's name, here a valid name of 120 bytes. A
+// short name stays in the title.
+func TestABaseConflictTitleKeepsToTheLimit(t *testing.T) {
+	t.Parallel()
+	verdicts := []PullRequestVerdict{{Number: 1, Kind: ConflictsWithBase}}
+	if got, want := headTitle(verdicts, "main", nil), "#1 conflicts with main: GitHub holds it until main is merged in"; got != want {
+		t.Fatalf("the title = %q; want %q", got, want)
+	}
+	if got := headTitle(verdicts, strings.Repeat("b", 120), nil); len(got) > maxTitleBytes || !strings.HasPrefix(got, "#1 conflicts with ") {
+		t.Fatalf("the title = %q (%d bytes); want the conflict of #1 within %d bytes", got, len(got), maxTitleBytes)
+	}
+}
+
+// TestASummaryKeepsEveryLineThatFits: where the lines of a head's pull requests fit in the summary,
+// the summary holds each of them, also a last line shorter than the note that counts lines left
+// out. Information then follows a line as far as the room left holds it: in full, else in brief,
+// else not at all.
+func TestASummaryKeepsEveryLineThatFits(t *testing.T) {
+	t.Parallel()
+	const short = "#2: short."
+	for fill := MaxSummaryBytes - len(settlementNotice) - 400; fill <= MaxSummaryBytes-len(settlementNotice); fill += 7 {
+		long := "#1 " + strings.Repeat("x", fill-len("#1 ")-len("\n\n")-len(short))
+		got := summary([]PullRequestVerdict{{Number: 1, Line: long}, {Number: 2, Line: short}})
+		if want := settlementNotice + long + "\n\n" + short; got != want {
+			t.Fatalf("lines of %d bytes in all: the summary of %d bytes ends %q; want both lines whole, %d bytes", fill, len(got), got[max(0, len(got)-200):], len(want))
+		}
+	}
+	info := PullRequestVerdict{Number: 3, Line: "#3: its line.", information: "As information only: " + strings.Repeat("i", 1000) + ".", informationBrief: "As information only: brief."}
+	for _, row := range []struct {
+		name string
+		room int
+		want string
+	}{
+		{"room for all of it", len(" ") + len(info.information), info.information},
+		{"room for the brief form only", len(info.information), info.informationBrief},
+		{"no room", len(info.informationBrief), ""},
+	} {
+		filler := "#4 " + strings.Repeat("x", MaxSummaryBytes-len(settlementNotice)-len(info.Line)-len("\n\n")-row.room-len("#4 "))
+		want := settlementNotice + info.Line
+		if row.want != "" {
+			want += " " + row.want
+		}
+		want += "\n\n" + filler
+		if got := summary([]PullRequestVerdict{info, {Number: 4, Line: filler}}); got != want {
+			t.Fatalf("%s: the summary of %d bytes starts %.200q; want %d bytes, starting %.200q", row.name, len(got), got[len(settlementNotice):], len(want), want[len(settlementNotice):])
+		}
+	}
+}
+
+// TestAQueueStayKeepsEveryLineThatFits: a run kept while a queue place is not read again gives its
+// reason first, and then the lines of its pull requests within the room left, so information gives
+// way before a line does.
+func TestAQueueStayKeepsEveryLineThatFits(t *testing.T) {
+	t.Parallel()
+	info := PullRequestVerdict{Number: 1, Line: "#1: its line.", information: "As information only: " + strings.Repeat("i", 1000) + ".", informationBrief: "As information only: brief."}
+	filler := "#2 " + strings.Repeat("x", MaxSummaryBytes-len(settlementNotice)-len(info.Line)-len(" ")-len(info.information)-len("\n\n")-100-len("#2 "))
+	v := HeadVerdict{PullRequests: []PullRequestVerdict{info, {Number: 2, Line: filler}}}
+	v.Summary = summary(v.PullRequests)
+	if !strings.Contains(v.Summary, info.information) {
+		t.Fatal("control: the summary of the head holds #1's information in full")
+	}
+	if got := queueStaySummary(v, []int{1}); len(got) > MaxSummaryBytes || !strings.Contains(got, info.Line) || !strings.HasSuffix(got, filler) {
+		t.Fatalf("the queue stay's summary of %d bytes ends %q; want both lines whole within %d bytes", len(got), got[max(0, len(got)-120):], MaxSummaryBytes)
+	}
+}
+
+// TestAConflictCountsTheFilesItDoesNotName: where git names fewer files than conflict, the line
+// counts the others, also where it names none.
+func TestAConflictCountsTheFilesItDoesNotName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		files []string
+		count int
+		want  string
+	}{
+		{nil, 0, "files git does not name"},
+		{nil, 1, "1 file that git does not name here"},
+		{nil, 4, "4 files that git does not name here"},
+		{[]string{"a.txt"}, 3, "`a.txt` and 2 more files"},
+		{[]string{"a.txt"}, 2, "`a.txt` and 1 more file"},
+	} {
+		if got := filesText(row.files, row.count); got != row.want {
+			t.Fatalf("filesText(%q, %d) = %q; want %q", row.files, row.count, got, row.want)
+		}
 	}
 }

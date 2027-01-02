@@ -3,17 +3,13 @@ package agentrun
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
-	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
@@ -31,7 +27,6 @@ type message struct {
 	turn    *turn
 	going   bool
 	steered bool
-	unsure  bool
 }
 
 func (a asked) firstWriter(m acphub.Message) string {
@@ -60,11 +55,14 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
+		case !a.admits():
+			a.mu.Unlock()
+			return answer, acphub.AdmissionClosed()
 		case a.free():
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
-			if a.stopHolds(m.ID) {
-				answer.Reason = legionacp.ReasonStopped
-			}
 			a.mu.Unlock()
 			return answer, nil
 		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
@@ -77,16 +75,18 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonCommand}, nil
 		}
-		if err := a.failure(a.journal.Steer(m.ID, m.Actor, wordsOf(m.Blocks))); err != nil {
+		sent, err := a.journal.Steer(m.ID, m.Actor, a.program.Size(m.Blocks))
+		if err := a.failure(err); err != nil {
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
 		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
 		a.messages[m.ID] = held
+		a.hears(m)
 		session := a.session
 		a.mu.Unlock()
 
-		err := session.Steer(a.life, m.Blocks, nil)
+		err = session.Steer(a.life, m.Blocks, map[string]any{legionacp.KeyMessageID: sent})
 		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
 		a.mu.Lock()
 		if took {
@@ -129,6 +129,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case a.free() && a.stopHolds(m.ID):
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
+		case !a.admits():
+			a.mu.Unlock()
+			return "", acphub.AdmissionClosed()
 		case a.free() && !a.owes():
 			held = &message{actor: m.Actor, blocks: m.Blocks}
 			a.messages[m.ID] = held
@@ -141,7 +144,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 				a.mu.Unlock()
 				return "", internal(err)
 			}
+			a.hears(m)
 		case t != nil:
+			t.busy = true
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": "session_busy", "turn": t.id})
 		default:
@@ -204,7 +209,7 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			}
 		case looked:
 			return false, internal(errors.New("the conversation cannot be read"))
-		case a.absent(launcherwire.TurnRequest{Message: m.ID, Blocks: m.Blocks}, saved):
+		case a.absent(m.ID):
 			if saved.Lost >= mostLost {
 				return false, a.refuse(m, legionacp.ReasonProgramDied)
 			}
@@ -250,13 +255,11 @@ func (r *runner) look(t *turn, id string) (shown, read bool) {
 	}
 	r.mu.Lock()
 	m := r.messages[id]
+	r.mu.Unlock()
 	if m == nil || m.turn != t {
-		r.mu.Unlock()
 		return false, true
 	}
-	s := r.steered(id, m)
-	r.mu.Unlock()
-	return r.find(s)
+	return r.find(id, nil)
 }
 
 func (r *runner) newestEnd() string {
@@ -287,7 +290,7 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	}
 	switch {
 	case looks >= missedLooks && read && id == t.message && r.hadPrompt(t, true):
-		return r.prove(r.promptOf(t), Place{}, true)
+		return r.prove(id, t, written{})
 	case m == nil:
 		return !named
 	case m.turn != t:
@@ -307,7 +310,9 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
-		r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		if !errors.Is(err, ErrAdmissionClosed) {
+			r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		}
 		return false
 	}
 	return true
@@ -343,11 +348,6 @@ func (r *runner) writer(id string) string {
 		return m.actor
 	}
 	return r.journal.Message(id).Actor
-}
-
-func wordsOf(blocks []acp.ContentBlock) string {
-	words, _ := json.Marshal(blocks)
-	return fmt.Sprintf("%x", sha256.Sum256(words))
 }
 
 func await(ctx context.Context, ready <-chan struct{}) *acp.RequestError {

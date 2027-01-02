@@ -28,6 +28,7 @@ import (
 )
 
 func TestWorkflowSnapshotReadsIssueStatusLabelsRankAndActiveBlockers(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
 	blocker := testserver.NewRule7Issue(t, rig, "Actual blocker")
@@ -126,42 +127,35 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 		http.StatusOK)
 }
 
-func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
+func TestACheckedAdmissionAnswersByItsBlocker(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
 	daemon := rig.Class("the project's daemon", rig.Daemon)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
 	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
-	judged := func(state string, want apitest.MatrixWant) {
+	send := func(state string, want apitest.CallWant) {
 		t.Helper()
 		var sequence int64
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
 			t.Fatal(err)
 		}
 		body := map[string]any{"expected_sequence": sequence, "check_admission": true}
-		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, body)
-		if step.Verdict != want.Verdict || step.Code != want.Code {
-			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
-		}
-		apitest.RequireStepAsCall(t, state, step, call, want)
+		call := rig.SendTo(t, daemon, "PATCH /api/v2/issues/{key}", key, body)
+		apitest.RequireCall(t, state, call, want)
 		answer := apitest.WantStatus(t, state+", sent again", rig.Serve(daemon.Request(t, http.MethodPatch, "/api/v2/issues/"+key, body)), call.Status)
 		contract.HoldStatusOrDefault(t, route, answer)
-		if want.Verdict != "denied" {
-			return
-		}
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != want.Code || refusal.Error != step.Message {
-			t.Errorf("%s: the call was refused %+v, want %s with the step's words %q", state, refusal, want.Code, step.Message)
-		}
 	}
-	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
+	send("an issue whose blocker is open", apitest.CallRefused("ISSUE_CHANGED"))
 	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
-	judged("an issue whose blocker is closed", apitest.WantAllowed())
+	send("an issue whose blocker is closed", apitest.CallTaken())
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			checkAdmissionStatusReplay(t, version)
 		})
 	}
@@ -388,27 +382,29 @@ func TestWorkflowSnapshotRetainsRoleOfNeverLaunchedCancelledTask(t *testing.T) {
 }
 
 func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
+	t.Parallel()
 	const firstURL = "https://github.com/acme/widgets/actions/runs/101/job/200"
 	const otherURL = "https://github.com/acme/widgets/actions/runs/102/job/201"
 	const firstJob = "Linux / verify (Go 1.27)"
 	const otherJob = "Linux / rerun"
-	jsonStringOrNull := func(value string) string {
-		t.Helper()
-		if value == "" {
-			return "null"
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded)
-	}
 	for _, item := range []struct{ name, logURL, job string }{
 		{"selected job and URL", firstURL, firstJob},
 		{"selected job without a URL", "", firstJob},
 		{"unavailable job and URL", "", ""},
 	} {
 		t.Run(item.name, func(t *testing.T) {
+			t.Parallel()
+			jsonStringOrNull := func(value string) string {
+				t.Helper()
+				if value == "" {
+					return "null"
+				}
+				encoded, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(encoded)
+			}
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			join := f.Take(t, "join", f.Team)
 			f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)

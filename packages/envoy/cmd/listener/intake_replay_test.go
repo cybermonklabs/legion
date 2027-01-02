@@ -58,7 +58,7 @@ func withIntakeReplayQueues(t *testing.T, test func(*testing.T, *queuetest.Fixtu
 	}
 }
 
-func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string) {
+func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string, opts ...webhook.GitHubOption) {
 	t.Helper()
 	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, gate.logger.Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
@@ -66,10 +66,15 @@ func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client
 		Slack:      &webhook.SlackWebhook{Secret: secret},
 		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, nil, nil, webhook.WithSlackClock(stamp), webhook.WithSlackAnswerClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	openWebhooks(gate, hooks, publisher, lane, ci, merge, nil, guard)
+	openWebhooks(gate, hooks, publisher, lane, ci, merge, nil, guard, opts...)
 }
 
 func startIntakeReplay(t *testing.T, gate *startingGate, stamp *clocktest.Fake, secret string, ci, other, failed queue.Queue) func() {
+	t.Helper()
+	return startIntakeReplayWithCI(t, gate, stamp, secret, reader.Lane{Queue: ci, InHand: 1}, other, failed)
+}
+
+func startIntakeReplayWithCI(t *testing.T, gate *startingGate, stamp *clocktest.Fake, secret string, ci reader.Lane, other, failed queue.Queue) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	done := make(chan struct{})
@@ -78,7 +83,7 @@ func startIntakeReplay(t *testing.T, gate *startingGate, stamp *clocktest.Fake, 
 		reader.New(reader.Config{
 			Handler: gate, Clock: clocktest.WithNow(clock.Real(), stamp.Now),
 			GitHubSecret: secret, SlackSecret: secret,
-			CI: reader.Lane{Queue: ci, InHand: 1}, Other: reader.Lane{Queue: other, InHand: 1}, Failed: failed,
+			CI: ci, Other: reader.Lane{Queue: other, InHand: 1}, Failed: failed,
 		}).Run(ctx)
 	}()
 	t.Cleanup(func() {
@@ -94,6 +99,7 @@ func startIntakeReplay(t *testing.T, gate *startingGate, stamp *clocktest.Fake, 
 type intakeReplayQueue struct {
 	queue.Queue
 	settled chan intakeReplaySettlement
+	batches chan int
 }
 
 type intakeReplaySettlement struct {
@@ -110,6 +116,12 @@ func (q *intakeReplayQueue) Take(ctx context.Context, most int) ([]queue.Taken, 
 	items, err := q.Queue.Take(ctx, most)
 	for i, item := range items {
 		items[i] = intakeReplayTaken{Taken: item, settled: q.settled}
+	}
+	if q.batches != nil && len(items) > 0 {
+		select {
+		case q.batches <- len(items):
+		default:
+		}
 	}
 	return items, err
 }
@@ -193,6 +205,11 @@ func wantIntakeHTTP(t *testing.T, server *httptest.Server, stored delivery.Store
 
 func openIntakeReplayCI(t *testing.T, client *bus.Client) *cistore.Store {
 	t.Helper()
+	if _, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Storage: nats.FileStorage, Replicas: 1, TTL: bus.CIStateBucketMaxAge,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	ci, err := cistore.Open(testwait.Context(t), client.Conn, logging.NewWithWriter("test", io.Discard), cistore.WithReplicas(1), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatal(err)
@@ -412,6 +429,84 @@ func TestIntakeReplaySharesRepeatGuardWithConcurrentHTTP(t *testing.T) {
 	})
 }
 
+type intakeReplayCopyPublisher struct {
+	*bus.Client
+	entered chan error
+	release chan struct{}
+	writes  atomic.Int32
+}
+
+func (p *intakeReplayCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, id string, published func(string, bool, bool, int)) (uint64, error) {
+	if stream != topology.CICopiesStream || p.writes.Add(1) != 1 {
+		return p.Client.PublishStoredEachWithin(ctx, item, stream, id, published)
+	}
+	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, id, published)
+	p.entered <- err
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-p.release:
+		return seq, err
+	}
+}
+
+func TestIntakeReplayConcurrentCheckRunCopiesPublishOnce(t *testing.T) {
+	t.Parallel()
+	stamp := clocktest.New(time.Now())
+	fixture := queuetest.NewPubSub(t, nil)
+	writer, work := fixture.Queue(t, "ci")
+	failed, _ := fixture.Queue(t, "failed")
+	taken := watchIntakeReplayQueue(work)
+	taken.batches = make(chan int, 1)
+
+	client := connectWebhookBus(t, testnats.URL(t))
+	for _, config := range []nats.StreamConfig{
+		{Name: topology.CICopiesStream, Subjects: []string{topology.CICopiesSubjects}},
+		{Name: topology.CIReceiptsStream, Subjects: []string{topology.CIReceiptsSubjects}},
+	} {
+		if _, err := client.JS().AddStream(&config, nats.Context(testwait.Context(t))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logger := logging.NewWithWriter("test", io.Discard)
+	var epoch ciCopyEpoch
+	epoch.logger = logger
+	if err := epoch.bind(testwait.Context(t), client.Conn); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &intakeReplayCopyPublisher{Client: client, entered: make(chan error, 1), release: make(chan struct{})}
+	gate := newStartingGate("webhook", logger)
+	openIntakeReplayRoutes(t, gate, client, publisher, nil, openIntakeReplayCI(t, client), nil, stamp, webhookSecret,
+		webhook.WithCICopies(true, epoch.Load, epoch.Read))
+
+	check := intakeGitHub("check_run", "concurrent-check-run", string(recordedDelivery(t, "check_run-completed")), stamp.Now())
+	putIntakeReplay(t, writer, check)
+	putIntakeReplay(t, writer, check)
+	stop := startIntakeReplayWithCI(t, gate, stamp, webhookSecret, reader.Lane{Queue: taken, InHand: 2}, nil, failed)
+	if n := testwait.Receive(t, "the first Pub/Sub pull", taken.batches); n != 2 {
+		t.Fatalf("first Pub/Sub pull took %d messages, want both copies in hand in the same response", n)
+	}
+	if err := testwait.Receive(t, "the first CI copy to store while holding its claim", publisher.entered); err != nil {
+		t.Fatal(err)
+	}
+	active := testwait.Receive(t, "the second copy's settlement during the first claim", taken.settled)
+	if active != (intakeReplaySettlement{id: check.ID()}) || publisher.writes.Load() != 1 {
+		t.Fatalf("second copy during the first claim settled as %+v after %d publish attempts, want give-back and just the first copy's attempt", active, publisher.writes.Load())
+	}
+	close(publisher.release)
+	taken.confirm(t, check.ID())
+	taken.confirm(t, check.ID())
+	stop()
+	if writes := publisher.writes.Load(); writes != 1 {
+		t.Errorf("the two queue copies made %d CI publication attempts, want one", writes)
+	}
+	for _, stream := range []string{topology.CICopiesStream, topology.CIReceiptsStream} {
+		if n := len(streamMessages(t, client.JS(), stream)); n != 1 {
+			t.Errorf("%s has %d messages, want one", stream, n)
+		}
+	}
+}
+
 func TestIntakeReplaySkipsSlackResendAnHourLaterAcrossRotation(t *testing.T) {
 	t.Parallel()
 	withIntakeReplayQueues(t, func(t *testing.T, fixture *queuetest.Fixture, stamp *clocktest.Fake) {
@@ -556,6 +651,9 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
 	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 	taken.confirm(t, eventID)
+	if err := merge.listener.Load().WorkPushes(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	raw, _, err := bucket.Get(mergestate.Key(pull))
 	if err != nil {

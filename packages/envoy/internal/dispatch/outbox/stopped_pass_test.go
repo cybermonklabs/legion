@@ -42,7 +42,7 @@ type stoppedPass struct {
 }
 
 func (p *stoppedPass) now() time.Time {
-	if p.reads.Add(1) > 1 {
+	if p.reads.Add(1) > 2 {
 		if p.parks.Add(1) == 1 {
 			p.parkedAfterAnswer.Store(p.sender.requestTaken(0))
 		}
@@ -932,10 +932,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				if row.pausesProbe {
 					p.sender.probing = make(chan struct{})
 				}
-				settled := func(string) {}
+				settled := func([]string) {}
 				if row.pausesSettle {
 					p.handOn = make(chan struct{})
-					settled = func(string) { <-p.handOn }
+					settled = func([]string) { <-p.handOn }
 					defer p.handForwardOn()
 				}
 				chains := row.chains(p)

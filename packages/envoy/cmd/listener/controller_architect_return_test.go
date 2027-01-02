@@ -101,7 +101,7 @@ func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
 	giveBack := proxy.Withhold("", "-NAK")
 	t.Cleanup(ack.Release)
 	t.Cleanup(giveBack.Release)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := firstReceiver.receive(t, 1)[0]
 	require.Equal(t, addressed.Sequence, frame.seq)
 	require.Equal(t, registration.Delivery.StreamID, frame.msg.Header.Get(bus.RelayHeaderStreamID))
@@ -256,7 +256,7 @@ func TestAWithheldArchitectCopyReturnsBeforeItsBrokerAcknowledgement(t *testing.
 			ack, nak := proxy.Withhold("", "+ACK"), proxy.Withhold("", "-NAK")
 			t.Cleanup(ack.Release)
 			t.Cleanup(nak.Release)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			require.Equal(t, visible.Sequence, receiver.noneBefore(t, marker).seq)
 
 			testwait.Eventually(t, "the relay to answer for the withheld architect copy", func() bool {
@@ -319,7 +319,7 @@ func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
 	require.Equal(t, frameDrops(withheldPrivateProject), rig.relays.privateWithholds(architect, msg))
 	ack := proxy.Withhold("", "+ACK")
 	t.Cleanup(ack.Release)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the ACK for the architect copy refused by project scope", ack.Held())
 	withheld := bus.ControllerArchitectReturnRequest{SessionID: architect, StreamID: streamID, Sequence: original.Sequence, PrivacyDenied: true}
 	require.Equal(t, withheld, testwait.Next(t, "the relay's return of the copy refused by project scope", &custody.returns, func(bus.ControllerArchitectReturnRequest) bool {
@@ -400,7 +400,7 @@ func TestAReturnedArchitectCopyStaysWithheldWhenOldScopeReturns(t *testing.T) {
 
 	firstAck := proxy.Withhold("", "+ACK")
 	t.Cleanup(firstAck.Release)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the first ACK to be held after the exact privacy return", firstAck.Held())
 	proxy.FreezeServerReplies()
 	t.Cleanup(proxy.Restore)
@@ -593,7 +593,7 @@ func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
 	marker := contracts.Envelope{Topic: contracts.LegacyAgentSubject(previous), Source: "agent", EventID: "before-gap", DedupeKey: "before-gap", Payload: "A deliberately addressed message"}
 	_, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
 	require.NoError(t, err)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	answered := receiver.noneBefore(t, marker)
 	receiver.reply(answered, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, previous, answered.seq)

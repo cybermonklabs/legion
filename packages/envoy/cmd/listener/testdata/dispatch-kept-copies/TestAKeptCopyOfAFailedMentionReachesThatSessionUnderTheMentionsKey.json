@@ -1,0 +1,22 @@
+{
+  "copies": [
+    {
+      "event_id": "dispatch-1",
+      "source": "dispatch",
+      "source_event_id": "1",
+      "topic": "notifications.role._.kept-for-the-mentioned-session",
+      "dedupe_key": "dispatch-1",
+      "issued_at": 0,
+      "controller_delivery": "routine",
+      "mention_dedupe_keys": {
+        "ses_mentioned_by_the_held_comment": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer"
+      },
+      "payload_summary": "T-1 comment created: @ses_mentioned_by_the_held_comment are you there?",
+      "payload": "{\"id\":1,\"issue_key\":\"T-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":null,\"author\":{\"id\":\"\",\"kind\":\"\"},\"body\":\"@ses_mentioned_by_the_held_comment are you there?\",\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":\"T-1\",\"mentions\":[{\"delivery\":\"steer\",\"session_id\":\"ses_mentioned_by_the_held_comment\",\"target\":\"session:ses_mentioned_by_the_held_comment\"}],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":true,\"suppressed_route\":\"role:kept-for-the-mentioned-session\",\"suppressed_route_session_id\":\"ses_mentioned_by_the_held_comment\",\"turn\":null},\"quiet\":false}",
+      "trace_id": "dispatch-1"
+    }
+  ],
+  "keys": {
+    "mention": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer"
+  }
+}

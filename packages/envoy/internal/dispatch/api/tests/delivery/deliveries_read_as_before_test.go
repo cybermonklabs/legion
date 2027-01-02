@@ -415,8 +415,8 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		}
 		if _, err := rig.database.Pool.Exec(context.Background(), `
 			update delivery_intents
-			set created_at = created_at - interval '25 hours',
-			    first_tried_at = first_tried_at - interval '25 hours',
+			set created_at = created_at - interval '73 hours',
+			    first_tried_at = first_tried_at - interval '73 hours',
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[])
 			  and state = 'pending'

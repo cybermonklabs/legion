@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -256,10 +257,15 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 
 func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return p.callIdentity(t, listenerListedSubject, method, path, body)
+}
+
+func (p *privateRig) callIdentity(t *testing.T, subject, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, listenerListedSubject))
+	request.Header.Set("Authorization", "Bearer "+p.issuer.token(t, subject))
 	recorder := httptest.NewRecorder()
 	p.identity.ServeHTTP(recorder, request)
 	return recorder
@@ -400,7 +406,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		token := rig.namedToken(privIntruder, "INFRA")
 		registration := rig.subscribe(t, token, privIntruder, topics...)
 		t.Logf("subscribe %v as the INFRA session: %d %s", topics, registration.Code, strings.TrimSpace(registration.Body.String()))
-		requireTopicRefusal(t, registration, edgeTopicNotInProject, privTopic)
+		requireTopicRefusal(t, registration, refusal.TopicNotInProject.String(), privTopic)
 		requireStatus(t, rig.subscribe(t, token, privIntruder, topics[1:]...), http.StatusOK, "the registration retaining the wildcard")
 	})
 	t.Run("public (control)", func(t *testing.T) {
@@ -420,7 +426,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
 			session := "ses_service_" + strings.ReplaceAll(name, " ", "_")
-			requireTopicRefusal(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), edgeTopicNotInProject, privTopic)
+			requireTopicRefusal(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), refusal.TopicNotInProject.String(), privTopic)
 			requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics[1:]...)), http.StatusOK, "the wildcard registration on "+name)
 		}
 		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration("ses_dispatch_registered", "epoch-1", topics...)), http.StatusOK, "Dispatch's registration")
@@ -475,7 +481,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		for _, lane := range lanes {
 			answer := publish(rig, intruder, lane)
 			t.Logf("publish to %s as the INFRA session: %d %s", lane, answer.Code, strings.TrimSpace(answer.Body.String()))
-			requireEdgeRefusal(t, answer, http.StatusForbidden, edgeTopicNotInProject, "the INFRA session's publish to "+lane)
+			requireEdgeRefusal(t, answer, http.StatusForbidden, refusal.TopicNotInProject.String(), "the INFRA session's publish to "+lane)
 		}
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the marker publish by Dispatch")
 	})
@@ -498,7 +504,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		standIn := startSessionStandIn(t, rig.url, privOwner, answerDone)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
-			requireEdgeRefusal(t, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), http.StatusForbidden, edgeTopicNotInProject, "the publish on "+name)
+			requireEdgeRefusal(t, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), http.StatusForbidden, refusal.TopicNotInProject.String(), "the publish on "+name)
 		}
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "Dispatch's publish")
 	})
@@ -588,7 +594,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
 				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(), name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
@@ -1095,7 +1101,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 	answer := rig.claimAs(t, intruder, privIntruder, privRole)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+	if !strings.Contains(answer.Body.String(), refusal.PrivateProjectsUnknown.String()) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }

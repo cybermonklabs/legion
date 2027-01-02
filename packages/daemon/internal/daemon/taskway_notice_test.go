@@ -44,13 +44,15 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold,
+	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold, nobodyWaits,
 		func(_ context.Context, msg notify.Message) error {
 			rig.sent = append(rig.sent, msg)
 			return nil
 		}, "S1", func() time.Time { return rig.at }, quietLogger())
 	return rig
 }
+
+func nobodyWaits(context.Context, []store.SavedTaskLaunch) (bool, error) { return false, nil }
 
 func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 	t.Helper()
@@ -81,8 +83,8 @@ func TestAnAgentIsToldOnceThatATaskWaitsAndAgainOnlyAfterTheGap(t *testing.T) {
 	if told.Target != startTaskSession || told.Payload == "" || !told.LiveOnly {
 		t.Fatalf("the notice = %+v, want the agent's own session, a payload and no handoff", told)
 	}
-	if !strings.Contains(told.Text, "`dispatch start-task`") {
-		t.Fatalf("the notice gives no command to read its task: %q", told.Text)
+	if !strings.Contains(told.Text, "`dispatch task start`") {
+		t.Fatalf("the notice gives no command to start its task: %q", told.Text)
 	}
 	var payload taskWaitingNotice
 	if err := json.Unmarshal([]byte(told.Payload), &payload); err != nil {

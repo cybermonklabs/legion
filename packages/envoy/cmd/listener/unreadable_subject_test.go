@@ -491,14 +491,14 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
-	lane := keptLane{role: role}
+	wait := keptLaneWait{lane: keptLane{role: role}, from: kept.sequence}
 	reads.Fail(bustest.SequenceRead, "", -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, wait, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, wait, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -1018,7 +1018,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 		t.Fatalf("the healed ordinary kept-copy mark = %t, a copy that reaches the role %t, %v; want no withdrawal mark on such a copy", mark, reaches, err)
 	}
 	reads.Fail(bustest.SequenceRead, "", -1)
-	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := harness.client.KeptCopyAt(testwait.Context(t), role, kept.sequence+1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("the real end past the kept copy = %v; want nats.ErrMsgNotFound", err)
 	}
 	requireNoUnreadableOwnerLine(t, logs.String()[before:])
@@ -1029,8 +1029,8 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 		t.Fatalf("keep the other role's copy: %v", err)
 	}
 	before = logs.Len()
-	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, otherRole, kept.sequence); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Fatalf("read the first role's sequence as another role = %v; want nats.ErrMsgNotFound", err)
+	if elsewhere, err := harness.client.KeptCopyAt(testwait.Context(t), otherRole, kept.sequence); err != nil || elsewhere.Refused == nil {
+		t.Fatalf("read the first role's sequence as another role = %+v, %v; want the message, refused as the other role's copy", elsewhere, err)
 	}
 	requireNoUnreadableOwnerLine(t, logs.String()[before:])
 	requireUnreadableOwnerMetrics(t, met, 0, 3)
@@ -1046,7 +1046,7 @@ func TestAKeptCopyReadNamesTheRoleItsCallerKnows(t *testing.T) {
 	if err := harness.client.JS().DeleteMsg(bus.Stream, kept.sequence, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("remove the first role's copy: %v", err)
 	}
-	if _, _, err := readKeptRoleAt(testwait.Context(t), harness.client, role, kept.sequence); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := harness.client.KeptCopyAt(testwait.Context(t), role, kept.sequence); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("read the removed copy = %v; want nats.ErrMsgNotFound", err)
 	}
 	reads.RequireNoSearch(t)

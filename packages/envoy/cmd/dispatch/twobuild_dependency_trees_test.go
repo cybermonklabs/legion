@@ -16,8 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -365,7 +365,7 @@ func (d projectDaemons) signs(t *testing.T, project, method, path string) http.H
 	t.Helper()
 	token := "daemon-of-" + project
 	answer := apitest.LiveNamedToken(d.caller.JKT())
-	answer.Session, answer.Scope, answer.Projects = core.LegionDaemonSessionPrefixForTest+project, ciphertoken.ScopeLegionStatus, []string{project}
+	answer.Session, answer.Scope, answer.Projects = core.LegionDaemonSessionPrefixForTest+project, cipheroauth.ScopeLegionStatus, []string{project}
 	d.broker.Says(token, answer)
 	signed := d.caller.Signed(t, method, daemonOrigin+path, token).Header
 	return http.Header{"Authorization": signed.Values("Authorization"), "Dpop": signed.Values("DPoP")}
@@ -525,7 +525,7 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 			}()
 			queuedBackend(t, builds.database, headPause, []string{headWriterApplication}, commitStatement)
 			requireBlockedByAlone(t, builds.database, "the admission", admissionPID, admissionPause)
-			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID, headPause)
+			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID(), headPause)
 
 			admits := func() {
 				endPause(t, admissionPause)

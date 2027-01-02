@@ -8,8 +8,8 @@
 // The launcher is the program that starts an agent and holds its conversation over ACP. It serves
 // one Unix socket for each agent, so the socket says which agent asks. An Envoy plugin asks for
 // turn, conversation and stop, and so does Envoy's tool server for a program without a plugin. The
-// dispatch command asks for agent, start-task and declare-wait. A session that no launcher started
-// has no socket, and works without it.
+// dispatch command asks for agent and declare-wait, and takes the agent's task from Dispatch
+// itself. A session that no launcher started has no socket, and works without it.
 //
 // The connection carries one JSON object on each line, in UTF-8. A line has no limit: an image is
 // part of its line. Each request has a new id, each line of an answer repeats it, and answers can
@@ -43,21 +43,16 @@ const RepeatAfter = 30000 * time.Millisecond
 // not-known.
 const StopTimeout = 3500 * time.Millisecond
 
-// How long the launcher waits for the daemon, before it answers start-task with wait, and
-// declare-wait with saved. The dispatch command waits a little longer than this.
-const DaemonTimeout = 30000 * time.Millisecond
-
 // One request on the connection.
 //
-// Each Request is a TurnRequest, ConversationRequest, StopRequest, AgentRequest, StartTaskRequest
-// or DeclareWaitRequest.
+// Each Request is a TurnRequest, ConversationRequest, StopRequest, AgentRequest or
+// DeclareWaitRequest.
 type Request interface{ isRequest() }
 
 func (TurnRequest) isRequest()         {}
 func (ConversationRequest) isRequest() {}
 func (StopRequest) isRequest()         {}
 func (AgentRequest) isRequest()        {}
-func (StartTaskRequest) isRequest()    {}
 func (DeclareWaitRequest) isRequest()  {}
 
 // DecodeRequest reads a Request. Its error is an *UnsupportedVersionError where the version is
@@ -68,7 +63,6 @@ func DecodeRequest(data []byte) (Request, error) {
 		choice[Request]{conversationRequestMembers, readAs[Request, ConversationRequest]},
 		choice[Request]{stopRequestMembers, readAs[Request, StopRequest]},
 		choice[Request]{agentRequestMembers, readAs[Request, AgentRequest]},
-		choice[Request]{startTaskRequestMembers, readAs[Request, StartTaskRequest]},
 		choice[Request]{declareWaitRequestMembers, readAs[Request, DeclareWaitRequest]},
 	)
 }
@@ -252,38 +246,6 @@ func (v AgentRequest) MarshalJSON() ([]byte, error) {
 		Kind string `json:"kind"`
 		fields
 	}{1, "agent", fields(v)})
-}
-
-// Asks whether the agent may start the task that waits for it. A repeat by the same launch of the
-// agent gives the same task. While a saved report has no final answer, the launcher first sends it
-// to Dispatch, and answers wait when it still has none. Otherwise the agent would get the same task
-// again and repeat its work.
-type StartTaskRequest struct {
-	// New for each request.
-	ID string `json:"id"`
-}
-
-var startTaskRequestMembers = []member{
-	{key: "v", required: true, values: []any{float64(1)}},
-	{key: "id", required: true},
-	{key: "kind", required: true, values: []any{"start-task"}},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *StartTaskRequest) UnmarshalJSON(data []byte) error {
-	type fields StartTaskRequest
-	return readObject("StartTaskRequest", data, startTaskRequestMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every StartTaskRequest has with the same value.
-func (v StartTaskRequest) MarshalJSON() ([]byte, error) {
-	type fields StartTaskRequest
-	return json.Marshal(struct {
-		V    int    `json:"v"`
-		Kind string `json:"kind"`
-		fields
-	}{1, "start-task", fields(v)})
 }
 
 // Tells the launcher of a saved wait. The command saves the wait as a SavedWait first, then sends
@@ -683,10 +645,8 @@ func DecodeAgentAnswer(data []byte) (AgentAnswer, error) {
 	)
 }
 
-// Which agent this is. The task_issue, task_key, team_run, attempt, launch and binding_id come
-// together, and are absent while the agent has no launch of a task. They are those of the last
-// may-start that the agent got since it was started, so a late report on older work cannot end a
-// newer attempt.
+// Which agent this is. Which task it has is in the file that TaskFile names, in the directory of
+// saved.
 type AgentIdentity struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -696,21 +656,6 @@ type AgentIdentity struct {
 	Role string `json:"role"`
 	// The ID of the agent's session.
 	Session string `json:"session"`
-	// The key of the issue of the task. It can be another one than issue, because a team can take a
-	// task of another issue. It is the issue of a saved request, and the one in the path of a report.
-	TaskIssue string `json:"task_issue,omitempty"`
-	// The key of the task in the plan of its issue. Dispatch wants it for a wait. A launcher that does
-	// not know it leaves it out.
-	TaskKey string `json:"task_key,omitempty"`
-	// The ID of the run of the team that took the task, a UUID. Dispatch wants it for a wait. A
-	// launcher that does not know it leaves it out.
-	TeamRun string `json:"team_run,omitempty"`
-	// The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.
-	Attempt string `json:"attempt,omitempty"`
-	// The number of this start of the agent for the attempt, from 1.
-	Launch uint64 `json:"launch,omitempty"`
-	// The ID by which Dispatch ties the launch to the session, a UUID.
-	BindingID string `json:"binding_id,omitempty"`
 	// The directory of the saved requests and their answers.
 	Saved string `json:"saved"`
 }
@@ -721,12 +666,6 @@ var agentIdentityMembers = []member{
 	{key: "issue"},
 	{key: "role", required: true},
 	{key: "session", required: true},
-	{key: "task_issue"},
-	{key: "task_key"},
-	{key: "team_run"},
-	{key: "attempt"},
-	{key: "launch", least: 1},
-	{key: "binding_id"},
 	{key: "saved", required: true},
 }
 
@@ -746,154 +685,11 @@ func (v AgentIdentity) MarshalJSON() ([]byte, error) {
 	}{"ok", fields(v)})
 }
 
-// An answer to start-task.
-//
-// Each StartTaskAnswer is a MayStart, MustWait, NoTask or VersionRefused.
-type StartTaskAnswer interface{ isStartTaskAnswer() }
-
-func (MayStart) isStartTaskAnswer()       {}
-func (MustWait) isStartTaskAnswer()       {}
-func (NoTask) isStartTaskAnswer()         {}
-func (VersionRefused) isStartTaskAnswer() {}
-
-// DecodeStartTaskAnswer reads a StartTaskAnswer.
-func DecodeStartTaskAnswer(data []byte) (StartTaskAnswer, error) {
-	return readOneOf("StartTaskAnswer", data, 0, []string{"state", "code"},
-		choice[StartTaskAnswer]{mayStartMembers, readAs[StartTaskAnswer, MayStart]},
-		choice[StartTaskAnswer]{mustWaitMembers, readAs[StartTaskAnswer, MustWait]},
-		choice[StartTaskAnswer]{noTaskMembers, readAs[StartTaskAnswer, NoTask]},
-		choice[StartTaskAnswer]{versionRefusedMembers, readAs[StartTaskAnswer, VersionRefused]},
-	)
-}
-
-// The agent may start this task. The daemon has checked that the project is not paused, Dispatch
-// has checked that the task and this launch of the agent are the current ones, and the daemon has
-// looked at the pause once more. The command now reads the task from Dispatch for this attempt and
-// launch, with the agent's login, and not for the ones of an earlier answer to agent. With that
-// read, Dispatch records that it gave the task to this launch. may-start alone is no such record:
-// until Dispatch has the read, the daemon sends its message again. The record does not prove that
-// the text arrived. When the answer to the read is lost, the command reads again and gets the same
-// text. When the command is gone too, the turn ends without a report, the daemon asks for it, and
-// the agent asks for start-task again. The read is POST
-// /api/v2/issues/{task_issue}/runs/{attempt}/launches/{launch}/task-text, with no body.
-type MayStart struct {
-	// The request that this answers.
-	ID string `json:"id"`
-	// The key of the task's issue.
-	Issue string `json:"issue"`
-	// The key of the task in the issue's plan.
-	Task string `json:"task"`
-	// The attempt that the daemon and Dispatch have just checked.
-	Attempt string `json:"attempt"`
-	// The launch that they have just checked, from 1.
-	Launch uint64 `json:"launch"`
-	// The binding of that launch.
-	BindingID string `json:"binding_id"`
-	// The path of the newest saved report of this attempt that an earlier launch made and that does
-	// not count: it came too late, or Dispatch refused it, or it has no final answer and nobody sends
-	// it any more. The answer of Dispatch lies beside it if there is one. Absent when there is none.
-	// The command names it before the text of the task, so that the agent checks the work that is
-	// there and does not do it again.
-	EarlierReport string `json:"earlier_report,omitempty"`
-	// The path of the newest saved wait of this attempt that an earlier launch made. That wait does
-	// not hold for this launch, also when Dispatch had accepted it. Absent when there is none. The
-	// command names it before the text of the task, so that the agent checks whether it still has to
-	// wait, and then declares the wait again.
-	EarlierWait string `json:"earlier_wait,omitempty"`
-}
-
-var mayStartMembers = []member{
-	{key: "id", required: true},
-	{key: "state", required: true, values: []any{"may-start"}},
-	{key: "issue", required: true},
-	{key: "task", required: true},
-	{key: "attempt", required: true},
-	{key: "launch", required: true, least: 1},
-	{key: "binding_id", required: true},
-	{key: "earlier_report"},
-	{key: "earlier_wait"},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *MayStart) UnmarshalJSON(data []byte) error {
-	type fields MayStart
-	return readObject("MayStart", data, mayStartMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every MayStart has with the same value.
-func (v MayStart) MarshalJSON() ([]byte, error) {
-	type fields MayStart
-	return json.Marshal(struct {
-		State string `json:"state"`
-		fields
-	}{"may-start", fields(v)})
-}
-
-// The agent has nothing to do now: the daemon is down or did not answer in time, the project is
-// paused, or a check could not be made. The daemon sends its message again.
-type MustWait struct {
-	// The request that this answers.
-	ID string `json:"id"`
-	// The reason, as a sentence for the agent.
-	Reason string `json:"reason"`
-}
-
-var mustWaitMembers = []member{
-	{key: "id", required: true},
-	{key: "state", required: true, values: []any{"wait"}},
-	{key: "reason", required: true},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *MustWait) UnmarshalJSON(data []byte) error {
-	type fields MustWait
-	return readObject("MustWait", data, mustWaitMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every MustWait has with the same value.
-func (v MustWait) MarshalJSON() ([]byte, error) {
-	type fields MustWait
-	return json.Marshal(struct {
-		State string `json:"state"`
-		fields
-	}{"wait", fields(v)})
-}
-
-// No task waits for the agent.
-type NoTask struct {
-	// The request that this answers.
-	ID string `json:"id"`
-}
-
-var noTaskMembers = []member{
-	{key: "id", required: true},
-	{key: "state", required: true, values: []any{"none"}},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *NoTask) UnmarshalJSON(data []byte) error {
-	type fields NoTask
-	return readObject("NoTask", data, noTaskMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every NoTask has with the same value.
-func (v NoTask) MarshalJSON() ([]byte, error) {
-	type fields NoTask
-	return json.Marshal(struct {
-		State string `json:"state"`
-		fields
-	}{"none", fields(v)})
-}
-
 // An answer to declare-wait.
 //
-// Each DeclareWaitAnswer is a WaitAnswered, WaitSaved, WaitRefused or VersionRefused.
+// Each DeclareWaitAnswer is a WaitSaved, WaitRefused or VersionRefused.
 type DeclareWaitAnswer interface{ isDeclareWaitAnswer() }
 
-func (WaitAnswered) isDeclareWaitAnswer()   {}
 func (WaitSaved) isDeclareWaitAnswer()      {}
 func (WaitRefused) isDeclareWaitAnswer()    {}
 func (VersionRefused) isDeclareWaitAnswer() {}
@@ -901,45 +697,10 @@ func (VersionRefused) isDeclareWaitAnswer() {}
 // DecodeDeclareWaitAnswer reads a DeclareWaitAnswer.
 func DecodeDeclareWaitAnswer(data []byte) (DeclareWaitAnswer, error) {
 	return readOneOf("DeclareWaitAnswer", data, 0, []string{"state", "code"},
-		choice[DeclareWaitAnswer]{waitAnsweredMembers, readAs[DeclareWaitAnswer, WaitAnswered]},
 		choice[DeclareWaitAnswer]{waitSavedMembers, readAs[DeclareWaitAnswer, WaitSaved]},
 		choice[DeclareWaitAnswer]{waitRefusedMembers, readAs[DeclareWaitAnswer, WaitRefused]},
 		choice[DeclareWaitAnswer]{versionRefusedMembers, readAs[DeclareWaitAnswer, VersionRefused]},
 	)
-}
-
-// Dispatch's final answer to the wait, from a launcher that still passes the wait on itself before
-// it answers. It goes away when the launcher answers saved at once. No command may rely on it.
-type WaitAnswered struct {
-	// The request that this answers.
-	ID string `json:"id"`
-	// The HTTP status of the answer.
-	Status int `json:"status"`
-	// The exact text of the answer.
-	Body string `json:"body"`
-}
-
-var waitAnsweredMembers = []member{
-	{key: "id", required: true},
-	{key: "state", required: true, values: []any{"answered"}},
-	{key: "status", required: true},
-	{key: "body", required: true},
-}
-
-// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
-// does not have. It ignores a field that it does not know.
-func (v *WaitAnswered) UnmarshalJSON(data []byte) error {
-	type fields WaitAnswered
-	return readObject("WaitAnswered", data, waitAnsweredMembers, (*fields)(v))
-}
-
-// MarshalJSON adds the fields that every WaitAnswered has with the same value.
-func (v WaitAnswered) MarshalJSON() ([]byte, error) {
-	type fields WaitAnswered
-	return json.Marshal(struct {
-		State string `json:"state"`
-		fields
-	}{"answered", fields(v)})
 }
 
 // The launcher has read the file. It says so at once, because it asks nobody. That does not mean
@@ -970,6 +731,136 @@ func (v WaitSaved) MarshalJSON() ([]byte, error) {
 	}{"saved", fields(v)})
 }
 
+// The name of the file with the agent's task, in the directory that agent names in saved. It holds
+// a TaskState. The dispatch command alone writes it, to a temporary name that it syncs and renames.
+// The launcher reads it at the end of each turn, and removes it before it starts the agent program
+// again, because a new start of the agent is a new launch. The file gives no right: Dispatch checks
+// each report and each wait.
+const TaskFile = "task.json"
+
+// What came of the last dispatch task start, which asks Dispatch for the task with GET
+// /api/internal/agents/{session_id}/task. When Dispatch had no task, the command leaves the file as
+// it is.
+//
+// Each TaskState is a TaskStarted or TaskFailed.
+type TaskState interface{ isTaskState() }
+
+func (TaskStarted) isTaskState() {}
+func (TaskFailed) isTaskState()  {}
+
+// DecodeTaskState reads a TaskState.
+func DecodeTaskState(data []byte) (TaskState, error) {
+	return readOneOf("TaskState", data, 0, []string{"state"},
+		choice[TaskState]{taskStartedMembers, readAs[TaskState, TaskStarted]},
+		choice[TaskState]{taskFailedMembers, readAs[TaskState, TaskFailed]},
+	)
+}
+
+// The task that Dispatch gave the agent. The command takes from here whose report or wait it saves.
+// When the agent ends a turn of itself and has saved no report for this launch, and no wait in that
+// turn, the launcher asks it for one.
+type TaskStarted struct {
+	// The key of the issue of the task. It can be another one than the agent's own, because a team can
+	// take a task of another issue.
+	Issue string `json:"issue"`
+	// The key of the task in the plan of its issue.
+	TaskKey string `json:"task_key"`
+	// The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.
+	Attempt string `json:"attempt"`
+	// The number of this start of the agent for the attempt, from 1.
+	Launch uint64 `json:"launch"`
+	// The ID by which Dispatch ties the launch to the session, a UUID.
+	BindingID string `json:"binding_id"`
+	// The ID of the run of the team that took the task, a UUID.
+	TeamRun string `json:"team_run"`
+	// The session that asked.
+	Session string `json:"session"`
+	// The clock when the command wrote the file, in UTC.
+	At time.Time `json:"at"`
+}
+
+var taskStartedMembers = []member{
+	{key: "state", required: true, values: []any{"started"}},
+	{key: "issue", required: true},
+	{key: "task_key", required: true},
+	{key: "attempt", required: true},
+	{key: "launch", required: true, least: 1},
+	{key: "binding_id", required: true},
+	{key: "team_run", required: true},
+	{key: "session", required: true},
+	{key: "at", required: true},
+}
+
+// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
+// does not have. It ignores a field that it does not know.
+func (v *TaskStarted) UnmarshalJSON(data []byte) error {
+	type fields TaskStarted
+	return readObject("TaskStarted", data, taskStartedMembers, (*fields)(v))
+}
+
+// MarshalJSON adds the fields that every TaskStarted has with the same value.
+func (v TaskStarted) MarshalJSON() ([]byte, error) {
+	type fields TaskStarted
+	return json.Marshal(struct {
+		State string `json:"state"`
+		fields
+	}{"started", fields(v)})
+}
+
+// Dispatch gave the agent no task, and not because none was ready. Over a TaskStarted the command
+// writes this only when Dispatch says that this launch was taken from the agent. It then keeps what
+// the TaskStarted said, and else the fields of the task are absent. The launcher asks the agent
+// once to try again.
+type TaskFailed struct {
+	// Why, in one sentence.
+	Reason string `json:"reason"`
+	// As in the TaskStarted that stood here.
+	Issue string `json:"issue,omitempty"`
+	// As in the TaskStarted that stood here.
+	TaskKey string `json:"task_key,omitempty"`
+	// As in the TaskStarted that stood here.
+	Attempt string `json:"attempt,omitempty"`
+	// As in the TaskStarted that stood here.
+	Launch uint64 `json:"launch,omitempty"`
+	// As in the TaskStarted that stood here.
+	BindingID string `json:"binding_id,omitempty"`
+	// As in the TaskStarted that stood here.
+	TeamRun string `json:"team_run,omitempty"`
+	// The session that asked.
+	Session string `json:"session"`
+	// The clock when the command wrote the file, in UTC.
+	At time.Time `json:"at"`
+}
+
+var taskFailedMembers = []member{
+	{key: "state", required: true, values: []any{"failed"}},
+	{key: "reason", required: true},
+	{key: "issue"},
+	{key: "task_key"},
+	{key: "attempt"},
+	{key: "launch", least: 1},
+	{key: "binding_id"},
+	{key: "team_run"},
+	{key: "session", required: true},
+	{key: "at", required: true},
+}
+
+// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
+// does not have. It ignores a field that it does not know.
+func (v *TaskFailed) UnmarshalJSON(data []byte) error {
+	type fields TaskFailed
+	return readObject("TaskFailed", data, taskFailedMembers, (*fields)(v))
+}
+
+// MarshalJSON adds the fields that every TaskFailed has with the same value.
+func (v TaskFailed) MarshalJSON() ([]byte, error) {
+	type fields TaskFailed
+	return json.Marshal(struct {
+		State string `json:"state"`
+		fields
+	}{"failed", fields(v)})
+}
+
 // The version of a saved request, in its v.
 const SavedVersion = 1
 
@@ -994,7 +885,8 @@ const SavedRequestBytes = 983040
 // The launcher deletes a report that counts, with its answer, when the daemon has saved the end of
 // the turn that carries its key. It deletes no request without a final answer at the end of a turn.
 // Each wait, and each report that does not count, stays until a report of the attempt counts, or
-// start-task gives another attempt.
+// TaskFile names another attempt. What counts for the launch that TaskFile names stays as long as
+// it does.
 //
 // Each SavedRequest is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }
@@ -1014,10 +906,10 @@ func DecodeSavedRequest(data []byte) (SavedRequest, error) {
 // A saved report. The dispatch command sends it to Dispatch once, with the worker's own login,
 // after it saved the file. What has no final answer after that, the launcher sends again to
 // Dispatch, with the same login, the same key and the same bytes: when the launcher starts, at each
-// end of a turn and before that end goes to the daemon, before it passes start-task on, when an
-// agent ends, and again after a growing delay, also in the middle of a turn and when no agent runs.
-// The daemon has no part in it. To correct a saved report, write a new file with a new key and
-// leave the original file as it was saved.
+// end of a turn and before that end goes to the daemon, when an agent ends, and again after a
+// growing delay, also in the middle of a turn and when no agent runs. The daemon has no part in it.
+// To correct a saved report, write a new file with a new key and leave the original file as it was
+// saved.
 //
 // A report counts only for its own launch, and no later launch sends it. A report that comes after
 // its launch is over gets a receipt too, with the status historical. That is final for the
@@ -1037,7 +929,7 @@ type SavedReport struct {
 	// report waits for the identity of its pull request. It is no fact of the report, and Dispatch
 	// takes a report without it too. The launcher adds nothing to a body that lacks it.
 	Body string `json:"body"`
-	// The key of the issue of the task, as task_issue in the answer to agent.
+	// The key of the issue of the task, as in TaskStarted.
 	Issue string `json:"issue"`
 	// The attempt that the report is for.
 	Attempt string `json:"attempt"`
@@ -1047,9 +939,15 @@ type SavedReport struct {
 	BindingID string `json:"binding_id"`
 	// The session of that launch.
 	Session string `json:"session"`
-	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-	// sends the requests of one launch in the order of this time.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+	// order only between two files without a number or with the same one.
 	SavedAt time.Time `json:"saved_at"`
+	// The place of this request in the order of the saves: one more than the greatest number in the
+	// directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+	// it, and the launcher sends requests in this order, which no step of the clock changes. Two
+	// commands that save at the same moment can take the same number. A file without one comes before
+	// each file that has one.
+	Number uint64 `json:"number,omitempty"`
 }
 
 var savedReportMembers = []member{
@@ -1065,6 +963,7 @@ var savedReportMembers = []member{
 	{key: "binding_id", required: true},
 	{key: "session", required: true},
 	{key: "saved_at", required: true},
+	{key: "number", least: 1},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -1091,7 +990,9 @@ func (v SavedReport) MarshalJSON() ([]byte, error) {
 //
 // Only a wait of the launch that declared it holds, and no later launch sends it. The launcher does
 // not send a wait when a later wait or report of the same launch is saved, or when its wake_at is
-// over.
+// over. It does not send a wait with own_job after the run has ended. The next start of the agent
+// waits for the answer to a report and for none to a wait, so when the launcher itself dies before
+// that answer, a new launch can begin before Dispatch has the wait.
 type SavedWait struct {
 	// A UUID, made once. It names the file, it is the Idempotency-Key of each send, and it is the ID
 	// of the wait in Dispatch.
@@ -1103,13 +1004,12 @@ type SavedWait struct {
 	Path string `json:"path"`
 	// The exact text of the request's body, so a repeat has the same bytes. It is a
 	// WorkflowWaitRequest of Dispatch's API with task_wait alone, which has the task_key and the
-	// team_run of the answer to agent.
+	// team_run of TaskStarted.
 	Body string `json:"body"`
-	// Whether the agent waits for a job of its own in this pod. The launcher reads it, and Dispatch
-	// does not get it. Such a wait keeps the pod awake, holds a planned replacement of the pod back
-	// for a limited time, and ends when the pod is replaced.
+	// Whether the agent waits for a job of its own in this pod. The launcher reads it here and not in
+	// the body. Such a wait is over when the program of the agent ends, because the job ends with it.
 	OwnJob bool `json:"own_job"`
-	// The key of the issue of the task, as task_issue in the answer to agent.
+	// The key of the issue of the task, as in TaskStarted.
 	Issue string `json:"issue"`
 	// The attempt that waits.
 	Attempt string `json:"attempt"`
@@ -1120,9 +1020,15 @@ type SavedWait struct {
 	// The session of that launch, also when another session runs now. Each send logs in as this
 	// session.
 	Session string `json:"session"`
-	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. The launcher
-	// sends the requests of one launch in the order of this time.
+	// The clock at the save, in UTC with milliseconds, such as 2026-12-28T06:52:42.318Z. It gives the
+	// order only between two files without a number or with the same one.
 	SavedAt time.Time `json:"saved_at"`
+	// The place of this request in the order of the saves: one more than the greatest number in the
+	// directory at the save, and 1 in an empty one. A later request of a launch ends the waits before
+	// it, and the launcher sends requests in this order, which no step of the clock changes. Two
+	// commands that save at the same moment can take the same number. A file without one comes before
+	// each file that has one.
+	Number uint64 `json:"number,omitempty"`
 }
 
 var savedWaitMembers = []member{
@@ -1139,6 +1045,7 @@ var savedWaitMembers = []member{
 	{key: "binding_id", required: true},
 	{key: "session", required: true},
 	{key: "saved_at", required: true},
+	{key: "number", least: 1},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract

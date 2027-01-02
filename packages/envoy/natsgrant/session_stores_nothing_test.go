@@ -17,7 +17,6 @@ import (
 var (
 	subjectsOutsideTheTable = map[string][]string{
 		bus.Stream:               bus.StreamCarriedSubjects(),
-		native.MailboxStream:     {"notifications.envoy.mailbox.>"},
 		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
 		topology.ControlStream:   {"notifications.envoy.control.>"},
 	}
@@ -74,7 +73,7 @@ func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 		builders = append(builders, builder)
 		require.Empty(t, storedBy(grant, stored), name)
 	}
-	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "NativeSession"}, builders)
+	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "SessionWatch", "NativeSession"}, builders)
 
 	presence, err := native.PresenceKeySubject("ses_a", "client-1")
 	require.NoError(t, err)

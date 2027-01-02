@@ -1,3 +1,4 @@
+import type { Agent } from "@legion/contracts";
 import {
   type QueryClient,
   QueryObserver,
@@ -16,8 +17,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
-
-import type { Agent } from "../../api/types";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import {
   type AgentRegistry,
