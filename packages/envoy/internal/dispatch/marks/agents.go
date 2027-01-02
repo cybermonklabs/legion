@@ -1,8 +1,3 @@
-// Package marks holds what a person marked. It is the only writer of the table user_agents, which has one row for each agent
-// that a person marked: how far they read the conversation with it, up to when they cleared it, and when they pinned it.
-//
-// login is the person's canonical login (model.CanonicalLogin), and the caller holds the lock of the person's marks. A time in
-// the future becomes the present time.
 package marks
 
 import (
@@ -11,7 +6,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ReadAgent writes that the person read the agent's conversation up to through. The time moves only forward.
+// ReadAgent writes that the person read the agent's conversation up to through. The time moves only forward, and a time in
+// the future becomes the present time. login is the person's canonical login (model.CanonicalLogin), and the caller holds the
+// lock of the person's marks.
 func ReadAgent(ctx context.Context, tx pgx.Tx, login, session string, through string) error {
 	_, err := tx.Exec(ctx, `
 		insert into user_agents as held (login, session_id, read_through)
@@ -22,6 +19,7 @@ func ReadAgent(ctx context.Context, tx pgx.Tx, login, session string, through st
 }
 
 // ClearAgent writes that the person cleared the agent's conversation up to before, also where they cleared more of it earlier.
+// A time in the future becomes the present time. ReadAgent says what holds for login and the lock.
 func ClearAgent(ctx context.Context, tx pgx.Tx, login, session string, before string) error {
 	_, err := tx.Exec(ctx, `
 		insert into user_agents (login, session_id, cleared_before)
@@ -31,7 +29,7 @@ func ClearAgent(ctx context.Context, tx pgx.Tx, login, session string, before st
 	return err
 }
 
-// PinAgent pins the agent for the person.
+// PinAgent pins the agent for the person. ReadAgent says what holds for login and the lock.
 func PinAgent(ctx context.Context, tx pgx.Tx, login, session string) error {
 	_, err := tx.Exec(ctx, `
 		insert into user_agents (login, session_id, pinned_at)
@@ -41,7 +39,8 @@ func PinAgent(ctx context.Context, tx pgx.Tx, login, session string) error {
 	return err
 }
 
-// UnpinAgent takes the person's pin from the agent, and the row with it where the pin is its only mark.
+// UnpinAgent takes the person's pin from the agent, and the row with it where the pin is its only mark. ReadAgent says what
+// holds for login and the lock.
 func UnpinAgent(ctx context.Context, tx pgx.Tx, login, session string) error {
 	_, err := tx.Exec(ctx, `
 		with gone as (
