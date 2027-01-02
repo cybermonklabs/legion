@@ -126,6 +126,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		claim = dispatchClaimKeyOf(slices.Values(facts.bodyTrailerLines()))
 	}
 	ids := facts.ids
+	eventAt := envelopeEventTime(payload["updated_at"], receivedAt(ctx))
 	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
@@ -136,7 +137,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		BaseSHA:  payload["base_sha"],
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
-		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
+		EventAt: eventAt, CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
 		eventOnly:      headEvent.eventOnly,

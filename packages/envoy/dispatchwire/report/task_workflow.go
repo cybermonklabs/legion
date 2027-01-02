@@ -534,7 +534,7 @@ type TaskAttempt struct {
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
 	RoundState        *TaskRoundState        `json:"round_state,omitempty"`
-	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	TestedCommit      string                 `json:"tested_commit,omitempty" description:"The commit whose checks decide a tester report. Dispatch uses the commit the report names. If a live report omits it, Dispatch uses the usable head recorded for the repository and pull request IDs of the pull request its launch names, at acceptance or from the first usable signed observation while the report waits. The field is empty while waiting for that head, and a later push cannot change it. If the launch names no pull request, an omitted commit uses the launch revision."`
 	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
 	PassStands        bool                   `json:"pass_stands"`

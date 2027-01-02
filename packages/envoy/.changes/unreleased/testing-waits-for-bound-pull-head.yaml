@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  When a tester whose launch names a pull request omits its commit and Dispatch has no valid, nonzero head for the exact repository and pull request IDs, Dispatch keeps the report waiting and tells the issue owner once. The first usable signed observation fixes the tested revision. Later pushes cannot move it.
+time: 2027-01-02T06:42:32Z
+custom:
+  Issue: INFRA-3570

@@ -1396,6 +1396,12 @@ func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *
 			attempt := f.Take(t, "test", f.Team)
 			worker := f.Worker(t, "session-tester")
 			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+			confirmed := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			placement := confirmed.LatestLaunch().Placement
+			if placement == nil || placement.RepositoryID != repositoryID || placement.PullID != pullID {
+				t.Fatalf("the tester confirmed a known pull without its immutable IDs: %+v", placement)
+			}
 			pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
 			fail := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
