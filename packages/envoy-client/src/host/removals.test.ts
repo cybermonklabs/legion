@@ -1414,6 +1414,15 @@ describe("the save of a list beside another process of the session", () => {
     expect([...askedAt.keys()].map((topic) => lastAskAt.get(topic))).toEqual([T0 + 5, T0 + 2]);
   });
 
+  test("gives a topic the time of its ask also where the process forgets that time before the write", async () => {
+    const { asks, writer, saved } = beside();
+    asks.set(TOPIC, T0 - 5);
+    const saving = writer.save({ topics: [TOPIC], asked: [TOPIC] });
+    asks.clear();
+    await saving;
+    expect(savedFollows(viewOf(saved)).lastAskAt.get(TOPIC)).toBe(T0 - 5);
+  });
+
   test("writes the lines of two asks at once, and a topic that nobody asked for has none", async () => {
     const appends: unknown[] = [];
     const asks = new Map([
@@ -1979,6 +1988,14 @@ describe("the time of a follow", () => {
       within: isFollowedAfter(turns, TOPIC, FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS),
       beyond: isFollowedAfter(turns, TOPIC, FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS - 1),
     }).toEqual({ within: false, beyond: true });
+  });
+
+  test("a topic that comes back has the start of its oldest ask since, also where that ask waited longer", () => {
+    const turns = createTopicTurns(() => FOLLOWED_AT);
+    turns.follow([TOPIC], FOLLOWED_AT - 1);
+    turns.follow([TOPIC], FOLLOWED_AT - 3);
+
+    expect(turns.ownAskAt(TOPIC, FOLLOWED_AT - 5)).toBe(FOLLOWED_AT - 3);
   });
 
   test("a follow that takes a restored topic's other spelling without a time keeps the restored time", () => {

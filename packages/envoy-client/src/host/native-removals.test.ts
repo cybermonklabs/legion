@@ -108,3 +108,15 @@ describe("a person's end of a subscription on native", () => {
     expect(agent.steps).toEqual(["list", "list", "list"]);
   });
 });
+
+test("an ask before Envoy's first list is saved with its own time, also where the process forgets that time before the write", async () => {
+  const world = new World();
+  const agent = new RemovalAgent(team);
+  agent.followed.ask([team]);
+  agent.removals.turns.follow([team], T0 - 5);
+  const { mail } = await opened(world, agent);
+  const saving = mail.change([{ topic: team, kind: "follow" }], agent.handOn);
+  agent.removals.turns.forgetFollowTimes();
+  await saving;
+  expect(savedFollows(await world.view()).lastAskAt.get(team)).toBe(T0 - 5);
+});

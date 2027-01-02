@@ -3,7 +3,8 @@ import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type FollowPayload, type HostRecord, hostRecord } from "./records";
-import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
+import { deterministicStore, found, BINDING as STORED, T0 } from "./records-test-fixtures";
+import { savedFollows, saveRepeatedAsk, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
 const LEFT = "notifications.team.left";
@@ -302,6 +303,40 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
       logged: 1,
     });
     expect(readFileSync(file, "utf8")).toBe('{"topics":["');
+  });
+});
+
+describe("the save of a repeated ask", () => {
+  const followed = { added: { topics: [NEW], asked: [NEW] }, removed: {} };
+  const left = { added: {}, removed: { topics: [NEW] } };
+  test.each([
+    {
+      where: "the saved ask is older",
+      askedAt: T0 + 2,
+      changes: [followed],
+      lines: 1,
+      time: T0 + 2,
+    },
+    { where: "a line has its time already", askedAt: T0, changes: [followed], lines: 0, time: T0 },
+    {
+      where: "the topic was left meanwhile",
+      askedAt: T0 + 2,
+      changes: [followed, left],
+      lines: 0,
+      time: undefined,
+    },
+  ])("writes $lines lines where $where", async ({ askedAt, changes, lines, time }) => {
+    const records = deterministicStore(false).open();
+    const saved = changes.map((change) =>
+      hostRecord(STORED, "follow-change", { operation: "change", ...change }, T0)
+    );
+    await records.append(STORED, saved);
+    await saveRepeatedAsk({ binding: STORED, records }, [NEW], askedAt);
+    const view = found(await records.read(STORED));
+    expect({
+      lines: view.records.length - saved.length,
+      time: savedFollows(view).lastAskAt.get(NEW),
+    }).toEqual({ lines, time });
   });
 });
 

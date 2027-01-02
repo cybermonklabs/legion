@@ -1478,5 +1478,18 @@ describe("a person's unsubscribe on the native path", () => {
         expect(await restarted("brought", host, "as a message", askedAt)).toEqual([]);
       })
     );
+
+    test(
+      "ends a topic that came with Envoy's list after it, in the process that got that list too",
+      inRow(async () => {
+        const { host, envoy } = await start("brought-here", new StandInEnvoy(), {});
+        await envoy.library.save({ list: { topics: FORMS, leavesOut: [], at: AT } });
+        await settle();
+        expect(keptIn(host)).toEqual(FORMS);
+        expect(await envoy.library.give("m-1", removalNotice(Date.now() - MINUTE))).toBe("handled");
+        await settle();
+        expect(keptIn(host)).toEqual([]);
+      })
+    );
   });
 });
