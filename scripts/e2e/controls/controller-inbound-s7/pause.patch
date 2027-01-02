@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -2573,6 +2573,13 @@
+@@ -2664,6 +2664,13 @@
  	if queued.Kind == "" {
  		return fmt.Errorf("controller notice row %d has no kind", row.ID)
  	}
@@ -11,10 +11,10 @@
 +		}
 +		return r.publishRestoredProjectNotice(ctx, row, decoded.(record.ControllerNotice), record.ClassWake)
 +	}
- 	class, _ := record.ControllerNoticeClass(queued.Kind)
- 	if class != record.ClassAlert {
- 		return nil
-@@ -2608,6 +2615,68 @@
+ 	switch queued.Kind {
+ 	case record.CoreObligationControllerNotice, record.ProductionCheckHeldNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice:
+ 		decoded, err := record.DecodeOutboxPayload(row)
+@@ -2718,6 +2725,69 @@
  		return notice.Reason
  	}
  	return notice.Reason + "\nnotice: " + string(encoded)
@@ -56,6 +56,7 @@
 +	}
 +	return nil
 +}
++
 +func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
 +	if r.pool == nil || r.records == nil {
 +		return errors.New("controller notice executor has no store to read the registered controller from")
@@ -85,14 +86,15 @@
  func holderNamed(holder notify.Holder) string {
 --- a/packages/daemon/internal/pause/pause.go
 +++ b/packages/daemon/internal/pause/pause.go
-@@ -160,11 +160,18 @@
+@@ -159,12 +159,19 @@
+ 	ctx = context.WithoutCancel(ctx)
  	s.mu.Lock()
  	defer s.mu.Unlock()
- 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
 +	tell, err := s.tellsController(ctx, by)
 +	if err != nil {
 +		return store.Pause{}, err
 +	}
+ 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
 +	if tell {
 +		req.Notice = pausedNotice
 +	}
