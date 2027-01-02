@@ -17,17 +17,19 @@ import (
 )
 
 const (
-	addLanes   = "ENVOY_TOPOLOGY_ADD_LANES"
-	listLane   = "notifications.envoy.list.*"
-	wakeLane   = "notifications.envoy.brokerwake.>"
-	noticeLane = "notifications.envoy.notice.>"
-	letterLane = "notifications.envoy.deadletter.*.*"
+	addLanes    = "ENVOY_TOPOLOGY_ADD_LANES"
+	listLane    = "notifications.envoy.list.*"
+	wakeLane    = "notifications.envoy.brokerwake.>"
+	noticeLane  = "notifications.envoy.notice.>"
+	letterLane  = "notifications.envoy.deadletter.*.*"
+	privateLane = "private.*.notifications.legion.wake"
 )
 
 func TestTopologyRefusesTheLanesSettingBeforeItConnects(t *testing.T) {
 	for _, row := range []struct{ lanes, set, says string }{
 		{listLane + ",notifications.envoy.list.>", "today", `names "notifications.envoy.list.>"`},
 		{"notifications.agent.>", "one", `names "notifications.agent.>"`},
+		{"private.>", "today", `names "private.>"`},
 		{listLane + ",", "today", `names ""`},
 		{listLane, "native", "belongs on today's servers, and the run is for --set native"},
 	} {
@@ -56,11 +58,11 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 	testnats.AwaitStreamCopies(t, h.admin, topology.MeasureStream, 3)
 	watch := h.watchWrites(t)
 	missing := setRun{code: 1}
-	for _, lane := range []string{listLane, wakeLane, noticeLane, letterLane} {
+	for _, lane := range []string{listLane, wakeLane, noticeLane, letterLane, privateLane} {
 		missing.stdout = append(missing.stdout, "stream ENVOY_NOTIFICATIONS lacks the lane "+lane)
 	}
 
-	t.Setenv(addLanes, strings.Join([]string{listLane, " " + wakeLane, noticeLane, letterLane}, ","))
+	t.Setenv(addLanes, strings.Join([]string{listLane, " " + wakeLane, noticeLane, letterLane, privateLane}, ","))
 	require.Equal(t, missing, h.run(t, "check", alone...))
 	absent := h.run(t, "apply", alone...)
 	require.Equal(t, 0, absent.code, absent.stderr)
@@ -77,10 +79,10 @@ func TestTopologyJudgesTheLogByTheNamedLanes(t *testing.T) {
 
 	log, err := h.admin.StreamInfo("ENVOY_NOTIFICATIONS", nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
-	log.Config.Subjects = append(log.Config.Subjects, listLane, wakeLane, noticeLane, letterLane)
+	log.Config.Subjects = append(log.Config.Subjects, listLane, wakeLane, noticeLane, letterLane, privateLane)
 	testnats.UpdateStream(t, h.admin, log.Config)
 	watch.take(t)
-	t.Setenv(addLanes, strings.Join([]string{letterLane, wakeLane, noticeLane, listLane}, ","))
+	t.Setenv(addLanes, strings.Join([]string{privateLane, letterLane, wakeLane, noticeLane, listLane}, ","))
 	require.Equal(t, setRun{}, h.run(t, "check", alone...))
 	require.Equal(t, setRun{}, h.run(t, "apply", alone...))
 	require.Empty(t, watch.take(t))

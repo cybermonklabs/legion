@@ -60,13 +60,14 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     prints a line that says so.
   ENVOY_TOPOLOGY_ADD_LANES names, comma-separated, lanes of that stream that apply adds and check
     wants, whatever --stores selects: notifications.envoy.list.*, notifications.envoy.notice.>,
-    notifications.envoy.deadletter.*.* and notifications.envoy.brokerwake.>. Any other name ends the
-    command with exit code 2 before it connects, and so does the setting with --set native. apply
-    takes the configuration from the stream's leader and sends it back with the lanes added and
-    nothing else changed; it updates only under a leader that has led for a minute, and runs again
-    until then. It removes no lane, also not one that a later run names no more. Where the hub has no
-    such stream, apply says so on standard error and is not failed by it. check prints each named
-    lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
+    notifications.envoy.deadletter.*.*, notifications.envoy.brokerwake.> and
+    private.*.notifications.legion.wake. Any other name ends the command with exit code 2 before it
+    connects, and so does the setting with --set native. apply takes the configuration from the
+    stream's leader and sends it back with the lanes added and nothing else changed; it updates only
+    under a leader that has led for a minute, and runs again until then. It removes no lane, also not
+    one that a later run names no more. Where the hub has no such stream, apply says so on standard
+    error and is not failed by it. check prints each named lane that the stream lacks as a
+    difference. Unset or empty, neither looks at that stream's lanes.
     Set it only once the hub's login level denies these lanes to every login but their writers.
   Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
     earlier releases. apply deletes it if it was never used, and prints a line that says so or why it

@@ -713,14 +713,16 @@ To see that, read `num_deleted` in the `state` of the stream's info; it is absen
 A number deleted among the newest 20,000 can hold up fan-out's first start until the stream's first number has passed it.
 
 The Job changes one more part of that configuration, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
-The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`.
+The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*`, `notifications.envoy.brokerwake.>` and `private.*.notifications.legion.wake`.
+The last one takes the wakes of a private project's Legion daemon.
 Follow this order on each hub:
 
 1. Update each auth service that answers the hub, since it gives the Job the right to update the stream.
    On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
-2. Raise the hub to [login level](#the-login-level) 1 or higher.
-   Each of these levels denies the four lanes to every login but those that write them.
-   Without it any client that may publish `notifications.>` can write them, and the services that read the lanes trust what they find.
+2. Raise the hub to [login level](#the-login-level) 1 or higher, and to 4 or higher before you name `private.*.notifications.legion.wake`.
+   Each of these levels denies the first four lanes to every login but those that write them, and each level from 4 on denies the last one too.
+   Without it any client that may publish on a lane's subjects can write it, and the services that read the lanes trust what they find.
+   A user with `permissions` of its own takes no deny from Envoy: where such a user may publish on a lane, add the lane to its `publish.deny`.
 3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener.
    An earlier listener lets a session follow the records of refused messages.
 4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job, and run it while no listener starts.
@@ -728,11 +730,13 @@ Follow this order on each hub:
 
 With `accountLayout: native` the Job waits here for the same release of the auth service as for `ENVOY_MAILBOXES`.
 
-The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), because the server would confirm a message of an added lane and not store it.
+The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), because the server would confirm a message of each of the first four lanes and not store it.
+There the session listener adds `private.*.notifications.legion.wake` at its start, unless it runs with `ENVOY_STREAMS_OPERATOR_MADE=1`.
 
 `envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
 A listener keeps the added lanes at its start.
 To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
+A listener that writes the stream adds `private.*.notifications.legion.wake` again at its next start, since each listener declares that subject itself.
 
 Where a run takes fan-out's readers of `ENVOY_NOTIFICATIONS`, `apply` also deletes the stream `ENVOY_CI_REVISIONS`, if it was never used.
 No release makes or reads this stream any more, and its byte limit still counts toward each server's store limit.

@@ -11,10 +11,11 @@ body: |-
   This is stream generation 11. Which start adds the subject to a stream that exists depends on the
   stream's retention: with `limits`, that of the first shared listener of this release, and with
   `interest`, that of the session listener, which has the retention durable. A listener with
-  `ENVOY_STREAMS_OPERATOR_MADE=1` adds nothing, and neither does the topology Job, whose table does not
-  hold this stream. Where no listener that can add the subject runs without that setting, start the
-  session listener of this release without it once, by the steps under "The stores that the Job does not
-  make" in `packages/envoy/infra/docs/nats-hub.md`. The stream must list the subject before a private
+  `ENVOY_STREAMS_OPERATOR_MADE=1` adds nothing, and the topology Job adds the subject only where
+  `ENVOY_TOPOLOGY_ADD_LANES` names it. Where no listener that can add the subject runs without that
+  setting, name the subject there, or start the session listener of this release without the setting
+  once, by the steps under "The stores that the Job does not make" in
+  `packages/envoy/infra/docs/nats-hub.md`. The stream must list the subject before a private
   project's roles move to the role service: until then a wake there is not stored, as before this
   release. A listener of an earlier release leaves the stream as it is from then on. The session
   listener's retention durable takes the generation's name, `keep-to-max-age-g11`, so a start deletes

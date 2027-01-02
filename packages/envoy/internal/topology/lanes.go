@@ -17,8 +17,9 @@ import (
 // covers, in one update that sends every other key back as the stream's leader holds it. Only a leader
 // that has led for settledTerm is trusted with that, as in Apply: until then the error is momentary.
 // found is false where the hub lacks the stream, which ApplyLanes does not make. A stream with interest
-// retention is refused: the durable that keeps each of its messages (bus.RetentionDurableConfig) covers
-// none of these lanes, so the server would confirm a message of theirs and not store it.
+// retention is refused: of these lanes, the durable that keeps each of its messages
+// (bus.RetentionDurableConfig) covers a private project's Legion wakes alone, so the server would confirm
+// a message of any other and not store it.
 func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []string) (changes []Change, found bool, err error) {
 	held, declared, found, err := readStream(ctx, conn, stream)
 	if err != nil || !found {
