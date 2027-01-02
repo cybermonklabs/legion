@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -97,7 +96,7 @@ func readsIssueKey(ctx context.Context, x dispatchcli.Exec, ref docref.Ref) (str
 		return ref.Issue, nil
 	}
 	var page dispatchwire.Page[issues.IssueAddress]
-	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: url.Values{"ref": {ref.External}}}, &page); err != nil {
+	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref.External}.Values()}, &page); err != nil {
 		return "", err
 	}
 	var keys []string

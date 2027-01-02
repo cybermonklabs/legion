@@ -8,40 +8,26 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
-
-type limitSet struct {
-	BlockUnits           int64 `json:"block_units"`
-	ItemBlocks           int64 `json:"item_blocks"`
-	AskUnits             int64 `json:"ask_units"`
-	AskQuestionUnits     int64 `json:"ask_question_units"`
-	ApprovalSummaryUnits int64 `json:"approval_summary_units"`
-	AskOptions           int64 `json:"ask_options"`
-	EventBodyUnits       int64 `json:"event_body_units"`
-	RequestBytes         int64 `json:"request_bytes"`
-	DocumentBytes        int64 `json:"document_bytes"`
-	HandoffBytes         int64 `json:"handoff_bytes"`
-}
 
 func runLimitList(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if x.DryRun() {
 		return readsDryRun(x)
 	}
-	var schema struct {
-		Limits json.RawMessage `json:"limits"`
-	}
+	var schema documents.SchemaLimits
 	if _, err := x.Step(ctx, "read-schema", dispatchcli.StepInput{}, &schema); err != nil {
 		return err
 	}
-	var limits limitSet
+	var limits documents.LimitSet
 	if len(schema.Limits) == 0 || string(schema.Limits) == "null" || json.Unmarshal(schema.Limits, &limits) != nil {
 		return invalidAnswer("the limits")
 	}
 	return x.Print(clikit.Resource, schema.Limits, formatLimits(limits))
 }
 
-func formatLimits(l limitSet) string {
+func formatLimits(l documents.LimitSet) string {
 	lines := []string{
 		fmt.Sprintf("One block of a body - a paragraph, list, quote, table or code block: %s characters (UTF-16 units).", limitCount(l.BlockUnits)),
 		fmt.Sprintf("Blocks in one body: %s.", limitCount(l.ItemBlocks)),

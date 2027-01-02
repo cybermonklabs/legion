@@ -1,16 +1,15 @@
 package projectcmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/access"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/wholelist"
@@ -18,86 +17,16 @@ import (
 
 const inboxHead = 80
 
-type inboxMe struct {
-	Cut *string `json:"cut"`
-}
-
-type inboxKey struct {
-	Key string `json:"key"`
-}
-
-type inboxAsk struct {
-	ID               string          `json:"id"`
-	Kind             string          `json:"kind"`
-	Question         *string         `json:"question"`
-	Issue            *inboxKey       `json:"issue"`
-	IssueKey         *string         `json:"issue_key"`
-	Document         *inboxDocument  `json:"document"`
-	WaitingOn        *string         `json:"waiting_on"`
-	SnoozedUntil     *string         `json:"snoozed_until"`
-	Priority         *int64          `json:"priority"`
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-	PriorityFrom     *string         `json:"priority_from"`
-}
-
-type inboxDocument struct {
-	Project string `json:"project"`
-	Slug    string `json:"slug"`
-}
-
-type inboxThread struct {
-	Kind      string         `json:"kind"`
-	ThreadID  string         `json:"thread_id"`
-	Subject   string         `json:"subject"`
-	EditedAt  *string        `json:"edited_at"`
-	DeletedAt *string        `json:"deleted_at"`
-	DeletedBy *issues.Actor  `json:"deleted_by"`
-	Issue     *inboxKey      `json:"issue"`
-	Document  *inboxDocument `json:"document"`
-	Session   *struct {
-		Name string `json:"name"`
-	} `json:"session"`
-	Reply struct {
-		Author    issues.Actor `json:"author"`
-		CreatedAt string       `json:"created_at"`
-	} `json:"reply"`
-	Ref string `json:"ref"`
-}
-
-type inboxPage struct {
-	Items []struct {
-		Kind   string       `json:"kind"`
-		Ask    *inboxAsk    `json:"ask"`
-		Thread *inboxThread `json:"thread"`
-	} `json:"items"`
-}
-
 type credentialRow struct {
-	RecordID       string          `json:"record_id"`
-	Kind           string          `json:"kind"`
-	Identifiers    []string        `json:"identifiers"`
-	DispatchScopes json.RawMessage `json:"dispatch_scopes"`
-	RequestedAt    string          `json:"requested_at"`
-	State          *string         `json:"state"`
-	ExpiresAt      *string         `json:"expires_at"`
-	Reason         *string         `json:"reason"`
-	Session        *struct {
-		Request    *string `json:"request"`
-		Enrollment *string `json:"enrollment"`
-	} `json:"session"`
-	ApproveURL *string `json:"approve_url"`
-	raw        json.RawMessage
+	access.CredentialRequest
+	raw json.RawMessage
 }
 
-func (r *credentialRow) UnmarshalJSON(b []byte) error {
-	type plain credentialRow
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*r = credentialRow(p)
-	r.raw = bytes.Clone(b)
-	return nil
+type inboxWithRequests struct {
+	Counts             json.RawMessage   `json:"counts,omitempty"`
+	CredentialRequests []json.RawMessage `json:"credential_requests"`
+	Items              json.RawMessage   `json:"items,omitempty"`
+	Total              json.RawMessage   `json:"total,omitempty"`
 }
 
 func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
@@ -114,7 +43,7 @@ func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 		}
 		return readsDryRun(x, readsInput{"as_of", named})
 	}
-	var me inboxMe
+	var me access.MeV2
 	if _, err := x.Step(ctx, "read-identity", dispatchcli.StepInput{}, &me); err != nil {
 		return err
 	}
@@ -127,11 +56,8 @@ func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if cut == "" {
 		requests, requestsErr = inboxCredentialRequests(ctx, x)
 	}
-	query := url.Values{"state": {"unread"}}
-	if cut != "" {
-		query.Set("as_of", cut)
-	}
-	var inbox inboxPage
+	var inbox access.InboxV2[[]access.InboxEntry[issues.Actor]]
+	query := access.InboxQuery{AsOfQuery: dispatchwire.AsOfQuery{AsOf: cut}, State: "unread"}.Values()
 	answer, err := x.Step(ctx, "read-inbox", dispatchcli.StepInput{Query: query}, &inbox)
 	if err != nil {
 		return err
@@ -147,7 +73,7 @@ func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if err != nil {
 		return err
 	}
-	text := formatInbox(inbox, requests, cut, x.Clock().Now())
+	text := formatInbox(inbox.Items, requests, cut, x.Clock().Now())
 	if cut != "" {
 		line := inboxLeftOut(cut, answer.Header.Values("Dispatch-As-Of-Absent"))
 		machine, _ := x.Command().Flags().GetBool("json")
@@ -163,10 +89,21 @@ func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 
 func inboxCredentialRequests(ctx context.Context, x dispatchcli.Exec) ([]credentialRow, error) {
 	read := func(ctx context.Context, limit, offset int) (wholelist.Page[credentialRow], error) {
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
-		var page wholelist.Page[credentialRow]
-		_, err := x.Step(ctx, "list-credential-request", dispatchcli.StepInput{Query: q}, &page)
-		return page, err
+		query := access.CredentialRequestsQuery{PageQuery: dispatchwire.PageQuery{Limit: limit, Offset: offset}}.Values()
+		var page access.CredentialRequestPage[access.CredentialRequest]
+		answer, err := x.Step(ctx, "list-credential-request", dispatchcli.StepInput{Query: query}, &page)
+		if err != nil {
+			return wholelist.Page[credentialRow]{}, err
+		}
+		var sent access.CredentialRequestPage[json.RawMessage]
+		if err := json.Unmarshal(answer.Body, &sent); err != nil || len(sent.Items) != len(page.Items) {
+			return wholelist.Page[credentialRow]{}, invalidAnswer("the credential requests")
+		}
+		rows := make([]credentialRow, len(page.Items))
+		for i, request := range page.Items {
+			rows[i] = credentialRow{CredentialRequest: request, raw: sent.Items[i]}
+		}
+		return wholelist.Page[credentialRow]{Items: rows, Total: page.Total}, nil
 	}
 	rows, err := wholelist.Read(ctx, read, func(r credentialRow) string { return r.RecordID }, wholelist.KeptChanging)
 	if err == nil {
@@ -190,26 +127,21 @@ func inboxBody(answer []byte, requests []credentialRow, read bool) ([]byte, erro
 	if !read {
 		return answer, nil
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(answer, &object); err != nil || object == nil {
+	var members *access.InboxV2[json.RawMessage]
+	if err := json.Unmarshal(answer, &members); err != nil || members == nil {
 		return nil, invalidAnswer("the inbox")
 	}
-	rows := make([]json.RawMessage, 0, len(requests))
+	body := inboxWithRequests{Counts: members.Counts, CredentialRequests: make([]json.RawMessage, 0, len(requests)), Items: members.Items, Total: members.Total}
 	for _, request := range requests {
-		rows = append(rows, request.raw)
+		body.CredentialRequests = append(body.CredentialRequests, request.raw)
 	}
-	joined, err := json.Marshal(rows)
-	if err != nil {
-		return nil, err
-	}
-	object["credential_requests"] = joined
-	return json.Marshal(object)
+	return json.Marshal(body)
 }
 
-func formatInbox(inbox inboxPage, requests []credentialRow, cut string, now time.Time) string {
-	var human, agent, later []inboxAsk
-	var threads []inboxThread
-	for _, item := range inbox.Items {
+func formatInbox(items []access.InboxEntry[issues.Actor], requests []credentialRow, cut string, now time.Time) string {
+	var human, agent, later []access.InboxAsk
+	var threads []access.InboxThread[issues.Actor]
+	for _, item := range items {
 		switch {
 		case item.Kind == "ask" && item.Ask != nil:
 			ask := *item.Ask
@@ -261,7 +193,7 @@ func formatInbox(inbox inboxPage, requests []credentialRow, cut string, now time
 	return strings.Join(lines, "\n")
 }
 
-func inboxSnoozed(ask inboxAsk, now time.Time) bool {
+func inboxSnoozed(ask access.InboxAsk, now time.Time) bool {
 	if ask.SnoozedUntil == nil {
 		return false
 	}
@@ -269,7 +201,7 @@ func inboxSnoozed(ask inboxAsk, now time.Time) bool {
 	return err == nil && at.After(now)
 }
 
-func inboxAskLine(ask inboxAsk, cut string) string {
+func inboxAskLine(ask access.InboxAsk, cut string) string {
 	label, ref := ask.ID, ask.ID
 	key := ""
 	if ask.Issue != nil {
@@ -292,7 +224,7 @@ func inboxAskLine(ask inboxAsk, cut string) string {
 	return fmt.Sprintf("- %s · %s · %s · %s · %s", label, inboxPriority(ask), ask.Kind, text, ref)
 }
 
-func inboxPriority(ask inboxAsk) string {
+func inboxPriority(ask access.InboxAsk) string {
 	if len(ask.ResolvedPriority) == 0 {
 		if ask.Priority == nil {
 			return "P-"
@@ -309,7 +241,7 @@ func inboxPriority(ask inboxAsk) string {
 	return text
 }
 
-func inboxThreadLine(thread inboxThread, now time.Time) string {
+func inboxThreadLine(thread access.InboxThread[issues.Actor], now time.Time) string {
 	label := thread.ThreadID
 	switch {
 	case thread.Kind == "agent" && thread.Session != nil:
@@ -386,8 +318,7 @@ func credentialPending(request credentialRow) bool {
 }
 
 func credentialLine(request credentialRow) string {
-	var scopes []string
-	signIn := len(request.DispatchScopes) > 0 && request.DispatchScopes[0] == '[' && json.Unmarshal(request.DispatchScopes, &scopes) == nil
+	signIn := request.DispatchScopes != nil
 	pending := credentialPending(request)
 	parts := []string{"- " + request.Kind}
 	if signIn {
@@ -395,7 +326,7 @@ func credentialLine(request credentialRow) string {
 	}
 	parts = append(parts, strings.Join(request.Identifiers, ", "))
 	if signIn {
-		asked := strings.Join(scopes, ", ")
+		asked := strings.Join(*request.DispatchScopes, ", ")
 		if asked == "" {
 			asked = "no scope"
 		}

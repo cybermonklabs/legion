@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
 )
@@ -20,13 +21,6 @@ const (
 	handoffPhaseRule = "phase is not a handoff phase: a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement"
 	handoffBodyRule  = `body is not one JSON object: a handoff body is a JSON object such as {"head":"<the commit your phase ended at>","note":"<one paragraph for the next role>"}`
 )
-
-type handoffSummary struct {
-	ID       string `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Phase    string `json:"phase"`
-	Version  int64  `json:"version"`
-}
 
 func runHandoffRecord(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	flags := x.Command().Flags()
@@ -52,12 +46,16 @@ func runHandoffRecord(ctx context.Context, x dispatchcli.Exec, _ []string) error
 	if json.Unmarshal([]byte(body), &object) != nil || object == nil {
 		return clikit.Usage(handoffBodyRule)
 	}
-	if x.DryRun() {
-		return readsDryRun(x, readsInput{"issue", readsIssueName(ref)}, readsInput{"phase", phase}, readsInput{"body", body})
-	}
 	identity, err := x.Session(ctx)
 	if err != nil {
 		return err
+	}
+	actor, err := dispatchcli.Actor(ctx, x)
+	if err != nil {
+		return err
+	}
+	if x.DryRun() {
+		return readsDryRun(x, readsInput{"issue", readsIssueName(ref)}, readsInput{"phase", phase}, readsInput{"body", body})
 	}
 	if identity.Session == "" {
 		return clikit.Failure(clikit.Problem{Code: "NO_SESSION", Applied: clikit.AppliedNo,
@@ -67,16 +65,8 @@ func runHandoffRecord(ctx context.Context, x dispatchcli.Exec, _ []string) error
 	if err != nil {
 		return err
 	}
-	actor, err := dispatchcli.Actor(ctx, x)
-	if err != nil {
-		return err
-	}
-	request := struct {
-		Actor *issues.Actor `json:"actor"`
-		Phase string        `json:"phase"`
-		Body  string        `json:"body"`
-	}{actor, phase, body}
-	var recorded handoffSummary
+	request := legion.HandoffWrite[issues.Actor]{Actor: actor, Phase: phase, Body: body}
+	var recorded legion.HandoffSummary[issues.Actor]
 	answer, err := x.Step(ctx, "create-handoff", dispatchcli.StepInput{Path: map[string]string{"key": key}, Body: request}, &recorded)
 	if err != nil {
 		return err
