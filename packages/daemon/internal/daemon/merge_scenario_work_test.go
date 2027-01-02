@@ -15,11 +15,10 @@ import (
 
 const noChangeInstruction = "Report a task with no changes without opening a pull request."
 
-// TestJoinsDeliverThroughTheirOwnMergeTask runs the merge scenario's plan on to its joins: d joins a
-// and the implementer that started on b's protected merge, and e joins d with another input and has
-// its own merge task. Only the two merge tasks open pull requests, and e's agent opens its pull
-// request on the commit that joins its reported inputs.
-func TestJoinsDeliverThroughTheirOwnMergeTask(t *testing.T) {
+// TestAJoinNamesTheWorkThatAProtectedMergeReleased runs the merge scenario's plan on to its first
+// join: d joins a and the implementer that started on b's protected merge. d starts on the two
+// reported inputs and joins exactly them, and only the merge task opens a pull request.
+func TestAJoinNamesTheWorkThatAProtectedMergeReleased(t *testing.T) {
 	t.Parallel()
 	s := newMergeScenario(t)
 	s.selectPlan(
@@ -27,9 +26,7 @@ func TestJoinsDeliverThroughTheirOwnMergeTask(t *testing.T) {
 		scenarioTask{id: "b", role: "implementer", reviewed: true},
 		scenarioTask{id: "m", role: "joiner", needs: []string{"b"}, merges: true, reviewed: true, body: "Deliver the work of b."},
 		scenarioTask{id: "c", role: "implementer", needs: []string{"m"}, reviewed: true},
-		scenarioTask{id: "f", role: "implementer", needs: []string{"b"}, reviewed: true},
 		scenarioTask{id: "d", role: "joiner", needs: []string{"a", "c"}, reviewed: true, body: "Join the work of a and c."},
-		scenarioTask{id: "e", role: "joiner", needs: []string{"d", "f"}, merges: true, reviewed: true, body: "Join the work of d and f."},
 	)
 	a := s.take("a", claim.RoleImplementer, "")
 	b := s.take("b", claim.RoleImplementer, "")
@@ -38,11 +35,6 @@ func TestJoinsDeliverThroughTheirOwnMergeTask(t *testing.T) {
 	bHead := s.produce("b", b, "b.txt")
 	reportedB := s.finish(b, bHead, 0)
 	s.review("b", reportedB, 0)
-	f := s.take("f", claim.RoleImplementer, "")
-	s.requireInputs("f", f, reportedB)
-	reportedF := s.finish(f, s.stack("f", f, bHead, "f.txt"), 0)
-	s.review("f", reportedF, 0)
-
 	m := s.take("m", claim.Role("joiner"), "")
 	mBranch := s.branchOf(m)
 	s.r.git.Run(s.r.repo.Dir(), "git", "update-ref", "refs/heads/"+mBranch, bHead)
@@ -59,39 +51,74 @@ func TestJoinsDeliverThroughTheirOwnMergeTask(t *testing.T) {
 	dHead := s.join("d", d, reportedA.Commit, reportedC.Commit)
 	reportedD := s.finish(d, dHead, 0)
 	s.review("d", reportedD, 0)
-	e := s.take("e", claim.Role("joiner"), "")
-	s.requireInputs("e", e, reportedD, reportedF)
-	if pulls := s.view().PullRequests; len(pulls) != 1 || pulls[0].Number != mPull {
-		t.Fatalf("before e joins its inputs the issue has pull requests %+v, want only m's #%d", pulls, mPull)
+	s.requireJoin(dHead, reportedA.Commit, reportedC.Commit, "a.txt", "b.txt", "c.txt")
+	view := s.view()
+	if len(view.PullRequests) != 1 || view.PullRequests[0].Number != mPull || view.PullRequests[0].Head != bHead ||
+		view.PullRequests[0].Merge != mMerge || !view.PullRequests[0].Protected {
+		t.Fatalf("the issue has pull requests %+v, want only m's protected delivery #%d of %s as %s", view.PullRequests, mPull, bHead, mMerge)
 	}
-	eHead := s.join("e", e, dHead, reportedF.Commit)
+	if writes := s.github.written(); len(writes) != 1 || writes[0].number != mPull {
+		t.Fatalf("protected writes %+v, want only m's", writes)
+	}
+}
+
+// TestAJoinWithItsOwnMergeTaskOpensThePullRequestOfItsJoinedInputs gives e, which joins d with
+// another checked input, its own merge task. e's agent opens the pull request on the commit that
+// joins its reported inputs, the non-merging tasks open none, and e's merger delivers it.
+func TestAJoinWithItsOwnMergeTaskOpensThePullRequestOfItsJoinedInputs(t *testing.T) {
+	t.Parallel()
+	s := newMergeScenario(t)
+	s.selectPlan(
+		scenarioTask{id: "a", role: "implementer", reviewed: true},
+		scenarioTask{id: "c", role: "implementer", reviewed: true},
+		scenarioTask{id: "f", role: "implementer", reviewed: true},
+		scenarioTask{id: "d", role: "joiner", needs: []string{"a", "c"}, reviewed: true, body: "Join the work of a and c."},
+		scenarioTask{id: "e", role: "joiner", needs: []string{"d", "f"}, merges: true, reviewed: true, body: "Join the work of d and f."},
+	)
+	reported := map[string]report.Receipt{}
+	for _, id := range []string{"a", "c", "f"} {
+		work := s.take(id, claim.RoleImplementer, "")
+		reported[id] = s.finish(work, s.produce(id, work, id+".txt"), 0)
+		s.review(id, reported[id], 0)
+	}
+	d := s.take("d", claim.Role("joiner"), "")
+	s.requireInputs("d", d, reported["a"], reported["c"])
+	dHead := s.join("d", d, reported["a"].Commit, reported["c"].Commit)
+	reportedD := s.finish(d, dHead, 0)
+	s.review("d", reportedD, 0)
+	e := s.take("e", claim.Role("joiner"), "")
+	s.requireInputs("e", e, reportedD, reported["f"])
+	if pulls := s.view().PullRequests; len(pulls) != 0 {
+		t.Fatalf("before e joins its inputs the issue has pull requests %+v, want none", pulls)
+	}
+	eHead := s.join("e", e, dHead, reported["f"].Commit)
 	ePull := s.openPull(s.branchOf(e), eHead)
 	reportedE := s.finish(e, eHead, ePull)
 	s.review("e", reportedE, ePull)
 	eMerge, _ := s.protectedMerge(s.mergerOf(e, eHead, ePull), eHead, ePull)
 
-	for head, parents := range map[string][]string{dHead: {reportedA.Commit, reportedC.Commit}, eHead: {dHead, reportedF.Commit}} {
-		if got := strings.Fields(s.r.git.Run(s.r.repo.Dir(), "git", "rev-list", "--parents", "-n", "1", head))[1:]; !slices.Equal(got, parents) {
-			t.Fatalf("join commit %s has parents %v, want the reported inputs %v", head, got, parents)
-		}
-	}
-	for _, path := range []string{"a.txt", "b.txt", "c.txt", "f.txt"} {
-		if !s.holds(eHead, path) || !s.holds(eMerge, path) {
-			t.Fatalf("e's pull request head %s or its merge %s lacks %s", eHead, eMerge, path)
-		}
-	}
+	s.requireJoin(dHead, reported["a"].Commit, reported["c"].Commit, "a.txt", "c.txt")
+	s.requireJoin(eHead, dHead, reported["f"].Commit, "a.txt", "c.txt", "f.txt")
 	view := s.view()
-	want := map[int][2]string{mPull: {bHead, mMerge}, ePull: {eHead, eMerge}}
-	if len(view.PullRequests) != len(want) {
-		t.Fatalf("the issue has pull requests %+v, want only the merge tasks' #%d and #%d", view.PullRequests, mPull, ePull)
+	if len(view.PullRequests) != 1 || view.PullRequests[0].Number != ePull || view.PullRequests[0].Head != eHead ||
+		view.PullRequests[0].Merge != eMerge || !view.PullRequests[0].Protected || view.PullRequests[0].Base != "main" {
+		t.Fatalf("the issue has pull requests %+v, want only e's protected delivery #%d of %s as %s", view.PullRequests, ePull, eHead, eMerge)
 	}
-	for _, pull := range view.PullRequests {
-		if at, found := want[pull.Number]; !found || pull.Head != at[0] || pull.Merge != at[1] || !pull.Protected || pull.Base != "main" {
-			t.Fatalf("pull request %+v is not a merge task's protected delivery of %v", pull, at)
+	if writes := s.github.written(); len(writes) != 1 || writes[0].number != ePull {
+		t.Fatalf("protected writes %+v, want only e's", writes)
+	}
+}
+
+func (s *mergeScenario) requireJoin(head, first, second string, paths ...string) {
+	t := s.t
+	t.Helper()
+	if got := strings.Fields(s.r.git.Run(s.r.repo.Dir(), "git", "rev-list", "--parents", "-n", "1", head))[1:]; !slices.Equal(got, []string{first, second}) {
+		t.Fatalf("join commit %s has parents %v, want the reported inputs %s and %s", head, got, first, second)
+	}
+	for _, path := range paths {
+		if !s.holds(head, path) {
+			t.Fatalf("join commit %s lacks %s", head, path)
 		}
-	}
-	if writes := s.github.written(); len(writes) != 2 || writes[0].number != mPull || writes[1].number != ePull {
-		t.Fatalf("protected writes %+v, want m's and then e's", writes)
 	}
 }
 
