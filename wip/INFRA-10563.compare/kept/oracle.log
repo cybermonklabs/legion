@@ -1,0 +1,22 @@
+Saved lockfile
+patched: /legion/scratch/tmp/impl/compare/node_modules/.bun/micromark@4.0.2
+oracle:  /legion/scratch/tmp/impl/oracle.FWVh
+  micromark@4.0.2
+  micromark-core-commonmark@2.0.3
+  micromark-extension-gfm-footnote@2.1.0
+  mdast-util-from-markdown@2.0.3
+
+patched against unpatched, 534s
+  chain          3262 documents, 0 differences
+  corpus         437 documents, 0 differences
+  corpus-errors  42 documents, 0 differences
+  deep           1 documents, 0 differences
+  fixture        437 documents, 0 differences
+  heavy          34 documents, 0 differences
+  indent         392 documents, 0 differences
+  lazy           1 documents, 0 differences
+  mixed          1 documents, 0 differences
+  spec           652 documents, 0 differences
+  total          5259 documents, 31554 comparisons, 0 differences
+
+ok in 535s

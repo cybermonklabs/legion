@@ -20035,8 +20035,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDelimitersInsideACodeSpanAreNeverCounted"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompare"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompareWithNoBase"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialDump"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeReadingsAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300	-
@@ -20399,7 +20397,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesATypedBlockWhole"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheDisplayEncodingWritesNoDefaultAttribute"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheGateAnswersAPanicInItsReParse"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheIssueAttributeIsUnknownToABuildOneVersionBack"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheManifestAsOfAnEarlierVersionDropsALaterChoiceAndItsVersions"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestTheParsedAndTheDecodedTableTreesAreEqual"]	300	-
