@@ -567,10 +567,6 @@ type liveRig struct {
 
 //nolint:paralleltest // it sets environment variables of the whole process (fixtureenv.Live).
 func TestStage4aSandboxRuntimeLive(t *testing.T) {
-	if err := deleteKeyDirsOfKilledRuns(keyDirBase); err != nil {
-		fmt.Printf("CHECK identity: FAIL: deleting the copied key of an earlier run that was killed: %v\n", err)
-		t.FailNow()
-	}
 	fixtureenv.Live(t)
 	env := readLiveEnv(t)
 	r := newLiveRig(t, env)

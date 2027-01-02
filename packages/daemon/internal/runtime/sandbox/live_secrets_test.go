@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -339,48 +338,44 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	if err != nil {
 		return err
 	}
+	copied := namelessFiles{dir: r.t.TempDir()}
+	defer copied.close()
+	for _, name := range []string{"key.pem", "enrollment"} {
+		raw, err := r.exec(worker, "cat", AgentSecretsKeyDir+"/"+name)
+		if err != nil {
+			return err
+		}
+		if err := copied.add(name, raw+"\n"); err != nil {
+			return err
+		}
+	}
+	devbox := func() (string, int) {
+		out, code := runAgentSecretsOnDevbox(r, &copied, "self", "--json")
+		return out, code
+	}
+	if out, code := devbox(); code != 0 || !strings.Contains(out, current) {
+		return fmt.Errorf("the copied key directory did not work from the devbox before the pod delete (exit %d: %s); the check cannot show the revocation", code, out)
+	}
+	note("harness", "devbox: agent-secrets self with the orphan's copied key → its enrollment (the accepted boundary: the key is the pod)")
 	oldUID, oldIncarnation := worker.loc.Sandbox.PodUID, worker.loc.Incarnation
-	err = withKeyDir(keyDirBase, func(copied string) error {
-		for _, name := range []string{"key.pem", "enrollment"} {
-			raw, err := r.exec(worker, "cat", AgentSecretsKeyDir+"/"+name)
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(copied, name), []byte(raw+"\n"), 0o600); err != nil {
-				return err
-			}
-		}
-		devbox := func() (string, int) {
-			out, code := runAgentSecretsOnDevbox(r, copied, "self", "--json")
-			return out, code
-		}
-		if out, code := devbox(); code != 0 || !strings.Contains(out, current) {
-			return fmt.Errorf("the copied key directory did not work from the devbox before the pod delete (exit %d: %s); the check cannot show the revocation", code, out)
-		}
-		note("harness", "devbox: agent-secrets self with the orphan's copied key → its enrollment (the accepted boundary: the key is the pod)")
-		mark := r.obs.mark()
-		if _, err := r.kubectl("delete", "pod", SandboxName(worker.token), "--wait=false"); err != nil {
-			return err
-		}
-		gone, ok := r.obs.await(mark, liveGoneLimit, func(o runtime.Observation) bool {
-			return o.Locator.Claim == worker.token && o.Locator.Incarnation == oldIncarnation && (o.Kind == runtime.Gone || o.Kind == runtime.NotRecordedProcess)
-		})
-		if !ok {
-			return fmt.Errorf("no gone observation for %s (pod uid %s) within %s", worker.token, short(oldUID), liveGoneLimit)
-		}
-		note("runtime", "observed %s process %s in pod uid %s: %s", worker.token, short(oldIncarnation), short(oldUID), gone.Kind)
-		if err := r.revoke(worker); err != nil {
-			return err
-		}
-		if out, code := devbox(); code == 0 || !strings.Contains(out, "PROOF_INVALID") {
-			return fmt.Errorf("the dead pod's key still works after revocation: exit %d: %s", code, out)
-		}
-		note("harness", "devbox: the same copied key after DELETE /v1/enrollments → PROOF_INVALID")
-		return nil
-	})
-	if err != nil {
+	mark := r.obs.mark()
+	if _, err := r.kubectl("delete", "pod", SandboxName(worker.token), "--wait=false"); err != nil {
 		return err
 	}
+	gone, ok := r.obs.await(mark, liveGoneLimit, func(o runtime.Observation) bool {
+		return o.Locator.Claim == worker.token && o.Locator.Incarnation == oldIncarnation && (o.Kind == runtime.Gone || o.Kind == runtime.NotRecordedProcess)
+	})
+	if !ok {
+		return fmt.Errorf("no gone observation for %s (pod uid %s) within %s", worker.token, short(oldUID), liveGoneLimit)
+	}
+	note("runtime", "observed %s process %s in pod uid %s: %s", worker.token, short(oldIncarnation), short(oldUID), gone.Kind)
+	if err := r.revoke(worker); err != nil {
+		return err
+	}
+	if out, code := devbox(); code == 0 || !strings.Contains(out, "PROOF_INVALID") {
+		return fmt.Errorf("the dead pod's key still works after revocation: exit %d: %s", code, out)
+	}
+	note("harness", "devbox: the same copied key after DELETE /v1/enrollments → PROOF_INVALID")
 	worker.state = stateDead
 	since := time.Now()
 	loc, err := r.resume(worker, worker.session)
@@ -421,9 +416,12 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	return nil
 }
 
-func runAgentSecretsOnDevbox(r *liveRig, keyDir string, args ...string) (string, int) {
+func runAgentSecretsOnDevbox(r *liveRig, copied *namelessFiles, args ...string) (string, int) {
 	cmd := exec.CommandContext(testwait.Context(r.t), r.env.agentSecretsBin, args...)
-	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+copied.dir)
+	if err := copied.passTo(cmd); err != nil {
+		return err.Error(), -1
+	}
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError
