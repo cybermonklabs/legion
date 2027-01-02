@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -255,7 +254,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		}
 		text := fmt.Sprintf("Every issue that blocked yours when you declared your wait %s is done or no longer blocks it: %s.\n"+
 			"You waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
-			wait.run.Wait.ID, cmp.Or(strings.Join(wait.run.Wait.Blockers, ", "), record.HiddenIssueWords), wait.run.Wait.WaitingOn)
+			wait.run.Wait.ID, strings.Join(wait.run.Wait.Blockers, ", "), wait.run.Wait.WaitingOn)
 		if err := e.wakeFromWait(ctx, tx, wait.issue, wait.run, text); err != nil {
 			return err
 		}
@@ -292,7 +291,7 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		} else if ended, err := r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err != nil {
 			return err
-		} else if !ended && run.Wait.Blockers != nil {
+		} else if !ended && len(run.Wait.Blockers) > 0 {
 			blocked = append(blocked, blockedWait{issue: issues[run.Ref.Issue()], run: run})
 		}
 	}
