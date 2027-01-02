@@ -686,10 +686,10 @@ func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	h, store, starts := endedWhileHeld(t)
 	store.refusal = nil
-	refusals := 1
+	holding, asked := true, 0
 	h.m.deps.CheckProcessStart = func(context.Context, Claim) error {
-		if refusals > 0 {
-			refusals--
+		asked++
+		if holding {
 			return errReleaseHolds
 		}
 		return nil
@@ -698,7 +698,12 @@ func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
 	if err := h.handle(TriesGoOn{Claim: h.token}); err != nil && !wait.OnlyRoutine(err) {
 		t.Fatalf("the tries going on returned %v, want nothing or the process start check's wait", err)
 	}
+	h.advance(testProbe)
 	h.wantStarts(h.token, starts)
+	if asked == 0 {
+		t.Fatal("the process start check was never asked")
+	}
+	holding = false
 	for range 20 {
 		if h.starts(h.token) > starts {
 			break
@@ -707,9 +712,8 @@ func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
 	}
 
 	h.wantStarts(h.token, starts+1)
-	if refusals != 0 {
-		t.Fatal("the process start check was never asked")
-	}
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts+1)
 }
 
 func TestTheTriesGoingOnLeaveARunningClaimAlone(t *testing.T) {
