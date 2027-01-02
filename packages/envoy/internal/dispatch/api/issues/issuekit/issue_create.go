@@ -456,13 +456,14 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	}, nil)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
+		b.Queue("", store.LimitSaveLocks)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		return CreatedIssue{}, err
+		return CreatedIssue{}, valueLockRefusal(err)
 	}
 	if trees != nil {
 		trees.Created(key)
@@ -486,7 +487,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
 		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !IsUniqueViolation(err) {
-				return CreatedIssue{}, err
+				return CreatedIssue{}, valueLockRefusal(err)
 			}
 			if err := tx.Rollback(ctx); err != nil {
 				return CreatedIssue{}, err
