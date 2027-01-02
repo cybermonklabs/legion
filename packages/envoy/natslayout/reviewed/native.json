@@ -1201,6 +1201,11 @@
       "capture_account": ""
     },
     {
+      "pattern": "notifications.envoy.holder.>",
+      "writer_accounts": ["CLIENTS", "ROLE"],
+      "capture_account": ""
+    },
+    {
       "pattern": "notifications.envoy.exceptions.notifications.agent.>",
       "writer_accounts": ["CLIENTS"],
       "capture_account": ""

@@ -420,6 +420,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
 		"notifications.envoy.kept.for.*.cursor.>":              {"listener", "webhook-listener", "dispatch-listener", "role-move"},
 		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
+		"notifications.envoy.holder.>":                         {"listener", "webhook-listener", "dispatch-listener", "edge-listener", "role-storage"},
 		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
 		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},

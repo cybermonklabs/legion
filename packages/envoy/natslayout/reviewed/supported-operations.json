@@ -62,6 +62,12 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -640,6 +646,12 @@
   {
     "kind": "webhook-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -1078,6 +1090,12 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.notice._.s1",
     "crosses": true
   },
@@ -1511,6 +1529,12 @@
   {
     "kind": "dispatch-listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "stored-publish",
     "subject": "envoy.private.direct_send.origin.s1.msg.1",
     "crosses": true
   },
@@ -1810,6 +1834,12 @@
     "kind": "edge-listener",
     "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.r1",
     "crosses": true
   },
   {
@@ -2886,6 +2916,12 @@
   {
     "kind": "role-storage",
     "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES",
     "crosses": true
   },
@@ -2977,6 +3013,12 @@
     "kind": "role-storage",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.daemon.P1.r1",
+    "crosses": true
+  },
+  {
+    "kind": "role-storage",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.holder.P1.r1",
     "crosses": true
   },
   {

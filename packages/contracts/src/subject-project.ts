@@ -161,6 +161,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
       project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
     }),
   },
+  {
+    family: "notifications.envoy.holder.>",
+    read: (rest) => ({
+      project: rest.length === 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
+    }),
+  },
   { family: `${ENVOY_SESSION_MAILBOX_PREFIX}>`, read: none },
   { family: `${ENVOY_ROLE_MAILBOX_PREFIX}>`, read: none },
   { family: `${ENVOY_MAILBOX_FENCE_PREFIX}>`, read: none },

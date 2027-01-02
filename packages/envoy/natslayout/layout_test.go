@@ -1163,6 +1163,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.holder.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }

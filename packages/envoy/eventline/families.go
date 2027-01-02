@@ -18,6 +18,7 @@ var subjectFamilyRows = []struct{ family, prefix string }{
 	{"envoy_resume", "notifications.envoy.resume."},
 	{"envoy_takeover", "notifications.envoy.takeover."},
 	{"envoy_direct_send", "envoy.private.direct_send."},
+	{"envoy_holder", "notifications.envoy.holder."},
 	{"envoy_github_rate", "notifications.envoy.github_rate."},
 }
 

@@ -83,6 +83,7 @@ const PRIVATE_STREAM_SUBJECTS = [
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
   "envoy.private.direct_send.>",
+  "notifications.envoy.holder.>",
   "notifications.envoy.list.>",
   "notifications.envoy.deadletter.>",
 ];
