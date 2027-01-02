@@ -23,7 +23,9 @@ const tables = `
 	insert into parents values ('P-1', 'P');
 	insert into items values (1, 'P-1', 'first', '{P-1}');
 	insert into notes values (1, 'one');
-	create function find_label(p_label text) returns integer language sql stable as $$ select id from items where label = p_label $$;`
+	create function find_label(p_label text) returns integer language sql stable as $$ select id from items where label = p_label $$;
+	create function find_own(label text) returns integer language plpgsql stable as $$ begin return (select i.id from items i where i.label = find_own.label); end $$;
+	create function item_of(p_id integer, out id integer, out label text) language sql stable as $$ select i.id, i.label from items i where i.id = p_id $$;`
 
 func TestCheckFindsEachWholeReadInsideAFunction(t *testing.T) {
 	t.Parallel()
@@ -63,6 +65,11 @@ func TestCheckFindsEachWholeReadInsideAFunction(t *testing.T) {
 		{"the fields of a loop's record", eachRow,
 			`declare r record; begin for r in select id, label from items where id = new.id loop perform from items where id = r.id; perform from items where label = r.label; end loop; return null; end`,
 			[]string{"checked reads items whole"}},
+		{"the fields of a record that a function fills", eachRow,
+			`declare r record; s record; begin r := item_of(new.id); select i.id, i.label into s from items i where i.id = r.id; perform from items where id = s.id; return null; end`, nil},
+		{"a whole read by a field of a record that a function fills", eachRow,
+			`declare r record; begin r := item_of(new.id); perform from items where label = r.label; return null; end`, []string{"checked reads items whole"}},
+		{"an argument behind the name of its function", eachRow, `begin perform find_own(new.label); return null; end`, []string{"find_own reads items whole"}},
 		{"a copy of the row", eachRow, `declare r record; begin r := new; perform from items where id = r.id; return null; end`, nil},
 		{"a variable of the row's type", eachRow, `declare t public.items%rowtype; begin t := new; t.id := 2; perform from items where id = t.id; return null; end`, nil},
 		{"the place of the row", eachRow, `begin perform from items where ctid = new.ctid; return null; end`, nil},
