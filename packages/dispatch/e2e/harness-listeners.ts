@@ -226,7 +226,7 @@ export const harnessListeners: readonly HarnessListener[] = [
   ...(usesFakeBroker
     ? [
         {
-          argv: ["bun", script("fake-broker.ts")],
+          argv: ["bash", script("run-fake-broker.sh")],
           deployed: false,
           id: "fake-broker",
           key: "fakeBroker" as const,
