@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -155,9 +156,11 @@ type CheckWords struct {
 }
 
 // CICheckRuleIn is the rule that a check carrying a ci_check breaks, or "": a rule of CICheckRule,
-// or a result recorded by hand against the check's words as they stand, whose text sum words
-// answers. A result recorded against other words, such as the check's words from before its
-// ci_check, is the check's history and breaks no rule.
+// or a result recorded by hand against the check's words as they stand, which words answers. A
+// result is recorded against those words when the results read finds its words not moved from
+// them (CheckWordsMemo), and where words answers no text sum every hand result counts. A result
+// recorded against other words, such as the check's words from before its ci_check, is the
+// check's history and breaks no rule.
 func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() (CheckWords, error)) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
@@ -170,33 +173,63 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 }
 
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() (CheckWords, error)) (bool, error) {
-	var sums []string
-	if err := q.QueryRow(ctx, `
-		select coalesce(array_agg(distinct check_sha256), '{}') from check_results
+	rows, err := q.Query(ctx, `
+		select distinct coalesce(check_version, 0), coalesce(check_sha256, '') from check_results
 		where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent
-	`, artifactID, blockID).Scan(&sums); err != nil {
+	`, artifactID, blockID)
+	if err != nil {
 		return false, fmt.Errorf("read the words that the results of check %s of document %s were recorded against: %w", blockID, artifactID, err)
 	}
-	if len(sums) == 0 {
+	stamps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (displaymodel.CheckResult, error) {
+		var stamp displaymodel.CheckResult
+		err := row.Scan(&stamp.CheckVersion, &stamp.CheckSHA256)
+		return stamp, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read the words that the results of check %s of document %s were recorded against: %w", blockID, artifactID, err)
+	}
+	if len(stamps) == 0 {
 		return false, nil
 	}
 	now, err := words()
 	if err != nil {
 		return false, err
 	}
-	return now.SHA256 != "" && slices.Contains(sums, now.SHA256), nil
+	if now.SHA256 == "" {
+		return true, nil
+	}
+	var memo CheckWordsMemo
+	if now.Text != "" {
+		memo.HoldWords(artifactID, blockID, now.Version, now.Text, now.Version == 0)
+	}
+	check := displaymodel.CheckBlock{ArtifactID: artifactID, BlockID: blockID, Version: now.Version, SHA256: now.SHA256}
+	for index := range stamps {
+		moved, err := memo.Moved(ctx, q, &check, &stamps[index])
+		if err != nil {
+			return false, err
+		}
+		if !moved {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type checkWords struct {
-	tree  *pmdoc.Node
-	texts map[string]string
+	tree     *pmdoc.Node
+	markdown string
+	offsets  []pmdoc.BlockOffset
+	texts    map[string]string
+	kept     map[string]int
+	keptRead bool
 }
 
-func (w *checkWords) of(blockID string) func() (CheckWords, error) {
+func (w *checkWords) of(ctx context.Context, q store.Queryer, artifactID, blockID string) func() (CheckWords, error) {
 	return func() (CheckWords, error) {
 		if w.texts == nil {
 			w.texts = map[string]string{}
 			if markdown, offsets, err := pmdoc.RenderWithBlockOffsets(w.tree); err == nil {
+				w.markdown, w.offsets = markdown, offsets
 				for _, offset := range offsets {
 					if _, held := w.texts[offset.ID]; offset.Type == "check" && !held {
 						w.texts[offset.ID] = markdown[offset.From:offset.To]
@@ -208,7 +241,26 @@ func (w *checkWords) of(blockID string) func() (CheckWords, error) {
 		if !held {
 			return CheckWords{}, nil
 		}
-		return CheckWords{SHA256: refs.BlockTextSum(text), Text: text}, nil
+		now := CheckWords{SHA256: refs.BlockTextSum(text), Text: text}
+		if err := q.QueryRow(ctx, `
+			select coalesce((
+				select changed_version from document_blocks where artifact_id = $1::uuid and block_id = $2 and text_sha256 = $3
+			), 0)
+		`, artifactID, blockID, now.SHA256).Scan(&now.Version); err != nil {
+			return CheckWords{}, fmt.Errorf("read the version the block index holds check %s of document %s at: %w", blockID, artifactID, err)
+		}
+		if now.Version != 0 {
+			return now, nil
+		}
+		if !w.keptRead {
+			kept, err := refs.KeptVersions(ctx, q, artifactID, w.markdown, w.offsets, slices.Collect(maps.Keys(w.texts)))
+			if err != nil {
+				return CheckWords{}, err
+			}
+			w.kept, w.keptRead = kept, true
+		}
+		now.Version = w.kept[blockID]
+		return now, nil
 	}
 }
 
@@ -326,7 +378,7 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if !CarriesCICheck(block.check) {
 			continue
 		}
-		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID, words.of(block.blockID))
+		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID, words.of(ctx, tx, artifactID, block.blockID))
 		if err != nil {
 			return err
 		}
@@ -355,7 +407,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 		var rule string
 		if CarriesCICheck(check) {
 			var err error
-			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check, words.of(block.BlockID)); err != nil {
+			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check, words.of(ctx, tx, artifactID, block.BlockID)); err != nil {
 				return err
 			}
 			if rule == "" && contracts.NamesCIOK(check.CICheck) {
