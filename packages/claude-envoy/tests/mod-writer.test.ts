@@ -1165,7 +1165,9 @@ describe("a Stop where a message was sent twice", () => {
   const ended = { token: "turn", withdrawn: [] }
 
   test("does not name the message while Claude Code still writes one of the two", async () => {
-    const { arm, frame, holdAppends, older, pass, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const { arm, frame, holdAppends, older, pass, stop, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+    )
     writer.turnStarted("turn")
     await frame("evt-1", "m1", words)
     older(true)
@@ -1220,9 +1222,8 @@ describe("a Stop where a message was sent twice", () => {
   })
 
   test("does not name the message while its held line is written, and takes that line's words back", async () => {
-    const { appends, arm, frame, holdAppends, keepRows, older, pass, writer } = rig(
-      LAST_BEFORE_TURN_PROMPTS,
-    )
+    const { appends, arm, frame, holdAppends, keepRows, older, pass, writer } =
+      rig(LAST_BEFORE_TURN_PROMPTS)
     older(true)
     writer.turnStarted("first")
     await frame("evt-1", "m1", words)
