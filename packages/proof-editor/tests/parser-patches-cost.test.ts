@@ -156,3 +156,80 @@ test("mdast-util-from-markdown: nested lists preserve exact item exit ordering",
       'bullet_list(list_item(paragraph("c")))), list_item(paragraph("d")))), list_item(paragraph("e"))))'
   );
 });
+
+function movedElementsOf(run: () => unknown): number {
+  const push = Array.prototype.push;
+  let pushed = 0;
+  Array.prototype.push = function (this: unknown[], ...args: unknown[]) {
+    pushed += args.length;
+    return Reflect.apply(push, this, args);
+  };
+  try {
+    const spliced = splicedElementsOf(run);
+    return spliced + pushed;
+  } finally {
+    Array.prototype.push = push;
+  }
+}
+
+test("micromark: twice the text or the containers move about twice the events", async () => {
+  const proof = await headlessProof();
+  const ratios = [
+    "some words of a line\n",
+    "a line that ends in a blank \n",
+    "some words\\\n",
+    "[some](/words) of text ",
+    "some\\*words ",
+    "`some` words ",
+    "some **bold** words ",
+    "some *slanted* words ",
+    "some ~~struck~~ words ",
+    "> a quote\n\n",
+    "- an item\n  - an item in it\n",
+  ].map((unit) => {
+    const [half, whole] = [unit.repeat(500), unit.repeat(1_000)].map((body) =>
+      movedElementsOf(() => proof.parseMarkdown(body))
+    );
+    console.log(`[moves] ${JSON.stringify(unit)}: 500 -> ${half}, 1000 -> ${whole}`);
+    return { unit, ratio: (whole ?? Number.NaN) / (half ?? Number.NaN) };
+  });
+  expect(ratios.filter(({ ratio }) => !(ratio < 2.2))).toEqual([]);
+});
+
+test("micromark: a paragraph of 640 KB with a sign in every twentieth word moves twice the events of one of 320 KB", async () => {
+  const proof = await headlessProof();
+  const words = "amber river stones carry quiet lanterns through the early market while a".split(" ");
+  const signs = ["[a]", "b[0]", "c_d", "_e", "2*3", "* f", "**g h**", "`i_j`"];
+  const paragraph = (size: number) => {
+    const parts: string[] = [];
+    let length = 0;
+    for (let at = 0; length < size; at++) {
+      const part = (at % 20 === 5 ? signs[((at - 5) / 20) % signs.length] : words[at % words.length]) ?? "";
+      parts.push(part);
+      length += part.length + 1;
+    }
+    return `${parts.join(" ")}.\n`;
+  };
+  const [half, whole] = [320_000, 640_000].map((size) =>
+    movedElementsOf(() => proof.parseMarkdown(paragraph(size)))
+  );
+  console.log(`[moves] the paragraph with signs: 320 KB -> ${half}, 640 KB -> ${whole}`);
+  expect((whole ?? Number.NaN) / (half ?? Number.NaN)).toBeLessThan(2.2);
+});
+
+test("micromark: a long paragraph keeps every mark of its words", async () => {
+  const proof = await headlessProof();
+  const doc = proof.parseMarkdown("some **bold**, *slanted* and ~~struck~~ words ".repeat(500));
+  const marked: Record<string, number> = {};
+  doc.descendants((node) => {
+    for (const mark of node.marks) {
+      const key = `${mark.type.name}: ${node.text}`;
+      marked[key] = (marked[key] ?? 0) + 1;
+    }
+  });
+  expect(marked).toEqual({
+    "strong: bold": 500,
+    "emphasis: slanted": 500,
+    "strike_through: struck": 500,
+  });
+});
