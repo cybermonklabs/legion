@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -150,8 +151,11 @@ func TestHistoricalDispatchKeptMailOperator(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, header.Get(nats.ExpectedLastSeqHdr))
 		require.Equal(t, "kept", header.Get("X-Historical"))
-		require.Equal(t, "0", header.Get(jetstream.ExpectedLastSubjSeqHeader))
-		require.Equal(t, bus.KeptRoleOrdinaryCursorSubject(historicalKeptRole), header.Get(jetstream.ExpectedLastSubjSeqSubjHeader))
+		// The effect holds to its permit's seal, and the seal holds to the role's cursor.
+		require.Equal(t, fmt.Sprintf("%020d", witness.Sequence), header.Get(jetstream.ExpectedLastSubjSeqHeader))
+		require.Equal(t, witness.Subject, header.Get(jetstream.ExpectedLastSubjSeqSubjHeader))
+		require.Equal(t, "0", witnessHeaders.Get(jetstream.ExpectedLastSubjSeqHeader))
+		require.Equal(t, bus.KeptRoleOrdinaryCursorSubject(historicalKeptRole), witnessHeaders.Get(jetstream.ExpectedLastSubjSeqSubjHeader))
 		frame, err := roleframe.Read(replacement.Data)
 		require.NoError(t, err)
 		require.Equal(t, historicalKeptRole, frame.Role)
@@ -183,7 +187,8 @@ func TestHistoricalDispatchKeptMailOperator(t *testing.T) {
 		require.Zero(t, listed.Total)
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, result.Sequence, info.State.LastSeq)
+		// The seal's close and the committed record follow the effect whose reply was lost.
+		require.Equal(t, result.Sequence+2, info.State.LastSeq)
 	})
 
 	t.Run("ordinary clearance cannot create a permit", func(t *testing.T) {
