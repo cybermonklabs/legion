@@ -426,6 +426,7 @@ type privateProjectsView struct {
 	projects []string
 	switched map[string]time.Time
 	readAt   time.Time
+	login    rolePassLifetime
 	known    bool
 	absent   bool
 }
@@ -437,6 +438,7 @@ type privateProjects struct {
 	stale           time.Duration
 	static          bool
 	missingIsUnread bool
+	reconnected     chan struct{}
 	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
@@ -457,7 +459,10 @@ type privateProjects struct {
 }
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
-	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+	if conn == nil {
+		conn = func() *nats.Conn { return nil }
+	}
+	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale, reconnected: make(chan struct{}, 1)}
 }
 
 func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
@@ -471,7 +476,22 @@ func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client
 	private := newPrivateProjects(client.Connection, logger)
 	private.static = static
 	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
+	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
+		select {
+		case private.reconnected <- struct{}{}:
+		default:
+		}
+		return nil
+	})
 	return private
+}
+
+func (p *privateProjects) login() rolePassLifetime {
+	conn := p.conn()
+	if conn == nil {
+		return rolePassLifetime{}
+	}
+	return rolePassLifetime{conn: conn, reconnects: conn.Stats().Reconnects}
 }
 
 func walkedPrivateProjects(cfg config.Service, private *privateProjects) func() (projects []string, readable bool) {
@@ -546,7 +566,7 @@ func (p *privateProjects) listing() (private visible.PrivateList, switched map[s
 	switch {
 	case view == nil:
 		return visible.PrivateList{State: visible.ListUnread}, nil
-	case !p.counts(view):
+	case !p.counts(view), view.login != p.login():
 		return visible.PrivateList{State: visible.ListUnread}, view.switched
 	case view.absent:
 		return visible.PrivateList{State: visible.ListAbsent}, nil
@@ -574,8 +594,9 @@ func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
-			p.refresh(ctx)
+		case <-p.reconnected:
 		}
+		p.refresh(ctx)
 	}
 }
 
@@ -583,18 +604,18 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
-	asked := p.now()
+	asked, login := p.now(), p.login()
 	if p.static {
-		p.recordView(&privateProjectsView{readAt: asked, known: true}, "the listener connects as a static NATS user, whose grant does not read the bucket")
+		p.recordView(&privateProjectsView{readAt: asked, login: login, known: true}, "the listener connects as a static NATS user, whose grant does not read the bucket")
 		return
 	}
-	conn := p.conn()
+	conn := login.conn
 	if conn != nil && conn == p.refusedOn && p.now().Before(p.refusedUntil) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	view, held, err := p.read(ctx, conn, asked)
+	view, held, err := p.read(ctx, login, asked)
 	switch {
 	case err == nil:
 		p.seenSynced = true
@@ -606,7 +627,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		}
-		p.recordAbsent(err, asked)
+		p.recordAbsent(err, asked, login)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.dropView()
@@ -647,9 +668,9 @@ func (p *privateProjects) failed(err error) {
 	p.failing = true
 }
 
-func (p *privateProjects) recordAbsent(err error, asked time.Time) {
+func (p *privateProjects) recordAbsent(err error, asked time.Time, login rolePassLifetime) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{readAt: asked, known: true, absent: true})
+	p.view.Store(&privateProjectsView{readAt: asked, login: login, known: true, absent: true})
 	p.lastErr, p.failing = err, false
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
@@ -697,7 +718,8 @@ func (p *privateProjects) recordView(view *privateProjectsView, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) (*privateProjectsView, *bus.Held, error) {
+func (p *privateProjects) read(ctx context.Context, login rolePassLifetime, asked time.Time) (*privateProjectsView, *bus.Held, error) {
+	conn := login.conn
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
@@ -717,7 +739,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		return nil, nil, err
 	}
 	if view := p.view.Load(); view != nil && view.known && !view.absent && state.Unchanged(p.listed) {
-		view = &privateProjectsView{projects: view.projects, switched: view.switched, readAt: asked, known: true}
+		view = &privateProjectsView{projects: view.projects, switched: view.switched, readAt: asked, login: login, known: true}
 		p.view.Store(view)
 		if p.age(p.fullAt) < bus.PrivateProjectsListedFor {
 			return view, nil, nil
@@ -741,7 +763,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 		}
 	}
 	p.listed, p.fullAt = state, asked
-	return &privateProjectsView{projects: slices.Sorted(maps.Keys(switched)), switched: switched, readAt: asked, known: true}, &held, nil
+	return &privateProjectsView{projects: slices.Sorted(maps.Keys(switched)), switched: switched, readAt: asked, login: login, known: true}, &held, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)

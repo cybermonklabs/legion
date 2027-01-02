@@ -12,6 +12,6 @@
 +		asks.Quote = false
 +		facts.Asks = &asks
 +	}
- 	held, private := m.private.against(m.privateScope(sessionID))
+ 	held, private := m.privateScope(sessionID)
  	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, facts.Recorded()))
  }

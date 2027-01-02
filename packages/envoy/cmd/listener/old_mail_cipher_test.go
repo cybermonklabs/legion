@@ -173,15 +173,15 @@ func (r *cipherMailRig) register(t *testing.T, sessionID, token string) {
 	requireStatus(t, r.subscribe(t, token, sessionID, issueWild), http.StatusOK, "registration through Cipher")
 }
 
-func (r *cipherMailRig) registerSender(t *testing.T, sessionID, token string, roles ...string) {
+func (p *privateRig) registerSender(t *testing.T, sessionID, token string, roles ...string) {
 	t.Helper()
-	registration := r.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, map[string]any{
+	registration := p.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, map[string]any{
 		"session_id": sessionID, "title": cipherSenderTitle, "dir": cipherSenderFolder, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 	}))
 	requireStatus(t, registration, http.StatusOK, sessionID+"'s registration as a sender")
 	for _, role := range roles {
-		requireStatus(t, r.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
+		requireStatus(t, p.claimAs(t, token, sessionID, role), http.StatusOK, sessionID+"'s claim of "+role)
 	}
 }
 
@@ -189,9 +189,9 @@ func cipherSender(sessionID string, roles ...string) *contracts.EnvelopeSender {
 	return &contracts.EnvelopeSender{SessionID: sessionID, Machine: "test-machine", Cwd: cipherSenderFolder, Title: cipherSenderTitle, Roles: roles}
 }
 
-func (r *cipherMailRig) sendMail(t *testing.T, token, path, body, what string) string {
+func (p *privateRig) sendMail(t *testing.T, token, path, body, what string) string {
 	t.Helper()
-	answer := r.call(t, http.MethodPost, token, path, body)
+	answer := p.call(t, http.MethodPost, token, path, body)
 	requireStatus(t, answer, http.StatusOK, what)
 	var sent struct {
 		EventID string `json:"event_id"`

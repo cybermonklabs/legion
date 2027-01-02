@@ -11,4 +11,4 @@
 +	if m.private == nil && !facts.PrivateRecord {
  		return framePasses()
  	}
- 	held, private := m.private.against(m.privateScope(sessionID))
+ 	held, private := m.privateScope(sessionID)
