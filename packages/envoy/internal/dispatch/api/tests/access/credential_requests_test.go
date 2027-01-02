@@ -532,6 +532,8 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	t.Parallel()
 	browserBody := map[string]any{"approver": "bob", "code": "ABCD-1234", "assertion": map[string]string{"id": "x"}}
 	browserScopes := map[string]any{"approver": "bob", "code": "ABCD-1234", "scopes": []string{"person"}, "assertion": map[string]string{"id": "x"}}
+	typed := map[string]any{"code": "ABCD-1234"}
+	typedScopes := map[string]any{"code": "ABCD-1234", "scopes": []string{"person"}}
 	const (
 		grantRevoke = "POST /v1/grants/grant1/revoke-by-approver"
 		loginRevoke = "POST /v1/launcher-credentials/cred1/revoke-by-approver"
@@ -563,11 +565,11 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
-		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
-		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
-		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("denied", browserBody), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", typed), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", typedScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("denied", typed), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
-		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("dismissed", typed), decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", browserBody, grantRevoke, `{"approver":"alice"}`},
 	} {

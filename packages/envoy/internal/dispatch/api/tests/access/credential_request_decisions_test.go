@@ -297,7 +297,13 @@ func TestTheApproverOfADecisionIsTheTokensPerson(t *testing.T) {
 	broker := apitest.NewFakeBrokerRig(t)
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{AgentSecretsURL: broker.Server.URL})
 	for _, state := range []string{"approved", "denied"} {
-		response := rig.Send(t, rig.ApproveOnly, http.MethodPatch, decisionPath, map[string]any{"state": state, "approver": "somebody-else"})
+		before := broker.Calls
+		named := rig.Send(t, rig.ApproveOnly, http.MethodPatch, decisionPath, map[string]any{"state": state, "approver": "somebody-else"})
+		apitest.RequireRefused(t, named, http.StatusBadRequest, apicode.InvalidInput.Name(), "approver")
+		if broker.Calls != before {
+			t.Fatalf("%s: a body that names an approver asked the broker %d times, want none", state, broker.Calls-before)
+		}
+		response := rig.Send(t, rig.ApproveOnly, http.MethodPatch, decisionPath, map[string]any{"state": state})
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s, want 200", state, response.Code, response.Body)
 		}

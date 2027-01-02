@@ -83,7 +83,12 @@ type DecideInput struct {
 
 type DecideAnswer struct{ Body Decided }
 
+// CredentialRequestDecision refuses a member that it does not declare. A machine login takes no scopes, so
+// an approval whose `scopes` is misspelt would otherwise approve the whole login for a person who meant to
+// limit it.
 type CredentialRequestDecision struct {
+	_ struct{} `json:"-" additionalProperties:"false"`
+
 	State  string    `json:"state" required:"true" enum:"approved,denied,dismissed"`
 	Code   *string   `json:"code" doc:"The confirmation code as the person typed it, for an approval and a denial. The broker checks it on both."`
 	Scopes *[]string `json:"scopes" doc:"The scopes that the approval of a Dispatch sign-in grants, of those it asked for; [] grants none. The approval of a box sign-in names approve alone. A machine login takes none, and no state but approved takes any."`

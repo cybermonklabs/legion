@@ -53,6 +53,57 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	refused(apitest.ContractApprover, map[string]string{"state": "approved"})
 }
 
+func TestContractAnApprovalWithAMisspeltMemberDecidesNothing(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewContractRig(t)
+	expires := time.Now().Add(apitest.PastTheRun)
+	machineLogin := apitest.ContractMachineLogin("box-1", expires)
+	signIn := apitest.ContractMachineLogin("box-2", expires, cipheroauth.ScopePerson)
+	boxSignIn, box := apitest.ContractBox("dev@box-3")
+	rig.Broker.SetSignIns(boxSignIn)
+	rig.PutLogins(machineLogin, signIn, box)
+	for _, tc := range []struct {
+		name    string
+		login   cipherfake.MachineLogin
+		scopes  []string
+		refusal string
+	}{
+		{"a machine login, which takes no scopes", machineLogin, []string{}, "SCOPE_NOT_ASKED"},
+		{"a Dispatch sign-in", signIn, []string{cipheroauth.ScopePerson}, ""},
+		{"a box sign-in", box, []string{cipheroauth.ScopeApprove}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			approve := func(member string) *httptest.ResponseRecorder {
+				body := map[string]any{"state": "approved", "code": tc.login.Code}
+				if member != "" {
+					body[member] = tc.scopes
+				}
+				return apitest.DispatchRequest(t, rig.Dispatch, http.MethodPatch,
+					"/api/v2/me/credential-requests/"+tc.login.Record.RecordID, body, apitest.ContractApprover)
+			}
+			pending := func(after string) {
+				t.Helper()
+				if held := rig.LookupMachineLogin(t, tc.login.Code, apitest.ContractApprover); held.State != "pending" {
+					t.Fatalf("after an approval with %s the request is %s, want it pending", after, held.State)
+				}
+			}
+			for _, member := range []string{"scope", "Scopes"} {
+				apitest.RequireRefused(t, approve(member), http.StatusBadRequest, apicode.InvalidInput.Name(), member)
+				pending(member)
+			}
+			rightly := "scopes"
+			if tc.refusal != "" {
+				apitest.RequireRefused(t, approve(rightly), http.StatusBadRequest, tc.refusal)
+				pending(rightly)
+				rightly = ""
+			}
+			if response := approve(rightly); response.Code != http.StatusOK {
+				t.Fatalf("the approval in its right form = %d %s, want 200", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 // TestContractMachineLoginDeniedThroughDispatch: a person denies their machine's login through
 // Dispatch with its code, as they approve one: another code is refused CODE_MISMATCH and leaves it
 // pending, its own code denies it, and a later approve is the broker's 409 RECORD_TERMINAL.
