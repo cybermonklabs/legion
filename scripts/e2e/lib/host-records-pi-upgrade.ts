@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { appendStopped, rewriteStopped, truncateStopped } from "./host-records-pi-stopped-journal";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { cutCommand } from "./host-records-cut-command";
@@ -59,6 +60,7 @@ export async function legacyTakeover(scenarios: PiScenarios, dir: string): Promi
   await forgedBefore(scenarios, join(dir, "forged-before"));
 }
 
+/** A session of the base release goes to the head, back to the base release and forward again, and changes its follows on the way. */
 export async function returned(scenarios: PiScenarios, dir: string): Promise<void> {
   const { relay } = scenarios;
   if (!scenarios.rig.basePlugin)
@@ -184,8 +186,8 @@ async function handledBefore(scenarios: PiScenarios, dir: string): Promise<void>
   await scenarios.again(host, card, cardWords);
   await relay.done(await relay.deliverDirectly(host.id, person.delivery.data));
   const wordOf = async (id: string, attempt: number): Promise<unknown> => {
-    const { comment } = await relay.messageThread(id);
-    return (comment.deliveries as Json[]).find((each) => each.attempt === attempt)?.error;
+    const { message } = await relay.messageThread(id);
+    return (message.deliveries as Json[]).find((each) => each.attempt === attempt)?.error;
   };
   const hidden = await relay.retryDirectly(host.id, person.id, person.delivery);
   await relay.done(hidden.delivery);
@@ -246,7 +248,7 @@ async function queuedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   const { id } = await startedByEarlierBuild(scenarios, host, mark);
   await scenarios.restart(host, async () => {
     model.release(mark);
-    host.truncateStopped(
+    await truncateStopped(host,
       (entry) =>
         entry.type === "custom" &&
         entry.customType === receiptEntry &&
@@ -277,12 +279,12 @@ async function cardAlone(scenarios: PiScenarios, dir: string): Promise<void> {
   const id = randomUUID(),
     key = `host-records-${id}`;
   await scenarios.restart(host, async () => {
-    await host.rewriteStopped((entry) =>
+    await rewriteStopped(host, (entry) =>
       entry.type === "custom" && entry.customType === deliveredEntry
         ? { ...entry, customType: "host-records-removed" }
         : entry
     );
-    host.appendStopped([
+    await appendStopped(host, [
       {
         customType: deliveredEntry,
         data: { event_id: id, dedupe_key: key, at: Date.now() },
