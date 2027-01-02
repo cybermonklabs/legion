@@ -433,8 +433,8 @@ if [ -n "$timing" ]; then begin timing; else begin cases; fi
 # The server's port is one keeper's for the whole run (lib/rig.sh's keep_port): the driver kills
 # the server and starts it again about nine times, and each start serves on a copy of that one
 # listening socket (held-port.py exec --from, DISPATCH_LISTEN_FD), so nothing else can take the
-# port between two servers. Between them the port still listens and nothing answers, so every poll
-# of it carries a timeout.
+# port between two servers. Between them the keeper resets each connection, so a poll of a stopped
+# server fails at once.
 keep_port dispatch_keeper dispatch_port
 # The server's whole environment, which the driver starts it with and nothing else: no envoy.json,
 # data directory or AWS profile of the caller's is read, and the person every write names is the
