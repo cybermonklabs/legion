@@ -49,9 +49,9 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 		}
 		return wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", issue)
 	}
-	matched := false
+	matched, named := false, trigger.Repository != ""
 	for _, delivery := range state.Verification.Deliveries {
-		if trigger.Result == "" && (delivery.MergeCommit != trigger.MergeCommit ||
+		if named && (delivery.MergeCommit != trigger.MergeCommit ||
 			!strings.EqualFold(delivery.Repository, trigger.Repository) || delivery.PullRequest != trigger.PullRequest) {
 			continue
 		}

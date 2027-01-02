@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -187,6 +189,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
 		"about answered messages": {"select c.id::text from comments c where c.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
+		"about pull requests":     {"with recursive repository_identities as materialized", []string{hiddenMerge}},
 		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -202,18 +205,67 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 			for _, event := range planted {
 				row := socket.next(t, event)
-				if slices.Contains([]string{follower, result, words, question}, event.name) {
+				if slices.Contains([]string{follower, result, words, question, hiddenMerge}, event.name) {
 					event.check(t, socket.reader+" while the question "+name+" fails", row, !slices.Contains(tc.hides, event.name))
 				}
 			}
 			if failing.Failed.Load() == 0 {
 				t.Errorf("no question %s failed", name)
 			}
-			if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "live events leave out agents, check results, answered messages or cited items") {
+			if lines := logged.String(); !strings.Contains(lines, "level=WARN") || !strings.Contains(lines, "live events leave out agents, check results, answered messages, cited items or pull requests") {
 				t.Errorf("the server's log does not warn that the question %s failed: %s", name, lines)
 			}
 		})
 	}
+}
+
+// TestAPullRequestsEventsNameItAloneToWhoMaySeeItInEachStateOfRowSecurity plants the merge and the readiness of two pull requests of a
+// visible issue, one of which an issue of a hidden project links too. In each state of row security, each reader gets all four events
+// from the issue's two lists, from the general list and from a page. An outsider, an agent on the visible project and a person who is
+// a limited member from the second state on get the two of the linked pull request with an empty payload. Controls: they get the two of
+// the other whole, and the member on the hidden project's list and an agent of theirs on it get all four whole.
+func TestAPullRequestsEventsNameItAloneToWhoMaySeeItInEachStateOfRowSecurity(t *testing.T) {
+	t.Parallel()
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	f := routedrives.NewSightFixtureServing(t, testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest))
+	rows, after := pullRequestEventsOf(t, f), apitest.EventHead(t, f.Rig.Database)
+	plantNamingRows(t, f, rows)
+	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
+	server := httptest.NewServer(f.Rig.Handler)
+	testcleanup.Add(t, server.Close)
+	lists := []string{
+		"/api/v1/issues/" + f.Seen.Issue + "/events?after=999", "/api/v2/issues/" + f.Seen.Issue + "/events?after=999",
+		"/api/v2/events?after=" + strconv.FormatInt(after, 10),
+	}
+	member := func(kind, project string) func() {
+		return func() { testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightRestricted, kind, project) }
+	}
+	member("full", "")()
+	testserver.InEachRowSecurityState(t, f.Rig.Database, &roles, member("restricted", f.Seen.Key), func(state testserver.RowSecurityState) {
+		for _, reader := range []struct {
+			eventReader
+			sees bool
+		}{
+			{personReader(t, apitest.SightOutsider), false}, {personReader(t, apitest.SightRestricted), false}, {agentReader(t, f, f.Seen.Key), false},
+			{personReader(t, apitest.SightControl), true}, {agentReader(t, f, f.Hidden.Key), true},
+		} {
+			for _, path := range lists {
+				if state.Policies && reader.name == apitest.SightRestricted && strings.HasPrefix(path, "/api/v2/events") {
+					continue
+				}
+				_, got := eventRows(t, f, path, reader.eventReader)
+				for _, event := range rows {
+					event.check(t, path+" as "+reader.name+" while "+state.Name, got[event.id], reader.sees)
+				}
+			}
+			socket := openEventSocket(t, f, server, reader.eventReader)
+			testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
+			for _, event := range rows {
+				event.check(t, socket.reader+" while "+state.Name, socket.next(t, event), reader.sees)
+			}
+		}
+	})
 }
 
 // TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain counts how often a page of an agent's socket reads which projects the agent sees.

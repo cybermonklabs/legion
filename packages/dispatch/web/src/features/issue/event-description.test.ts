@@ -1192,3 +1192,29 @@ test("a node.changed that moved a question or a post says who moved which, as th
     )
   ).toEqual(["Moved a question and a post"]);
 });
+
+test.each([
+  [
+    "pull_request.finalized",
+    "A pull request merged or closed",
+    "recorded that a pull request merged or closed",
+  ],
+  [
+    "workflow.task.github_readiness.changed",
+    "GitHub readiness changed.",
+    "recorded a GitHub readiness change",
+  ],
+] as const)("%s without its pull request reads as a whole sentence", (type, logged, acted) => {
+  const unnamed: DispatchEvent = {
+    actor: { id: "dispatch", kind: "system" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: {},
+    seq: 1,
+    type,
+  };
+  expect(eventDescription(unnamed)).toEqual([logged]);
+  expect(activityDescription(unnamed)).toEqual([acted]);
+});

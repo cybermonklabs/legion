@@ -10,9 +10,13 @@ func eventTypeOutside(column string, judged []string) string {
 	return column + " <> all (array[" + QuoteLiterals(judged) + "])"
 }
 
-// JudgesEventType reports whether the row rule judges events of the type: it reads each item that such an event can name.
-// An event of any other type is for readers of every project.
-func JudgesEventType(eventType string) bool { return slices.Contains(judgedEventTypes, eventType) }
+// JudgesEventType reports whether the row rule judges events of the type: it reads each item that such an event can name, or the
+// event is answered without its payload to who may not see that item. An event of any other type is for readers of every project.
+func JudgesEventType(eventType string) bool {
+	return slices.Contains(judgedEventTypes, eventType) || slices.Contains(emptiedEventTypes, eventType)
+}
 
 // UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
-func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
+func UnjudgedEventTypeSQL(column string) string {
+	return eventTypeOutside(column, slices.Concat(judgedEventTypes, emptiedEventTypes))
+}

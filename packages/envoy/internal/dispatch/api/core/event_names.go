@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -51,29 +52,32 @@ func (cut EventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
-// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
-// attempt 1.
+// results, of the messages of direct conversations that they answer, of the cited items whose project the events do not tell, and of the
+// pull requests that they are about. Attempts holds the attempt of each run of a step, counted among the runs that the reader sees. The
+// zero value shows none, and gives each run the attempt 1.
 type EventNames struct {
-	SeesSession func(session string) bool
-	Results     map[string]string
-	Answered    map[string]bool
-	Cited       map[string]bool
-	Attempts    map[string]int
+	SeesSession  func(session string) bool
+	Results      map[string]string
+	Answered     map[string]bool
+	Cited        map[string]bool
+	PullRequests map[delivery.PullRequestKey]bool
+	Attempts     map[string]int
 }
 
 func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
-// server's pool, or the request pool under viewer.
+// ReadablePosts reads what viewer may see of the results, messages, cited items, pull requests and runs that the events of cuts name.
+// q is the server's pool, or the request pool under viewer.
 func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
+	pulls, unjudged := s.readablePullRequests(ctx, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
+	return EventNames{Results: results, Answered: answered, Cited: cited, PullRequests: pulls, Attempts: attempts},
+		errors.Join(unread, unasked, unplaced, unjudged, uncounted)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut, seesEveryProject func() bool) error {
@@ -120,6 +124,10 @@ func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 
 func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
+	if contracts.DispatchPullRequestEvent(kind) && !names.PullRequests[cut.pullRequest()] {
+		cut.event.Payload = json.RawMessage(`{}`)
+		return nil
+	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesCited := func(reference contracts.DispatchReference) bool {
 		id, _ := citedItem(reference)
@@ -287,6 +295,41 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, q Queryer, viewer
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
+	}
+	return readable, nil
+}
+
+func (cut EventCut) pullRequest() delivery.PullRequestKey {
+	pull := delivery.PullRequestKey{Repo: cut.text("repository")}
+	_ = json.Unmarshal(cut.payload["number"], &pull.Number)
+	return pull
+}
+
+func (s *Server) readablePullRequests(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[delivery.PullRequestKey]bool, error) {
+	readable := map[delivery.PullRequestKey]bool{}
+	for _, cut := range cuts {
+		if pull := cut.pullRequest(); contracts.DispatchPullRequestEvent(cut.event.Type) && pull.Number > 0 {
+			readable[pull] = false
+		}
+	}
+	if len(readable) == 0 {
+		return nil, nil
+	}
+	ctx = asof.WithoutCut(ctx)
+	defer AuthTimeOf(ctx).Span()()
+	pulls := slices.Collect(maps.Keys(readable))
+	if err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		misses, err := MissesProject(ctx, tx, viewer)
+		if err != nil {
+			return err
+		}
+		uses, err := delivery.ReadPullRequestItemUses(ctx, tx, pulls, viewer.Sees, !misses, viewer.Open)
+		for index, use := range uses {
+			readable[pulls[index]] = !use.Hidden && !use.UnobservedKind
+		}
+		return err
+	}); err != nil {
+		return nil, fmt.Errorf("read the pull requests that the events name: %w", err)
 	}
 	return readable, nil
 }

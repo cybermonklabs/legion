@@ -170,7 +170,8 @@ export const IssueClosedDispositionSchema = /* @__PURE__ */ lazySchema(
  * to, once per merged or closed state, and once more for that state whenever `protected` changes,
  * as it does when Dispatch first records the repository's default branch. `protected` is a merge
  * the pull request itself made into the repository's default branch with a merge commit; `merge` is
- * empty for a pull request closed unmerged.
+ * empty for a pull request closed unmerged. A reader who may not see the pull request gets the event
+ * with no member at all.
  */
 export const PullRequestFinalizedPayloadSchema = /* @__PURE__ */ lazySchema(
   "PullRequestFinalizedPayloadSchema",
@@ -183,7 +184,7 @@ export const PullRequestFinalizedPayloadSchema = /* @__PURE__ */ lazySchema(
       state: z.enum(["merged", "closed"]),
       base: key,
       protected: z.boolean(),
-    })
+    }).partial()
 );
 
 /**
