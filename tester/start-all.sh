@@ -26,6 +26,7 @@ case $3 in
   queue) go queue remote-queue.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ;;
   readback) go readback remote-readback.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ZT=zz_tester_test.go ZC=zz_cutoff_test.go ;;
   small) go small remote-small.sh ZG=zz_going_test.go ZP=zz_prune_test.go ;;
+  reds) go reds remote-reds.sh ZG=zz_going_test.go ;;
   bridge) go bridge remote-bridge.sh ZZ=zz_kept_test.go ZB=zz_bridge_test.go ;;
   *) echo "kept|tester|small"; exit 2 ;;
 esac

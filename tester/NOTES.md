@@ -95,3 +95,9 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 - 13:22Z: JOB A PASSES: 20 of 20 sets as they must beside v102.3.0 and v104.0.1; controls for their own reasons; 338 and 326 of each write kept; slowest write 744 ms (kept), 460 ms during the step. judge.py (dl10507) reads a log. B still runs.
 - 13:26Z: JOB B, so far: the six migrate sets beside v107.1.2 and G exit 1. Two causes: (1) my test counted messages in the table messages only and found exactly 0; from #11493 on a message should be stored as a comment. NOT PROVEN until job C. (2) migrate-held: main's migration 20270102040756 is already in the older build's database, so the case has no object there (it ran and passed beside v102.3.0 and v104.0.1 in job A).
 - JOB C (LOGTAG=c, remote-readback.sh with NO_HELD=1 NO_KEPT=1): migrate and migrate-untriggered beside v107.1.2 and G, counting both tables. Want exit=0 on four sets, and lines "the table comments holds N of the N texts of kind message".
+
+## 13:50Z
+- JOB B = 20270102T124219Z-97387af8ef5c-199b: 21 of 27 sets as they must beside v107.1.2 and G; the six migrate sets were my test's fault (job C proves it: beside v107.1.2 comments holds 81 of 81 messages). Controls for their own reasons; control-windows-base works (main's side writes 2 rows more). Kept 336 and 352, slowest 695 ms.
+- JOB C: id in dl10507/launch.C, log readback-97387af8.c.log. First set (v107.1.2 migrate) exit 0. Three to come.
+- Implementer's long run 20270102T124134Z-97387af8ef5c-b054: 538 of 556, 18 red. 7 by another change, 9 by time limits (implementer runs them again alone), 2 open: closes_test 1 and dispatch_test 15. JOB D (remote-reds.sh, LOGTAG=d, log reds-97387af8.d.log) runs those two at G and at ours. Same red at G: not ours. Red only at ours: a finding.
+- NO verdict before C and D, and the real head.
