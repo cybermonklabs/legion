@@ -1,5 +1,5 @@
 Fault: The daemon closes an open sibling pull request of the issue on GitHub when it reads a protected containing merge, before the architect acts on its notice.
-Expect: the daemon wrote \[.*PATCH /repos/.*/pulls/.*\] to GitHub when it read the containing merge, before the architect acted|when the architect was told that work is done, the sibling #[0-9]+ is closed and has the writes \[\{method:PATCH path:/repos/.*/pulls/[0-9]+ caller:daemon\}\]
+Expect: the daemon wrote \[.*PATCH /repos/.*/pulls/.*\] to GitHub when it read the containing merge, before the architect acted
 diff --git a/packages/daemon/internal/daemon/task_finished.go b/packages/daemon/internal/daemon/task_finished.go
 index 61c320316cdc..5c46aee1beb0 100644
 --- a/packages/daemon/internal/daemon/task_finished.go

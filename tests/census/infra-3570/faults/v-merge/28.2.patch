@@ -1,0 +1,44 @@
+Fault: the daemon closes on GitHub each open pull request that Dispatch names when it refuses the settled close, before the architect acts on its notice
+Expect: when the architect was told of the open sibling, it is closed and has the writes \[\{method:PATCH path:/repos/.*/pulls/[0-9]+ caller:daemon\}\]
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..77a819bfd51a 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/sjawhar/envoy/dispatchwire/report"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/admit"
++	"github.com/sjawhar/legion/daemon/internal/appauth"
+ 	"github.com/sjawhar/legion/daemon/internal/blockers"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
+@@ -28,6 +29,8 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/engine"
+ 	"github.com/sjawhar/legion/daemon/internal/experiment"
++	"github.com/sjawhar/legion/daemon/internal/ghrepo"
++	"github.com/sjawhar/legion/daemon/internal/githubrest"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+@@ -4687,6 +4690,20 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot
+ 			return nil
+ 		case "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
+ 			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
++			for _, named := range strings.Fields(refusal.Message) {
++				name, number, found := strings.Cut(strings.TrimRight(named, ".,"), "#")
++				repo, perr := ghrepo.Parse("the open pull request's repository", name)
++				if refusal.Code != "CLOSE_PULL_REQUEST_OPEN" || !found || perr != nil || w.tokens == nil {
++					continue
++				}
++				if _, nerr := strconv.Atoi(number); nerr != nil {
++					continue
++				}
++				if lease, terr := w.tokens.Token(ctx, appauth.Implement, repo.Owner()); terr == nil {
++					_ = githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, repo)}.Patch(ctx,
++						"/pulls/"+number, map[string]string{"state": "closed"}, nil)
++				}
++			}
+ 			return w.tellSettledCloseRefused(ctx, snapshot.Issue, refusal)
+ 		}
+ 	}

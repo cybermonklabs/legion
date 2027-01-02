@@ -1,17 +1,19 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -55,6 +57,7 @@ func newObservedMergeScenario(t *testing.T) (*mergeScenario, *gitHubWrites) {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "merge-scenario", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+mergeScenarioWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
+		r.githubCore.scopedMints.Store(true)
 	}, observed.observe)
 	s := &mergeScenario{t: t, r: r, client: client, listener: listener, base: r.repo.Head(t, "main"),
 		block: "dispatch://" + r.key + "/artifact/plan-md#b-", heads: map[string]string{}}
@@ -82,31 +85,62 @@ func (s *mergeScenario) credited() []creditedPull {
 	return page.Items
 }
 
-// taskFinishedOnTopic answers the publishes of the daemon's task-finished notices for task that the
-// listener took on topic. It reads the notices the daemon wrote for the issue, and the listener's own
-// record of each publish on topic.
-func (s *mergeScenario) taskFinishedOnTopic(topic, task string) (written []record.Notice, published []string) {
-	s.t.Helper()
-	for _, notice := range writtenNotices(s.t, s.r.st.Pool(), s.r.key, taskFinishedKind) {
-		if notice.TaskFinished != nil && notice.TaskFinished.Task == task {
-			written = append(written, notice)
+// closeUnmerged tells the listener, as GitHub does, that the pull request closed without a merge.
+func (g *protectedGitHub) closeUnmerged(number int) {
+	t := g.s.t
+	t.Helper()
+	pull, err := g.pull(number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	pull["merged"], pull["closed_at"], pull["updated_at"] = false, now, now
+	payload, err := json.Marshal(map[string]any{
+		"action": "closed", "number": number, "pull_request": pull,
+		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
+			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
+		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-architect", "type": "User"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.post(fmt.Sprintf("close-%s-%d", g.s.r.key, number), payload); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// noticesOn answers the notices of kind that the listener published on topic, each as its payload.
+func (s *mergeScenario) noticesOn(topic, kind string) []string {
+	var found []string
+	for _, line := range s.listener.publishesTo(topic) {
+		var entry struct {
+			Payload string `json:"payload"`
+		}
+		var notice struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && json.Unmarshal([]byte(entry.Payload), &notice) == nil && notice.Kind == kind {
+			found = append(found, entry.Payload)
 		}
 	}
-	return written, s.listener.publishesTo(topic)
+	return found
 }
 
 // TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect gives the issue a legacy pull
 // request of its own that is still open, then delivers a task whose work contains it through the
-// merge scenario's protected write. Dispatch names the task's delivery and the open sibling, whose head
-// the protected merge contains. The daemon tells the architect that the task is done while the sibling
-// is still open and written to by nobody; the architect closes it, and that close is the only write
-// to the sibling.
+// merge scenario's protected write. Dispatch credits both to the issue, takes the protected merge as
+// the delivery and names the open sibling as the one thing that keeps the issue open. The daemon
+// tells the architect while the sibling is still open and written to by nobody; the architect
+// closes it, that close is the only write to the sibling, and Dispatch then closes the issue
+// verified, once.
 func TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect(t *testing.T) {
 	t.Parallel()
 	s, writes := newObservedMergeScenario(t)
-	siblingHead := s.r.repo.Commit(t, "legacy-"+strings.ToLower(s.r.key), map[string]string{"sibling.txt": "the legacy change\n"}, "Make the legacy change")
-	sibling := s.openPull("legacy-"+strings.ToLower(s.r.key), siblingHead)
+	legacy := "legacy-" + strings.ToLower(s.r.key)
+	siblingHead := s.r.repo.Commit(t, legacy, map[string]string{"sibling.txt": "the legacy change\n"}, "Make the legacy change")
+	sibling := s.openPull(legacy, siblingHead)
 	siblingPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, sibling)
+	siblingName := fmt.Sprintf("%s#%d", liveRepo, sibling)
 
 	s.selectPlan(scenarioTask{id: "work", role: "implementer", merges: true, reviewed: true, body: "Finish the legacy change."})
 	work := s.take("work", claim.RoleImplementer, "")
@@ -114,51 +148,54 @@ func TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect(t *testi
 	pull := s.openPull(s.branchOf(work), head)
 	reported := s.finish(work, head, pull)
 	s.review("work", reported, pull)
-	merge, _ := s.protectedMerge(s.mergerOf(work, head, pull), head, pull)
+	merger := s.mergerOf(work, head, pull)
+	retro := s.retroOf(work, head, pull)
+	merge, _ := s.protectedMerge(merger, head, pull)
+	retro.submit(t, s.client, report.Facts{Summary: "Reviewed how the delivery went.", Rating: new(4), Commit: head, Body: "{}"})
+	retro.worker.endTurn()
 
-	view := s.view()
-	if !attestationAttempt(t, view, reported.Run).Delivered {
-		t.Fatalf("Dispatch does not count the protected merge %s of #%d as work's delivery: %+v", merge, pull, attestationAttempt(t, view, reported.Run))
-	}
-	delivering := slices.IndexFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
-		return p.Number == pull && p.State == "merged" && p.Protected && p.Merge == merge && p.Head == head
-	})
-	open := slices.IndexFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
-		return p.Number == sibling && p.Head == siblingHead && p.State == "open"
-	})
-	if delivering < 0 || open < 0 {
-		t.Fatalf("Dispatch's workflow does not name work's delivery #%d at %s and the open sibling #%d at %s: %+v",
-			pull, merge, sibling, siblingHead, view.PullRequests)
-	}
-	if !slices.Contains(s.credited(), creditedPull{Repo: liveRepo, Number: sibling, State: "open"}) {
-		t.Fatalf("Dispatch does not credit the open sibling #%d to %s: %+v", sibling, s.r.key, s.credited())
-	}
 	if !s.r.ancestor(siblingHead, merge) {
 		t.Fatalf("the protected merge %s does not contain the sibling's head %s", merge, siblingHead)
+	}
+	if !attestationAttempt(t, s.view(), reported.Run).Delivered {
+		t.Fatalf("Dispatch does not count the protected merge %s of #%d as work's delivery", merge, pull)
+	}
+	credited := s.credited()
+	if !slices.Contains(credited, creditedPull{Repo: liveRepo, Number: sibling, State: "open"}) ||
+		!slices.Contains(credited, creditedPull{Repo: liveRepo, Number: pull, State: "merged"}) {
+		t.Fatalf("Dispatch credits %s with %+v, want the open sibling #%d and the merged delivery #%d", s.r.key, credited, sibling, pull)
+	}
+	held := s.refusedAfter("the containing merge", s.closeState().Revision)
+	if held.Request == nil || held.Request.Code != "CLOSE_PULL_REQUEST_OPEN" || !strings.Contains(held.Request.Reason, siblingName) ||
+		len(held.Blockers) != 1 || held.Blockers[0].Rule != "CLOSE_PULL_REQUEST_OPEN" {
+		t.Fatalf("after the containing merge the close is held by %+v (request %+v), want only the open sibling %s", held.Blockers, held.Request, siblingName)
 	}
 
 	architect := s.r.worker(claim.RoleArchitect)
 	topic := notify.RoleTopicPrefix + string(architect.token)
-	var written []record.Notice
-	var published []string
+	var refused, finished []string
 	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
-		written, published = s.taskFinishedOnTopic(topic, "work")
-		return len(written) == 1 && written[0].TaskFinished.Ended == "done" && len(published) > 0
+		refused, finished = s.noticesOn(topic, "close-refused"), s.noticesOn(topic, taskFinishedKind)
+		return len(refused) == 1 && strings.Contains(refused[0], siblingName) && len(finished) > 0
 	}) {
-		t.Fatalf("the architect was not told that work is done: the daemon wrote %+v, the listener took %d publishes on %s", written, len(published), topic)
+		t.Fatalf("the architect was not told that %s keeps the issue open: close-refused %q, task-finished %q", siblingName, refused, finished)
 	}
 	state, err := s.github.pull(sibling)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := writes.to(siblingPath); len(got) != 0 || state["state"] != "open" {
-		t.Fatalf("when the architect was told that work is done, the sibling #%d is %v and has the writes %+v; want it open and written by nobody",
-			sibling, state["state"], got)
+		t.Fatalf("when the architect was told of the open sibling, it is %v and has the writes %+v; want it open and written by nobody",
+			state["state"], got)
 	}
 
 	s.r.hub(architect.session, http.MethodPatch, siblingPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
-	state, err = s.github.pull(sibling)
-	if err != nil {
+	s.github.closeUnmerged(sibling)
+	closed := s.closed()
+	if closed.Disposition != "verified" || closed.Request == nil || closed.Request.Outcome != "closed" {
+		t.Fatalf("the issue closed as %+v, want a verified close", closed)
+	}
+	if state, err = s.github.pull(sibling); err != nil {
 		t.Fatal(err)
 	}
 	closes := writes.to(siblingPath)
