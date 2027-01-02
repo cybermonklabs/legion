@@ -523,6 +523,76 @@ parts_suite(
     _CI_DAEMON_ROLLBACK_CLOSURE_PARTS,
 )
 
+# Probe of round 7 (not for merge): the mutant (Bazel-file skip first in holds()) on f42e0849's closure tests, in
+# 12 parts, and on the new subtest's test alone.
+[tool_harness_test(
+    name = name,
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "--part",
+        "%d/12" % number,
+        ".github/scripts",
+        "ci_daemon_rollback_closure_m_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback-m.py",
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_m_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_mn_test.py",
+        ".github/scripts/ci_daemon_rollback_m_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+) for number, name in enumerate(part_names("ci_daemon_rollback_closure_m_test", 12), 1)]
+
+tool_harness_test(
+    name = "ci_daemon_rollback_closure_mn_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_closure_mn_test.ReplayClosureTest.test_a_string_that_names_a_pattern_selects_no_bazel_file",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback-m.py",
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_m_test.py",
+        ".github/scripts/ci_daemon_rollback_closure_mn_test.py",
+        ".github/scripts/ci_daemon_rollback_m_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+)
+
 # keep
 tool_harness_test(
     name = "ci_merge_test",
