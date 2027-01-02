@@ -133,7 +133,7 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 		{"a vector of a model sorting after the identity",
 			with(foreignRowsRow{kind: "comment_block", id: "comment_block-after", vector: true, model: new(foreignIdentity)}), anyRow(true)},
 		{"a vector with a null model",
-			with(foreignRowsRow{kind: "message_block", id: "message_block-no-model", vector: true}), anyRow(true)},
+			with(foreignRowsRow{kind: "ask_part", id: "ask_part-no-model", vector: true}), anyRow(true)},
 		{"a row dead under an identity sorting before the identity",
 			with(foreignRowsRow{kind: "ask_part", id: "ask_part-dead-before", dead: true, deadModel: new(identityBeforeConfigured)}), anyRow(true)},
 		{"a row dead under an identity sorting after the identity",

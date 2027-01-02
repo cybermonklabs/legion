@@ -305,6 +305,7 @@ func init() {
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
+	readCommentsOfMessages(RowSecurityClasses)
 }
 
 func visibleToWriter(column string) string {

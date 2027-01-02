@@ -11,7 +11,7 @@ import (
 )
 
 // TestNoItemChangesItsProjectUnseen: the database refuses to delete a project, and another key for it, also where only its own
-// first event names it. It refuses an issue another project and another key, together or alone. A comment, a question, a message
+// first event names it. It refuses an issue another project and another key, together or alone. A comment, a question
 // and a document can move. Then a reader who does not see the new project no longer reads the item or the copy of its words, and
 // a member of both projects still reads the two.
 func TestNoItemChangesItsProjectUnseen(t *testing.T) {
@@ -47,8 +47,6 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 			`update comments set issue_key = 'BETA-1' where id = $1`, "comment_block", "comment/" + item + "#w1"},
 		{"asks", `insert into asks (id, issue_key, author, question) values ($1, 'ALPHA-1', $2, 'a word?')`,
 			`update asks set issue_key = 'BETA-1' where id = $1`, "ask_part", "ask/" + item + "#w1"},
-		{"messages", `insert into messages (id, issue_key, author, body) values ($1, 'ALPHA-1', $2, 'a word')`,
-			`update messages set issue_key = 'BETA-1' where id = $1`, "message_block", "message/" + item + "#w1"},
 		{"artifacts", `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'ALPHA', 'words', 'Words', 'doc', $2)`,
 			`update artifacts set project_key = 'BETA' where id = $1`, "document_block", item + "#w1"},
 	} {
@@ -56,5 +54,5 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 		changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2, 'a word', 'hash')`, moved.kind, moved.window)
 		changeRow(t, database, moved.move, item)
 	}
-	requireRowSecurityExpectedKeys(t, database, []string{"artifacts", "asks", "comments", "embeddings", "messages"})
+	requireRowSecurityExpectedKeys(t, database, []string{"artifacts", "asks", "comments", "embeddings"})
 }

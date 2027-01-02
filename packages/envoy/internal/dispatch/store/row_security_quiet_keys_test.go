@@ -29,7 +29,6 @@ var propagatedKeyRuns = map[string]string{
 	"backlink_mark_comment_blocks":          comparesItsColumns,
 	"backlink_mark_document_blocks":         comparesItsColumns,
 	"backlink_mark_links":                   getsNoRow,
-	"backlink_mark_message_blocks":          comparesItsColumns,
 	"backlink_mark_pending":                 getsNoRow,
 	"comment_list_marks_guard":              keepsTheMark,
 	"comment_side_table_watermark":          comparesItsColumns,
@@ -37,7 +36,6 @@ var propagatedKeyRuns = map[string]string{
 	"comments_scope_marks":                  comparesItsColumns,
 	"comments_watermark":                    comparesItsColumns,
 	"meaning_vectors_embedding_clear_stmt":  comparesItsColumns,
-	"messages_scope_marks":                  comparesItsColumns,
 	"note_search_items_unwritten":           "asks PostgreSQL whether the change gave an index an entry, finds that it gave none, and writes nothing",
 	"search_coverage_count_embeddings":      comparesItsColumns,
 	"search_items_word_counts_after_update": comparesItsColumns,
@@ -121,6 +119,9 @@ func propagatedColumns(t *testing.T, database *Store) map[string]string {
 		from pg_proc p, regexp_matches(p.prosrc, 'update public\.(\w+) \w\s+set "(\w+)" = ', 'g') assigned
 		where p.pronamespace = 'public'::regnamespace and p.proname like '%\_row\_security\_propagate'`) {
 		table, column, _ := strings.Cut(update, " ")
+		if slices.Contains(messageTables, table) {
+			continue
+		}
 		if columns[table] != "" {
 			t.Fatalf("propagations assign both %s and %s of %s", columns[table], column, table)
 		}

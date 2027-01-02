@@ -82,8 +82,8 @@ func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
 	oweAJoin(t, s, 0)
 	const broken = "search_items_bm25_comment"
 	names, err := s.SearchIndexNames(ctx)
-	if err != nil || len(names) != 9 || !slices.IsSorted(names) || !slices.Contains(names, broken) || !slices.Contains(names, compactedIndex) {
-		t.Fatalf("the list is %q, %v; want the nine bm25 indexes in order, %s and %s among them", names, err, broken, compactedIndex)
+	if err != nil || len(names) != 8 || !slices.IsSorted(names) || !slices.Contains(names, broken) || !slices.Contains(names, compactedIndex) {
+		t.Fatalf("the list is %q, %v; want the eight bm25 indexes in order, %s and %s among them", names, err, broken, compactedIndex)
 	}
 	whole := map[string][]int32{}
 	for _, name := range names {

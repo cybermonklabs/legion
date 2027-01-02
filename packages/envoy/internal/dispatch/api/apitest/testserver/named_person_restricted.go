@@ -59,17 +59,16 @@ func (f namedPersonFixture) OpenAsk(t *testing.T, issue string) string {
 
 func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 	t.Helper()
-	var issues, artifacts, asks, comments, messages, threads, events string
+	var issues, artifacts, asks, comments, threads, events string
 	if err := f.Database.Pool.QueryRow(t.Context(), `
 		select
 			coalesce((select jsonb_agg(to_jsonb(i) order by i.key)::text from issues i), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(a) order by a.id)::text from artifacts a), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(a) order by a.id)::text from asks a), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(c) order by c.id)::text from comments c), '[]'),
-			coalesce((select jsonb_agg(to_jsonb(m) order by m.id)::text from messages m), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(u) order by u.login, u.thread_id)::text from user_threads u), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(e) order by e.id)::text from events e), '[]')
-	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events); err != nil {
+	`).Scan(&issues, &artifacts, &asks, &comments, &threads, &events); err != nil {
 		t.Fatalf("read named-person writes: %v", err)
 	}
 	if issues == "[]" || artifacts == "[]" || comments == "[]" || events == "[]" {
@@ -77,7 +76,7 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 	}
 	return map[string]string{
 		"issues": issues, "artifacts": artifacts, "asks": asks, "comments": comments,
-		"messages": messages, "user_threads": threads, "events": events,
+		"user_threads": threads, "events": events,
 	}
 }
 
@@ -199,7 +198,7 @@ func (f namedPersonFixture) CheckNamedPersonRoute(t *testing.T, version string, 
 			if err := f.Database.Pool.QueryRow(t.Context(), `
 				select exists (
 					select from item_person_mentions
-					where ($1::uuid in (comment_id, ask_id, message_id))
+					where ($1::uuid in (comment_id, ask_id))
 						and login = $2 and writer->>'id' = $3
 				)`, item.ID, named, by).Scan(&recorded); err != nil || recorded != wantRecord {
 				t.Errorf("mention provenance on %s by %s for %s: %t (%v), want %t", item.ID, by, named, recorded, err, wantRecord)

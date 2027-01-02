@@ -27,12 +27,12 @@ func commitFixture(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	}
 }
 
-// A read of the graph reads a message the base wrote as the comment with the same id, which the copy
-// made with the message's blocks, block links and refs rows, or whose own index wrote them: an edge
-// that starts at the message or at one of its blocks is none of its, so a moved post that cites a
-// node is listed and counted once there, from its comment; and an end at the message, or at one of
-// its blocks, is the comment, or that comment's block, so a citation written of the message's address
-// lists and counts against its comment, and the address resolves to the comment.
+// A read of the graph reads a moved post as the comment with the message's id, whose index wrote
+// its blocks and links or which holds refs rows alone: an edge that starts at the message is none
+// of its, so a moved post that cites a node is listed and counted once there, from its comment; and
+// an end at the message, or at one of its blocks, is the comment, or that comment's block, so a
+// citation written of the message's address lists and counts against its comment, and the address
+// resolves to the comment.
 func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -45,14 +45,14 @@ func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 		}
 	})
 	const body = "Hello.\n\nSee dispatch://CORE-2."
-	post := newBasePost(t, database, "CORE-1", body)
-	post.cite("b2", "issue", "CORE-2")
+	post := newMovedPost(t, database, "CORE-1", body)
+	post.cite(ItemMessage, "issue", "CORE-2")
 	commitFixture(t, database, func(tx pgx.Tx) {
 		indexItemAsAWriteDoes(t, tx, ItemComment, post.id, body, testOrigins, time.Now())
 	})
-	bare := newBaseMessage(t, database, "CORE-1", "Also dispatch://CORE-2.")
-	bare.cite("", "issue", "CORE-2")
-	bare.copy()
+	bare := newMovedPost(t, database, "CORE-1", "Also dispatch://CORE-2.")
+	bare.cite(ItemMessage, "issue", "CORE-2")
+	bare.cite(ItemComment, "issue", "CORE-2")
 	var citer, blockCiter string
 	commitFixture(t, database, func(tx pgx.Tx) {
 		citer = insertIndexedItem(t, tx, ItemComment, "CORE-1", "As dispatch://CORE-1/message/"+post.id+" says.")

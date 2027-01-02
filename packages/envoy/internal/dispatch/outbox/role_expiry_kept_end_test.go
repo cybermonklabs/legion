@@ -82,7 +82,7 @@ func TestACarriedPostsKeptCopyEndsWithTheCauseOfItsLostAnswer(t *testing.T) {
 				post := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
 				kept := keepDelivery(t, rig, role, post)
 				queued := roleAttempt{
-					attempt: 1, delivery: "aside", session: "", envelope: envelopeOf(t, kept).EventID,
+					attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 					state: model.DeliveryStateQueued, failure: sqlNull,
 				}
 				seedRoleAttempts(t, rig.database, post, role, queued)

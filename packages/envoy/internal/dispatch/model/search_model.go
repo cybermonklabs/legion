@@ -81,13 +81,12 @@ type SearchCoverage struct {
 
 // SearchCoverageKinds is SearchCoverage's counts for each kind meaning search ranks: the issue,
 // whose vector is its title and the head of its spec, and one kind for each kind of window of
-// blocks - a document's, a comment's, a message's and an ask's parts - whose items are the
+// blocks - a document's, a comment's and an ask's parts - whose items are the
 // windows themselves, not the documents or the comments they belong to.
 type SearchCoverageKinds struct {
 	Issue         SearchCoverageCounts `json:"issue"`
 	DocumentBlock SearchCoverageCounts `json:"document_block"`
 	CommentBlock  SearchCoverageCounts `json:"comment_block"`
-	MessageBlock  SearchCoverageCounts `json:"message_block"`
 	AskPart       SearchCoverageCounts `json:"ask_part"`
 }
 

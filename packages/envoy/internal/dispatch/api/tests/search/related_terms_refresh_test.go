@@ -134,8 +134,8 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			values ($1, '{"kind":"user","id":"alice"}', 'The rete needs cleaning.')`, fixture.issueKey},
 		{"the ask", `insert into asks (issue_key, author, question)
 			values ($1, '{"kind":"user","id":"alice"}', 'Which quadrant do we keep?')`, fixture.issueKey},
-		{"the message", `insert into messages (issue_key, author, body)
-			values ($1, '{"kind":"user","id":"alice"}', 'The survey is booked.')`, fixture.issueKey},
+		{"the message", `insert into comments (issue_key, author, body, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'The survey is booked.', true)`, fixture.issueKey},
 	} {
 		if _, err := database.Pool.Exec(ctx, seed.statement, seed.argument); err != nil {
 			t.Fatalf("seed %s: %v", seed.what, err)
@@ -353,7 +353,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	fixture := newTermFixture(t, "GONE")
 	ctx := context.Background()
 	for _, deleted := range []string{
-		`delete from messages where issue_key = $1`,
 		`delete from asks where issue_key = $1`,
 		`delete from comments where issue_key = $1`,
 		`delete from issues where key = $1`,
@@ -385,9 +384,9 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 
 const itemRowsReadSQL = `
 select coalesce((select sum(seq_tup_read + idx_tup_fetch) from pg_stat_user_tables
-                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)
+                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks')), 0)
      + coalesce((select sum(idx_tup_read) from pg_stat_user_indexes
-                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)`
+                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks')), 0)`
 
 func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
@@ -468,7 +467,6 @@ func TestADirectWriteOfTheSearchVectorQueuesTheChange(t *testing.T) {
 		{"issues", `update issues set search = to_tsvector('simple', 'quadrant') where key = $1`, fixture.issueKey},
 		{"comments", `update comments set search = to_tsvector('simple', 'rete') where issue_key = $1`, fixture.issueKey},
 		{"asks", `update asks set search = to_tsvector('simple', 'quadrant') where issue_key = $1`, fixture.issueKey},
-		{"messages", `update messages set search = to_tsvector('simple', 'plateau') where issue_key = $1`, fixture.issueKey},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, `delete from search_term_queue`); err != nil {
 			t.Fatalf("empty the queue before the %s write: %v", item.table, err)

@@ -205,7 +205,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"deploys_commit_sha_check", commitIDRows("commit_sha")},
 		{"github_read_attempts_cause_fits", causeLengthRows()},
 		{"handoffs_phase_check", handoffPhaseRows()},
-		{"message_deliveries_command_outcome_check", commandOutcomeRows()},
+		{"comment_deliveries_command_outcome_check", commandOutcomeRows()},
 		{"projects_key_check", projectKeyRows()},
 		{"spec_check_results_commit_sha_check", commitIDRows("commit_sha")},
 		{"spec_check_results_attempt_check", ciRunNumberRows("attempt")},

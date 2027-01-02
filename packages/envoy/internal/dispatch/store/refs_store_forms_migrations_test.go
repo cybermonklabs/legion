@@ -49,26 +49,25 @@ func TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
 		t.Fatalf("draw a uuid: %v", err)
 	}
-	write("owe the gone sources and the direct message", `
+	write("owe the gone sources and the direct post", `
 		insert into refs_forms_owed (kind, id) values
-			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
+			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('comment', $2::uuid)
+		on conflict (kind, id) do nothing
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue, fixture.directTwin())
+	assertOwedIn(t, store, queue, owedSource{"comment", fixture.direct})
 
 	write("owe every source", `
 		insert into refs_forms_owed (kind, id) values
-			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('message', $4::uuid)
+			('artifact', $1::uuid), ('ask', $2::uuid), ('comment', $3::uuid), ('comment', $4::uuid)
 		on conflict (kind, id) do nothing
-	`, fixture.document, fixture.ask, fixture.comment, fixture.message)
+	`, fixture.document, fixture.ask, fixture.comment, fixture.direct)
 	write("settle every row", `delete from refs_forms_owed`)
 	assertOwedIn(t, store, queue,
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
+		owedSource{"comment", fixture.direct})
 }
 
 func TestTheRefsStoreFormsDrainReadsItsIndexInOrder(t *testing.T) {

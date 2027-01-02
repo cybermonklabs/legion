@@ -384,7 +384,7 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 	if err := fill(); !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Fatalf("the fill ended with %v, want its pause", err)
 	}
-	if got, want := copied(), "ask_part issue message_block"; got != want {
+	if got, want := copied(), "ask_part issue"; got != want {
 		t.Fatalf("at the pause the copies are of %s, want %s", got, want)
 	}
 	if got, want := strings.Join(steps, ", "), "none, ask_part, ask_part issue, ask_part issue message_block"; got != want {
@@ -393,10 +393,10 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != 0 {
 		t.Errorf("at the pause the graph pass built %v, error %v; want none", built, err)
 	}
-	execFixture(t, ctx, db, "save the message and the comment again", `update embeddings set embedding = ('[' || array_to_string(array_fill(-0.01::real, array[1536]), ',') || ']')::vector where kind in ('message_block', 'comment_block')`)
+	execFixture(t, ctx, db, "save the issue and the comments again", `update embeddings set embedding = ('[' || array_to_string(array_fill(-0.01::real, array[1536]), ',') || ']')::vector where kind in ('issue', 'comment_block')`)
 	saved := map[string]string{}
 	rows, err := db.Pool.Query(ctx, `select v.kind, v.owner_id from meaning_vectors v join embeddings e using (kind, id)
-		where v.embedding = e.embedding::halfvec(1536) and v.kind in ('message_block', 'comment_block')`)
+		where v.embedding = e.embedding::halfvec(1536) and v.kind in ('issue', 'comment_block')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,12 +405,12 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 		if err := rows.Scan(&kind, &owner); err != nil {
 			t.Fatal(err)
 		}
-		saved[kind] = owner
+		saved[owner] = kind
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]string{"message_block": owners["message_block"], "comment_block": owners["comment_block"]}; !maps.Equal(saved, want) {
+	if want := map[string]string{owners["issue"]: "issue", owners["comment_block"]: "comment_block", owners["post"]: "comment_block"}; !maps.Equal(saved, want) {
 		t.Errorf("a save at the pause wrote the copies %v, want %v", saved, want)
 	}
 	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
@@ -420,7 +420,7 @@ func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 	if err := fill(); err != nil {
 		t.Fatalf("after the resume: %v", err)
 	}
-	if got, want := fmt.Sprint(copied(), "; ", kindsFilled(t, ctx, db)), "ask_part issue message_block comment_block document_block; ask_part issue message_block comment_block document_block"; got != want {
+	if got, want := fmt.Sprint(copied(), "; ", kindsFilled(t, ctx, db)), "ask_part issue comment_block comment_block document_block; ask_part issue message_block comment_block document_block"; got != want {
 		t.Errorf("at the end the copies and the kinds that count as copied are %s; want %s", got, want)
 	}
 }

@@ -38,9 +38,7 @@ type releasePassEnv struct {
 }
 
 const (
-	movedPostsCopyReleasePass = iota
-	movedPostWritersReleasePass
-	workflowStepOrderReleasePass
+	workflowStepOrderReleasePass = iota
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
 	parentStatusReleasePass
@@ -49,32 +47,6 @@ const (
 )
 
 var releasePasses = [...]releasePass{
-	movedPostsCopyReleasePass: {
-		Name: readiness.PassMovedPostsCopy,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return copyMovedPosts(ctx, env.Database)
-		},
-	},
-	movedPostWritersReleasePass: {
-		Name: readiness.PassMovedPostWritersCopy,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
-			if err != nil {
-				return err
-			}
-			if !done.Whole {
-				slog.Warn("dispatch: the pass left comments or attempts without what their messages say about their writers, and the next release runs it again",
-					"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied, "stopped_at", done.Stuck)
-				return nil
-			}
-			if err := readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassMovedPostWritersCopy, env.Build); err != nil {
-				return err
-			}
-			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
-				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
-			return nil
-		},
-	},
 	workflowStepOrderReleasePass: {
 		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {

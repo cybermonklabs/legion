@@ -267,7 +267,6 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 		select (select count(*) from document_block_versions where version is null),
 		       (select count(*) from block_grammar_owed),
 		       (select count(*) from comment_block_state where owed_at is not null)
-		         + (select count(*) from message_block_state where owed_at is not null)
 		         + (select count(*) from ask_block_state where owed_at is not null),
 		       (select count(*) from refs_grammar_owed),
 		       (select count(*) from doc_settlements_pending)

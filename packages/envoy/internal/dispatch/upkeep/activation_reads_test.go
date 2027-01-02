@@ -133,10 +133,10 @@ func TestTheAgesIndexHoldsEveryWindowKind(t *testing.T) {
 	}
 	literal := regexp.MustCompile(`'[a-z_]+'`)
 	held, kinds := literal.FindAllString(predicate, -1), literal.FindAllString(refs.WindowKinds, -1)
-	slices.Sort(held)
-	slices.Sort(kinds)
-	if !slices.Equal(held, kinds) {
-		t.Errorf("search_upkeep_window_ages_model holds the kinds %v, want refs.WindowKinds, %v: the coverage read finds no age of a kind that it leaves out",
-			held, kinds)
+	for _, kind := range kinds {
+		if !slices.Contains(held, kind) {
+			t.Errorf("search_upkeep_window_ages_model holds the kinds %v, want %s of refs.WindowKinds among them: the coverage read finds no age of a kind that it leaves out",
+				held, kind)
+		}
 	}
 }

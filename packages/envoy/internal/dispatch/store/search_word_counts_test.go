@@ -578,7 +578,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 		}
 		t.Fatalf("%s: 100 worker batches did not finish", step)
 	}
-	drain("the first rows of all five source kinds")
+	drain("the first rows of every source kind")
 
 	seedSearchItemsExec(t, database, "an issue title edit",
 		`update issues set title = 'quokka' where key = 'SRCH-2'`)
@@ -588,9 +588,9 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 		`update comments set body = 'okapi', edited_at = now() where id = $1`, fixture.issueComment)
 	seedSearchItemsExec(t, database, "an ask edit",
 		`update asks set question = 'capybara', edited_at = now() where id = $1`, fixture.issueAsk)
-	seedSearchItemsExec(t, database, "a message edit",
-		`update messages set body = 'gecko', edited_at = now() where id = $1`, fixture.issueMessage)
-	drain("edits of all five source kinds")
+	seedSearchItemsExec(t, database, "an edit of an agent's comment",
+		`update comments set body = 'gecko', edited_at = now() where id = $1`, fixture.issuePost)
+	drain("edits of every source kind")
 	requireWordCount(t, database, "SRCH", "quokka", 1)
 	requireWordCount(t, database, "SRCH", "axolotl", 1)
 	requireWordCount(t, database, "SRCH", "okapi", 1)
@@ -607,7 +607,7 @@ func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	}{
 		{"a comment's deletion", fixture.documentComment, []string{`delete from comments where id = $1`}},
 		{"an ask's deletion", fixture.issueAsk, []string{`delete from asks where id = $1`}},
-		{"a message's deletion", fixture.issueMessage, []string{`update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`}},
+		{"the deletion of an agent's comment", fixture.issuePost, []string{`update comments set body = '', deleted_at = now(), deleted_by = author where id = $1`}},
 		{"a document's deletion", fixture.issueDocument, []string{
 			`delete from artifact_versions where artifact_id = $1`,
 			`delete from document_search where artifact_id = $1`,

@@ -43,9 +43,9 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 
 	movedText := apitest.DirectText("A base direct message S took.")
 	moved := rig.CarriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "session:"+apitest.DirectSession, apitest.DirectSession, model.DeliveryStateSent, movedText)
-	apitest.SeedExec(t, rig.Database, "the base's take of the moved message's attempt", `
+	apitest.SeedExec(t, rig.Database, "the take of the moved message's attempt", `
 		update comment_deliveries set accepted_at = now(), accepted_as = 'user_turn' where comment_id = $1`, moved)
-	apitest.SeedExec(t, rig.Database, "the base's send receipt of the moved message's attempt", `
+	apitest.SeedExec(t, rig.Database, "the send receipt of the moved message's attempt", `
 		with receipt as (
 			insert into events (seq, type, actor, payload, notify)
 			values (0, 'message.delivery', '{"kind":"user","id":"alice"}',

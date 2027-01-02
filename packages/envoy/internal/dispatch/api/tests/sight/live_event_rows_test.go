@@ -83,9 +83,9 @@ func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 		{plantedEvent{name: "a check result", kind: model.CheckStateChangedEventType,
 			payload: map[string]any{"issue": seen.Issue, "state": "yes", "results": []string{result}, "roles": []string{"tester"}}}, ruledRow{"check_results", "project_key", result, ""}, result, false},
 		{plantedEvent{name: "the message that an answer repeats", kind: "message.answered", direct: true, payload: map[string]any{
-			"id": plantMessageBy(t, f, "", &message, "session:"+session, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
+			"id": plantMessageBy(t, f, "", &message, "session:"+session, "session:"+session), "body": "An answer", "target": "person:alice", "thread_target": "session:" + session,
 			"in_reply_to": message, "reply_body": words,
-		}}, ruledRow{"messages", "project_key", message, ""}, words, false},
+		}}, ruledRow{"comments", "project_key", message, ""}, words, false},
 		{plantedEvent{name: "a direct post", kind: "comment.created", direct: true, payload: map[string]any{"id": direct, "direct_session_id": session, "body": "A note"}},
 			ruledRow{"comments", "project_key", direct, ""}, "", false},
 		{plantedEvent{name: "a question that a text cites", kind: "references.published",
@@ -142,14 +142,8 @@ func hideRuled(t *testing.T, f *routedrives.SightFixture, events []ruledEvent) {
 		if sets == "" {
 			continue
 		}
-		tables := []string{row.table}
-		if row.table == "messages" {
-			tables = append(tables, "comments")
-		}
-		for _, table := range tables {
-			apitest.SeedExec(t, f.Rig.Database, "change what "+event.name+" is read from", `set local session_replication_role = replica;
-				update `+table+` set `+sets+` where id::text = '`+row.id+`'`)
-		}
+		apitest.SeedExec(t, f.Rig.Database, "change what "+event.name+" is read from", `set local session_replication_role = replica;
+			update `+row.table+` set `+sets+` where id::text = '`+row.id+`'`)
 	}
 }
 
@@ -173,8 +167,8 @@ func (socket eventSocket) requireRuled(t *testing.T, events []ruledEvent, hidden
 
 // TestAPageOfLiveEventsIsReadUnderTheRowRules hides rows of a visible project from the role of requests, and the server's own check still
 // passes each event but that of a direct post, which it judges by the post's row. Most rows get the key of a hidden project, in the
-// column that only the rules in the database read: an event, and what other events name, a check result, a message with the comment
-// that it is kept as, a direct post, a question and a document. A run of a step and a deleted comment get a rule of the test, because
+// column that only the rules in the database read: an event, and what other events name, a check result, a message, which is
+// kept as a comment, a direct post, a question and a document. A run of a step and a deleted comment get a rule of the test, because
 // no rule holds the table of the runs, and the next event of a comment takes the key of the comment. An outsider gets the event that is
 // hidden and the event of the direct post no longer, and the others without what they name, from a replay, on an open page and from
 // frames that the server reads again. On the open page three events are hidden: the next one of a comment with the hidden key, that of

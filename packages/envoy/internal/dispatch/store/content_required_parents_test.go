@@ -18,7 +18,7 @@ import (
 // TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource writes rows that name a source that nobody stores, and stored
 // rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
 // counts as complete. Then the source is stored in the same transaction, and the next stamp of the row gives it the source's
-// project and no mark. The insert of an issue, a document, a comment or a message stamps no such row, so the row is written
+// project and no mark. The insert of an issue, a document or a comment stamps no such row, so the row is written
 // once more there. The insert of any other source stamps it at once.
 func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.T) {
 	t.Parallel()
@@ -29,8 +29,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	const otherDocument = "b1000000-0000-4000-8000-000000000002"
 	const comment = "b2000000-0000-4000-8000-000000000001"
 	const otherComment = "b2000000-0000-4000-8000-000000000002"
-	const message = "b3000000-0000-4000-8000-000000000001"
-	const otherMessage = "b3000000-0000-4000-8000-000000000002"
 	const missingUUID = "b9000000-0000-4000-8000-000000000009"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
 		($1, 'KEYCASE-1', 'SEEDA', 'required-parent-a', 'Required parent A', 'doc', '{"kind":"user","id":"carol"}'),
@@ -38,9 +36,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values
 		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required comment source A'),
 		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required comment source B')`, comment, otherComment)
-	contentExec(t, database, `insert into messages (id, issue_key, author, body) values
-		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required message source A'),
-		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required message source B')`, message, otherMessage)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
 		values ('KEYCASE-1', 1, 'issue.updated', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
@@ -52,7 +47,7 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	issueSource := source{"issue_key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}
 	documentSource := source{"artifact_id", document, otherDocument, missingUUID, "artifacts"}
 	checkDocumentSource := source{"check_artifact_id", document, otherDocument, missingUUID, "artifacts"}
-	messageSource := source{"message_id", message, otherMessage, missingUUID, "messages"}
+	commentSource := source{"comment_id", comment, otherComment, missingUUID, "comments"}
 	for _, test := range []struct {
 		table, insert, project string
 		sources                []source
@@ -73,7 +68,7 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			table: "comment_fallback_copies", project: "SEEDA",
 			insert: `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
 				values ($1, 'required-parent-copy', ` + fmt.Sprint(event) + `, 'required-parent-session')`,
-			sources: []source{{"comment_id", comment, otherComment, missingUUID, "comments"}},
+			sources: []source{commentSource},
 		},
 		{
 			table: "document_search", project: "SEEDA",
@@ -104,9 +99,9 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{issueSource},
 		},
 		{
-			table: "message_send_request_keys", project: "SEEDA",
-			insert:  `insert into message_send_request_keys (message_id, send_request_key) values ($1, 'required-parent-key')`,
-			sources: []source{messageSource},
+			table: "comment_send_request_keys", project: "SEEDA",
+			insert:  `insert into comment_send_request_keys (comment_id, send_request_key) values ($1, 'required-parent-key')`,
+			sources: []source{commentSource},
 		},
 		{
 			table: "reference_excerpt_freshness", project: "SEEDA",
@@ -119,9 +114,9 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{documentSource},
 		},
 		{
-			table: "user_agent_thread_dismissed", project: "SEEDA",
-			insert:  `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
-			sources: []source{messageSource},
+			table: "user_agent_comment_thread_dismissed", project: "SEEDA",
+			insert:  `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('carol', $1, now())`,
+			sources: []source{commentSource},
 		},
 	} {
 		t.Run(test.table, func(t *testing.T) {
@@ -248,7 +243,7 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	want("without its source", true, false)
 	run(source, id)
 	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
-		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
+		" union all select id::text from artifacts union all select id::text from comments)")
 	want("beside its source", false, true)
 }
 
@@ -260,7 +255,6 @@ var storeMissingSource = map[string]string{
 	"comments": `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 	"issues": `insert into issues (key, project_key, number, title, rank, created_by)
 		values ($1, 'SEEDB', 900, 'Stored later', 'V', '{"kind":"user","id":"carol"}')`,
-	"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
 }
 
 func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {

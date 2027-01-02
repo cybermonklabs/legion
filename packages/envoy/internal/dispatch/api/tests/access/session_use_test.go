@@ -83,10 +83,10 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	withoutList("ses_named", "a credential that lost its last project named it", "{}")
 }
 
-func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
+func TestADirectPostKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
-	apitest.SeedExec(t, rig.Database, "the start of the messages' key fill", `insert into key_fills (table_name, started_at) values ('messages', now())
+	apitest.SeedExec(t, rig.Database, "the start of the comments' key fill", `insert into key_fills (table_name, started_at) values ('comments', now())
 		on conflict (table_name) do update set started_at = excluded.started_at`)
 	caller := testserver.NewBrokerCaller(t)
 	early := apitest.LiveNamedToken(caller.Jkt)
@@ -94,17 +94,17 @@ func TestAMessageKeepsNoProjectWhenItsSessionGetsOneLater(t *testing.T) {
 	rig.Broker.Says("early-token", early)
 	write := func(body string) {
 		t.Helper()
-		apitest.SeedExec(t, rig.Database, "the message "+body, `insert into messages (author, body, target)
-			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'session:ses_asked')`, early.Session, body)
+		apitest.SeedExec(t, rig.Database, "the post "+body, `insert into comments (author, body, direct_session_id)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), $2, 'ses_asked')`, early.Session, body)
 	}
 	want := func(body, project string) {
 		t.Helper()
 		var stored, owner *string
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select project_key, owner from messages where body = $1`, body).Scan(&stored, &owner); err != nil {
-			t.Fatalf("read the message %q: %v", body, err)
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select project_key, owner from comments where body = $1`, body).Scan(&stored, &owner); err != nil {
+			t.Fatalf("read the post %q: %v", body, err)
 		}
 		if core.Deref(stored) != project || project == "" && owner == nil {
-			t.Errorf("the message %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, core.Deref(stored), core.Deref(owner), project)
+			t.Errorf("the post %q has the project %q and the owner %q, want the project %q and an owner where it has none", body, core.Deref(stored), core.Deref(owner), project)
 		}
 	}
 

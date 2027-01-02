@@ -46,8 +46,8 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
 
 	message := timingSubject(t, runner, "the root message with the most replies", "replies", `
-		select m.id::text, count(*) from messages m join messages r on r.in_reply_to = m.id
-		where m.in_reply_to is null
+		select m.id::text, count(*) from comments m join comments r on r.answers = m.id
+		where m.moved and m.answers is null
 		group by m.id order by count(*) desc, m.id limit 1`)
 	ask := itemBlocksSubject(t, runner, ItemAsk)
 	comment := itemBlocksSubject(t, runner, ItemComment)

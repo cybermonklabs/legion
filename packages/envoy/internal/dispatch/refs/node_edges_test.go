@@ -96,8 +96,7 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	SeedStoreThroughItsWriters(t, context.Background(), written)
 	stated := newBacklinkFixture(t).database
 	for _, statement := range []string{
-		`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages on conflict (id) do nothing`,
-		`insert into comments (issue_key, author, body, reply_to) select issue_key, author, 'a reply', id from messages where in_reply_to is null`,
+		`insert into comments (issue_key, author, body, reply_to) select issue_key, author, 'a reply', id from comments where moved and reply_to is null`,
 		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			values ('comment', '` + ownedStoredComment + `', 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`,
 		`insert into comments (id, issue_key, author, body, node_kind, node_address)

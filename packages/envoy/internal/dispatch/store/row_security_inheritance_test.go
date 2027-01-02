@@ -235,7 +235,6 @@ func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) 
 		"public.comment_list_mark_document(uuid,text)",
 		"public.comments_scope_marks()",
 		"public.asks_scope_marks()",
-		"public.messages_scope_marks()",
 		"public.artifacts_scope_marks()",
 		"public.graph_nodes_scope_marks()",
 	} {

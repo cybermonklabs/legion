@@ -22,13 +22,13 @@ func TestCoverageReadsTheStoredAgesThroughTheirIndex(t *testing.T) {
 		if node.Index != "search_upkeep_window_ages_model" || !strings.Contains(node.IndexCond, "model ") {
 			t.Errorf("the coverage read takes stored ages by %v with the condition %q, want search_upkeep_window_ages_model by kind and model", node, node.IndexCond)
 		}
-		for _, kind := range windowCoverageKinds {
+		for _, kind := range reportedWindowKinds {
 			if strings.Contains(node.IndexCond, "kind = '"+kind+"'") {
 				probes[kind]++
 			}
 		}
 	}
-	for _, kind := range windowCoverageKinds {
+	for _, kind := range reportedWindowKinds {
 		if probes[kind] != 2 {
 			t.Errorf("the coverage read probes the ages index %d times for %s, want 2:\n%s", probes[kind], kind, explaintest.Outline(t, plan))
 		}

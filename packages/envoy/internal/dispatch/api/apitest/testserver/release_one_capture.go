@@ -3,13 +3,12 @@
 package testserver
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -22,9 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,7 +37,7 @@ type ReleaseOneRig struct {
 	queued      *conversations.AgentPublishRecorder
 	published   *apitest.RecordingOutboxPublisher
 	keptLanes   *apitest.KeptLaneStandIn
-	moved       storetest.MessageShapes
+	moved       map[movedShape][]string
 	dismissable []string
 	dismissed   int
 
@@ -76,70 +76,144 @@ func NewReleaseOneRig(t *testing.T) *ReleaseOneRig {
 	rig := &ReleaseOneRig{
 		InventoryRig: &InventoryRig{IntentRig: intent}, daemon: daemon,
 		sends: sends, stream: stream, queued: queued, published: &apitest.RecordingOutboxPublisher{}, keptLanes: &apitest.KeptLaneStandIn{},
-		kept: map[string]string{},
+		moved: map[movedShape][]string{}, kept: map[string]string{},
 	}
 	rig.Document = CreateProjectDocument(t, rig.Handler, apitest.ReleaseOneProject, "Release one notes", "# Release one notes\n").ID
-	rig.moved = storetest.SeedMessageShapes(t, rig.Database, storetest.MessageShapesOn{
-		IssueKey: rig.Issue, Login: "alice", Sessions: [3]string{"s-alpha", "s-beta", apitest.ReleaseOneGone}, Role: apitest.ReleaseOneRole,
-	})
-	rig.queueMessageWindow(t)
-	rig.dismissable = seedDirectThreadsToAnswer(t, rig, 4)
+	rig.seedMovedPosts(t)
 	return rig
 }
 
-func seedDirectThreadsToAnswer(t *testing.T, rig *ReleaseOneRig, count int) []string {
-	t.Helper()
-	ctx := context.Background()
-	roots := make([]string, count)
-	for index := range roots {
-		if err := rig.Database.Pool.QueryRow(ctx, `
-			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s-alpha')
-			returning id::text`, fmt.Sprintf("A moved thread to dismiss, %d", index)).Scan(&roots[index]); err != nil {
-			t.Fatalf("write a moved direct message: %v", err)
-		}
-		if _, err := rig.Database.Pool.Exec(ctx, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
-			values ($1, 1, 'btw', 's-alpha', 'sent', $2, '{"kind":"user","id":"alice"}')`, roots[index], "envelope-"+roots[index]); err != nil {
-			t.Fatalf("write the attempt of the moved direct message %s: %v", roots[index], err)
-		}
-	}
-	return roots
+type movedShape string
+
+const (
+	movedIssueMessage   movedShape = "an issue message"
+	movedReplyToAReply  movedShape = "a reply that answers a reply"
+	movedTargeted       movedShape = "a targeted message with a failed attempt and a pending one"
+	movedDirectFollowUp movedShape = "a direct message with its answer and its follow-up reply"
+	movedPendingDirect  movedShape = "a person's direct message to a session whose one attempt is pending"
+	movedBroadcast      movedShape = "a broadcast with three copies"
+	movedEdited         movedShape = "an edited message with its history"
+	movedPinned         movedShape = "an issue pin of a message"
+	movedKeptExpiry     movedShape = "a kept-delivery expiry of an issue message to a role"
+	movedSideQuestion   movedShape = "an Ask Rewrite side question with its ask_rewrites row"
+)
+
+type movedPost struct {
+	author, body              string
+	session, replyTo, answers string
 }
 
-func (rig *ReleaseOneRig) queueMessageWindow(t *testing.T) {
+func (rig *ReleaseOneRig) seedMovedPosts(t *testing.T) {
 	t.Helper()
-	tag, err := rig.Database.Pool.Exec(context.Background(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
-		select 'message_block', 'message/' || b.message_id || '#' || b.block_id, 'A queued window.',
-		       encode(sha256(convert_to('A queued window.', 'UTF8')), 'hex'),
-		       array['message/' || b.message_id || '#' || b.block_id],
-		       embeddings_owner_project_key('message_block', 'message/' || b.message_id)
-		from message_blocks b where b.message_id = $1::uuid
-		order by b.block_id limit 1
-		on conflict (kind, id) do update set embedded_hash = null, embedding = null, model = null, next_attempt_at = now()`,
-		rig.MovedPost(t, storetest.ShapeCitedBlock))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("queue a window of the cited moved post: rows=%d err=%v", tag.RowsAffected(), err)
+	const person, alpha = `{"kind":"user","id":"alice","proven":true}`, `{"kind":"session","id":"s-alpha"}`
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, what, statement, args...)
 	}
-	if _, err := rig.Database.Pool.Exec(context.Background(), `
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since)
-		select kind, id, text_snapshot, content_hash, covers, project_key, next_attempt_at, pending_since
-		from embeddings where kind = 'message_block' and embedded_hash is distinct from content_hash`); err != nil {
-		t.Fatalf("queue the windows of the moved posts: %v", err)
+	written := func(what, statement string, args ...any) string {
+		t.Helper()
+		var id string
+		if err := rig.Database.Pool.QueryRow(context.Background(), statement, args...).Scan(&id); err != nil {
+			t.Fatalf("seed %s: %v", what, err)
+		}
+		return id
+	}
+	post := func(shape movedShape, post movedPost) string {
+		t.Helper()
+		id := written(string(shape), `
+			insert into comments (issue_key, direct_session_id, author, body, reply_to, answers, answer_target, moved)
+			values (case when $2 = '' then $1 end, nullif($2, ''), $3::jsonb, $4, nullif($5, '')::uuid, nullif($6, '')::uuid,
+			        case when $2 <> '' and $6 <> '' and $3::jsonb->>'kind' = 'session' then 'session:' || $2 end, true)
+			returning id::text`, rig.Issue, post.session, post.author, post.body, post.replyTo, post.answers)
+		rig.moved[shape] = append(rig.moved[shape], id)
+		return id
+	}
+	attempt := func(post, target, mode, state, intent string) {
+		t.Helper()
+		session, direct := strings.CutPrefix(target, "session:")
+		if !direct {
+			session = "s-alpha"
+		}
+		exec("the mention of "+post, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, $3, case when $4 then $5 end)
+			on conflict do nothing`, post, target, mode, direct, session)
+		exec("an attempt of "+post, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, requested_by, queues_unknown_session)
+			select $1::uuid, $2, count(*) + 1, $3, $4, case when $5 in ('sent', 'queued') then 'env-' || $1 || '-' || count(*) + 1 end, $5,
+			       case when $5 = 'failed' then 'the listener refused the send' end, $6::jsonb, true
+			from comment_deliveries where comment_id = $1::uuid and target = $2`, post, target, mode, session, state, person)
+		if intent == "" {
+			return
+		}
+		exec("the delivery intent of "+post, `
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, connected_only, dedupe_id)
+			select $2, c.id, $3, (select max(attempt) from comment_deliveries where comment_id = c.id), case when c.issue_key is null then 'agent:' || $4 else $5 end,
+			       $4, case when $2 = 'broadcast' then 'broadcast' else 'direct' end, $6, false, c.id || ':' || $6
+			from comments c where c.id = $1::uuid`, post, intent, target, session, store.IssueOwner(rig.Issue).LockKey(), mode)
+	}
+
+	post(movedIssueMessage, movedPost{author: person, body: "An issue message."})
+
+	root := post(movedReplyToAReply, movedPost{author: person, body: "The thread's root."})
+	reply := post(movedReplyToAReply, movedPost{author: alpha, body: "A reply to the root.", replyTo: root, answers: root})
+	post(movedReplyToAReply, movedPost{author: person, body: "A reply that answers the reply.", replyTo: root, answers: reply})
+
+	targeted := post(movedTargeted, movedPost{author: person, body: "A message to a session on the issue."})
+	attempt(targeted, "session:s-alpha", "btw", "failed", "")
+	attempt(targeted, "session:s-alpha", "btw", "pending", model.IntentPostMessage)
+
+	direct := post(movedDirectFollowUp, movedPost{author: person, body: "A direct message.", session: "s-alpha"})
+	attempt(direct, "session:s-alpha", "steer", "sent", "")
+	answer := post(movedDirectFollowUp, movedPost{author: alpha, body: "The session's answer.", session: "s-alpha", replyTo: direct, answers: direct})
+	post(movedDirectFollowUp, movedPost{author: alpha, body: "The session's follow-up.", session: "s-alpha", replyTo: direct, answers: direct})
+	exec("the answer of the direct message's attempt", `update comment_deliveries set reply_id = $2 where comment_id = $1`, direct, answer)
+
+	pending := post(movedPendingDirect, movedPost{author: person, body: "A direct message still on its way.", session: "s-alpha"})
+	attempt(pending, "session:s-alpha", "steer", "pending", model.IntentPostMessage)
+
+	broadcast := written("the broadcast", `insert into broadcasts (author, body, delivery) values ($1::jsonb, 'A broadcast.', 'steer') returning id::text`, person)
+	for position, session := range []string{apitest.ReleaseOneGone, "s-alpha", "s-beta"} {
+		copied := post(movedBroadcast, movedPost{author: person, body: "A broadcast.", session: session})
+		exec("the broadcast of a copy", `update comments set broadcast_id = $2, broadcast_position = $3 where id = $1`, copied, broadcast, position)
+		if position == 2 {
+			attempt(copied, "session:"+session, "steer", "pending", model.IntentPostBroadcast)
+		} else {
+			attempt(copied, "session:"+session, "steer", "sent", "")
+		}
+	}
+
+	edited := post(movedEdited, movedPost{author: person, body: "The edited text."})
+	exec("the edit's history", `insert into post_body_history (comment_id, body, edited_by) values ($1, 'The first text.', $2::jsonb)`, edited, person)
+	exec("the edit's time", `update comments set edited_at = now() where id = $1`, edited)
+
+	pinned := post(movedPinned, movedPost{author: person, body: "A pinned message."})
+	exec("the pin", `
+		insert into user_issue_state (login, issue_key, dismissed) values ('alice', $1, jsonb_build_array('pinned_items:message:' || $2))
+		on conflict (login, issue_key) do update set dismissed = user_issue_state.dismissed || excluded.dismissed`, rig.Issue, pinned)
+
+	kept := post(movedKeptExpiry, movedPost{author: person, body: "A message to the role that its holder kept."})
+	attempt(kept, "role:"+apitest.ReleaseOneRole, "steer", "sent", "")
+	exec("the kept-delivery expiry", `
+		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('env-' || $1 || '-1', $2, 'message', $1::uuid)`, kept, apitest.ReleaseOneRole)
+
+	question := post(movedSideQuestion, movedPost{author: `{"kind":"system","id":"dispatch-reviewer"}`, body: "What does your ask mean by it?", session: "s-alpha"})
+	attempt(question, "session:s-alpha", "btw", "pending", model.IntentPostMessage)
+	exec("the ask rewrite", `
+		with ask as (insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Ship it?') returning id)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_comment)
+		select id, gen_random_uuid(), 'rewriting', $2::jsonb, '{}', $3 from ask`, rig.Issue, alpha, question)
+
+	for index := range 4 {
+		id := written("a moved direct thread to dismiss", `
+			insert into comments (direct_session_id, author, body, moved) values ('s-alpha', '{"kind":"user","id":"alice"}', $1, true) returning id::text`,
+			fmt.Sprintf("A moved thread to dismiss, %d", index))
+		attempt(id, "session:s-alpha", "btw", "sent", "")
+		rig.dismissable = append(rig.dismissable, id)
 	}
 }
 
-func (rig *ReleaseOneRig) RequireMessageWindowsEmbedded(t *testing.T) {
-	t.Helper()
-	var windows, pending int
-	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select count(*), count(*) filter (where embedded_hash is distinct from content_hash)
-		from embeddings where kind = 'message_block'`).Scan(&windows, &pending); err != nil {
-		t.Fatalf("read the message_block windows: %v", err)
-	}
-	if windows == 0 || pending != 0 {
-		t.Errorf("%d message_block windows stand, %d of them pending after the embed scan, want some and none pending", windows, pending)
-	}
+func (rig *ReleaseOneRig) movedIDs() []string {
+	return slices.Concat(slices.Collect(maps.Values(rig.moved))...)
 }
 
 func (rig *ReleaseOneRig) StartRelay(t *testing.T) {
@@ -204,33 +278,23 @@ func (rig *ReleaseOneRig) waitFrame(t *testing.T, what string, matches func(apit
 	})
 }
 
-func (rig *ReleaseOneRig) WriteFrames(t *testing.T, frames []apitest.CapturedFrame) {
+func (rig *ReleaseOneRig) KeptFrames(t *testing.T, frames []apitest.CapturedFrame) []apitest.FixtureFrame {
 	t.Helper()
-	type fixtureFrame struct {
-		Kind  string          `json:"kind"`
-		Frame json.RawMessage `json:"frame"`
-	}
-	var written []fixtureFrame
+	var kept []apitest.FixtureFrame
 	for _, kind := range apitest.ReleaseOneFrameKinds {
 		rig.mu.Lock()
-		post, kept := rig.kept[kind]
+		post, written := rig.kept[kind]
 		rig.mu.Unlock()
-		if !kept {
-			t.Fatalf("-update: no writer kept a post whose frame is a %s", kind)
+		if !written {
+			t.Fatalf("no writer kept a post whose frame is a %s", kind)
 		}
 		at := slices.IndexFunc(frames, func(frame apitest.CapturedFrame) bool { return frame.Post() == post })
 		if at < 0 {
-			t.Fatalf("-update: no frame of post %s, the %s, was sent", post, kind)
+			t.Fatalf("no frame of post %s, the %s, was sent", post, kind)
 		}
-		written = append(written, fixtureFrame{Kind: kind, Frame: frames[at].Raw})
+		kept = append(kept, apitest.FixtureFrame{Kind: kind, Frame: frames[at].Raw})
 	}
-	encoded, err := json.MarshalIndent(written, "", "  ")
-	if err != nil {
-		t.Fatalf("encode the frames fixture: %v", err)
-	}
-	if err := os.WriteFile(apitest.ReleaseOneFramesFixture, append(encoded, '\n'), 0o644); err != nil {
-		t.Fatalf("write the frames fixture: %v", err)
-	}
+	return kept
 }
 
 func (rig *ReleaseOneRig) InstallAudit(t *testing.T) {
@@ -256,13 +320,6 @@ func (rig *ReleaseOneRig) InstallAudit(t *testing.T) {
 			if not coalesce(kept, false) then
 				return null;
 			end if;
-			if tg_table_name = 'embedding_queue' and tg_op <> 'INSERT' then
-				return null;
-			end if;
-			if tg_table_name = 'embeddings' and tg_op = 'UPDATE'
-			   and before - '`+apitest.EmbedQueueColumns+`'::text[] = to_jsonb(new) - '`+apitest.EmbedQueueColumns+`'::text[] then
-				return null;
-			end if;
 			execute 'select substring((' || tg_argv[0] || ') from ''`+apitest.ReleaseOneUUID+`'')' using written into post;
 			insert into release_one_audit (table_name, op, post, depth) values (tg_table_name, tg_op, post, pg_trigger_depth());
 			return null;
@@ -272,11 +329,10 @@ func (rig *ReleaseOneRig) InstallAudit(t *testing.T) {
 	}
 	for _, table := range slices.Sorted(maps.Keys(apitest.AuditedRows)) {
 		rows := apitest.AuditedRows[table]
-		of := cmp.Or(rows.Of, "true")
 		if _, err := rig.Database.Pool.Exec(ctx, fmt.Sprintf(`
 			create trigger release_one_audit after insert or update or delete on %s
 			for each row execute function release_one_audit(%s, %s)`,
-			pgx.Identifier{table}.Sanitize(), apitest.SqlLiteral(rows.Post), apitest.SqlLiteral(of))); err != nil {
+			pgx.Identifier{table}.Sanitize(), apitest.SqlLiteral(rows.Post), apitest.SqlLiteral(rows.Of))); err != nil {
 			t.Fatalf("install the audit on %s: %v", table, err)
 		}
 	}
@@ -297,14 +353,6 @@ func (rig *ReleaseOneRig) Audited(t *testing.T) []apitest.AuditedWrite {
 		t.Fatalf("read the audit: %v", err)
 	}
 	return writes
-}
-
-func (rig *ReleaseOneRig) MovedPosts() map[string]bool {
-	moved := map[string]bool{}
-	for _, id := range append(rig.moved.IDs(), rig.dismissable...) {
-		moved[id] = true
-	}
-	return moved
 }
 
 func (rig *ReleaseOneRig) NewestEvent(t *testing.T) int64 {
@@ -339,7 +387,7 @@ func (rig *ReleaseOneRig) SettleEveryIntent(t *testing.T) {
 	for range 3 {
 		rows, err := rig.Database.Pool.Query(context.Background(), `
 			select distinct post_id::text from delivery_intents
-			where state = 'pending' and post_id <> all($1::uuid[])`, rig.moved.IDs())
+			where state = 'pending' and post_id <> all($1::uuid[])`, rig.movedIDs())
 		if err != nil {
 			t.Fatalf("read the posts of the pending delivery intents: %v", err)
 		}

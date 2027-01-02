@@ -71,7 +71,7 @@ const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_repla
 end if;
 `
 
-func contentSQLTables() []string {
+func (l RowSecurityList) contentSQLTables() []string {
 	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
@@ -79,7 +79,8 @@ func contentSQLTables() []string {
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || contentMadeLater[name] != ""
+		table, found := l[name]
+		return !found || len(table.CustomKeyColumns) != 0 || contentMadeLater[name] != ""
 	})
 }
 
@@ -92,9 +93,9 @@ var rowSecurityInitialActivation = func() map[string]bool {
 }()
 
 func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes, whole := cloneRowSecurityClasses(source), withMessages(RowSecurityClasses)
 	for name, table := range classes {
-		surface := RowSecurityClasses[name].Surface
+		surface := whole[name].Surface
 		if surface != "" && surface != "content" {
 			table.Activated, table.TargetOnly = false, false
 			if initial, ok := rowSecurityInitialActivation[name]; ok {
@@ -201,6 +202,9 @@ revoke all on function public.comments_watermark() from public;
 			"artifacts_scope_marks()",
 			"graph_nodes_scope_marks()",
 		} {
+			if _, stands := l["messages"]; !stands && signature == "messages_scope_marks()" {
+				continue
+			}
 			fmt.Fprintf(&sql, `alter function public.%[1]s security definer;
 alter function public.%[1]s set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.%[1]s from public, dispatch_row_limited, dispatch_app;

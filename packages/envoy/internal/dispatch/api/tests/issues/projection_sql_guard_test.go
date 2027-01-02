@@ -451,6 +451,7 @@ var migrationsReadByHand = map[string]migrationReadByHand{
 	"20261229080520_search_builtin_candidates.up.sql":     {"2b8f121b650d136f1f35fbf4435e71f9b5f126c839ef5d3c0ee608c7231ce538", 1},
 	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
 	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+	"20270102091000_message_tables_gone.up.sql":           {"064d0f5bbbb2ffd027386af756c54d2c6858a523525db28ad38468654871876c", 2},
 }
 
 func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {
@@ -464,9 +465,6 @@ func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProj
 var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261230200104_message_bridge.up.sql: insert into comments",
-	},
-	"stored function": {
-		"message_comments_make(uuid[]): insert into comments",
 	},
 }
 

@@ -64,7 +64,7 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 	}
 	tables := slices.Concat(commentActTables, commentCopyTables)
 	for _, name := range tables {
-		policy, err := rowSecurityPolicySQL(RowSecurityClasses, name)
+		policy, err := rowSecurityPolicySQL(withMessages(RowSecurityClasses), name)
 		if err != nil {
 			return "", err
 		}

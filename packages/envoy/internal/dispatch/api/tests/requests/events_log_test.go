@@ -676,14 +676,14 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "the direct conversation's session owner",
 		`insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, directSession)
 	apitest.SeedExec(t, rig.Database, "every session's projects are recorded", `insert into session_projects_filled default values`)
-	direct := apitest.SeedConversationMessage(t, rig.Database, model.Actor{Kind: "user", ID: "bob@example.com"},
-		"A direct conversation with another person's session.", "session:"+directSession)
+	direct := apitest.SeedConversationPost(t, rig.Database, model.Actor{Kind: "user", ID: "bob@example.com"},
+		"A direct conversation with another person's session.", directSession)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's session is of the seen project",
 		`insert into session_projects (session_id, project_key) values ($1, $2)`, directSession, apitest.BrokerTestProject)
 	apitest.SeedExec(t, rig.Database, "the direct conversation's event", `
 		insert into events (seq, type, actor, payload, notify)
-		select 1000, 'message.created', author, jsonb_build_object('id', id, 'target', target, 'body', body), false
-		from messages where id = $1
+		select 1000, 'message.created', author, jsonb_build_object('id', id, 'target', 'session:' || direct_session_id, 'body', body), false
+		from comments where id = $1
 	`, direct)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Later notes", "# Later notes\n")
 	testserver.SettleServed(t, rig.Served)

@@ -1,0 +1,29 @@
+kind: Removed
+body: |-
+  Dispatch stores no message beside its comment any more. Once every live server runs this version
+  and each message is whole in its comment, the servers drop these tables in the background:
+  `messages`, `message_deliveries`, `message_blocks`, `message_block_state`, `message_block_refs`,
+  `message_send_request_keys` and `user_agent_thread_dismissed`. With them go the columns that name a
+  message in `post_body_history`, `item_person_mentions`, `going_request_posts`, `ask_rewrites` and
+  `outbox_role_undelivered_notes`. Every post stays, as the comment with the same id, and an old link
+  to a message opens it. A program that reads these tables with SQL has to read the comment tables.
+
+  The search worker deletes the stored windows of messages in small batches, since each comment has
+  windows of its own. `GET /api/v2/search-coverage` and `GET /api/v1/search/coverage` no longer count
+  the kind `message_block`.
+
+  Before you upgrade a database that holds messages, run the release directly before this one, and let
+  its `envoy-dispatch migrate` end. If the key fill of the stored rows has begun, its steps `comments`,
+  `comment_deliveries_error_author` and `comment_deliveries` also have to end first. A fill that has not
+  begun stops nothing. Otherwise `envoy-dispatch migrate` of this version fails with `the rules that
+  read messages stay, and nothing has changed`, and names the state and what has to end first.
+  [Migrations](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/#migrations) says what
+  to do in each state.
+
+  The key fill waits until the tables are gone. One that this release stopped then goes on by itself.
+  One that had not begun, or that was paused already, waits until somebody starts it. If a message differs from its comment, the tables stay, and
+  the log of the server names the message. Do not roll back past the release directly before this one,
+  because an older release reads the tables.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10495

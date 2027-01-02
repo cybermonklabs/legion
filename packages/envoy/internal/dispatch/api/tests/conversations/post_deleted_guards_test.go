@@ -359,19 +359,22 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 		}
 	})
 
-	direct := apitest.SeedConversationMessage(t, database, model.Actor{Kind: "user", ID: "alice"},
-		"take this as your turn", "session:session-0123456789abcdef")
+	direct := apitest.SeedConversationPost(t, database, model.Actor{Kind: "user", ID: "alice"},
+		"take this as your turn", "session-0123456789abcdef")
+	apitest.SeedExec(t, database, "the mention of the session", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, 'session:session-0123456789abcdef', 'aside', 'session-0123456789abcdef')`, direct)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		values ($1, 1, 'aside', 'session-0123456789abcdef', 'sent', '{"kind":"user","id":"alice"}'::jsonb)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+		values ($1, 'session:session-0123456789abcdef', 1, 'aside', 'session-0123456789abcdef', 'sent', '{"kind":"user","id":"alice"}'::jsonb)
 	`, direct); err != nil {
 		t.Fatalf("seed the attempt the session accepts: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		update messages set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb, body = ''
+		update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb, body = ''
 		where id = $1
 	`, direct); err != nil {
-		t.Fatalf("mark the message deleted: %v", err)
+		t.Fatalf("mark the post deleted: %v", err)
 	}
 	t.Run("accept a delivery", func(t *testing.T) {
 		accepted := apitest.SessionRequest(t, handler, http.MethodPut,

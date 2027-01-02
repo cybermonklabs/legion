@@ -251,7 +251,6 @@ func (s *Server) validateAndWrite(
 // with an empty mentions list reaches nobody but whom its text names, and so does a reply in an ask's
 // thread and one written under a post in the issue's tree, whose page sends a line while its writer
 // can still be writing it. A hidden issue's thread is not read, since the answer would tell whether it holds the post.
-// The trigger name_recipient_of_older_reply finds the same recipient for a reply that build stores.
 func addressReply(ctx context.Context, q core.Queryer, owner core.Owner, input *core.CommentInput) error {
 	if owner.IssueKey == nil || input.ReplyTo == nil || input.Under != nil || input.AskID != nil || input.Anchor != nil ||
 		input.Mentions != nil || access.HidesIssue(ctx, *owner.IssueKey) {

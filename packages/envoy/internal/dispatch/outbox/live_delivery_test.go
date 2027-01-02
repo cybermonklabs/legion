@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAPublishedEventIsTimedFromItsCommitToTheBusesAnswer(t *testing.T) {
@@ -88,13 +89,13 @@ func TestAPublishedEventIsTimedFromItsCommitToTheBusesAnswer(t *testing.T) {
 func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
-	kind, role := keptDeliveryKinds[0], "kept-delivery-timed"
+	const role = "kept-delivery-timed"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	seedIssue(t, rig.database, "T-1", nil)
-	post := seedRolePost(t, rig.database, kind.post, role)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	kept := keepDelivery(t, rig, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
-		attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
 	})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))

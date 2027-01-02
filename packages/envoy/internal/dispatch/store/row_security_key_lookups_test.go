@@ -36,18 +36,6 @@ const (
 
 var keyLookupCases = []keyLookupCase{
 	{
-		table: "messages", function: "dispatch_direct_message_keys", arguments: "text", result: "TABLE(id uuid)",
-		index: "messages_direct_roots", searched: "lower(", rowIndex: "messages_pkey",
-		key: "id::text",
-		insert: `insert into messages (author, body, target)
-			select jsonb_build_object('kind', 'user', 'id', upper($1::text)), $2::text, 'session:worker' from generate_series(1, $3::int)`,
-		direct: `issue_key is null and in_reply_to is null and target like 'session:%'
-			and author->>'kind' = 'user' and lower(author->>'id') = $1`,
-		call: "public.dispatch_direct_message_keys($1)",
-		rows: "select id::text from public.messages where id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))",
-		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
-	},
-	{
 		table: "comments", function: "dispatch_direct_message_keys", arguments: "text", result: "TABLE(id uuid)",
 		index: "comments_direct_roots", searched: "lower(", rowIndex: "comments_pkey",
 		key: "id::text",
@@ -57,7 +45,6 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_direct_message_keys($1)",
 		rows:   "select id::text from public.comments where id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))",
 		held:   []string{"copied", "hidden", "open", "owned", "unfilled"},
-		owner:  "looked-up-in-comments",
 	},
 	{
 		table: "asks", function: "dispatch_session_ask_keys", arguments: "text[]", result: "TABLE(id uuid)",
@@ -114,12 +101,12 @@ var keyLookupCases = []keyLookupCase{
 		index: "embeddings_window_owner", searched: "split_part(", rowIndex: "embeddings_pkey",
 		key: "id",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash)
-			select 'message_block', $1::text || '#' || $2::text || n, 'A window', 'hash' from generate_series(1, $3::int) n`,
+			select 'comment_block', $1::text || '#' || $2::text || n, 'A window', 'hash' from generate_series(1, $3::int) n`,
 		direct: `kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
-			and kind = 'message_block' and split_part(id, '#', 1) = $1`,
-		call: "public.dispatch_embedding_window_keys('message_block', array[$1::text])",
-		rows: `select id from public.embeddings where kind = 'message_block' and id = any(array(
-			select found.id from public.dispatch_embedding_window_keys('message_block', array[$1::text]) found))`,
+			and kind = 'comment_block' and split_part(id, '#', 1) = $1`,
+		call: "public.dispatch_embedding_window_keys('comment_block', array[$1::text])",
+		rows: `select id from public.embeddings where kind = 'comment_block' and id = any(array(
+			select found.id from public.dispatch_embedding_window_keys('comment_block', array[$1::text]) found))`,
 		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
 	},
 	{

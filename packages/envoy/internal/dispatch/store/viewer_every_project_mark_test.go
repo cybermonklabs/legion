@@ -11,22 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const markedNotice, noticeAuthor = "6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a11", `{"kind":"system","id":"dispatch-outbox"}`
-
-const blockOfMessage = `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-	values ($1::uuid, 'b1', 'n1', 1, 'paragraph', 'sum', 'Words.', now(), now())`
-
-// writeNotice stores the outbox's notice about a role on an issue of the public project, with a block of its text.
-func writeNotice(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('DIRPUB-1', 'DIRPUB', 1, 'open', '00000000000000000001', '{"kind":"user","id":"carol"}')`)
-	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'DIRPUB-1', $2, 'Dispatch did not deliver 1 event.')`, markedNotice, noticeAuthor)
-	changeRow(t, database, blockOfMessage, markedNotice)
-	if held := storedKeys(t, database, "message_blocks", "t.message_id = '"+markedNotice+"'"); !strings.HasSuffix(held, " {*}") {
-		t.Fatalf("the notice's block holds the keys %q, want the mark for readers of every project", held)
-	}
-}
-
 // tablesForEveryProject are the tables of which a request reads a row that can hold the mark for readers of every project.
 // A table whose rule no migration has installed gets it here.
 func tablesForEveryProject(t *testing.T, database *Store) []string {
@@ -85,7 +69,7 @@ func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	tables := tablesForEveryProject(t, database)
-	for _, name := range []string{"events", "graph_tuples", "message_blocks", "priority_tuples", "refs"} {
+	for _, name := range []string{"events", "graph_tuples", "priority_tuples", "refs"} {
 		if !slices.Contains(tables, name) {
 			t.Errorf("the registry gives %s no mark for readers of every project, so this test says nothing about it", name)
 		}
@@ -160,52 +144,6 @@ func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 			if !reads(Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, name) {
 				t.Errorf("a member who sees every project does not read the row of %s with the mark and %s", name, beside)
 			}
-		}
-	}
-}
-
-// TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords: an answer that quotes the notice holds its words, so it is for the
-// same readers, and so is each block of it. The rules judge what a request writes too. messages has a rule of its own for the
-// mark, so the block is also written alone, below an answer that the tables' owner has stored.
-func TestOnlyWhoSeesEveryProjectAnswersANoticeWithItsWords(t *testing.T) {
-	t.Parallel()
-	database, request := openDirectPostStore(t)
-	writeNotice(t, database)
-	const answer = `insert into messages (issue_key, author, body, in_reply_to, replies_to_quote)
-		values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'Seen.', $2::uuid, 'Dispatch did not deliver 1 event.') returning id::text`
-	for _, row := range []struct {
-		name   string
-		viewer Viewer
-		writes bool
-	}{
-		{"a member who sees every project", Viewer{Person: "dave", Open: true, Sees: everyDirectProject}, true},
-		{"a member who does not see the private project", Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, false},
-		{"a limited person with every project", Viewer{Person: "frank", Sees: everyDirectProject}, false},
-	} {
-		ctx := WithViewer(t.Context(), row.viewer)
-		var stored string
-		if err := database.Pool.QueryRow(t.Context(), answer, row.viewer.Person, markedNotice).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		_, block := request.Exec(ctx, blockOfMessage, stored)
-		whole := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
-			var written string
-			if err := tx.QueryRow(ctx, answer, row.viewer.Person, markedNotice).Scan(&written); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, blockOfMessage, written)
-			return err
-		})
-		for what, err := range map[string]error{"a block of an answer with the notice's words": block, "the whole answer": whole} {
-			if row.writes && err != nil {
-				t.Errorf("%s cannot write %s: %v", row.name, what, err)
-			}
-			if !row.writes && !refusedByPolicy(err) {
-				t.Errorf("%s writes %s: %v, want it refused", row.name, what, err)
-			}
-		}
-		if _, err := request.Exec(ctx, `insert into messages (issue_key, author, body) values ('DIRPUB-1', jsonb_build_object('kind', 'user', 'id', $1::text), 'A word.')`, row.viewer.Person); err != nil {
-			t.Errorf("control: %s cannot write a message that quotes nothing: %v", row.name, err)
 		}
 	}
 }
@@ -285,8 +223,8 @@ func TestAReadLoginGetsNothingFromTheMark(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a login of %s reads %s: %v", role, name, err)
 			}
-			if name == "messages" && !own {
-				t.Errorf("control: a login of %s does not find the marked message, so this test cannot see a rule that closes it", role)
+			if name == "refs" && !own {
+				t.Errorf("control: a login of %s does not find the marked reference, so this test cannot see a rule that closes it", role)
 			}
 			if withSettings, err := as(true, read); err != nil || withSettings != own {
 				t.Errorf("a login of %s finds the marked row of %s with a viewer's settings: %t (%v), and without them: %t", role, name, withSettings, err, own)

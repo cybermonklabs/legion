@@ -19,8 +19,11 @@ func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
 }
 
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back, and
-// leaves out each table whose keys a later one makes.
+// leaves out each table whose keys a later one makes. Before messagesLeftMigration, the message tables stand in it too.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
+	if migration < messagesLeftMigration {
+		source = withMessages(source)
+	}
 	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
 		if contentMadeLater[name] > migration {

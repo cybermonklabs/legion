@@ -250,7 +250,6 @@ func linksIntoOwnContent(t *testing.T, pool *store.Pool, key string) int {
 			select to_kind, to_id from refs
 			union all select to_kind, to_id from block_refs
 			union all select to_kind, to_id from comment_block_refs
-			union all select to_kind, to_id from message_block_refs
 			union all select to_kind, to_id from ask_block_refs
 		)
 		select count(*) from links l

@@ -60,18 +60,6 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into comments (issue_key, author, body, ask_id) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Thanks.', $1)
 		returning id::text`, ask)
-	message := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Status?')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Green.', $1)
-		returning id::text`, message)
-	direct := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Hi', 'session:s1')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into messages (author, body, in_reply_to, target) values ('{"kind":"session","id":"s1"}', 'Hello', $1, 'session:s1')
-		returning id::text`, direct)
 	file := insertReturningID(t, store, `
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('s1', 'photo-png', 'photo.png', 'image', '{"kind":"session","id":"s1"}')
@@ -80,16 +68,14 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 		insert into comments (artifact_id, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Nice.')
 		returning id::text`, file)
 
-	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
+	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
 		if !ok || row.kind != want.kind || !row.unread {
 			t.Fatalf("%s row after a session's reply = %+v (found %v), want an unread %s row", want.kind, row, ok, want.kind)
 		}
 	}
-	for _, thread := range []string{direct, fileComment} {
-		if row, ok := readUserThread(t, store, "alice", thread); ok {
-			t.Fatalf("thread %s has row %+v, want none", thread, row)
-		}
+	if row, ok := readUserThread(t, store, "alice", fileComment); ok {
+		t.Fatalf("the thread of a file has row %+v, want none", row)
 	}
 
 	reply := insertReturningID(t, store, `
@@ -115,19 +101,6 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 		returning id::text`, comment)
 	if row, _ := readUserThread(t, store, "alice", comment); !row.unread {
 		t.Fatalf("after a second session reply: %+v, want unread", row)
-	}
-
-	child := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Thanks', $1)
-		returning id::text`, message)
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Also', $1)
-		returning id::text`, child)
-	if row, ok := readUserThread(t, store, "alice", message); !ok || !row.unread {
-		t.Fatalf("message thread after a nested session reply: %+v (found %v), want unread on the root", row, ok)
-	}
-	if _, ok := readUserThread(t, store, "alice", child); ok {
-		t.Fatalf("a nested message has a row of its own, want only the root")
 	}
 
 	insertReturningID(t, store, `
@@ -190,45 +163,6 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		returning id::text`, ask)
 	if row, _ := readUserThread(t, store, "alice", ask); row.unread {
 		t.Fatalf("alice's row after her own reply: %+v, want read", row)
-	}
-}
-
-// TestUserThreadsNameTheRootOfALongMessageThread stores a root message, a chain of 64 replies below it and alice's
-// reply to the last of them. Alice's row is the root, and the row of her later reply there is the same row.
-func TestUserThreadsNameTheRootOfALongMessageThread(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openTestStore(t)
-	if _, err := store.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
-		insert into issues (key, project_key, number, title, created_by, rank)
-			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed issue: %v", err)
-	}
-	chain := []string{insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Root')
-		returning id::text`)}
-	for depth := 1; depth <= 64; depth++ {
-		chain = append(chain, insertReturningID(t, store, `
-			insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Deeper', $1)
-			returning id::text`, chain[depth-1]))
-	}
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
-		returning id::text`, chain[64])
-	if row, ok := readUserThread(t, store, "alice", chain[0]); !ok || row.kind != "message" {
-		t.Fatalf("the row of the root = %+v (found %v), want a message thread", row, ok)
-	}
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Again', $1)
-		returning id::text`, chain[64])
-	var threads int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from user_threads where login = 'alice'`).Scan(&threads); err != nil {
-		t.Fatalf("count alice's threads: %v", err)
-	}
-	if threads != 1 {
-		t.Fatalf("alice has %d threads, want one for both replies", threads)
 	}
 }
 

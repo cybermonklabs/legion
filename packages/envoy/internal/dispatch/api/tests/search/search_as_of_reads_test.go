@@ -382,7 +382,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 	query = strings.NewReplacer("p_kind", "$1", "p_model", "$2", "p_by", "$3::timestamptz", "p_project", "$4::text", "p_query", "$5::vector").Replace(query)
 	alone := strings.ReplaceAll(query, "(x.embedding <=> $5::vector) + 0", "x.embedding <=> $5::vector")
-	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part", "message_block": "embeddings_cosine_message_block"} {
+	for kind, index := range map[string]string{"issue": "embeddings_cosine_issue", "ask_part": "embeddings_cosine_ask_part"} {
 		for _, project := range []*string{nil, &built.project} {
 			args := []any{kind, identity, built.cut.Time(), project, embed.Literal(apitest.QueryVector())}
 			if got := walked(explaintest.Statement{SQL: query, Args: args}); len(got) != 0 {
@@ -1217,7 +1217,7 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 		}
 	}
 	setTableTriggers(t, ctx, database, "embeddings", "enable", cutReadsMirrorTriggers...)
-	requireCorpusPostsCarried(t, database)
+	requireCorpusMovedPosts(t, database)
 	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
@@ -1261,16 +1261,11 @@ func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSynthet
 	}
 }
 
-func requireCorpusPostsCarried(t testing.TB, database *store.Store) {
+func requireCorpusMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()
-	var messages, uncarried int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*), count(*) filter (where not exists (select from public.comments c where c.id = m.id and c.moved))
-		  from public.messages m`).Scan(&messages, &uncarried); err != nil {
-		t.Fatalf("read whether the corpus's messages are carried: %v", err)
-	}
-	if messages == 0 || uncarried != 0 {
-		t.Fatalf("the corpus holds %d messages, %d of them with no moved comment, want every message carried", messages, uncarried)
+	var held bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from public.comments where moved)`).Scan(&held); err != nil || !held {
+		t.Fatalf("the corpus holds a moved post: %t (%v), want true", held, err)
 	}
 }
 

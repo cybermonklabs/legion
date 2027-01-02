@@ -26,7 +26,7 @@ const (
 
 func lockBodyClasses() RowSecurityList {
 	classes := cloneRowSecurityClasses(RowSecurityClasses)
-	for _, name := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"} {
+	for _, name := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs", "ask_block_refs", "comment_block_refs"} {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
 		classes[name] = table
@@ -564,10 +564,6 @@ from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)`
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)`},
-		{Table: "message_block_refs", Rows: `select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)`},
 	}
 	body, err := RowSecurityLockBodySQL(lockBodyClasses(), inputs)
 	if err != nil {
@@ -579,16 +575,15 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
   ref_from_kinds text[], ref_from_ids text[], ref_to_kinds text[], ref_to_ids text[],
   document_ids uuid[], document_to_kinds text[], document_to_ids text[],
   ask_ids uuid[], ask_to_kinds text[], ask_to_ids text[],
-  comment_ids uuid[], comment_to_kinds text[], comment_to_ids text[],
-  message_ids uuid[], message_to_kinds text[], message_to_ids text[])`
+  comment_ids uuid[], comment_to_kinds text[], comment_to_ids text[])`
 	const identity = `public.lock_body_graph(
   text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],
-  uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
+  uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
 	installLockBodyFunction(t, database, signature, identity, body)
 	request, _ := beginLockBodyRequest(t, ctx, database)
 	const call = `select public.lock_body_graph(
   '{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}',
-  '{}','{}','{}','{}','{}','{}',array[$1::uuid],'{}','{}','{}','{}','{}')`
+  '{}','{}','{}','{}','{}','{}',array[$1::uuid],'{}','{}')`
 	if _, err := request.Exec(ctx, call, lockBodyOlder); err != nil {
 		t.Fatal(err)
 	}

@@ -81,6 +81,10 @@ func (r *workerAloneRig) seedKeyFill() {
 	r.exec(`update key_fill_control set duty = 1, paused = false`)
 }
 
+func (r *workerAloneRig) seedStepOfMessages() {
+	r.exec(`insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`)
+}
+
 func (r *workerAloneRig) seedSessionTuples() {
 	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)
@@ -358,7 +362,7 @@ func (r *workerAloneRig) checkCoverageReport() {
 
 func (r *workerAloneRig) checkSearchIndexReport() {
 	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
-		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_ask")) &&
 			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
 	})
 }
@@ -373,7 +377,7 @@ func (r *workerAloneRig) seedDisplayTrees() {
 			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
 			from architecture_snapshots snapshot, architecture_sources source
 			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
-		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
+		`insert into comments (issue_key, author, body, moved) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.', true)`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
 			'Display tree question?', '[{"id":"o1","label":"Display tree option","description":"Display tree option detail."}]',

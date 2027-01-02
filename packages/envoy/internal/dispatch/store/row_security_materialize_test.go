@@ -29,6 +29,16 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
 		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
 		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270102090000_messages_left": func() (string, error) {
+			held, err := os.ReadFile("migrations/20270102090000_messages_left.up.sql")
+			if err != nil {
+				return "", err
+			}
+			byHand, _, _ := strings.Cut(string(held), messagesLeftRules)
+			rules, err := RowSecurityMessagesLeftSQL()
+			return byHand + rules, err
+		},
+		"20270102090002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -135,7 +145,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	}
 	write("older")
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
+		if migration.Version < first || migration.Version > lastWithMessages {
 			continue
 		}
 		migrateAbove(t, database, last, migration.Version)

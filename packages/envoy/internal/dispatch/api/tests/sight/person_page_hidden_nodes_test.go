@@ -77,21 +77,21 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 	question, message := uuid.NewString(), uuid.NewString()
 	node("interaction", question, "", "{person:kate,session:ses_closed}")
 	wrote("kate", "interaction", question)
-	apitest.SeedExec(t, database, "a direct message", `insert into messages (id, author, body, target) values ($1::uuid, '{"kind":"user","id":"liam"}', 'Between liam and the session.', 'session:ses_closed')`, message)
-	node("message", message, "", "{person:liam,session:ses_closed}")
-	wrote("liam", "message", message)
+	apitest.SeedExec(t, database, "a direct message", `insert into comments (id, direct_session_id, author, body) values ($1::uuid, 'ses_closed', '{"kind":"user","id":"liam"}', 'Between liam and the session.')`, message)
+	node("comment", message, "", "{person:liam,session:ses_closed}")
+	wrote("liam", "comment", message)
 
 	apitest.SeedExec(t, database, "a session of the open project", `insert into agent_sessions (id, project_key, target_project_keys) values ('ses_open', 'OPEN', array['OPEN'])`)
 	apitest.SeedExec(t, database, "its project", `insert into session_projects (session_id, project_key) values ('ses_open', 'OPEN')`)
 	byAgent := uuid.NewString()
 	apitest.SeedExec(t, database, "a direct message that an agent wrote for its person", `
 		with sent as (
-			insert into messages (id, author, body, target)
-			values ($1::uuid, '{"kind":"user","id":"paul","act":{"session":"ses_closed"}}', 'Written for paul.', 'session:ses_open') returning id, author
+			insert into comments (id, direct_session_id, author, body)
+			values ($1::uuid, 'ses_open', '{"kind":"user","id":"paul","act":{"session":"ses_closed"}}', 'Written for paul.') returning id, author
 		)
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		select 'message', id::text, 'message', 'project', 'live', now(), author, 0, '{person:paul,session:ses_open}' from sent`, byAgent)
-	wrote("paul", "message", byAgent)
+		select 'comment', id::text, 'comment', 'project', 'live', now(), author, 0, '{person:paul,session:ses_open}' from sent`, byAgent)
+	wrote("paul", "comment", byAgent)
 	unstored := apitest.CreateThreadComment(t, handler, hidden.Key, map[string]any{"body": "Written there before nodes were stored."}, "quinn")
 	facts.LetRowsDiffer(t, database.Pool)
 	apitest.SeedExec(t, database, "a comment whose node was never stored", `

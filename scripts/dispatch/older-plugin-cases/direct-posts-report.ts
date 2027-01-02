@@ -9,7 +9,7 @@ import { PROGRAMS, READS_COMMENTS } from "./session-lists.ts";
 import { PROGRAM_NAMES, table } from "./tables.ts";
 
 export interface DirectPosts {
-  readonly after: DirectCount | null;
+  readonly after: DirectCount;
   readonly before: DirectCount;
 }
 
@@ -51,7 +51,7 @@ function postTable(posts: readonly JudgedPost[]): string {
 
 export function directPostsReport({ after, before }: DirectPosts): string[] {
   const both = (number: (count: DirectCount) => number): string =>
-    after === null ? `${number(before)}` : `${number(after)} / ${number(before)}`;
+    `${number(after)} / ${number(before)}`;
   const numbers = (columns: readonly ((post: JudgedPost) => boolean)[]) =>
     DIRECT_OUTCOMES.map((outcome) => [
       LABELS[outcome],
@@ -59,7 +59,7 @@ export function directPostsReport({ after, before }: DirectPosts): string[] {
         both(({ posts }) => posts.filter((post) => post.outcome === outcome && isIn(post)).length)
       ),
     ]);
-  const { posts } = after ?? before;
+  const { posts } = after;
   const found = (outcome: DirectOutcome) => posts.filter((post) => post.outcome === outcome);
   const missed = (reads: JudgedPost["readsComments"]) =>
     postTable(found("missed").filter((post) => post.readsComments === reads));

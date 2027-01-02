@@ -99,17 +99,7 @@ const MainAt4975SearchKeywordLegs = `
    where k.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-  union all
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ts_rank_cd(m.search, q.tsq, 32)
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
+     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)`
 
 const mainAt4975SearchMeaningOpener = `
 with q as (select
@@ -151,14 +141,12 @@ var mainAt4975ProjectScope = map[string]string{
 	"'document_block' and a.kind = 'doc' and": " and e.project_key = $2",
 	"'comment_block' and":                     " and e.project_key = $2",
 	"'ask_part' and":                          " and e.project_key = $2",
-	"'message_block' and":                     " and e.project_key = $2",
 }
 
 var mainAt4975JoinedScope = map[string]string{
 	"'issue' and": " and ($2 = '' or i.project_key = $2)",
 	"'document_block' and a.kind = 'doc' and": " and ($2 = '' or p.key = $2)",
-	"'ask_part' and":      " and ($2 = '' or coalesce(i.project_key, p.key) = $2)",
-	"'message_block' and": " and ($2 = '' or i.project_key = $2)",
+	"'ask_part' and": " and ($2 = '' or coalesce(i.project_key, p.key) = $2)",
 }
 
 func mainAt4975MeaningScope(text string, scopes map[string]string) string {
@@ -170,7 +158,7 @@ func mainAt4975MeaningScope(text string, scopes map[string]string) string {
 }
 
 const (
-	MainAt4975SearchMeaningArms           = mainAt4975MeaningIssueAndDocumentArms + mainAt4975MeaningCommentArm + mainAt4975MeaningAskAndMessageArms
+	MainAt4975SearchMeaningArms           = mainAt4975MeaningIssueAndDocumentArms + mainAt4975MeaningCommentArm + mainAt4975MeaningAskArm
 	mainAt4975MeaningIssueAndDocumentArms = `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          1 - (e.embedding <=> $9::vector) as r
@@ -232,7 +220,7 @@ meaning_comment as (
    order by c.id, meaning_comment_candidates.r desc, meaning_comment_candidates.window_id
 ),
 `
-	mainAt4975MeaningAskAndMessageArms = `meaning_ask_candidates as (
+	mainAt4975MeaningAskArm = `meaning_ask_candidates as (
   select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
@@ -260,30 +248,6 @@ meaning_ask as (
          false, r
     from meaning_ask_candidates where r >= $10
    order by meaning_ask_candidates.id, r desc, window_id
-),
-meaning_message_candidates as (
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join messages m on m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11
-     and /* visibility predicate: message */` + MainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
-   order by meaning_message_candidates.id, r desc, window_id
 ),
 `
 	mainAt4975MeaningCommentArmJoined = `meaning_comment_candidates as (
@@ -319,7 +283,7 @@ meaning_comment as (
 var (
 	MainAt4975SearchMeaningArmsScoped = mainAt4975MeaningScope(MainAt4975SearchMeaningArms, mainAt4975ProjectScope)
 	mainAt4975SearchMeaningArmsJoined = mainAt4975MeaningScope(mainAt4975MeaningIssueAndDocumentArms, mainAt4975JoinedScope) +
-		mainAt4975MeaningCommentArmJoined + mainAt4975MeaningScope(mainAt4975MeaningAskAndMessageArms, mainAt4975JoinedScope)
+		mainAt4975MeaningCommentArmJoined + mainAt4975MeaningScope(mainAt4975MeaningAskArm, mainAt4975JoinedScope)
 )
 
 const mainAt4975SearchMeaningTail = `kinds as (select * from (` + MainAt4975SearchKeywordLegs + mainAt4975MeaningKinds + `fused as (
@@ -335,7 +299,6 @@ const mainAt4975MeaningKinds = `
   union all select * from meaning_document
   union all select * from meaning_comment
   union all select * from meaning_ask
-  union all select * from meaning_message
 ) arms where /* visibility predicate: every kind */` + MainAt4975VisibilityHead + `
 	end = jsonb_build_object('kind', ($18::jsonb)->>'kind', 'id', case when ($18::jsonb)->>'kind' = 'person' then user_threads_login(($18::jsonb)->>'id') else ($18::jsonb)->>'id' end), false)
 		from graph_nodes visible_node where visible_node.kind = case arms.kind when 'document' then 'artifact' else arms.kind end and visible_node.id = case case arms.kind when 'document' then 'artifact' else arms.kind end when 'artifact' then (select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = arms.id::text) else arms.id::text end), true)
@@ -372,7 +335,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ` + MainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
-  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -383,7 +346,6 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, k.answer) from asks k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   ) txt on true
   -- The window of the text the headline is cut from: the 4000 characters from 1500 before the
@@ -397,10 +359,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   ) src on true
   -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+  -- block texts are kept per version or revision, the latest being the current text.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -415,8 +374,6 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where /* visibility predicate: every kind */` + MainAt4975VisibilityHead + `
@@ -505,17 +462,7 @@ const mainAt4975RelatedKeywordLegs = `
    where k.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-  union all
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ((select sum(w.idf) from term_weights w where m.search @@ w.tq) + 0.001 * ts_rank_cd(m.search, q.tsq, 32))
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ($2 = '' or i.project_key = $2)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
+     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)`
 
 var (
 	MainAt4975RelatedMeaningTail = `kinds as (select * from (` + mainAt4975RelatedKeywordLegs + strings.ReplaceAll(mainAt4975MeaningKinds+`fused as (

@@ -34,7 +34,6 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		delete from block_grammar_owed;
 		delete from refs_grammar_owed where kind <> 'scope';
 		update comment_block_state set owed_at = null;
-		update message_block_state set owed_at = null;
 		update ask_block_state set owed_at = null;
 	`); err != nil {
 		t.Fatalf("settle every queue but the scope's: %v", err)

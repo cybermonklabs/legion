@@ -2412,7 +2412,7 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
-	messagesBefore := apitest.CountRows(t, rig.Database, `select count(*) from messages`)
+	commentsBefore := apitest.CountRows(t, rig.Database, `select count(*) from comments`)
 	eventsBefore := apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events`)
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
 	if len(defined.Definitions) != 1 || defined.Definitions[0].Words != "store" || defined.Agent.State != graphkit.DefinitionAgentWaitingForTest ||
@@ -2474,11 +2474,8 @@ func testDefinitionKeepsTheAgentsAnswer(t *testing.T, version string) {
 	if got := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read); got.Agent.State != graphkit.DefinitionAgentAnsweredForTest || got.Agent.Answer != apitest.AgentAnswer {
 		t.Fatalf("the definition's agent = %+v, want the writer's answer", got.Agent)
 	}
-	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages`); messages != messagesBefore {
-		t.Fatalf("the definition wrote %d message rows, want none", messages-messagesBefore)
-	}
-	if count := apitest.CountRows(t, rig.Database, `select count(*) from messages where id = $1::uuid`, defined.ID); count != 0 {
-		t.Fatal("the definition's id names a message row")
+	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments`); comments != commentsBefore {
+		t.Fatalf("the definition wrote %d comments, want none", comments-commentsBefore)
 	}
 	if appended := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1`, eventsBefore); appended != 0 {
 		t.Fatalf("the definition and its answer appended %d events, want none", appended)
