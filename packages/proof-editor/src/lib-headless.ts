@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
-import { ParserState, SerializerState } from "@milkdown/transformer";
+import { ParserState, type RemarkParser, SerializerState } from "@milkdown/transformer";
 import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
@@ -26,12 +26,13 @@ export interface HeadlessProofEditor {
 }
 
 export interface HeadlessProofOptions {
-  blockId?: TypedBlockIdGenerator;
+  blockId?: TypedBlockIdGenerator | "as written";
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
   writing?: (editor: RemarkStringifyOptions) => RemarkStringifyOptions;
   wrapSpec?: ProofSchemaOptions["wrapSpec"];
+  wrapRemark?: (own: RemarkParser) => RemarkParser;
   placedBlocksAtTop?: boolean;
 }
 
@@ -73,7 +74,7 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
 export async function createHeadlessProof(
   options: HeadlessProofOptions = {}
 ): Promise<HeadlessProofEditor> {
-  const { wrapSpec = (spec) => spec } = options;
+  const { wrapSpec = (spec) => spec, wrapRemark = (own) => own } = options;
   const schema = createProofSchema({
     blockSchema: options.blockSchema,
     renderBlock: options.renderBlock,
@@ -94,13 +95,16 @@ export async function createHeadlessProof(
           ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
           : { mode: "none" },
     });
-    return ParserState.create(schema as never, parseProcessor as never) as unknown as (
+    const remark = wrapRemark(parseProcessor as never);
+    return ParserState.create(schema as never, remark) as unknown as (
       markdown: string
     ) => ProseMirrorNode;
   };
 
   const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
-  const mint = options.blockId ?? mintBlockId;
+  const { blockId = mintBlockId } = options;
+  const identified = (doc: ProseMirrorNode) =>
+    blockId === "as written" ? doc : withBlockIds(doc, blockId);
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks = "space",
@@ -113,7 +117,7 @@ export async function createHeadlessProof(
       parsers.set(policy, parse);
     }
     try {
-      return withoutLeafMarks(withoutRefusedMarks(withBlockIds(parse(markdown), mint)));
+      return withoutLeafMarks(withoutRefusedMarks(identified(parse(markdown))));
     } catch (error) {
       parsers.delete(policy);
       throw error;

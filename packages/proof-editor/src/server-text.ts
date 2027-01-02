@@ -2,18 +2,21 @@ import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { BlockSchema } from "./block-schema.js";
 import { blockIdOf } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
-import { type PartReading, readPart } from "./part-reading.js";
+import type { Counts } from "./markdown-counts.js";
+import {
+  type Context,
+  labelKey,
+  type PieceOfText,
+  PieceReader,
+  type PieceReading,
+  type Place,
+  refusalReason,
+  STAND_IN,
+} from "./piece-reader.js";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
 import { ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 import { withNamedBlocks } from "./written-blocks.js";
-
-export type Place = "whole" | "opening" | "inside";
-
-export interface Context {
-  readonly place: Place;
-  readonly footnotes?: readonly string[];
-}
 
 export interface Run extends Context {
   readonly blocks: readonly ProseMirrorNode[];
@@ -28,6 +31,14 @@ export interface BlockOffset {
   readonly from: number;
   readonly to: number;
 }
+
+export type { Place } from "./piece-reader.js";
+
+export interface Piece extends PieceOfText {
+  readonly writeBack?: boolean;
+}
+
+export type Reading = PieceReading & { readonly written?: Writing };
 
 export interface Refusal {
   readonly kind: "refused";
@@ -50,20 +61,9 @@ export type Writing =
 
 export interface ServerText {
   readonly editor: HeadlessProofEditor;
+  readPieces(pieces: readonly Piece[]): readonly Reading[];
   writeRuns(runs: readonly Run[]): readonly Writing[];
-}
-
-const STAND_IN = "x";
-
-function refusalOf(error: unknown): Refusal {
-  if (error instanceof Error && error.constructor === Error) {
-    return { kind: "refused", reason: error.message };
-  }
-  throw error;
-}
-
-function labelKey(label: string): string {
-  return label.toLowerCase().toUpperCase();
+  countsOf(markdown: string, place: Place): Counts;
 }
 
 function labelsBeside(blocks: readonly ProseMirrorNode[], labels: readonly string[] = []) {
@@ -97,13 +97,34 @@ function checkContext({ place, footnotes = [] }: Context, before: readonly unkno
   }
 }
 
+function lacksTypedId({ source }: PieceReading): boolean {
+  return source.some(({ attributes, id }) => attributes !== undefined && id === null);
+}
+
 class ServerTextEditor implements ServerText {
   readonly editor: HeadlessProofEditor;
   readonly #writing: ServerWriting;
+  readonly #reader: PieceReader;
 
-  constructor(editor: HeadlessProofEditor, writing: ServerWriting) {
+  constructor(editor: HeadlessProofEditor, writing: ServerWriting, reader: PieceReader) {
     this.editor = editor;
     this.#writing = writing;
+    this.#reader = reader;
+  }
+
+  readPieces(pieces: readonly Piece[]): readonly Reading[] {
+    return pieces.map((piece) => {
+      checkContext(piece);
+      const reading = this.#reader.read(this.editor, piece);
+      if (!piece.writeBack || reading.kind !== "answered" || lacksTypedId(reading)) return reading;
+      const { place, footnotes } = piece;
+      const [written] = this.writeRuns([{ blocks: reading.blocks, place, footnotes }]);
+      return { ...reading, written };
+    });
+  }
+
+  countsOf(markdown: string, place: Place): Counts {
+    return this.#reader.countsOf(markdown, place);
   }
 
   writeRuns(runs: readonly Run[]): readonly Writing[] {
@@ -112,7 +133,7 @@ class ServerTextEditor implements ServerText {
       try {
         return this.#write(run);
       } catch (error) {
-        return refusalOf(error);
+        return { kind: "refused", reason: refusalReason(error) };
       }
     });
   }
@@ -161,25 +182,15 @@ class ServerTextEditor implements ServerText {
   #readBack(run: Run, blocks: readonly ProseMirrorNode[], markdown: string) {
     let read: readonly ProseMirrorNode[];
     try {
-      read = this.#read(markdown, run).blocks;
+      read = this.#reader.blocksOf(this.editor, { ...run, markdown, source: "stored" });
     } catch (error) {
-      return { same: false as const, unreadable: refusalOf(error).reason };
+      return { same: false as const, unreadable: refusalReason(error) };
     }
     const misread = firstMisread(this.#documentOf(blocks), this.#documentOf(read));
     const back = run.readBack ? { read } : {};
     return misread === undefined
       ? { same: true as const, ...back }
       : { same: false as const, misread: misread.reason, ...back };
-  }
-
-  #read(markdown: string, { place, footnotes }: Context): PartReading {
-    const read = (text: string) => this.editor.parseMarkdown(text);
-    return readPart(read, {
-      markdown,
-      footnotes,
-      opens: place === "opening",
-      whole: place === "whole",
-    });
   }
 
   #standInsBefore(before: readonly ProseMirrorNode[] = []): ProseMirrorNode[] {
@@ -207,12 +218,14 @@ class ServerTextEditor implements ServerText {
 
 export async function createServerText(blockSchema: BlockSchema): Promise<ServerText> {
   const writing = new ServerWriting();
+  const reader = new PieceReader(blockSchema);
   const editor = await createHeadlessProof({
     blockSchema,
-    blockId: () => null,
+    blockId: "as written",
     placedBlocksAtTop: true,
-    wrapSpec: withNamedBlocks,
+    wrapSpec: (spec) => withNamedBlocks(reader.wrapSpec(spec)),
+    wrapRemark: reader.wrapRemark,
     writing: (settings) => writing.settings(settings),
   });
-  return new ServerTextEditor(editor, writing);
+  return new ServerTextEditor(editor, writing, reader);
 }

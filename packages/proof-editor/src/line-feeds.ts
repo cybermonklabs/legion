@@ -1,6 +1,7 @@
 export interface LineFeedText {
   readonly text: string;
   at(offset: number): number;
+  sourceAt(offset: number): number;
 }
 
 const identity = (offset: number): number => offset;
@@ -17,14 +18,18 @@ function countBelow(offsets: readonly number[], offset: number): number {
 }
 
 export function lineFeedText(source: string): LineFeedText {
-  if (!source.includes("\r")) return { text: source, at: identity };
+  if (!source.includes("\r")) return { text: source, at: identity, sourceAt: identity };
   const dropped: number[] = [];
   for (let cr = source.indexOf("\r\n"); cr !== -1; cr = source.indexOf("\r\n", cr + 2)) {
     dropped.push(cr + 1);
   }
+  const text = source.replace(/\r\n?/g, "\n");
+  if (dropped.length === 0) return { text, at: identity, sourceAt: identity };
+  const joined = dropped.map((offset, index) => offset - 1 - index);
   return {
-    text: source.replace(/\r\n?/g, "\n"),
-    at: dropped.length === 0 ? identity : (offset) => offset - countBelow(dropped, offset),
+    text,
+    at: (offset) => offset - countBelow(dropped, offset),
+    sourceAt: (offset) => offset + countBelow(joined, offset),
   };
 }
 

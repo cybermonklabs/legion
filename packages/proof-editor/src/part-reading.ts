@@ -17,7 +17,7 @@ export const LAST = "z";
 function evenRows(rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
   const headings = rows[0].children;
   return rows.map((row) => {
-    if (row.childCount >= headings.length) return row;
+    if (row.childCount === 0 || row.childCount >= headings.length) return row;
     const missing = headings.slice(row.childCount).map(({ attrs: { alignment } }) => {
       return row.type.schema.nodes.table_cell.createAndFill({ alignment }) as ProseMirrorNode;
     });
@@ -25,7 +25,7 @@ function evenRows(rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
   });
 }
 
-function withEvenRows(node: ProseMirrorNode): ProseMirrorNode {
+export function withEvenRows(node: ProseMirrorNode): ProseMirrorNode {
   if (node.isLeaf || node.isTextblock) return node;
   const own = node.children.map(withEvenRows);
   const children = node.type.name === "table" ? evenRows(own) : own;

@@ -13,7 +13,7 @@ export type MdastNode = {
   data?: { directiveLabel?: boolean };
   children?: MdastNode[];
   position?: {
-    start?: { offset?: number };
+    start?: { line?: number; offset?: number };
     end?: { offset?: number };
   };
 };

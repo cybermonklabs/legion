@@ -1,7 +1,16 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withBlockIds } from "../src/lib-headless.js";
-import { createServerText, type Run, type ServerText, type Writing } from "../src/server-text.js";
+import {
+  createServerText,
+  type Piece,
+  type Place,
+  type Reading,
+  type Run,
+  type ServerText,
+  type Writing,
+} from "../src/server-text.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 let text: ServerText;
@@ -166,6 +175,286 @@ describe("writeRuns", () => {
       expect(again.read?.[0].eq(answer.read?.[0] as ProseMirrorNode)).toBe(true);
     } finally {
       reading.mockRestore();
+    }
+  });
+});
+
+type PlacedBlock = readonly [path: string, type: string, id: string, from?: number, to?: number];
+
+interface GoReading {
+  readonly blocks?: readonly unknown[];
+  readonly starts?: readonly number[];
+  readonly open?: boolean;
+  readonly refused?: string;
+  readonly cells?: number;
+  readonly source?: readonly PlacedBlock[];
+}
+
+interface GoAnswers {
+  readonly texts: readonly {
+    name: string;
+    markdown: string;
+    stored: GoReading;
+    sent?: GoReading;
+  }[];
+  readonly pieces: readonly (Omit<Piece, "writeBack"> & { name: string; reading: GoReading })[];
+}
+
+const goAnswers = JSON.parse(
+  readFileSync(
+    new URL("../../envoy/internal/dispatch/doctext/testdata/server-text.json", import.meta.url),
+    "utf8"
+  )
+) as GoAnswers;
+
+const fixtures = JSON.parse(
+  readFileSync(
+    new URL("../../envoy/internal/dispatch/pmdoc/testdata/fixtures.json", import.meta.url),
+    "utf8"
+  )
+) as readonly { name: string; markdown: string }[];
+
+const TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM = new Set([
+  "a table right behind text",
+  "corpus/table-then-setext-underline.md",
+]);
+
+const LINK_DEFINITION = /^\[[^^\]]+\]:/m;
+
+function read(piece: Piece): Reading {
+  return text.readPieces([piece])[0] as Reading;
+}
+
+function withoutUnsetAttributes(block: unknown): unknown {
+  return JSON.parse(
+    JSON.stringify(block, (key, value) => {
+      if (
+        value === null ||
+        (key === "attrs" && Object.values(value).every((own) => own === null))
+      ) {
+        return undefined;
+      }
+      return value;
+    })
+  );
+}
+
+function expectAsInGo(name: string, piece: Piece, want: GoReading) {
+  const { kind, blocks, starts, source, counts } = read(piece);
+  const label = `${name}, ${piece.source}`;
+  expect([label, kind]).toEqual([label, want.open ? "open" : "answered"]);
+  if (want.blocks) {
+    expect(blocks.map(withoutUnsetAttributes)).toEqual(want.blocks.map(withoutUnsetAttributes));
+  }
+  if (!TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM.has(name)) {
+    expect([label, starts]).toEqual([label, want.starts ?? []]);
+  }
+  expect([label, counts.cells]).toEqual([label, want.cells ?? 0]);
+  const placed = source.map(({ path, type, id }) => [path, type, id ?? ""].join(" "));
+  const wantPlaced = (want.source ?? []).map((own) => own.slice(0, 3).join(" "));
+  expect([label, ...placed]).toEqual([label, ...wantPlaced]);
+  for (const [path, , , from, to = -1] of want.source ?? []) {
+    const own = source.find((block) => block.path === path);
+    if (from === undefined || own === undefined) continue;
+    expect([label, path, own.from]).toEqual([label, path, from]);
+    const closed = bytesOf(piece.markdown, own.from, own.to).endsWith(":::");
+    if (closed) expect([label, path, own.to]).toEqual([label, path, to]);
+  }
+}
+
+function labelsIn(blocks: readonly ProseMirrorNode[]): string[] {
+  const labels: string[] = [];
+  const look = (node: ProseMirrorNode) => {
+    if (node.type.name === "footnote_definition") labels.push(node.attrs.label);
+    node.forEach(look);
+  };
+  blocks.forEach(look);
+  return labels;
+}
+
+describe("readPieces", () => {
+  test("reads each text that Go reads, and places its blocks", () => {
+    let compared = 0;
+    for (const { name, markdown, stored, sent = stored } of goAnswers.texts) {
+      if (stored.refused === undefined) {
+        expectAsInGo(name, { markdown, place: "whole", source: "stored" }, stored);
+        compared++;
+      }
+      if (sent.refused === undefined && !LINK_DEFINITION.test(markdown)) {
+        expectAsInGo(name, { markdown, place: "whole", source: "sent" }, sent);
+      }
+    }
+    expect(compared).toBeGreaterThan(400);
+  });
+
+  test("reads each piece that Go reads", () => {
+    for (const { name, reading, ...piece } of goAnswers.pieces) {
+      if (reading.refused === undefined && !LINK_DEFINITION.test(piece.markdown)) {
+        expectAsInGo(name, piece, reading);
+      }
+    }
+  });
+
+  test("places each block where writeRuns wrote it", () => {
+    const notPlaced = new Set([
+      "list_item",
+      "table_header_row",
+      "table_row",
+      "table_header",
+      "table_cell",
+    ]);
+    const linesOf = (markdown: string, from: number, to: number) =>
+      bytesOf(markdown, from, to).replace(/(?:\n[ \t>]*)+$/, "");
+    for (const { name, markdown: given } of fixtures) {
+      const answer = written({ blocks: blocksOf(given), place: "whole" });
+      if (!answer.same) continue;
+      const { markdown, offsets } = answer;
+      const { source } = read({ markdown, place: "whole", source: "stored" });
+      const cells = new Set(
+        source.filter(({ type }) => /^table_(?:cell|header)$/.test(type)).map(({ path }) => path)
+      );
+      const places = source
+        .filter(({ path, type }) => {
+          return !notPlaced.has(type) && !cells.has(path.slice(0, path.lastIndexOf(".")));
+        })
+        .filter(({ from }) => from >= 0)
+        .map(({ type, from, to }) => [type, from, linesOf(markdown, from, to)]);
+      const wrote = offsets
+        .filter(({ from, to }) => from < to)
+        .map(({ type, from, to }) => [type, from, linesOf(markdown, from, to)]);
+      expect([name, places]).toEqual([name, wrote]);
+    }
+  });
+
+  test("a piece reads as in its document", () => {
+    let compared = 0;
+    for (const { name, markdown: given } of fixtures) {
+      const { markdown, starts } = written({ blocks: blocksOf(given), place: "whole" });
+      const { blocks } = read({ markdown, place: "whole", source: "stored" });
+      if (blocks.length !== starts.length) continue;
+      const footnotes = labelsIn(blocks);
+      const pieces = starts.map((start, index): Piece => {
+        const place = index === 0 ? "opening" : "inside";
+        const own = bytesOf(markdown, start, starts[index + 2]);
+        return { markdown: own, place, source: "stored", footnotes };
+      });
+      for (const [index, piece] of text.readPieces(pieces).entries()) {
+        const same = blocks.slice(index, index + 2);
+        const label = [name, index];
+        expect([...label, piece.kind, ...piece.blocks.map(String)]).toEqual([
+          ...label,
+          "answered",
+          ...same.map(String),
+        ]);
+        expect(piece.blocks.every((block, at) => block.eq(same[at]))).toBe(true);
+        compared++;
+      }
+    }
+    expect(compared).toBeGreaterThan(2000);
+  });
+
+  test("counts bytes", () => {
+    const lines = [
+      "\u{1f9ea} e\u0301",
+      "",
+      "> \u{1f9ea} quoted",
+      "",
+      "last \u0000 words",
+      "",
+      "end",
+    ];
+    const wordsAt = (markdown: string, { starts, blocks }: Reading) =>
+      starts.map(
+        (start, index) =>
+          bytesOf(markdown, start, starts[index + 1]).trim() === "" || blocks[index].type.name
+      );
+    for (const end of ["\n", "\r\n", "\r"]) {
+      for (const mark of ["", "\ufeff"]) {
+        const markdown = mark + lines.join(end) + end;
+        const answer = read({ markdown, place: "whole", source: "stored" });
+        expect(wordsAt(markdown, answer)).toEqual([
+          "paragraph",
+          "blockquote",
+          "paragraph",
+          "paragraph",
+        ]);
+        expect(answer.source.map(({ from, to }) => bytesOf(markdown, from, to))).toEqual([
+          lines[0],
+          lines[2],
+          lines[2].slice(2),
+          lines[4],
+          lines[6],
+        ]);
+      }
+    }
+  });
+
+  test("gives a block only the id that its text holds", () => {
+    const callout = (id: string) => `:::callout{${id}kind="note" title="T"}\nhi\n:::\n`;
+    const markdown = [callout("#one "), callout(""), callout("#one ")].join("\n");
+    const { kind, source, blocks } = read({ markdown, place: "whole", source: "sent" });
+    expect(kind).toBe("answered");
+    expect(source.map(({ id }) => id)).toEqual(["one", null, null, null, "one", null]);
+    expect(blocks.map(({ attrs }) => attrs.blockId)).toEqual(["one", null, "one"]);
+  });
+
+  test("one refused piece leaves the others good", () => {
+    const piece = { place: "whole", source: "stored" } as const;
+    const good = { ...piece, markdown: "- one\n" };
+    const unclosed = ':::callout{kind="note" title="T"}\nhi\n';
+    const answers = text.readPieces([good, { ...piece, markdown: unclosed }, good]);
+    expect(answers.map(({ kind }) => kind)).toEqual(["answered", "refused", "answered"]);
+    expect(answers[2]).toEqual(answers[0]);
+  });
+
+  test("says that a piece needs the text behind it", () => {
+    const callout = ':::callout{#c kind="note" title="T"}\nhi\n';
+    const code = "```js\nlet a;\n";
+    const kindOf = (markdown: string, place: Place) =>
+      read({ markdown, place, source: "stored" }).kind;
+    for (const end of ["", "\n", "\n\n"]) {
+      for (const open of [
+        code,
+        `- a\n\n${code.replace(/^/gm, "  ")}`,
+        callout,
+        `${callout}\n${code}`,
+      ]) {
+        expect([open, kindOf(open + end, "inside")]).toEqual([open, "open"]);
+        expect(["open", "answered"]).toContain(kindOf(open + end, "opening"));
+      }
+      expect(kindOf(`${code}\`\`\`${end}`, "inside")).toBe("answered");
+      expect(kindOf(`${callout}:::${end}`, "inside")).toBe("answered");
+    }
+    expect(kindOf("---\na: 1\n", "opening")).toBe("open");
+    expect(kindOf("---\na: 1\n", "inside")).toBe("answered");
+    expect(kindOf(code, "whole")).toBe("answered");
+  });
+
+  test("names each typed block whose content breaks its rule", () => {
+    const broken = (markdown: string) => {
+      const answer = read({ markdown, place: "whole", source: "sent" });
+      return answer.broken.map(({ type, id, line, broke }) => [type, id, line, broke]);
+    };
+    const ask = ':::ask{#q urgency="high" multiple="false"}\nWhich?\n\n- A\n- B\n\nMore.\n:::\n';
+    expect(broken(`Text.\n\n${ask}`)).toEqual([["ask", "q", 3, expect.any(String)]]);
+    expect(broken(ask.replace("\nMore.\n", ""))).toEqual([]);
+  });
+
+  test("writes back what it read, in the same call", () => {
+    const piece = { place: "inside", source: "sent", writeBack: true } as const;
+    const good = read({ ...piece, markdown: "* one\n* two\n" });
+    expect(good).toMatchObject({
+      written: { kind: "written", markdown: "- one\n- two\n", same: true },
+    });
+    const typed = read({ ...piece, markdown: ':::callout{kind="note" title="T"}\nhi\n:::\n' });
+    expect(typed.kind).toBe("answered");
+    expect(typed.written).toBeUndefined();
+  });
+
+  test("counts a text as its reading does", () => {
+    for (const { markdown } of fixtures.filter((_, index) => index % 10 === 0)) {
+      const { counts } = read({ markdown, place: "whole", source: "stored" });
+      expect(text.countsOf(markdown, "whole")).toEqual(counts);
     }
   });
 });
