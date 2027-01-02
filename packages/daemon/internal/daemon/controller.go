@@ -121,6 +121,9 @@ func (k *controllerKeeper) keep() error {
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
 	}
+	if k.byCommand != nil {
+		k.byCommand.look(m.Claim())
+	}
 	var request supervise.Event
 	state := m.Claim().State
 	wasQueued := k.queued

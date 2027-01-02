@@ -28,9 +28,23 @@ type controllerByCommand struct {
 	sender  string
 	opened  <-chan struct{}
 
-	confirmed     uint64
-	told, telling uint64
-	gap, again    time.Duration
+	looked               bool
+	found                uint64
+	launch, registration uint64
+	confirmed            uint64
+	told, telling        uint64
+	gap, again           time.Duration
+}
+
+func (by *controllerByCommand) look(c supervise.Claim) {
+	if by.looked {
+		return
+	}
+	by.looked = true
+	switch c.State {
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+		by.found = c.Generation
+	}
 }
 
 func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machine) error {
@@ -64,12 +78,18 @@ func (by *controllerByCommand) record(ctx context.Context, project string, m *su
 	if err != nil {
 		return c, fmt.Errorf("read the record of the controller that the daemon launched: %w", err)
 	}
-	if held.Session == c.Session {
+	resumed := by.launch != 0 && by.launch != c.Generation && by.registration == held.Generation
+	if held.Session == c.Session && !resumed {
+		by.launch, by.registration = c.Generation, held.Generation
 		return c, nil
 	}
-	if _, err := api.RecordLaunchedController(ctx, by.records, project, c.Session, controller.UnheldCapability(), api.DaemonAPIVersion(), by.revoke); err != nil {
+	if _, err := api.RecordLaunchedController(ctx, by.records, project, c.Session, controller.UnheldCapability(), api.DaemonAPIVersion(), func(generation uint64) {
+		by.registration = generation
+		by.revoke(generation)
+	}); err != nil {
 		return c, fmt.Errorf("record session %s of the controller that the daemon launched: %w", c.Session, err)
 	}
+	by.launch = c.Generation
 	return c, nil
 }
 
@@ -79,7 +99,7 @@ func (k *controllerKeeper) startByCommand(ctx context.Context, m *supervise.Mach
 		return nil
 	}
 	if by.telling != c.Generation {
-		if c.State != supervise.StateReady {
+		if c.Generation == by.found && c.State != supervise.StateReady {
 			by.told = c.Generation
 			return nil
 		}

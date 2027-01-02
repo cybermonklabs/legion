@@ -426,9 +426,9 @@ func TestEachCommandThatTheTextOfAControllerNamesExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := regexp.MustCompile("`legion controller ([a-z-]+)").FindAllStringSubmatch(string(text), -1)
-	if len(named) < 5 {
-		t.Fatalf("the text names %q, want the read of the state and four orders", named)
+	named := regexp.MustCompile("(?:`legion|\"\\$\\(which legion\\)\") controller ([a-z-]+)").FindAllStringSubmatch(string(text), -1)
+	if len(named) < 6 {
+		t.Fatalf("the text names %q, want the read of the state, four orders and the shell of a repository", named)
 	}
 	root := newRoot(io.Discard, io.Discard, processWorkspace())
 	for _, name := range named {

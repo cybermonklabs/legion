@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +149,52 @@ func TestARestartedDaemonTellsOnlyAControllerThatDidNotBeginToWork(t *testing.T)
 	}
 }
 
+func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		working bool
+	}{{"and waits for its first words", false}, {"and is at work on its interrupted turn", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			session := sessionAged(time.Now(), time.Hour)
+			r := commandedControllerOn(t, supervise.StateIdle, session)
+			r.keep()
+			if record := r.record(); len(r.sent) != 0 || record.Session != session || record.Generation != 1 {
+				t.Fatalf("the daemon found a working controller, sent it %d messages and recorded %+v, want none and its session", len(r.sent), record)
+			}
+
+			controllerDies(t, r.sup, false)
+			token := claim.ControllerToken("legion")
+			m, _ := r.sup.Machine(token)
+			generation := m.Claim().Generation
+			conn := fake.NewConn()
+			r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			handleAll(t, m,
+				supervise.StreamHello{Claim: token, Generation: generation},
+				supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: controllerSessionFile,
+					CapabilityHash: []byte("capability"), PluginContract: r.sup.deps.PluginContract},
+				supervise.RequestReady{Claim: token, Generation: generation, Session: session})
+			if tc.working {
+				handleAll(t, m, supervise.StreamTurnStart{Claim: token, Generation: generation})
+			}
+			if c := m.Claim(); generation != 2 || (c.State == supervise.StateWorking) != tc.working {
+				t.Fatalf("the controller is %s in generation %d, want generation 2 and working=%t", c.State, generation, tc.working)
+			}
+
+			r.keep()
+			r.keep()
+			if record := r.record(); record.Session != session || record.Generation != 2 || !slices.Equal(r.revoked, []uint64{1, 2}) {
+				t.Errorf("the record is generation %d of %q with the grants below %v revoked, want generation 2 of %s, written once for each start",
+					record.Generation, record.Session, r.revoked, session)
+			}
+			if len(r.sent) != 1 || !strings.HasSuffix(r.sent[0].IdempotencyKey, "/2") {
+				t.Errorf("the second start was sent %+v, want its one start message", r.sent)
+			}
+		})
+	}
+}
+
 func TestTheDaemonReplacesTheRecordOfAnEarlierController(t *testing.T) {
 	t.Parallel()
 	r := newCommandedController(t, supervise.StateIdle)
@@ -232,8 +279,17 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 			}
 		}
 	})
+	refused := make(chan struct{}, 1)
 	k.byCommand = &controllerByCommand{records: outboxTreeStore(t, isolatedOutboxPool(t)), lock: new(sync.Mutex), revoke: func(uint64) {},
-		send: func(_ context.Context, m notify.Message) error { sent <- m; return nil }, opened: runs.controllerOpened}
+		send: func(_ context.Context, m notify.Message) error {
+			select {
+			case refused <- struct{}{}:
+				return errors.New("no live session")
+			default:
+				sent <- m
+				return nil
+			}
+		}, opened: runs.controllerOpened}
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); k.run(ctx, time.Hour) }()
@@ -246,7 +302,7 @@ func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 		t.Error("an architect that opened woke the keeper of the controller")
 	}
 	runs.opensController(supervise.Claim{Role: claim.RoleController})
-	if got := testwait.Receive(t, "the start message without a tick of the keeper", sent); got.Text != ControllerStartMessage {
+	if got := testwait.Receive(t, "the start message, sent again after a refusal without a tick of the keeper", sent); got.Text != ControllerStartMessage {
 		t.Errorf("the keeper sent %q, want the start message", got.Text)
 	}
 }
