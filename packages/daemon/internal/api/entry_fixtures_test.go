@@ -858,27 +858,9 @@ func entryFixtureWrites(all bool, id string) func(NumberedEntry, bool) bool {
 	}
 }
 
-func historicalCloseWaitChanges(name string, changes []answerChange, later []entryFixture) []answerChange {
-	retired := map[AnswerID]bool{}
-	removed := map[answerKeyPath]bool{}
-	for _, fixture := range later {
-		for _, change := range fixture.Answers {
-			if change.Change == changeRemove {
-				retired[change.Answer] = true
-			}
-			for _, path := range change.RemoveKeyPaths {
-				removed[answerKeyPath{answer: change.Answer, path: path}] = true
-			}
-		}
-	}
+func historicalCloseWaitChanges(name string, changes []answerChange) []answerChange {
 	kept := changes[:0]
 	for _, change := range changes {
-		if change.Change == changeRemove && retired[change.Answer] {
-			continue
-		}
-		change.RemoveKeyPaths = slices.DeleteFunc(change.RemoveKeyPaths, func(path string) bool {
-			return removed[answerKeyPath{answer: change.Answer, path: path}]
-		})
 		if path := closeWaitPath(change.Answer); path != "" {
 			if name == closeWaitInFlightEntry {
 				change.AddKeyPaths = sortedWithPath(change.AddKeyPaths, path)
@@ -921,7 +903,7 @@ func writeEntryFixtures(t *testing.T, from, into string, entries []NumberedEntry
 		path := entryFixturePath(from, entry)
 		fixtures[i], _, committed[i] = readEntryFixture(t, path)
 		if !committed[i] && !writes(entry, false) {
-			return fmt.Errorf("entry %d_%s has no fixture %s, and -update-entry writes one entry after it: run `go test ./internal/api -update` first", entry.ID, entry.Slug, path)
+			return fmt.Errorf("entry %d_%s has no fixture %s, and -update-entry writes only the entry it names: run `go test ./internal/api -update` first", entry.ID, entry.Slug, path)
 		}
 	}
 	for i, entry := range entries {
@@ -965,7 +947,7 @@ func writeEntryFixtures(t *testing.T, from, into string, entries []NumberedEntry
 				return fmt.Errorf("entry %s: %v", name, err)
 			}
 			if name == closeWaitInFlightEntry || name == closeWaitLegacyRemovalEntry {
-				fixture.Answers = historicalCloseWaitChanges(name, fixture.Answers, fixtures[i+1:])
+				fixture.Answers = historicalCloseWaitChanges(name, fixture.Answers)
 			}
 			pending = append(pending, struct {
 				path string

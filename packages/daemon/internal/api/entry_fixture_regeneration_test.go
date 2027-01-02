@@ -46,7 +46,7 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 	t.Cleanup(func() {
 		got, want := compared.Load(), ran.Load()
 		switch {
-		case want == 0:
+		case want == 0 && !subtestsFiltered(t.Name()):
 			t.Errorf("the sweep ran the subtest of none of the %d entries", len(entries))
 		case got != want:
 			t.Errorf("the sweep compared the fixtures of %d of the %d entries whose subtests ran", got, want)
@@ -194,6 +194,7 @@ func TestHistoricalFixtureKeepsChangesBeforeAnAnswerIsRetired(t *testing.T) {
 		{
 			name:   "A later answer's removed key does not appear in the old answer",
 			before: old,
+			own:    entryFixture{Answers: []answerChange{{Answer: answer, AddKeyPaths: []string{"first-added"}}}},
 			ahead:  []entryFixture{removePath("first-added"), remove, add("new"), removePath("new")},
 			want:   []answerChange{{Answer: answer, AddKeyPaths: []string{"first-added"}}},
 		},
@@ -577,5 +578,57 @@ func TestUpdateEntryRefusesACommittedEntryWhileALaterFixtureIsMissing(t *testing
 	}
 	if listed, err := os.ReadDir(into); err != nil || len(listed) != 0 {
 		t.Fatalf("files written before the refusal: %v, %v", listed, err)
+	}
+}
+
+func TestUpdateEntryRefusesWhileAnotherEntrysFixtureIsMissing(t *testing.T) {
+	t.Parallel()
+	const first, second = 20990101000401, 20990101000402
+	const answer AnswerID = "example-answer"
+	const route = "GET /example-answer"
+	entries := []NumberedEntry{
+		{ID: first, Number: LastNumberedContract + 1, Slug: "example-first"},
+		{ID: second, Number: LastNumberedContract + 2, Slug: "example-second"},
+	}
+	registered := []contractEntry{
+		{id: first, slug: "example-first", answers: []Answer{{ID: answer, Routes: []string{route}, Since: first}}},
+		{id: second, slug: "example-second"},
+	}
+	base, served := frozenBuildOf(entries)
+	for _, entry := range entries {
+		served[shapeKey{contract: entry.Number, answer: answer}] = answerShape{paths: []string{"first"}}
+	}
+	requests := map[int][]routeChange{first: nil}
+	written := t.TempDir()
+	if err := writeEntryFixtures(t, t.TempDir(), written, entries, registered, base, served, nil, requests, entryFixtureWrites(true, "")); err != nil {
+		t.Fatalf("writing both new fixtures: %v", err)
+	}
+	for _, tt := range []struct {
+		name          string
+		kept, missing int
+	}{
+		{name: "A missing fixture before the entry is refused", kept: 1, missing: 0},
+		{name: "A missing fixture after the entry is refused", kept: 0, missing: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			committed, err := os.ReadFile(entryFixturePath(written, entries[tt.kept]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, into := t.TempDir(), t.TempDir()
+			if err := os.WriteFile(entryFixturePath(from, entries[tt.kept]), committed, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			id := entries[tt.kept].ID
+			missing := filepath.Base(entryFixturePath(from, entries[tt.missing]))
+			err = writeEntryFixtures(t, from, into, entries, registered, base, served, nil, requests, entryFixtureWrites(false, strconv.Itoa(id)))
+			if err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "run `go test ./internal/api -update` first") {
+				t.Fatalf("-update-entry=%d while %s is missing = %v, want an error naming the missing fixture and the -update command", id, missing, err)
+			}
+			if listed, err := os.ReadDir(into); err != nil || len(listed) != 0 {
+				t.Fatalf("files written before the refusal: %v, %v", listed, err)
+			}
+		})
 	}
 }
