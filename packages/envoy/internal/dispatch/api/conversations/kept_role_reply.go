@@ -50,7 +50,7 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 	return KeptRoleReplier{target: target, holder: holder.SessionID}, nil
 }
 
-func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (KeptRoleReplier, error) {
+func (s *Server) KeptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (KeptRoleReplier, error) {
 	if _, err := uuid.Parse(commentID); err != nil || !core.FitsIntegerColumn(attempt) {
 		return KeptRoleReplier{}, nil
 	}
