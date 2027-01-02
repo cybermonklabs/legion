@@ -4,6 +4,8 @@ import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
+type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
+
 function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   const first = item.firstChild;
   return first?.type.name === "paragraph" && first.content.size === 0;
@@ -91,18 +93,27 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
   };
 }
 
-export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["join"]>[number] = (
-  left,
-  right,
-  parent
-) => {
+type Item = Extract<Parameters<Join>[2], { type: "listItem" }>;
+
+export function opensWithSecondBlock({ checked, children }: Item): boolean {
+  const [first, second] = children;
+  return (
+    typeof checked !== "boolean" &&
+    first?.type === "paragraph" &&
+    !first.children?.length &&
+    second !== undefined &&
+    second.type !== "paragraph"
+  );
+}
+
+export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
   if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
   if (!left.children?.length) return;
   if (right.ordered && (right.start ?? 1) !== 1) return 1;
   const first = right.children.at(0);
-  const opening = first?.children.at(0);
+  if (first === undefined) return;
+  const opening = first.children.at(0);
   if (opening?.type !== "paragraph" || opening.children?.length) return;
-  const next = first?.children.at(1);
-  if (next === undefined || next.type === "list") return 1;
-  if (next.type !== "paragraph" && typeof first?.checked !== "boolean") return 1;
+  const next = first.children.at(1);
+  if (next === undefined || next.type === "list" || opensWithSecondBlock(first)) return 1;
 };

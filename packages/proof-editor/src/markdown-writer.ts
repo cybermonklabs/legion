@@ -8,7 +8,11 @@ import {
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
-import { footnoteHandlers, noteFootnoteReferences } from "./footnote-writer.js";
+import {
+  footnoteHandlers,
+  noteFootnoteReferences,
+  noteFootnotesThatSpaceItems,
+} from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { tableHandlers } from "./table-writer.js";
@@ -93,6 +97,9 @@ export function preparedRoot(write: Handle): Handle {
     const document = withoutEmptyTexts(node);
     noteFootnoteReferences(document, state);
     noteFootnotes(document, state, info);
+    const { bulletLastUsed } = state;
+    noteFootnotesThatSpaceItems(document, (part) => write(part, parent, state, info));
+    state.bulletLastUsed = bulletLastUsed;
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }
