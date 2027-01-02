@@ -79,7 +79,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfSessionWrite(t, handler, http.MethodPut, "/api/v2/issues/"+w.child+"/claim", map[string]any{})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
 	}, "alice")
@@ -251,12 +251,12 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
 	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written after the cut.\n")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 		"summary": "The handbook after the cut",
 	}, "alice")
@@ -338,11 +338,11 @@ func asOfSearchReads(path string) func(w *AsOfWorld) []apitest.AsOfRead {
 			{
 				Target: path + "?" + url.Values{"q": {apitest.AsOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
 				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
-					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("message", w.editedMessage,
+					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("comment", w.editedMessage,
 						"The draft as edited before the cut: a <mark>plover</mark>.")}
 				},
 				KnownMatches: func(apitest.AsOfReader) []apitest.AsOfKnownMatch {
-					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "message", ID: w.editedMessage}}
+					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "comment", ID: w.editedMessage}}
 				},
 			},
 			{

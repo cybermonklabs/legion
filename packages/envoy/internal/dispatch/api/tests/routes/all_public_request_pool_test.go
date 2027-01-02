@@ -5,6 +5,7 @@ package routes_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -15,10 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// onRequestPoolUnderOwnerRules are the reads whose every statement, as their drive sends them, runs under an owner rule.
+var onRequestPoolUnderOwnerRules = []string{"GET /api/v2/me/agent-tokens", "GET /api/v2/settings/new-issue"}
+
 // TestAllPublicDeploymentUnchanged sends each read that runs on the request pool, as its drive does, to a server without such
 // a pool and to one beside it, over one seeded database where every project is public. Both answer the same, with row
-// security off and with it on, and each read has asked the request pool, but for one whose drive says that it reads no database
-// (FromMemory). A read that moves is in it as soon as its declaration sets OnRequestPool.
+// security off and with it on. A read whose drive says that it answers FromMemory asks the request pool nothing, one of
+// onRequestPoolUnderOwnerRules asks it as the tables' owner alone, and every other asks it in the role of requests. A read
+// that moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -63,10 +68,13 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 					}
 				}
 			}
-			if drive.FromMemory == "" {
+			switch {
+			case drive.FromMemory != "":
+				state.RequireNoStatement(t, name, send)
+			case slices.Contains(onRequestPoolUnderOwnerRules, name):
+				state.RequireOwnerRules(t, name, send)
+			default:
 				state.RequireRole(t, name, send)
-			} else {
-				send()
 			}
 			visits.Add(route)
 		}
