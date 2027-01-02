@@ -37,8 +37,10 @@ A `hold` there cannot do that, because the daemon waits 10 seconds for the answe
 What a `late` fault holds goes on at each end of the fault: at `off`, also when a script breaks off, and after three hours.
 It is lost when the pass-through itself ends.
 
-The door `daemon` takes `count` and `refuse` alone.
+The door `daemon` takes `count`, `lose-answer` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
+A `lose-answer` there counts each connection, the open ones too, and lets through what the pod sends, but nothing of what the daemon answers.
+Those connections close at `off`, so that the launcher connects again.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
@@ -62,6 +64,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
 
 - `do ISSUE daemon stop|start|restart` acts on the daemon of the whole project, and returns when the daemon is gone or a new one serves.
+  A run that uses it must be the only one in the project.
+
+- `do ISSUE daemon kill` ends the daemon at once, without the time to end its work, and returns when a new one serves.
   A run that uses it must be the only one in the project.
 
 - `do ISSUE daemon pause|resume` pauses the whole project as its operator, and ends the pause.
@@ -139,6 +144,10 @@ Times are in Unix seconds.
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
   `answer` is null while the report waits for Dispatch.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
+
+- `turns [ROLE]`: for each agent of the role, `agent`, the turn that is `open` now, or null, and the `ends` that its launcher saved.
+  An end has `turn`, its `number` in the conversation, `at`, `reason`, and `confirmed`, which says whether the launcher has the daemon's answer.
+  `silent` says that the agent left its task open without a report or a wait, and `last_try` that the turn used up the new tries after a model error.
 
 - `commit SHA`: whether a repository on the disk of the issue's pod has that commit, as `pod` and `held`.
   It looks in `/legion/repos` and `/legion/workspaces`, and fails when it finds no repository there.
