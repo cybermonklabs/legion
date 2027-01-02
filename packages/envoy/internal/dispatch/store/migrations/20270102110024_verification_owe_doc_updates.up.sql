@@ -15,7 +15,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_doc_updates_insert after insert on doc_updates
-  referencing new table as next_updates
-  for each statement execute function verification_owe_on_doc_updates();
