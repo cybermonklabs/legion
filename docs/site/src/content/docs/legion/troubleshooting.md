@@ -2644,9 +2644,12 @@ stays open until a replay or a discard closes it, and the issue's architect is t
 `message-refused` notice goes a minute after the issue's first give-up, counts each give-up of
 that minute and names up to 20 of them by record id, consumer and subject, with the commands an
 operator runs on them. A give-up of an event of an issue that no Legion tree records keeps only
-the error line, with `record_kept=false`: no record and no notice. Any other give-up (a GitHub
-event, a wake report, a handoff, or a message whose subject names no issue) keeps its record for
-an operator, and nobody is told. The controller is not told of give-ups.
+the error line, with `record_kept=false`: no record and no notice. No Legion issue owns a GitHub
+event, because no intake consumer reads a GitHub subject, so a failed GitHub event is dropped at
+once, whatever failed: no record, no notice and no retry. The daemon logs only the warning
+`intake: a failed event that names no Legion issue was dropped`. Any other give-up (a wake report,
+a handoff, or a message whose subject names no issue) keeps its record for an operator, and nobody
+is told. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,

@@ -350,7 +350,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		if err != nil {
 			return err
 		}
-		if unowned && outcome.dropUnowned {
+		if unowned && (outcome.dropUnowned || gitHubEvent(failing)) {
 			dropping = true
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
 		}
@@ -636,6 +636,9 @@ type failedEventOwner struct {
 }
 
 func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage) (owner failedEventOwner, unowned bool, err error) {
+	if gitHubEvent(message) {
+		return failedEventOwner{}, true, nil
+	}
 	subject := intakeSubject(message.Project, message.Subject)
 	if strings.HasPrefix(subject, subjectforms.IssueTopicPrefix) {
 		key, _, named := subjectforms.IssueEventKey(subject)
@@ -661,6 +664,15 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, message record.IntakeMes
 	}
 	owner, err = failedEventClaim(ctx, tx, message, decoded, project)
 	return owner, false, err
+}
+
+// gitHubEvent says the failed message is a GitHub notification. No Legion issue owns one: no intake
+// consumer reads a GitHub subject and decodeMessage refuses it, so no fact of it names an issue or
+// can bring one into the workflow. Its failure is dropped at once, whatever failed: no retry, no
+// record and no notice. A GitHub event that reaches an agent comes as a hand-off on the daemon's own
+// subject, which the hand-off's target session owns.
+func gitHubEvent(message record.IntakeMessage) bool {
+	return strings.HasPrefix(intakeSubject(message.Project, message.Subject), subjectforms.GithubTopicPrefix)
 }
 
 func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, decoded decodedMessage, project string) (failedEventOwner, error) {
