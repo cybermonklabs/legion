@@ -209,8 +209,15 @@ func (h *leaderlessHub) connect(t *testing.T) *bus.Client {
 
 func (h *leaderlessHub) loseTheMetaLeader(t *testing.T) {
 	t.Helper()
-	for _, member := range h.others {
+	for i, member := range h.others {
 		h.Servers[member].Stop(t)
+		if i == 0 {
+			leads := testwait.Until(t, "a new leader", func() (int, bool) {
+				leader := h.MetaLeader()
+				return leader, leader >= 0
+			})
+			t.Logf("FORCED: the survivor leads: %t", leads == h.follower)
+		}
 	}
 	testwait.Until(t, "the last server to lead the hub no longer", func() (int, bool) {
 		leader := h.MetaLeader()
