@@ -728,9 +728,6 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			return err
 		}
 	}
-	if err := restartCorrectedTasks(ctx, tx, issue, selected, corrected); err != nil {
-		return err
-	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
