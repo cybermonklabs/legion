@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -30,24 +29,27 @@ func TestAReadFromMemoryRunsNoStatement(t *testing.T) {
 		world.BrokerSend("the machine login's token", world.Writer),
 		testserver.PersonalSend("a person's token", world.PersonalWriter),
 	}
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range table {
 		name := apptest.RouteName(route)
 		drive, driven := driveOf(name)
 		if route.Method != http.MethodGet || route.AtSecondAddress() || !driven || drive.FromMemory == "" {
 			continue
 		}
 		reached := false
-		chain := testserver.ChainOf(t, served, table, route, func(w http.ResponseWriter, r *http.Request) {
+		handler := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			reached = true
 			from := world.Tracer.Count()
-			route.Handler(w, r)
+			handler(w, r)
 			for _, statement := range world.Tracer.Since(from) {
 				if statement.Sql != access.VisibleProjectsSQL {
 					t.Errorf("%s answers from memory (%s), but its handler ran %.200s", name, drive.FromMemory, strings.Join(strings.Fields(statement.Sql), " "))
 				}
 			}
-		})
-		target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)
+		}
+		chain := http.NewServeMux()
+		chain.Handle(name, api.ServerRouteHandlerForTest(served, route))
+		target := world.Fill(t, drive.Target)
 		for _, sender := range senders {
 			world.Tracer.Window(t, name+" as "+sender.Who, func() {
 				chain.ServeHTTP(httptest.NewRecorder(), sender.Request(t, target))

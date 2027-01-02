@@ -1016,7 +1016,6 @@ export function createStackHarness(lane: Lane) {
           ...(setup.baseProcess ? { DISPATCH_DEV_SIGNIN_SHARED_KEY: fixtureSecret("signin") } : {}),
           ...(setup.rewriteDefine
             ? {
-                DISPATCH_TEST_HOOKS: "1",
                 DISPATCH_TEST_MODEL_URL: stand().root,
                 DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
                 DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: "stand-in-rewrite-define",

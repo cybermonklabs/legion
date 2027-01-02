@@ -105,21 +105,13 @@ var movedPostsCopySteps = []copyStep{
 }
 
 // MovedPostsCopy is how CopyMovedPosts runs. The zero value is production's: each step's batches
-// sized by their holds from its measured size (movedPostsCopyHold), to the copy's end, with no hook.
-// Patience is how long one batch may meet held locks before the copy ends with an error, a minute
-// where it is zero (movedPostsPatience).
+// sized by their holds from its measured size (movedPostsCopyHold). BatchRows, where it is set, is
+// the size of each batch instead. Patience is how long one batch may meet held locks before the
+// copy ends with an error, a minute where it is zero (movedPostsPatience).
 type MovedPostsCopy struct {
-	BatchRows  int
-	Patience   time.Duration
-	StopAt     MovedPostsCopyStop
-	AfterBatch func(ctx context.Context, step MovedPostsCopyStep, batches, attempts int) error
-}
-
-// MovedPostsCopyStop is where a run of the copy stops: inside Step, after Batches of its batches,
-// or at its end where Batches is zero.
-type MovedPostsCopyStop struct {
-	Step    MovedPostsCopyStep
-	Batches int
+	BatchRows int
+	Patience  time.Duration
+	Hooks     MovedPostsCopyHooks
 }
 
 const movedPostsCopyEnded = "ended"
@@ -127,7 +119,7 @@ const movedPostsCopyEnded = "ended"
 // CopyMovedPosts runs the copy of the moved posts on pool, as options say: each step in order, each
 // in batches that commit on their own, from where moved_posts_copy records the copy stands. It
 // answers whether that record says the copy is done, which costs its one read and no other
-// statement; otherwise it returns once every step has ended, or where options.StopAt says, and
+// statement; otherwise it returns once every step has ended, and
 // leaves the copy not done: the release pass then drains the block texts the copy queued, gives the
 // messages' rows of search_items to their comments (FileMovedPosts) and marks the copy done
 // (MarkMovedPostsCopyDone), so readiness covers all of them.
@@ -139,14 +131,8 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
 	if done || current == movedPostsCopyEnded {
 		return done, nil
 	}
-	stop := options.StopAt
-	if stop.Step != "" {
-		if movedPostsCopyIndex(string(stop.Step)) < 0 {
-			return false, fmt.Errorf("the copy of the moved posts has no step %q", stop.Step)
-		}
-		if movedPostsCopyIndex(current) > movedPostsCopyIndex(string(stop.Step)) {
-			return false, nil
-		}
+	if past, err := options.Hooks.standsPastStop(current); past || err != nil {
+		return false, err
 	}
 	started := time.Now()
 	var batches, rows int64
@@ -192,16 +178,14 @@ func CopyMovedPosts(ctx context.Context, pool *Pool, options MovedPostsCopy) (do
 			slog.Info("dispatch: a step of the copy of the moved posts has ended", "step", step.name, "batches", step.batches,
 				"smallest_batch", step.smallest, "largest_batch", step.largest, "longest_hold", step.longest)
 		}
-		if options.AfterBatch != nil {
-			if err := options.AfterBatch(ctx, result.step, step.batches, attempts); err != nil {
-				return false, err
-			}
+		if err := options.Hooks.runAfterBatch(ctx, result.step, step.batches, attempts); err != nil {
+			return false, err
 		}
 		if result.ended && result.step == lastStep {
 			ended()
 			return false, nil
 		}
-		if result.step == stop.Step && (result.ended || (stop.Batches > 0 && step.batches >= stop.Batches)) {
+		if options.Hooks.stopsAfter(result.step, step.batches, result.ended) {
 			return false, nil
 		}
 	}
@@ -483,13 +467,4 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	}
 	result.held = time.Since(began)
 	return result, nil
-}
-
-// MovedPostsCopyStepNames is the copy's steps, in order, for a test that names each.
-func MovedPostsCopyStepNames() []MovedPostsCopyStep {
-	names := make([]MovedPostsCopyStep, len(movedPostsCopySteps))
-	for i, step := range movedPostsCopySteps {
-		names[i] = step.name
-	}
-	return names
 }

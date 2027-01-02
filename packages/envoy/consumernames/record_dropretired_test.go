@@ -39,7 +39,10 @@ func TestDropRetiredDropsARetiredNameFromBothListsAsCleanupDoes(t *testing.T) {
 		{"a name the record does not retire is not dropped", "session~Z", true, now, false, []string{"session~A", "session~X"}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, dropped := abandoned.DropRetired(c.drop, c.deleted, c.at)
+			got, dropped := abandoned.dropAbsent(c.drop, c.at, defaultSettleAge)
+			if c.deleted {
+				got, dropped = abandoned.DropRetired(c.drop)
+			}
 			if dropped != c.dropped || !slices.Equal(got.Retired, c.retired) || len(got.Abandoned) != c.abandonedLeft {
 				t.Fatalf("DropRetired(%s, deleted %t, %s) = %+v, %t; want retired %v, %d abandoned left, dropped %t",
 					c.drop, c.deleted, c.at.Sub(now), got, dropped, c.retired, c.abandonedLeft, c.dropped)

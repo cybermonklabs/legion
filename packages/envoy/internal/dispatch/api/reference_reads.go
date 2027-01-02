@@ -22,11 +22,7 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the server does not hold")
 		}
-		switch {
-		case !route.Ref.NamesOperation():
-			s.mountReferenceRead(mux, route)
-		case route.Handler != nil:
-			route.Handler = s.withRequestValue(route.Handler)
+		if !route.Ref.NamesOperation() {
 			s.mountReferenceRead(mux, route)
 		}
 	}
@@ -42,5 +38,5 @@ func referenceReadRoutes() []string {
 }
 
 func (s *server) mountReferenceRead(mux *http.ServeMux, route core.ApiRoute) {
-	mux.Handle(route.Method+" "+route.Pattern, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.answers(route)))
+	mux.Handle(route.Method+" "+route.Pattern, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(route)))
 }

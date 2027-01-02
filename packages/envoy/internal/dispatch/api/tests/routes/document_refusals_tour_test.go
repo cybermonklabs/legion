@@ -231,7 +231,7 @@ func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault docum
 				if code == fault.answers.Name() {
 					answered++
 				}
-				if !slices.ContainsFunc(refusalsAt(route), func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
+				if !slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code.Name() == code }) {
 					t.Errorf("answered %d %s (%s) with the headers %v, and its row does not declare that code", response.Code, code, message, request.Header)
 				}
 			}

@@ -14,7 +14,7 @@ import (
 
 func (s *Server) DecideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.DecidesServiceTokens(r.Context()) {
+		if lists := s.ServiceSubjectLists(); !lists.AnySubject() && !lists[core.MountedServiceList(r.Context())].HeldWhenEmpty {
 			handler(w, r)
 			return
 		}

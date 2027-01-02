@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -51,23 +52,11 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		}
 		requests[name] = request
 	}
-	named, withCases := map[string][]string{}, map[string]bool{}
-	for _, mount := range mounts {
-		address := mount.Method + " " + mount.Pattern
-		named[address] = append(named[address], mount.Name())
-		if mount.At != nil {
-			withCases[mount.At.Route.Method+" "+mount.At.Route.Pattern] = true
-		}
+	for name, drive := range routedrives.ReadRowDrives {
+		add(name, callerGET(drive))
 	}
-	for _, drives := range []map[string]apitest.RowDrive{routedrives.ReadRowDrives, apitest.GetWriteDrives} {
-		for name, drive := range drives {
-			if len(named[name]) == 0 {
-				add(name, callerGET(drive))
-			}
-			for _, mount := range named[name] {
-				add(mount, callerGET(drive))
-			}
-		}
+	for name, drive := range apitest.GetWriteDrives {
+		add(name, callerGET(drive))
 	}
 	written := CallerWrites()
 	for name, request := range written {
@@ -78,7 +67,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		written[name] = nil
 	}
 	for name, step := range CallerTourWrites(testserver.TourSteps()) {
-		if _, ok := written[name]; !ok && !withCases[name] {
+		if _, ok := written[name]; !ok {
 			add(name, CallerTourWrite(step, name))
 		}
 	}
@@ -129,39 +118,27 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 			}
 		}
 	}
-	if missing, stray := DealCallerRequests(requests, mounts); len(missing)+len(stray) > 0 {
-		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
-			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
-	}
-	return requests
-}
-
-// DealCallerRequests gives each case of mounts its own request, or the one that stands under the name
-// of its entry. It answers the mounts that have none, and the names whose request no mount takes.
-func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount) (missing, stray []string) {
 	mounted := map[string]bool{}
+	var missing []string
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
-		request, ok := requests[mount.Name()]
-		if !ok && mount.At != nil {
-			entry := mount.Method + " " + mount.Pattern
-			request, ok = requests[entry]
-			mounted[entry] = true
-		}
-		if !ok {
+		if _, ok := requests[mount.Name()]; !ok {
 			missing = append(missing, mount.Name())
-		} else if mount.At != nil {
-			requests[mount.Name()] = request.ToItsCase()
 		}
 	}
+	var stray []string
 	for name := range requests {
 		if !mounted[name] {
 			stray = append(stray, name)
 		}
 	}
-	slices.Sort(missing)
-	slices.Sort(stray)
-	return missing, stray
+	if len(missing)+len(stray) > 0 {
+		slices.Sort(missing)
+		slices.Sort(stray)
+		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
+			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
+	}
+	return requests
 }
 
 func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {
@@ -489,12 +466,19 @@ func CallerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep
 			continue
 		}
 		for _, row := range table {
-			if row.Method+" "+row.Pattern == successor && reflect.TypeOf(row.Body.Type) == reflect.TypeOf(route.Shape.Request) {
+			if row.Method+" "+row.Pattern == successor && callerSameBody(reflect.TypeOf(row.Body.Type), reflect.TypeOf(route.Shape.Request)) {
 				steps[route.Method+" "+route.Pattern] = step
 			}
 		}
 	}
 	return steps
+}
+
+// callerSameBody reports whether a v1 write can send the tour step of its v2 successor: the v2 body is the v1 body,
+// or it is a v2 ask create's CreateAskV2Input, which is the v1 CreateAskInput and uploads. Only a dry run may name
+// uploads, and the tour's creates are not dry runs, so their bodies are v1 create bodies too.
+func callerSameBody(v2, v1 reflect.Type) bool {
+	return v2 == v1 || v2 == reflect.TypeOf(askroutes.CreateAskV2Input{}) && v1 == reflect.TypeOf(askroutes.CreateAskInput{})
 }
 
 func CallerTourWrite(step testserver.TourStep, mount string) CallerRequest {

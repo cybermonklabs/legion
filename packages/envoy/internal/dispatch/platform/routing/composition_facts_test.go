@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routing
 
 import (
@@ -5,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/danielgtaylor/huma/v2"
 )
 
 // The server reads the version and the served pattern of an operation from its Huma path, so its chain
@@ -38,7 +38,6 @@ func TestTheLayerGetsTheOperationAtEachVersionItServes(t *testing.T) {
 
 func TestABindingGivesTheCompositionItsHooksAndWhetherItIsHandled(t *testing.T) {
 	typed := boundOperation("/typed")
-	generated := Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}})
 	hooks := Hooks{Project: func(context.Context, PathValues) (string, bool, error) { return "CORE", true, nil }}
 	for _, test := range []struct {
 		name    string
@@ -47,8 +46,6 @@ func TestABindingGivesTheCompositionItsHooksAndWhetherItIsHandled(t *testing.T) 
 	}{
 		{"a typed handler", Bind(typed, func(context.Context, *BoundInput) (*boundOutput, error) { return nil, nil }, hooks), true},
 		{"no typed handler", Bind(typed, nil, hooks), false},
-		{"a generated operation's handler", BindHandler(generated, func(http.ResponseWriter, *http.Request) {}, hooks), true},
-		{"no generated operation's handler", BindHandler(generated, nil, hooks), false},
 	} {
 		if test.binding.Handled() != test.handled {
 			t.Errorf("%s: Handled = %t, want %t", test.name, !test.handled, test.handled)

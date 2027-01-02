@@ -19,7 +19,7 @@ const (
 )
 
 func rankListingTextsOf(arm string, limited bool) listingTexts {
-	return listingTextsOf(arm, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), func(filters string) string {
+	return listingTextsOf(arm, issuelist.RankOrder, func(filters string) string {
 		return "where " + arm + " and exists (select 1 " + strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
 	}, limited)
 }

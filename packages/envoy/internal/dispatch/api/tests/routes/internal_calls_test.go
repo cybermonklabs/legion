@@ -15,10 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -63,14 +63,6 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
 			row.Versions, row.Pattern = core.OnlyInternal, ""
 		}},
-		{"a row with cases at an address that names no program", workflow, "GET /api/internal/made-up-workflows/{key} names no program", func(row *core.RouteRow) {
-			entry := *row
-			entry.Versions, entry.Internal = core.OnlyV2, core.InternalAddress{}
-			*row = core.RouteRow{
-				Method: entry.Method, Pattern: "/made-up-workflows/{key}", Versions: core.OnlyV2, Internal: core.InternalAddress{Pattern: "/made-up-workflows/{key}"},
-				Query: entry.Query, Shape: entry.Shape, Refusals: entry.Refusals, Cases: core.Cases{"workflow": {Entry: entry}},
-			}
-		}},
 	} {
 		t.Run(broken.why, func(t *testing.T) {
 			t.Parallel()
@@ -98,31 +90,28 @@ func respelled(pattern string) string {
 
 // TestARowKeepsItsRulesAtItsInternalAddress gives each row of /api/v2 an internal address of another
 // method and spelling, and holds the rules that Dispatch finds by a route's address to the same answers there.
-// For a route with cases these are the rules of each entry, since the route itself states none.
 // It leaves out the one that stands at a public address alone: the kept answer of a document's own remover.
 func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	t.Parallel()
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	var table []core.ApiRouteForTest
-	entries, moved := 0, map[string]string{}
-	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {
+	moved := map[string]string{}
+	for _, row := range api.ServerRouteRowsForTest(served) {
 		if row.Versions == core.OnlyInternal || row.CallerIntrospection {
 			continue
 		}
 		row.Internal = core.InternalAddress{Programs: []core.Program{"a program of the test"}, Method: otherMethod[row.Method], Pattern: respelled(row.Pattern)}
 		mounts := requestkit.MountRowForTest(row)
 		public, internal := mounts[len(mounts)-2], mounts[len(mounts)-1]
-		public.Ref, internal.Ref = core.RouteRef{Index: len(table)}, core.RouteRef{Index: len(table)}
+		public.Ref, internal.Ref = core.RouteRef{Index: len(moved)}, core.RouteRef{Index: len(moved)}
 		name := row.Method + " " + row.Pattern
 		if want := core.InternalPrefix + respelled(row.Pattern); internal.Pattern != want || internal.Method != otherMethod[row.Method] || internal.Version != core.ApiV2ForTest {
 			t.Fatalf("%s stands at %s %s of version %d, want %s %s of version 2", name, internal.Method, internal.Pattern, internal.Version, otherMethod[row.Method], want)
 		}
-		if !row.HasCases() {
-			moved[internal.Method+" "+internal.Pattern] = public.Method + " " + public.Pattern
-		}
+		moved[internal.Method+" "+internal.Pattern] = public.Method + " " + public.Pattern
 		table = append(table, public, internal)
 
-		one := core.RoutesAndEntries([]core.ApiRouteForTest{internal})
+		one := []core.ApiRouteForTest{internal}
 		for what, refused := range map[string][]string{
 			"its sight class":               usecases.SightClassRefusalsForTest(one),
 			"the issue that it targets":     requestkit.MisplacedIssueTargetsForTest(one),
@@ -133,28 +122,18 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 				t.Errorf("%s loses %s at its internal address: %s", name, what, strings.Join(refused, "; "))
 			}
 		}
-		for at, here := range core.RoutesAndEntries([]core.ApiRouteForTest{public}) {
-			there := one[at]
-			if here.Ref.Entry {
-				name = here.Method + " " + here.Pattern + " as a case of " + row.Method + " " + row.Pattern
-				entries++
-			}
-			if got, want := usecases.KeptAnswerOf(there), usecases.KeptAnswerOf(here); got != want {
-				t.Errorf("%s names %v in its kept answer at its internal address, want %v", name, got, want)
-			}
-			if got, want := api.ServerHeldByTheHiddenTargetCheckForTest(served, there), api.ServerHeldByTheHiddenTargetCheckForTest(served, here); got != want {
-				t.Errorf("%s hides a row that its caller may not see: %t at its internal address, want %t", name, got, want)
-			}
-			if got, want := usecases.DocumentRowOfForTest(there), usecases.DocumentRowOfForTest(here); got != want {
-				t.Errorf("%s holds its document by %v at its internal address, want %v", name, got, want)
-			}
-			if there.ProjectOf != here.ProjectOf {
-				t.Errorf("%s finds its project by %v at its internal address, want %v", name, there.ProjectOf, here.ProjectOf)
-			}
+		if got, want := usecases.KeptAnswerOf(internal), usecases.KeptAnswerOf(public); got != want {
+			t.Errorf("%s names %v in its kept answer at its internal address, want %v", name, got, want)
 		}
-	}
-	if entries == 0 {
-		t.Error("the walk met no entry of a route with cases, so the rules of none were compared")
+		if got, want := api.ServerHeldByTheHiddenTargetCheckForTest(served, internal), api.ServerHeldByTheHiddenTargetCheckForTest(served, public); got != want {
+			t.Errorf("%s hides a row that its caller may not see: %t at its internal address, want %t", name, got, want)
+		}
+		if got, want := usecases.DocumentRowOfForTest(internal), usecases.DocumentRowOfForTest(public); got != want {
+			t.Errorf("%s holds its document by %v at its internal address, want %v", name, got, want)
+		}
+		if internal.ProjectOf != public.ProjectOf {
+			t.Errorf("%s finds its project by %v at its internal address, want %v", name, internal.ProjectOf, public.ProjectOf)
+		}
 	}
 	brokers := api.ServerMountBrokerReplaysForTest(served, table)
 	relayed := 0
@@ -186,7 +165,7 @@ func readDocument(t *testing.T, mux http.Handler, path string) map[string]map[st
 func TestTheInternalCallsStandInTheirOwnDocumentAlone(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := app.MountForTest(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	const document = core.InternalPrefix + "/openapi"
 	programs := map[string][]string{}
 	for path, operations := range readDocument(t, mux, document) {

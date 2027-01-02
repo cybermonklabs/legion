@@ -21,11 +21,15 @@ go_library(
         "take_keys_testhooks.go",
         "test_hook_testhooks.go",
         "timers.go",
+        "waiting_takes_testhooks.go",
         "writeclock.go",
         "writeclock_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/metrics",

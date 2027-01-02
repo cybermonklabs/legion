@@ -3,16 +3,16 @@ package api
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-// V2RowRefusals is each (condition, code) pair a route served at /api/v2 declares, once, in the
-// table's order, read from the table alone: no database, no listener. `envoy-dispatch
-// problem-types` ends each code's meaning with the conditions it is declared for
-// (apicode.ProblemTypes).
-func V2RowRefusals() []apicode.Refusal {
+// V2RowRefusals is each (condition, code) pair that a route /api/v2 serves of routes, the composed
+// routes of a server, declares, once, in their order. `envoy-dispatch problem-types` ends each
+// code's meaning with the conditions it is declared for (apicode.ProblemTypes).
+func V2RowRefusals(routes []core.Route) []apicode.Refusal {
 	var refusals []apicode.Refusal
 	seen := map[apicode.Refusal]bool{}
-	for _, route := range openAPIRoutes(core.ApiV2) {
+	for _, route := range requestkit.ServedAt(core.ApiV2, composedRoutes(routes)) {
 		for _, refusal := range route.Refusals {
 			if !seen[refusal] {
 				seen[refusal] = true

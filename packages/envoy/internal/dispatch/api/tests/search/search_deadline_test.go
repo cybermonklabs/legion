@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -267,8 +268,13 @@ func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn
 
 func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	t.Helper()
+	const meaningEnds = 50 * time.Millisecond
 	page := &pageEndsPastTheDeadline{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Clock: clocktest.WithNow(clock.Real(), page.now), Tracer: page},
+	options := testserver.TestServerOptions{Clock: clocktest.WithNow(clock.Real(), page.now), Tracer: page}
+	if !past {
+		options.Tracer = multitracer.New(page, meaningStatementEndsAt(t, meaningEnds))
+	}
+	w := newSearchAtCutWorldWith(t, options,
 		"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	comment := w.Comment(t, "The navigation lamp needs a new wick.")
 	query := url.Values{"q": {"navigation"}}
@@ -276,9 +282,9 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 		cut := w.Cut(t)
 		w.Fill(t, cut)
 		query.Set(core.AsOfParameterForTest, cut.String())
+		w.served.MeaningStatementBound = meaningEnds
 	}
 	(*api.ServerSearchFallbackBudgetForTest(w.served)) = 5 * time.Second
-	w.served.MeaningStatementBound = 50 * time.Millisecond
 	page.armed.Store(true)
 	release := apitest.HoldMeaningStatements(t, w.database)
 	answer := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search/results", query.Encode()))

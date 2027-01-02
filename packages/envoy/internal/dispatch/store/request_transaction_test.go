@@ -109,7 +109,7 @@ func TestNoStatementOfARequestRunsOnAConnectionThatReadsTextAnotherWay(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
-	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+	request, err := OpenRequestPool(ctx, system.Pool, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

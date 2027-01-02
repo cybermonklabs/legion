@@ -48,7 +48,7 @@ func newIDPrefixFixture(t *testing.T) idPrefixFixture {
 	}
 	for nth, id := range []string{apitest.ChosenID("d0000001", 1), apitest.ChosenID("d0000002", 1), apitest.ChosenID("d0000002", 2)} {
 		apitest.SeedExec(t, database, "a message", `
-			insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+			insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)
 		`, id, issue.Key, apitest.IdPrefixAuthor, fmt.Sprintf("A note <!-- aside --> %d.", nth))
 	}
 	for nth, id := range []string{apitest.ChosenID("f0000001", 1), apitest.ChosenID("f0000002", 1), apitest.ChosenID("f0000002", 2)} {
@@ -577,8 +577,8 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	for nth, id := range []string{apitest.ChosenID("e0000001", 1), apitest.ChosenID("e0000002", 1), apitest.ChosenID("e0000002", 2)} {
 		apitest.SeedExec(t, database, "a direct message", `
-			insert into messages (id, issue_key, author, body, target)
-			values ($1::uuid, null, $2::jsonb, $3, 'session:s1')
+			insert into comments (id, direct_session_id, author, body, moved)
+			values ($1::uuid, 's1', $2::jsonb, $3, true)
 		`, id, apitest.IdPrefixAuthor, fmt.Sprintf("Where is the dashboard %d?", nth))
 	}
 
@@ -631,8 +631,8 @@ func TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree(t *testin
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	for nth := 1; nth <= 2; nth++ {
 		apitest.SeedExec(t, database, "a direct message", `
-			insert into messages (id, issue_key, author, body, target)
-			values ($1::uuid, null, $2::jsonb, $3, 'session:s1')
+			insert into comments (id, direct_session_id, author, body, moved)
+			values ($1::uuid, 's1', $2::jsonb, $3, true)
 		`, apitest.ChosenID("e0000002", nth), apitest.IdPrefixAuthor, fmt.Sprintf("Where is the *dashboard* %d?", nth))
 	}
 	for _, candidate := range testserver.AmbiguousCandidates(t, handler, "/api/v1/messages/e0000002?session=s2", true, true) {
@@ -792,7 +792,7 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	`, comment, issue.Key, apitest.IdPrefixAuthor)
 	message := apitest.ChosenID("bd000001", 1)
 	apitest.SeedExec(t, database, "a message of the issue", `
-		insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'A note.')
+		insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, 'A note.', true)
 	`, message, issue.Key, apitest.IdPrefixAuthor)
 
 	type questionsAnswer struct {
@@ -830,8 +830,8 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 
 	direct := apitest.ChosenID("be000001", 1)
 	apitest.SeedExec(t, database, "a direct message", `
-		insert into messages (id, issue_key, author, body, target)
-		values ($1::uuid, null, $2::jsonb, 'Where is the dashboard?', 'session:s1')
+		insert into comments (id, direct_session_id, author, body, moved)
+		values ($1::uuid, 's1', $2::jsonb, 'Where is the dashboard?', true)
 	`, direct, apitest.IdPrefixAuthor)
 	missing := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=message&id=be000001", nil, "alice")

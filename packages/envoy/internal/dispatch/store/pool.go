@@ -339,21 +339,6 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 			return nil, err
 		}
 	}
-	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
-		return p.beginAttempt(ctx, options, viewer, source, committed)
-	}
-	if options.Import != "" {
-		tx, err := attempt(ctx, source)
-		var restart *TransactionViewerRestartError
-		if errors.As(err, &restart) {
-			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
-		}
-		return tx, err
-	}
-	return restartingViewer(ctx, source, attempt)
-}
-
-func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
 		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
@@ -371,7 +356,7 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 	if err != nil {
 		return nil, err
 	}
-	state.forget = watchOpened(ctx, conn.Conn(), state.readOnly)
+	state.watched = watchOpened(ctx, conn.Conn(), state.readOnly)
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	if viewer == nil {

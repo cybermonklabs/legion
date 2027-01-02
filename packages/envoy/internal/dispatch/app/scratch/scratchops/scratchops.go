@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // Package scratchops declares the operations of the scratch module: one of each form in which a
 // module's routes are served, for the tests that hold the form. No deployment's module list holds
 // it, so no server answers them and no published document lists them.
@@ -58,8 +60,6 @@ type CreateTintInput struct {
 	Body    NewTint
 }
 
-type StripPaintsInput struct{ routing.Chain }
-
 type PaintOutput struct{ Body Paint }
 
 // ReadPaint is a typed read.
@@ -87,24 +87,6 @@ var CreateTint = routing.Declare(Operations, routing.Operation[CreateTintInput, 
 		DefaultStatus: http.StatusCreated,
 	},
 	Policy: newProjectWrite,
-})
-
-// CreateVarnish is the same write as a generated operation, whose handler takes the request and
-// the writer.
-var CreateVarnish = routing.Declare(Operations, routing.Generated(routing.Operation[CreatePaintInput, PaintOutput]{
-	Huma: huma.Operation{
-		Method: http.MethodPost, Path: "/projects/{key}/scratch-varnishes", Description: "Add a varnish to a project.",
-		DefaultStatus: http.StatusCreated,
-	},
-	Policy: projectWrite,
-}))
-
-// StripPaints is a test hook, which a server serves only with its test-hooks flag.
-var StripPaints = routing.Declare(Operations, routing.Operation[StripPaintsInput, PaintOutput]{
-	Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch/_test/strip", Description: "Test hook: strip every paint."},
-	Policy: routing.Policy{
-		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Scope: routing.ScopeNoWrite, TestHook: true,
-	},
 })
 
 // newProjectWrite is projectWrite at an address that nothing served before, which /api/v2 alone has.

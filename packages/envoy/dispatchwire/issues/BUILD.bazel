@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "delivery_rank.go",
         "patch.go",
+        "rank.go",
         "state.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/issues",

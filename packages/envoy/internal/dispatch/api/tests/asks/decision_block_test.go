@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -291,7 +292,7 @@ func storeCommentWithADecisionBlock(t *testing.T, database *store.Store, issueKe
 	`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, apitest.TestOrigins, createdAt, nil, nil); err != nil {
+	if _, err := refsindex.IndexItem(ctx, tx, refs.ItemComment, id, body, apitest.TestOrigins, createdAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's blocks: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,12 +1,21 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "resource",
-    srcs = ["paging.go"],
+    srcs = [
+        "paging.go",
+        "resource.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/resource",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
     ],
@@ -16,7 +25,10 @@ go_test(
     name = "resource_test",
     size = "small",
     timeout = "short",
-    srcs = ["paging_test.go"],
+    srcs = [
+        "paging_test.go",
+        "resource_test.go",
+    ],
     services = ["postgres_dispatch"],
     deps = [
         ":resource",

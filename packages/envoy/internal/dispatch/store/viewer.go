@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -80,21 +79,6 @@ type ViewerSource func(context.Context) (*PreparedViewer, error)
 // Its returned context carries transaction-local caller state; failure rolls back before BeginTx returns.
 type TransactionViewerSource func(context.Context, pgx.Tx, pgx.TxOptions) (context.Context, *PreparedViewer, error)
 
-// TransactionViewerRestartError requests a new snapshot after bounded work outside the transaction.
-// The first Deadline bounds every restart of one Begin call. Expired is its deadline's cause.
-// AfterRollback runs only after the failed attempt releases its connection.
-type TransactionViewerRestartError struct {
-	Deadline      time.Time
-	Expired       error
-	AfterRollback func(context.Context) error
-}
-
-func (*TransactionViewerRestartError) Error() string {
-	return "store: the transaction viewer requires a new snapshot"
-}
-
-type transactionViewerAttemptKey struct{}
-
 type scopeKey struct{}
 type transactionViewerSourceKey struct{}
 
@@ -151,13 +135,11 @@ type settingsForm int
 const (
 	asRequestRole settingsForm = iota
 	asOwner
-	keepingRole
 )
 
 var settingsSQL = [...]string{
 	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
 	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
-	keepingRole:   `select ` + viewerSettingsSQL,
 }
 
 type viewerSettings struct {
