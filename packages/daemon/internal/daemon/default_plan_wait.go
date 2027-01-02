@@ -198,7 +198,7 @@ func reportedBackgroundWork(ctx context.Context, tx pgx.Tx, architects []record.
 func (w *workflowRuntime) helperWorks(ctx context.Context, snapshot dispatch.WorkflowSnapshot, architects []record.HolderClaim, reported map[claim.Token]bool) bool {
 	for _, c := range architects {
 		run, launched := w.agentRuns.livingRun(c.Token)
-		if !launched {
+		if !launched || w.idleRuntime == nil {
 			if reported[c.Token] {
 				return true
 			}

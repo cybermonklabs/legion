@@ -186,7 +186,7 @@ func (r *defaultPlanRig) reportsBackgroundWork(running bool) {
 
 func (r *defaultPlanRig) launcherRunsTheArchitect() *fake.Runtime {
 	launcher := fake.NewRuntime()
-	r.w.idleRuntime, r.w.agentRuns = launcher, launcherRuns([]supervise.Claim{r.architect})
+	r.w.idleRuntime, r.w.agentRuns = &releaseRuntime{Runtime: launcher}, launcherRuns([]supervise.Claim{r.architect})
 	return launcher
 }
 
