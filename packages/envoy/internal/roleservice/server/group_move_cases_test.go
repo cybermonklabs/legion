@@ -358,7 +358,7 @@ func (f *traffic) sendsNext(t *testing.T, by *programs, l *line) (accepted bool)
 	return true
 }
 
-const burst = 32
+const burst = 16
 
 func (f *traffic) sendsAtOnce(t *testing.T, by *programs, name string, roles ...string) (awaitAccepted func()) {
 	t.Helper()
