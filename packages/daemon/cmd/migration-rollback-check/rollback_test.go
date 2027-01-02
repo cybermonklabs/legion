@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -3450,15 +3451,20 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 	}
 }
 
-// TestAPartialCloneReadsThePreviousSourceInOneFetch runs check in a clone made with
-// --filter=blob:none, as the CI jobs clone, with the candidate checked out. The clone lacks the blobs
-// of the three previous files that the candidate changes, and its info/attributes drops .go files
-// from git archive. The check prints and refuses what it does in the full repository with no
-// attributes file, and git asks the origin for the missing blobs once, not once for each blob.
+// TestAPartialCloneReadsThePreviousSourceInOneFetch runs check in a clone made as the CI jobs make
+// theirs, with git init and git fetch --filter=blob:none, with the candidate checked out. The clone
+// lacks the blobs of the four previous files that the candidate changes, claims.go among them, and
+// its info/attributes drops .go files from git archive. The check prints and refuses what it does in
+// the full repository with no attributes file, and git asks the origin for the missing blobs once,
+// not once for each blob, also when a promisor remote listed before the origin cannot serve them.
 func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	const claims = daemon + "/store/claims.go"
 	previous := maps.Clone(claimsReader)
-	candidate := map[string]string{migration: "create table fence (claim_token text references claims (token));\n"}
+	candidate := map[string]string{
+		migration: "create table fence (claim_token text references claims (token));\n",
+		claims:    claimsReader[claims] + "\nconst candidate = 1\n",
+	}
 	for i := range 3 {
 		name := fmt.Sprintf("%s/store/changed%d.go", daemon, i)
 		previous[name] = fmt.Sprintf("package store\n\nconst changed%d = 1\n", i)
@@ -3468,53 +3474,90 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	var out strings.Builder
 	wantErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
 	wantOut := out.String()
-	if want := "previous release uses it at " + daemon + "/store/claims.go:3:"; !strings.Contains(wantErr, want) {
+	if want := "previous release uses it at " + claims + ":3:"; !strings.Contains(wantErr, want) {
 		t.Fatalf("check in the full repository = %s, want a refusal that holds %q", wantErr, want)
 	}
-	run := fixturegit.Isolated(t, t.TempDir())
-	run.Run(origin, "git", "config", "uploadpack.allowFilter", "true")
-	run.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
-	clone := filepath.Join(t.TempDir(), "clone")
-	run.Run(origin, "git", "clone", "-q", "--filter=blob:none", "file://"+origin, clone)
-	t.Chdir(clone)
-	plantGitAttributes(t, clone, "info/attributes", "*.go export-ignore\n")
-	requireGitAttribute(t, clone, daemon+"/store/claims.go", "export-ignore: set")
-	missing := func() int {
-		listed := run.Out(clone, "git", "rev-list", "--objects", "--missing=print", "HEAD~1")
-		n := 0
-		for line := range strings.SplitSeq(listed, "\n") {
-			if strings.HasPrefix(line, "?") {
-				n++
+	setup := fixturegit.Isolated(t, t.TempDir())
+	setup.Run(origin, "git", "config", "uploadpack.allowFilter", "true")
+	setup.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	head := setup.Run(origin, "git", "rev-parse", "HEAD")
+	for _, tc := range []struct {
+		name   string
+		broken bool
+	}{
+		{name: "origin"},
+		{name: "a broken promisor remote before the origin", broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := fixturegit.Isolated(t, t.TempDir())
+			clone := t.TempDir()
+			broken := filepath.Join(t.TempDir(), "absent")
+			run.Run(clone, "git", "init", "-q")
+			wantPromisors := "remote.origin.promisor true\n"
+			if tc.broken {
+				run.Run(clone, "git", "config", "remote.broken.url", testbin.FileURL(broken))
+				run.Run(clone, "git", "config", "remote.broken.promisor", "true")
+				wantPromisors = "remote.broken.promisor true\n" + wantPromisors
 			}
-		}
-		return n
-	}
-	if n := missing(); n != 3 {
-		t.Fatalf("the partial clone lacks %d blobs of HEAD~1, want the 3 that the candidate changes", n)
-	}
-	trace := filepath.Join(t.TempDir(), "trace")
-	t.Setenv("GIT_TRACE", trace)
-	out.Reset()
-	gotErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
-	publicfixtureenv.Unset(t, "GIT_TRACE")
-	if out.String() != wantOut || gotErr != wantErr {
-		t.Errorf("check in the partial clone = %q, %s; want %q, %s", out.String(), gotErr, wantOut, wantErr)
-	}
-	traced, err := os.ReadFile(trace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fetches := 0
-	for line := range strings.SplitSeq(string(traced), "\n") {
-		if strings.Contains(line, "run_command:") && strings.Contains(line, "git-upload-pack") {
-			fetches++
-		}
-	}
-	if fetches != 1 {
-		t.Errorf("check in the partial clone asked the origin %d times (git-upload-pack in its GIT_TRACE), want 1", fetches)
-	}
-	if n := missing(); n != 0 {
-		t.Errorf("after the check, the partial clone still lacks %d blobs of HEAD~1", n)
+			run.Run(clone, "git", "remote", "add", "origin", testbin.FileURL(origin))
+			run.Run(clone, "git", "fetch", "-q", "--no-tags", "--filter=blob:none", "origin", head)
+			run.Run(clone, "git", "checkout", "-q", "--detach", head)
+			if listed := run.Out(clone, "git", "config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`); listed != wantPromisors {
+				t.Fatalf("the clone lists its promisor remotes as %q, want %q", listed, wantPromisors)
+			}
+			t.Chdir(clone)
+			plantGitAttributes(t, clone, "info/attributes", "*.go export-ignore\n")
+			requireGitAttribute(t, clone, claims, "export-ignore: set")
+			missing := func() int {
+				listed := run.Out(clone, "git", "rev-list", "--objects", "--missing=print", "HEAD~1")
+				n := 0
+				for line := range strings.SplitSeq(listed, "\n") {
+					if strings.HasPrefix(line, "?") {
+						n++
+					}
+				}
+				return n
+			}
+			if n := missing(); n != 4 {
+				t.Fatalf("the partial clone lacks %d blobs of HEAD~1, want the 4 that the candidate changes", n)
+			}
+			trace := filepath.Join(t.TempDir(), "trace")
+			t.Setenv("GIT_TRACE", trace)
+			var out strings.Builder
+			gotErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+			publicfixtureenv.Unset(t, "GIT_TRACE")
+			if out.String() != wantOut || gotErr != wantErr {
+				t.Errorf("check in the partial clone = %q, %s; want %q, %s", out.String(), gotErr, wantOut, wantErr)
+			}
+			traced, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := map[string]int{}
+			for line := range strings.SplitSeq(string(traced), "\n") {
+				if !strings.Contains(line, "run_command:") || !strings.Contains(line, "git-upload-pack") {
+					continue
+				}
+				switch {
+				case strings.Contains(line, origin+"'"):
+					asked["origin"]++
+				case strings.Contains(line, broken+"'"):
+					asked["broken"]++
+				default:
+					asked[line]++
+				}
+			}
+			wantAsked := map[string]int{"origin": 1}
+			if tc.broken {
+				wantAsked["broken"] = 1
+			}
+			if !maps.Equal(asked, wantAsked) {
+				t.Errorf("check in the partial clone started git-upload-pack for these remotes, this many times (in its GIT_TRACE): %v; want %v", asked, wantAsked)
+			}
+			if n := missing(); n != 0 {
+				t.Errorf("after the check, the partial clone still lacks %d blobs of HEAD~1", n)
+			}
+		})
 	}
 }
 
