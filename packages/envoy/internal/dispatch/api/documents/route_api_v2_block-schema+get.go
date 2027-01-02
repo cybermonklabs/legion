@@ -21,7 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "the block schema is pre-rendered JSON bytes (pmdoc.SchemaJSON), written as they stand",
 			OpaqueContentTypes: []string{"application/json"},
 		},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

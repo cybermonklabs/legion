@@ -208,6 +208,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_CIPHERFAKE": "//packages/envoy/cmd/cipher-fake:cipher-fake",
     "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
@@ -649,6 +650,7 @@ bun_test(
         "bunfig.toml",
         "scripts/skill-scenarios/owner-cases.sh",
         "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-work-root.ts",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rpc.sh",
         "scripts/skill-scenarios/test-limit.ts",
@@ -721,6 +723,9 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
+        "src/tools.ts",
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -746,6 +751,8 @@ filegroup(
     name = "owner_client",
     srcs = [
         "package.json",
+        "src/context-reread.ts",
+        "src/goal-context-hook.ts",
         "src/tools.ts",
     ],
     visibility = [

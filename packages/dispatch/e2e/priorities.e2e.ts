@@ -2701,10 +2701,13 @@ test("an issue's header names the priorities it advances and links to each", asy
         const gap = await line.evaluate((element) => {
           const chips = element.querySelectorAll('[data-layout-group="advances"] > a > span');
           const chip = chips.item(chips.length - 1)?.getBoundingClientRect();
-          const square = element
-            .querySelector('button[aria-label="Edit priorities"] > span')
-            ?.getBoundingClientRect();
-          return chip === undefined || square === undefined ? null : square.left - chip.right;
+          const edit = element.querySelector('button[aria-label="Edit priorities"]');
+          if (chip === undefined || edit === null) return null;
+          const words = document.createTreeWalker(edit, NodeFilter.SHOW_TEXT).nextNode();
+          if (words === null) return null;
+          const sign = document.createRange();
+          sign.selectNodeContents(words);
+          return sign.getBoundingClientRect().left - chip.right;
         });
         expect(gap).not.toBeNull();
         expect(Math.abs((gap ?? Number.NaN) - 8)).toBeLessThanOrEqual(1);

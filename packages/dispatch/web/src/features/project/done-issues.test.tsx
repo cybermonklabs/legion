@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { answerBoardReads } from "../../__tests__/board-reads";
 import {
@@ -15,6 +16,7 @@ import {
   planFacts,
 } from "../../__tests__/done-reads";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { answerStatesRequests } from "../../__tests__/registry-states";
 import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
@@ -23,12 +25,11 @@ import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refres
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { openIssueStatuses } from "./board-model";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -262,6 +263,7 @@ test.each([
 
 test.each([
   ["a filter", "f.claim=Aardvark"],
+  ["a search", "q=aardvark"],
   ["an order", "sort=claim"],
   ["a group", "group=claim"],
 ])(
@@ -299,6 +301,23 @@ test("a search for the name of an agent says that the names are still being read
   expect(await screen.findByText("No issues match these filters.")).toBeVisible();
 });
 
+test("a search says that nothing matches once the read of the agents' names has failed", async () => {
+  const answer = Promise.withResolvers<void>();
+  answerDoneReads({ issues: [doneIssue(1, { created_by: agentOf(1) })] });
+  answerRequests(
+    http.get("/api/v2/agents/states", async () => {
+      await answer.promise;
+      return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
+    })
+  );
+  openProject("/projects/CORE/issues?view=done&q=aardvark");
+  expect(await screen.findByText("Reading the agents' names…")).toBeVisible();
+
+  answer.resolve();
+  expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+  expect(screen.queryByText("Reading the agents' names…")).toBeNull();
+});
+
 test("the list of creators to filter by names an agent whose issue is not on screen", async () => {
   const { issues } = byAgents(120);
   answerDoneReads({ issues });
@@ -311,21 +330,30 @@ test("the list of creators to filter by names an agent whose issue is not on scr
   await waitFor(() => expect(keysShown()).toEqual(["CORE-3"]));
 });
 
-test("Done draws one label and the number of the others, whose names are on hover", async () => {
-  answerDoneReads({ issues: [doneIssue(1, { labels: ["type:proof", "legion", "infra"] })] });
+test("Done draws two labels and the number of the others, whose names are on hover", async () => {
+  answerDoneReads({ issues: [doneIssue(1, { labels: ["legion", "type:proof", "infra", "ui"] })] });
   openProject();
   const row = within(await rowShown("CORE-1"));
-  const more = row.getByRole("button", { name: "+2, show all 3 labels" });
-  expect(more).toHaveAccessibleDescription("type:proof, legion, infra");
+  const more = row.getByRole("button", { name: "+2, show all 4 labels" });
+  expect(more).toHaveAccessibleDescription("legion, type:proof, infra, ui");
   expect(row.getByText("type:proof").closest("[title]")).toHaveAttribute(
     "title",
-    "type:proof, legion, infra"
+    "legion, type:proof, infra, ui"
   );
-  expect(row.queryByText("legion")).toBeNull();
+  expect(row.getByText("legion")).toBeVisible();
+  expect(row.queryByText("infra")).toBeNull();
 
   await userEvent.click(more);
-  expect(row.getByText("legion")).toBeVisible();
   expect(row.getByText("infra")).toBeVisible();
+  expect(row.getByText("ui")).toBeVisible();
+});
+
+test("Done does not mark an issue whose route has no holder", async () => {
+  const unheld = { route: "notifications.agent.ses_gone", route_status: "no_holder" } as const;
+  answerDoneReads({ issues: [doneIssue(1, unheld)] });
+  openProject();
+  await rowShown("CORE-1");
+  expect(screen.queryByTestId("issue-route-unreachable")).toBeNull();
 });
 
 test("Done names the level of an inherited priority alone, and its source on hover", async () => {
@@ -751,6 +779,30 @@ test("Clear filters in Done leaves every done issue, newest close first", async 
   expect(screen.getByTestId("location")).toHaveTextContent(/^\/projects\/CORE\/issues\?view=done$/);
 });
 
+test("Done draws none of the List's own filters, and the tab Open brings them back", async () => {
+  answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  const filter = () => screen.getByRole("button", { name: /^Filter( · \d+)?$/ });
+  await rowShown("CORE-1");
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Filter Status/ })).toBeNull();
+  await user.click(filter());
+  const panel = await screen.findByRole("dialog", { name: "Filter" });
+  expect(within(panel).queryAllByRole("button", { name: /^Remove / })).toEqual([]);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull());
+
+  await user.click(screen.getByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-2"]));
+  expect(screen.getByRole("button", { name: /^Filter Status: \d+ picked$/ })).toBeVisible();
+  expect(filter()).toHaveAccessibleName("Filter");
+  expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s reads the facts of Done again",
   async (type) => {
@@ -879,6 +931,13 @@ test("the focus stays in the page when Done is read again under a Retry that nob
   held.resolve();
   await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
   expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+});
+
+test("a list of done issues that Dispatch refuses says so and offers no Retry", async () => {
+  answerDoneReads({ failing: "refused", issues: doneIssues(1) });
+  openProject();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Could not load/);
+  expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
 });
 
 test("the focus stays in the page when a failed refresh over standing rows is made good by the next one", async () => {

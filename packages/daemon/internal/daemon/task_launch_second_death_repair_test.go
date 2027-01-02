@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -266,6 +267,17 @@ func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
 				open := func(ctx context.Context, method string) error {
 					calls := r.rt.CallsOf(method)
 					spec := calls[len(calls)-1].Spec
+					const pod = "kept-pod"
+					loc := runtime.Locator{
+						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
+							Container: runtime.IssuePodContainer, Generation: spec.Generation},
+					}
+					if spec.PrepareTaskPodStart != nil {
+						if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+							return errors.Join(runtime.ErrTaskPreparation, err)
+						}
+					}
 					dir := layout.Issue
 					if task := spec.TaskWorktree; task != nil {
 						copy, err := workspace.ProvisionPodTaskAt(ctx, run, dir, "main", task.Name, task.Revision, workspace.GitOrigin{},
@@ -276,12 +288,7 @@ func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
 						dir = copy.Dir
 					}
 					started = append(started, dir)
-					const pod = "kept-pod"
-					result := fake.SpawnResult{Locator: runtime.Locator{
-						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
-						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
-							Container: runtime.IssuePodContainer, Generation: spec.Generation},
-					}}
+					result := fake.SpawnResult{Locator: loc}
 					if method == "Spawn" {
 						r.rt.ScriptSpawn(result)
 					} else {
@@ -445,6 +452,66 @@ func testNativeRecoveryAfterResumeFallback(t *testing.T, restart bool) {
 		t.Fatalf("after the repair launch=%+v claim generation=%d locator=%v pending=%+v spawns=%d retired=%v, "+
 			"want launch three started under the same binding at the next generation with the same recovery notice %q",
 			third, after.Generation, after.Locator, after.Pending, f.spawns()-spawns, f.client.retired, f.notice)
+	}
+}
+
+// TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts: the worker of the dead recovery process ran the
+// task in a session of another role. The notice tells that session what its process lost, so it goes with it.
+func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	spawns, resumes := f.spawns(), f.resumes()
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes, want one process in a new session as role %s",
+			len(started), started, f.resumes()-resumes, claim.RolePlanner)
+	}
+	conn := fake.NewConn()
+	f.rig.conns.Register(f.second.Claim, conn)
+	f.rig.sayReady(f.second.Claim, f.m)
+	f.m.Wait()
+	c := f.persisted()
+	for _, prompt := range conn.Prompts() {
+		if prompt.DeliveryID == f.notice || strings.Contains(prompt.Message, supervise.RelaunchSentence(f.dead.EndedWork)) {
+			t.Fatalf("the new session was sent the recovery notice of the session before it: %+v", prompt)
+		}
+	}
+	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session || c.Pending != nil && c.Pending.Relaunch() {
+		t.Fatalf("the worker runs as role %s, abandoned session %q and holds %+v; want role %s, session %q abandoned and no recovery notice",
+			c.Role, c.Abandoned.Session, c.Pending, claim.RolePlanner, f.dead.Session)
+	}
+}
+
+// TestARecoveryWithNoSessionStartsInTheRoleOfItsTask: a retry in a fresh session leaves the worker of the dead recovery
+// process with the notice, no session and the role of the work before. The task starts in its own role.
+func TestARecoveryWithNoSessionStartsInTheRoleOfItsTask(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	if _, err := f.st.OpenTreeLifecycle(f.ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	spawns, resumes := f.spawns(), f.resumes()
+	if err := f.m.Handle(f.ctx, supervise.RequestAskedRetry{Claim: f.second.Claim, FreshSession: true, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || c.Pending == nil || c.Pending.ID != f.notice || f.starts() != spawns+resumes {
+		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message %+v, after %d starts; want role %s, no session, the recovery notice and no start",
+			c.State, c.Role, c.Session, c.Locator, c.Pending, f.starts()-spawns-resumes, claim.RoleImplementer)
+	}
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if c := f.persisted(); len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner || c.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message %+v, want one process as role %s",
+			len(started), started, f.resumes()-resumes, c.State, c.Role, c.Pending, claim.RolePlanner)
 	}
 }
 

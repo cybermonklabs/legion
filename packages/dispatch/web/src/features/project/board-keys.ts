@@ -1,4 +1,5 @@
-import { type BoardColumn, type IssueStatus, issueStatuses, statusLabel } from "./board-model";
+import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
+import type { BoardColumn } from "./board-model";
 
 export interface BoardFocus {
   readonly status: IssueStatus;

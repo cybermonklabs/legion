@@ -321,7 +321,7 @@ const SearchBuiltinPathForTest = searchBuiltinPath
 
 var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
-const SearchCommentKindForTest = searchCommentKind
+const SearchCommentKindForTest = SearchCommentKind
 
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
@@ -361,11 +361,7 @@ var SearchMeaningAskProjectionForTest = searchMeaningAskProjection
 
 var SearchMeaningIssueProjectionForTest = searchMeaningIssueProjection
 
-var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
-
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
-
-const SearchMessageKindForTest = searchMessageKind
 
 const SearchIssueKindForTest = searchIssueKind
 
@@ -672,6 +668,16 @@ func RelatedMatchesKindsForTest(v *RelatedMatches) *[]string { return &v.kinds }
 
 func RelatedRecordReasonForTest(v *RelatedRecord) *string { return &v.Reason }
 
+var NearestAsksArgumentsForTest = nearestAsksArguments
+
+var NearestAsksSQLForTest = nearestAsksSQL
+
+const NearestWaitForTest = nearestWait
+
+func ServerNearestTurnForTest(s *core.Server, ctx context.Context) (done func(), err error) {
+	return Of(s).nearestTurn(ctx)
+}
+
 func RelatedStageLegForTest(v *RelatedStage) *CrossProjectLeg { return v.leg }
 
 func ServerRecordRelatedCheckForTest(s *core.Server, ctx context.Context, source SuggestionSource, suggestions *displaymodel.Suggestions, project string, terms []string, outcome *asks.CrossProject) {
@@ -793,8 +799,6 @@ func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.
 
 func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
 
-var MeaningVectorParamsNextForTest = meaningVectorParams.next
-
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
 
 func MeaningVectorResidencyPassBudgetForTest(v *MeaningVectorResidency) *int64 { return &v.passBudget }
@@ -899,14 +903,6 @@ func NewMeaningVectorArmKindForTest(f MeaningVectorArmKindFieldsForTest) *meanin
 	return &meaningVectorArmKind{name: f.Name, kind: f.Kind, selection: f.Selection, live: f.Live, readable: f.Readable, filters: f.Filters, projection: f.Projection, exactWhenUnwalkable: f.ExactWhenUnwalkable, exactWhenShort: f.ExactWhenShort, graph: f.Graph}
 }
 
-type MeaningVectorParamsFieldsForTest struct {
-	First int
-}
-
-func NewMeaningVectorParamsForTest(f MeaningVectorParamsFieldsForTest) *meaningVectorParams {
-	return &meaningVectorParams{first: f.First}
-}
-
 func NewRelatedMeaningSlotForTest(f core.RelatedMeaningSlotFieldsForTest) *relatedMeaningSlot {
 	return &relatedMeaningSlot{slots: f.Slots}
 }
@@ -962,8 +958,6 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
 var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
-var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 
@@ -1055,11 +1049,7 @@ var MeaningVectorIssueArmForTest = meaningVectorIssueArm
 
 const MeaningVectorLocksSQLForTest = meaningVectorLocksSQL
 
-var MeaningVectorMessageArmForTest = meaningVectorMessageArm
-
 const MeaningVectorPrewarmEveryForTest = meaningVectorPrewarmEvery
-
-var MeaningVectorReachedForTest = meaningVectorReached
 
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 

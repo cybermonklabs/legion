@@ -10,8 +10,7 @@ const UnconfirmedCause = "Envoy did not confirm that it took the message for the
 // confirmed the message in time.
 const UnreadCause = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
 
-// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient. The
-// dashboard words its retry on the same list.
+// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
 var PossiblyDeliveredCauses = []string{
 	"The listener didn't answer within the send window; the message may already have been delivered.",
 	"The listener sent the message but could not confirm it was stored; the message may already have been delivered.",

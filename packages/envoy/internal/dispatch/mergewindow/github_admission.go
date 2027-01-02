@@ -40,6 +40,10 @@ const (
 // 12 hours after another pull request merges.
 const UnreadMergeability = "mergeable"
 
+func conflictResultOf(number int) string {
+	return fmt.Sprintf("the git worker's conflict result for #%d", number)
+}
+
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }

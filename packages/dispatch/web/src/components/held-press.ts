@@ -7,9 +7,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { takesText } from "../hooks/keymap";
 import {
   armAcceptedPress,
   armHeldControl,
@@ -25,6 +24,12 @@ function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => voi
   const focused = document.activeElement;
   if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
   arm(currentTarget);
+}
+
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
 }
 
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {

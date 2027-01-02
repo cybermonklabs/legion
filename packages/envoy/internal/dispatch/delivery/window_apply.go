@@ -88,9 +88,13 @@ type windowSource struct {
 	dispatchApp int64
 }
 
+func readinessOfACheck(kind string) bool {
+	return kind == "readiness_status" || kind == "readiness_check_run"
+}
+
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
-	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
+	if readinessOfACheck(payload["kind"]) {
 		event := "status"
 		if payload["kind"] == "readiness_check_run" {
 			event = "check_run"

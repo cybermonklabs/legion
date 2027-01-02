@@ -381,7 +381,7 @@ func (r *WindowReconcile) readMergedReviewChecks(ctx context.Context, repo windo
 	if err != nil {
 		return err
 	}
-	scope := windowReadinessRepo{windowRepo: repo, mergedReviews: make(map[int]*mergewindow.GitHubReadiness)}
+	scope := windowReadinessRepo{windowRepo: repo, mergedReviews: make(map[int]*mergewindow.GitHubReadiness), wakesRepair: true}
 	var numbers []int
 	var number int
 	var observation *mergewindow.GitHubReadiness

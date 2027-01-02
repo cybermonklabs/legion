@@ -1,12 +1,13 @@
 import { innermostModal, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
-import { putTheBoxAt } from "../features/doc/readers-place";
+import { putTheBoxAt } from "../lib/readers-place";
 import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
   { name: "page", overDialogs: false, room: true },
   { name: "banner", overDialogs: true, room: true },
+  { name: "failure", overDialogs: true, room: true },
   { name: "status", overDialogs: false, room: true },
   { name: "top", overDialogs: false, room: true },
   { name: "chord", overDialogs: false, room: false },

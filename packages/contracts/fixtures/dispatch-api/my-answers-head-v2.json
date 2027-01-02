@@ -8,6 +8,7 @@
       "current": false,
       "edited_at": null,
       "kind": "reply",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
@@ -52,6 +53,7 @@
       "current": true,
       "edited_at": null,
       "kind": "answer",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
@@ -90,6 +92,7 @@
       "current": true,
       "edited_at": null,
       "kind": "answer",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",

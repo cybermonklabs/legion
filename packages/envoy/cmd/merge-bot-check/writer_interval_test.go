@@ -84,10 +84,12 @@ func writerIntervalCases() []writerIntervalCase {
 			r.Merges[sha("c104")][0].Head.SHA = sha("a1f4")
 			r.Checks[sha("a1f4")] = []writerCheckRun{botRun(9204, "success", "2026-12-22T03:00:00Z")}
 		}, 1, "found done: #104 merged at " + sha("a1f4") + ", not at " + sha("a104") + ", the head its group tested"},
-		{"found-done-other-parent", func(r *writerRecord) {
+		{"found-done-on-an-admin-merge-passes", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b1"), "2026-12-22T02:30:00Z", acmeAdmin)}
-		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read"},
+		}, 0, "admin's merge, from the cutover's write: commit " + sha("c1b1") + " (#110, merged by acme-admin at 2026-12-22T02:30:00Z)"},
+		{"found-done-other-parent", func(r *writerRecord) { r.Journal[1].MainBefore = sha("c102") }, 1,
+			"found done: #104's squash commit " + sha("c104") + " is on " + sha("c103") + ", which holds the bot's merge of #103 (" + sha("c103") + ") above " + sha("c102") + ", the commit its row read"},
 		{"journaled-merge-by-admin-passes", func(r *writerRecord) { r.Merges[sha("c102")][0].MergedBy = acmeAdmin }, 0,
 			"bot merge: #102 at " + sha("a102") + " onto " + sha("0a0a") + ", merged 2026-12-22T02:00:05Z, 4s after its merge-bot success (check run 9102), layer 1 of 2 of #102+#103"},
 		{"other-app-merge-outside-known-limit", otherAppMerge, 1, otherAppMergeFault},
@@ -332,7 +334,7 @@ func TestWriterCutoverDayFromFile(t *testing.T) {
 		{"known-limit-merge-as-merge-commit", func(r *writerRecord) { commitOf(r, sha("c107")).Parents = []string{sha("d0d1"), sha("d0d0")} }, 1,
 			"commit " + sha("c107") + " on main (#107, merged by legion-implementer[bot] at 2026-12-22T23:05:00Z) has no journal row and 2 parents: from the cutover's write a merge within the known limit is one squash commit with one parent"},
 		{"stack-layers-out-of-stack-order", func(r *writerRecord) { slices.Reverse(r.Journal[0].Layers) }, 1,
-			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", not on " + sha("0a0a") + ", the commit its row read"},
+			"#103's squash commit " + sha("c103") + " is on " + sha("c102") + ", which holds the bot's merge of #102 (" + sha("c102") + ") above " + sha("0a0a") + ", the commit its row read"},
 		{"success-stands-at-day-end-on-unmerged-head", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
 		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
@@ -981,13 +983,15 @@ func TestWriterLiveRunLineTakesTargetFromGitHub(t *testing.T) {
 					reply(read)
 				case path == "/repos/acme/widgets/rulesets/7462":
 					reply(states["2"])
-				case path == "/api/v1/issues/INFRA-7964" && !tc.session:
+				case path == "/api/v2/issues/INFRA-7964" && !tc.session:
 					artifacts := []any{}
 					if tc.artifact != "" {
-						artifacts = append(artifacts, map[string]any{"id": "rec-1", "slug": "merge-bot-record-json", "kind": "file", "versions": []any{map[string]any{"number": 1}}})
+						artifacts = append(artifacts, map[string]any{"id": "rec-1", "slug": "merge-bot-record-json", "kind": "file", "latest_version": 1})
 					}
 					reply(map[string]any{"key": "INFRA-7964", "artifacts": artifacts})
-				case path == "/api/v1/artifacts/rec-1/versions/1" && tc.artifact != "":
+				case path == "/api/v2/artifacts/rec-1" && tc.artifact != "":
+					reply(map[string]any{"id": "rec-1", "selected_version": map[string]any{"number": 1, "sha256": sha256Hex(tc.artifact)}})
+				case path == "/api/v2/artifacts/rec-1/versions/1" && tc.artifact != "":
 					_, _ = w.Write([]byte(tc.artifact))
 				default:
 					t.Errorf("unexpected read %s", r.URL)
