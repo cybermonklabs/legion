@@ -420,9 +420,8 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 		if err != nil {
 			return model.Viewer{}, err
 		}
-		if !restrictions.HideFrom(d.viewer) {
-			return d.viewer, nil
-		}
+		_ = restrictions
+		return d.viewer, nil
 	}
 	return d.server.ViewerOf(d.ctx, caller)
 }
