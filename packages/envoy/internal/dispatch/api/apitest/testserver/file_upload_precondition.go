@@ -72,7 +72,7 @@ func (c FileUpload) Create(t *testing.T) (string, string) {
 	artifactID := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact.ID
-	versions := apitest.ReadVersions(t, c.Handler, artifactID)
+	versions := apitest.DocumentVersions(t, c.Handler, artifactID)
 	if len(versions) != 1 || versions[0].Token == nil || *versions[0].Token != apitest.FileVersionTokenOf(c.File.First) {
 		t.Fatalf("the read states versions %+v, want version 1 carrying token %s", versions, apitest.FileVersionTokenOf(c.File.First))
 	}

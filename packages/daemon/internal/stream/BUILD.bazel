@@ -5,7 +5,11 @@ go_library(
     srcs = [
         "conn.go",
         "events.go",
+        "keepalive.go",
+        "keepalive_linux.go",
+        "keepalive_other.go",
         "listener.go",
+        "lockout.go",
         "task_scope_linux.go",
         "unpushed.go",
         "wss.go",
@@ -14,6 +18,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
@@ -37,7 +42,12 @@ go_test(
         "conn_test.go",
         "helpers_test.go",
         "integration_test.go",
+        "keepalive_linux_test.go",
         "listener_test.go",
+        "lockout_test.go",
+        "lockoutalert_test.go",
+        "lockoutreport_test.go",
+        "lockoutsilence_test.go",
         "omp_test.go",
         "outcome_test.go",
         "paneuser_test.go",
@@ -58,6 +68,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fleetalert",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/paneuser",
@@ -74,5 +85,13 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )

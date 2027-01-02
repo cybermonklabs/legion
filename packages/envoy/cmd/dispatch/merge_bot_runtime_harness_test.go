@@ -25,13 +25,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -165,7 +166,7 @@ type mergeBotRuntime struct {
 	database                                                         *store.Store
 	process                                                          *dispatchProcess
 	worker                                                           *cmdtest.Process
-	broker                                                           *ciphertest.AccountSessionRig
+	broker                                                           *accountsession.Rig
 	publisher                                                        *envoybustest.Client
 	ci                                                               *cirecordtest.Store
 	processes                                                        []*dispatchProcess
@@ -411,7 +412,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = ciphertest.NewProcessAccountSessionRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
+	h.broker = accountsession.NewProcessRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
@@ -740,15 +741,25 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	h.t.Helper()
 	var claim time.Time
-	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim); err != nil {
+	readClaim := func() error {
+		return h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim)
+	}
+	if err := readClaim(); err != nil {
 		h.t.Fatal(err)
 	}
 	for range n {
 		after := claim
 		testwait.Until(h.t, "the next staging decision opportunity", func() (withOutput[string], bool) {
-			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, runtimeRepo).Scan(&claim)
+			err := readClaim()
 			return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
 		})
+		testwait.Until(h.t, "that staging step to end and free its lease", func() (withOutput[string], bool) {
+			held, err := duty.LeaseHeld(h.t.Context(), h.database.Pool, mergebot.StagingLeasePrefix+runtimeRepo)
+			return readWith(fmt.Sprintf("held=%v err=%v", held, err), h.process.Output), err == nil && !held
+		})
+		if err := readClaim(); err != nil {
+			h.t.Fatal(err)
+		}
 	}
 }
 

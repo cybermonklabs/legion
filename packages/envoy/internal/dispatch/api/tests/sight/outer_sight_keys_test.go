@@ -265,3 +265,10 @@ func requireOuterSightKeyUnread(t *testing.T, what string, sent ...outerSightKey
 		}
 	}
 }
+
+func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
+	if route.Version == core.ApiV2ForTest {
+		return code.Status(), code.Name()
+	}
+	return code.V1Status(), code.V1Name()
+}

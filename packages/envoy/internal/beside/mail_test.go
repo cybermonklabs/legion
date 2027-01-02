@@ -775,7 +775,7 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	shown := cardText(e, "notifications.agent."+ownSession)
 	for _, want := range []string{
 		"from: session-2 (INFRA-12 implementer)", "at: 2026-12-30T04:46:41Z", "id: m1", "re: event-0", "urgency: high",
-		"topic: notifications.agent." + ownSession, `reply_with: {"tool":"envoy_send","args":{"session_id":"session-2","in_reply_to":"m1","message":"..."}}`,
+		"topic: notifications.agent." + ownSession, "reply_with: envoy session send session-2 --in-reply-to m1 --message-file <file>\n",
 	} {
 		require.Contains(t, shown, want)
 	}
@@ -783,4 +783,6 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 
 	e.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
 	require.NotContains(t, cardText(e, e.Topic), "reply_with", "nobody can answer a daemon")
+	e.SourceSession = "session-2 and more"
+	require.NotContains(t, cardText(e, e.Topic), "reply_with", "the ID is no single word of a shell")
 }

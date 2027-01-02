@@ -32,11 +32,11 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";

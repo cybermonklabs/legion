@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/sessionmail"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/ownmail"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -54,9 +53,12 @@ const (
 	opsTopic  = "notifications.dispatch.issue.OPS.>"
 
 	storeLoss = "0123456789abcdef0123456789abcdef"
-	logName   = "log-a." + storeLoss
-	mailName  = "mail-a." + storeLoss
-	recordsID = "records-a"
+)
+
+var (
+	logName   = ownmail.StreamID(bus.Stream) + "." + storeLoss
+	mailName  = ownmail.StreamID(native.MailboxStream) + "." + storeLoss
+	recordsID = ownmail.StreamID("KV_" + topology.SessionRecordsBucket)
 )
 
 type realMail struct {
@@ -121,62 +123,15 @@ func startRealMail(t *testing.T) *realMail {
 
 func (m *realMail) createsStores() {
 	m.t.Helper()
-	var mailboxes nats.StreamConfig
-	if err := json.Unmarshal(declaredMailboxStream(m.t), &mailboxes); err != nil {
-		m.t.Fatalf("read the declaration of the mailbox stream: %v", err)
-	}
-	all := map[string]nats.StreamConfig{
-		"mail-a": mailboxes,
-		"log-a": {
-			Name: bus.Stream, Subjects: slices.Concat(bus.StreamSubjects(), []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">"}),
-			Storage: nats.FileStorage, Discard: nats.DiscardNew, DenyDelete: true, DenyPurge: true,
-		},
-		"transfers-a": topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}.Config(),
-	}
-	declared := map[string]string{
-		"KV_" + topology.SessionRecordsBucket: recordsID, "KV_" + native.FanoutBucket: "fanout-a",
-		"KV_" + topology.PrivateProjectsBucket: "private-a", "KV_" + topology.PresenceBucket: "presence-a",
-	}
-	for _, store := range topology.Declared() {
-		if id := declared[store.Name()]; id != "" {
-			all[id] = store.Config()
-		}
-	}
-	if len(all) != 7 {
-		m.t.Fatalf("the topology declares %q, want each of %v", slices.Sorted(maps.Keys(all)), declared)
-	}
-	for id, config := range all {
-		config.Replicas, config.MaxBytes = 3, 64<<20
-		config.Metadata = maps.Clone(config.Metadata)
-		if config.Metadata == nil {
-			config.Metadata = map[string]string{}
-		}
-		config.Metadata[bus.StreamIDMetadataKey] = id
-		testnats.CreateStreamOn(m.t, m.admin, config)
-	}
-	now := time.Now()
-	m.puts(native.PresenceBucket, native.ReadServiceKey, must(native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})))
-	m.puts(topology.PrivateProjectsBucket, "OPS", []byte("123 committed"))
-	m.puts(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"))
-	done, err := stores.EncodeCompared(stores.Compared{LogID: logName, RecordsID: recordsID})
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	m.puts(topology.SessionRecordsBucket, "duty.lists", must(stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})))
-	for store, id := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
+	ownmail.CreateStores(m.t, m.admin, "OPS")
+	for store, stream := range map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream} {
 		key, err := native.FanoutLossKey(store)
 		if err != nil {
 			m.t.Fatal(err)
 		}
-		m.puts(native.FanoutBucket, key, must(native.FanoutLoss{Value: storeLoss, At: 1, StreamID: id}.Encode()))
+		ownmail.Put(m.t, m.admin, native.FanoutBucket, key, must(native.FanoutLoss{Value: storeLoss, At: 1, StreamID: ownmail.StreamID(stream)}.Encode()))
 	}
-}
-
-func (m *realMail) puts(bucket, key string, value []byte) {
-	m.t.Helper()
-	if _, err := kvpublish.Update(testnats.Context(m.t), m.admin, "$KV."+bucket+"."+key, value, 0); err != nil {
-		m.t.Fatalf("put %s in %s: %v", key, bucket, err)
-	}
+	ownmail.CompareLists(m.t, m.admin)
 }
 
 func admitsTheService(t *testing.T, url string, keys testnats.CalloutKeys) {
@@ -246,24 +201,16 @@ func (m *realMail) startsTheService() {
 		m.t.Fatal(err)
 	}
 	service := catchup.New(catchup.Values{NATSURLs: m.urls, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
-	ctx, cancel := context.WithCancel(context.Background())
-	over := make(chan struct{})
-	go func() {
-		defer close(over)
-		m.stopped <- service.Run(ctx)
-	}()
 	m.t.Cleanup(func() {
-		cancel()
-		testwait.ReceiveInCleanup(m.t, "the read service to stop", over)
 		if m.t.Failed() {
 			m.t.Logf("the read service logged:\n%s", m.service)
 		}
 	})
-	m.awaits("the read service is ready", func() bool {
-		answer := httptest.NewRecorder()
-		service.Handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return answer.Code == http.StatusOK
-	})
+	ownmail.Run(m.t, "the read service", func(ctx context.Context) error {
+		err := service.Run(ctx)
+		m.stopped <- err
+		return err
+	}, service.Handler())
 }
 
 func (m *realMail) awaits(what string, holds func() bool) {
@@ -780,7 +727,7 @@ func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 		t.Fatalf("the log holds %d dead letters and %d notices, want one of each", len(letters), len(notices))
 	}
 	letter, err := native.DecodeDeadLetter(letters[0].Data)
-	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != "mail-a" ||
+	if err != nil || letter.Form != native.DeadLetterFormSession || letter.Identity.MailboxSeq != refused.Seq || letter.MailboxStreamID != ownmail.StreamID(native.MailboxStream) ||
 		letter.Recipient != (native.DeadLetterRecipient{SessionID: mySession, Context: m.mine.rights.Context}) {
 		t.Errorf("the dead letter says %+v (%v), want the copy %d of %s", letter, err, refused.Seq, mySession)
 	}

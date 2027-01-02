@@ -18,7 +18,7 @@ import (
 )
 
 func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
+	rule, path := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	personWrites := rule.Kind == routing.CallerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
@@ -29,7 +29,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -47,7 +47,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 }
 
 func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	rule := route.Caller
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -57,7 +57,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -73,7 +73,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
+	rule, sessionPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	issue := routing.PatternNames(route.Pattern, "key")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
@@ -92,7 +92,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			}
 			r = r.WithContext(context.WithValue(r.Context(), SeenIssueKey{}, SeenIssueRow{Key: key, Project: project}))
 		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		supplied, ok := s.bodyActor(w, r, route)
 		if !ok {
 			return
 		}
@@ -119,7 +119,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 }
 
 func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	rule := route.Caller
 	reads := route.Method == http.MethodGet
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
@@ -148,7 +148,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		case reads:
 			acting = cmp.Or(RequestSession(r), addressed)
 		default:
-			supplied, ok := s.bodyActor(w, r, limit, optional)
+			supplied, ok := s.bodyActor(w, r, route)
 			if !ok {
 				return
 			}
@@ -327,12 +327,16 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
-// daemon of the project that executes the task work the request names (OutsideTeam). Every other
-// caller, including a proven session that is no daemon, stays refused before anything is read.
+// daemon of the project that executes the task work the request names (OutsideTeam), or a proven
+// session of a project at the take, whose handler lets the current architect of a team take. Every
+// other caller stays refused before anything is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
-	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
+	if project == "" || access.HidesIssue(ctx, issue) {
 		return false, nil
+	}
+	if !writer.ProvesProjectDaemon(project) {
+		return route.OutsideTeam == routing.OutsideTeamOfTake && writer.provesReportSession(), nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
@@ -367,26 +371,33 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	return false, nil
 }
 
-func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, limit routing.BodyLimit, optional bool) (supplied *model.Actor, ok bool) {
+// bodyActor is the actor that the body names, read as the handler of route gets it: with the server's
+// decoder, or as Huma reads a body, which takes a member by its exact name alone.
+func (s *Server) bodyActor(w http.ResponseWriter, r *http.Request, route ApiRoute) (supplied *model.Actor, ok bool) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}
 	if decoded, read := DecodedV2(r); read && decoded.BodyRead {
 		if len(decoded.Raw) > 0 {
-			if err := json.Unmarshal(decoded.Raw, &body); err != nil {
-				s.WriteHandlerError(w, r, InvalidJSONBody(err))
+			readJSON, refusalOf := json.Unmarshal, InvalidJSONBody
+			if route.HumaReads {
+				readJSON, refusalOf = routing.ReadJSON, routing.RefuseBody
+			}
+			if err := readJSON(decoded.Raw, &body); err != nil {
+				s.WriteHandlerError(w, r, refusalOf(err))
 				return nil, false
 			}
 		}
 		return body.Actor, true
 	}
-	if optional && r.ContentLength == 0 {
+	if route.Shape.OptionalRequest && r.ContentLength == 0 {
 		return nil, true
 	}
 	if refusal := JsonContentTypeRefusal(r); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return nil, false
 	}
+	limit := route.BodyLimit
 	data, err := ReadBounded(r, limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

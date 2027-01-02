@@ -30,7 +30,7 @@ type IssueWorkflowSnapshot struct {
 	People               workflowstore.WorkflowPeople      `json:"people"`
 	Asks                 []workflowIssueAsk                `json:"asks" nullable:"false"`
 	Approval             documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request"`
 	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
@@ -125,6 +125,13 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 	if err != nil {
 		return nil, err
 	}
+	return s.SettleReadHeldCI(ctx, tx, workflow, actor, announced, ends...)
+}
+
+// SettleReadHeldCI is SettleHeldCI on workflow, which the caller read after its write as
+// TaskDependencyContext shows the caller's dependencies.
+func (s *Server) SettleReadHeldCI(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
+	issue := workflow.Issue
 	basis := workflow.TaskNoticeBasis()
 	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {

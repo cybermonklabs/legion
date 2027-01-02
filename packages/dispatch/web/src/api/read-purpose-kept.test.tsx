@@ -272,6 +272,20 @@ test("a document's text that is read anew keeps the purpose of its read", async 
   expect(words()).toEqual(["background"]);
 });
 
+test("each page of an agent's unread posts keeps the purpose of its read", async () => {
+  const post = (at: number) => [{ id: `post-${at}` }];
+  answerWith((url) =>
+    url.searchParams.get("unread") === null
+      ? Response.json({ items: post(1), total: 3 })
+      : Response.json({ items: post(Number(url.searchParams.get("offset")) + 1), total: 2 })
+  );
+
+  const rows = await inBackground(() => api.listAgentComments("planner-session"));
+
+  expect(rows.map(({ id }) => id)).toEqual(["post-1", "post-2"]);
+  expect(words()).toEqual(times(3, "background"));
+});
+
 function StepsReader({ shown, start }: { shown: boolean; start: StepsCatchUpStart }): ReactNode {
   useQuery({ ...issueStepsQuery("CORE-1"), enabled: false });
   useStepsCatchUp("CORE-1", shown, start);
@@ -606,7 +620,9 @@ function endlessPage(url: URL): Response {
     );
   }
   const offset = Number(url.searchParams.get("offset"));
-  const rows = [{ id: `row ${offset}` }];
+  const rows = url.pathname.endsWith("/me/threads")
+    ? [{ dismissed_at: "2026-10-12T00:00:00Z", thread_id: `row ${url.searchParams.get("before")}` }]
+    : [{ id: `row ${offset}` }];
   return Response.json({ items: rows, limit: 1, next_cursor: "more", offset, rows, total: 1_000 });
 }
 
@@ -730,7 +746,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
   });
   const issue = { closed_at: null, key: "CORE-1", project: "CORE" } as IssueDetails;
   const client = page();
-  const { queryKey } = commentThreadsQuery("CORE-1");
+  const { queryKey } = commentThreadsQuery("CORE-1", "in");
   const pages = () =>
     sent
       .filter(({ path }) => path.endsWith("/comments"))

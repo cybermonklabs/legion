@@ -12,11 +12,13 @@ const TaskReturnModeHeader = "Legion-Task-Return"
 // GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
 const GroupedTaskReturnMode = "grouped"
 
-// TaskTake requests custody at the readiness revision returned by the snapshot.
+// TaskTake requests custody at the readiness revision returned by the snapshot. A daemon names its
+// team's run and that revision. The architect of a team, which takes with its own credential, sends
+// RequestID alone.
 type TaskTake struct {
-	TeamRun           string                 `json:"team_run" required:"true"`
+	TeamRun           string                 `json:"team_run"`
 	RequestID         string                 `json:"request_id" required:"true"`
-	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
+	ReadinessRevision int64                  `json:"readiness_revision" minimum:"1"`
 	TeamIssue         string                 `json:"team_issue,omitempty"`
 	ArchitectSession  string                 `json:"architect_session,omitempty"`
 	HeldAttempt       string                 `json:"held_attempt,omitempty"`
@@ -277,7 +279,7 @@ type TaskSlot struct {
 	Cancellation           *TaskCancellation      `json:"cancellation,omitempty"`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Child                  *TaskChild             `json:"child"`
 	ChildClosedSeq         *int64                 `json:"child_closed_seq,omitempty" description:"The sequence of the issue.closed event that closed the child to done, while the child is done. It names that one closure: a write that leaves the done child done keeps it, and a reopen and a second close give a new one. It is absent while the child is not done, and where no issue.closed event of the child is recorded."`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
@@ -490,6 +492,7 @@ type AttemptLaunch struct {
 	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReportWriteRoute  string            `json:"report_write_route,omitempty" enum:"reports"`
+	WorkerKeyBound    bool              `json:"worker_key_bound,omitempty" description:"The launch requires its original worker's key. The thumbprint is not included."`
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`

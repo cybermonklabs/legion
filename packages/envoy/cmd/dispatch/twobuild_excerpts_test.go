@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -29,12 +28,6 @@ import (
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
-
 	excerptLeaseRan = "dispatch duty: leased pass ran"
 
 	excerptItemsOverBlockBound = 2_000
@@ -146,26 +139,6 @@ func hasTable(t *testing.T, database *store.Store, table string) bool {
 	return exists
 }
 
-type processOutputs []*dispatchProcess
-
-func (o processOutputs) String() string {
-	var out strings.Builder
-	for i, p := range o {
-		if p == nil {
-			continue
-		}
-		if i > 0 {
-			out.WriteString("\n---\n")
-		}
-		out.WriteString(p.Output.String())
-	}
-	return out.String()
-}
-
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
-
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
-
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	release := holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
@@ -198,47 +171,6 @@ func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what strin
 		}
 		return read()
 	})
-}
-
-func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
-	}
-	var taken []string
-	defer func() {
-		if len(taken) == len(leases) {
-			return
-		}
-		if len(taken) == 0 {
-			conn.Release()
-			return
-		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
-	}()
-	for _, name := range leases {
-		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				excerptLeaseNamespace, name).Scan(&held); err != nil {
-				t.Fatalf("%s: take the %q lease: %v", label, name, err)
-			}
-			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
-		})
-		taken = append(taken, name)
-	}
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
-				t.Errorf("%s: free held worker leases: %v", label, err)
-			}
-		})
-	}
-	t.Cleanup(release)
-	return release
 }
 
 func waitForExcerptSettlement(t *testing.T, label string, database *store.Store, docIDs []string, processes ...*dispatchProcess) {
@@ -341,8 +273,18 @@ func decodeExcerptUpload(t *testing.T, issueKey, name string, answer httpAnswer)
 
 func editExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
 	t.Helper()
-	body := jsonBody(t, map[string]any{"ops": ops, "summary": summary})
-	answer := p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, http.StatusOK)
+	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary}, summary)
+}
+
+func deleteFromExcerptDoc(t *testing.T, p *dispatchProcess, artifactID string, ops []map[string]any, summary string) int {
+	t.Helper()
+	precondition := map[string]string{"document": p.documentToken(t, artifactID)}
+	return postExcerptEdit(t, p, artifactID, map[string]any{"ops": ops, "summary": summary, "precondition": precondition}, summary)
+}
+
+func postExcerptEdit(t *testing.T, p *dispatchProcess, artifactID string, body map[string]any, summary string) int {
+	t.Helper()
+	answer := p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", jsonBody(t, body), http.StatusOK)
 	return decodeExcerptEdit(t, artifactID, summary, answer)
 }
 
@@ -373,18 +315,17 @@ type orderedBlock struct {
 
 func readDocumentBlocks(t *testing.T, p *dispatchProcess, artifactID string) (map[string]orderedBlock, map[string]orderedBlock) {
 	t.Helper()
-	var textResp struct {
-		Markdown string `json:"markdown"`
+	var document struct {
+		Markdown string                `json:"markdown"`
+		Blocks   []model.ArtifactBlock `json:"blocks"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/text", &textResp)
-	var blocks []model.ArtifactBlock
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/blocks", &blocks)
-	byID := make(map[string]orderedBlock, len(blocks))
-	byText := make(map[string]orderedBlock, len(blocks))
-	for i, b := range blocks {
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"?include=text,blocks", &document)
+	byID := make(map[string]orderedBlock, len(document.Blocks))
+	byText := make(map[string]orderedBlock, len(document.Blocks))
+	for i, b := range document.Blocks {
 		var slice string
-		if b.From >= 0 && b.To <= len(textResp.Markdown) && b.From <= b.To {
-			slice = textResp.Markdown[b.From:b.To]
+		if b.From >= 0 && b.To <= len(document.Markdown) && b.From <= b.To {
+			slice = document.Markdown[b.From:b.To]
 		}
 		ob := orderedBlock{Position: i, ID: b.ID, Text: slice}
 		byID[b.ID] = ob
@@ -1757,8 +1698,8 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	editBoth := func(writer *dispatchProcess, ops []map[string]any, summary string) (int, int) {
 		t.Helper()
 		body := jsonBody(t, map[string]any{"ops": ops, "summary": summary})
-		sharedPath := "/api/v1/artifacts/" + rollDoc.ID + "/edits"
-		twinPath := "/api/v1/artifacts/" + twinDoc.ID + "/edits"
+		sharedPath := "/api/v2/artifacts/" + rollDoc.ID + "/edits"
+		twinPath := "/api/v2/artifacts/" + twinDoc.ID + "/edits"
 		sharedAnswer, twinAnswer := postBoth(writer, sharedPath, twinPath, body, body)
 		if sharedAnswer.status != http.StatusOK || twinAnswer.status != http.StatusOK {
 			t.Fatalf("edit both (%s): shared %s; twin %s; want 200 from each", summary, sharedAnswer, twinAnswer)

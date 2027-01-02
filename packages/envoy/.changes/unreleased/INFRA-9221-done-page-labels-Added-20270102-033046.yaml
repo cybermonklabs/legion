@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Done has a Labels field in its Filter. It keeps the answered asks and the dismissed threads
+  whose issue carries every picked label, compared without regard to case, also those on pages
+  Done has not read yet, and keeps each pick in the address as its own `label=`. It shows no
+  count beside a label. Done sends `label=` only to a server that sends labels with Done's rows;
+  under another server it has no Labels field and lists its rows as before. The page and the
+  issue's label editor now hold two labels as one exactly where the server does.
+time: 2027-01-02T03:30:46Z
+custom:
+  Issue: INFRA-9221

@@ -38,9 +38,7 @@ type Kit interface {
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// UnreadableBody is the refusal of a request body whose read failed with err. It logs why, which
-	// the refusal leaves unsaid.
-	UnreadableBody(r *http.Request, err error) error
+	ReadBody(r *http.Request) ([]byte, error)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)
@@ -62,6 +60,24 @@ type Kit interface {
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
+	// MayFollow refuses a new follower of the ask that the path names, which what its limited writer says there does not reach.
+	MayFollow(r *http.Request, session string) error
+
+	// PlanPictures gives each image upload that a dry run plans on owner the picture its upload
+	// would store, in order, each as if the earlier ones were stored, or the refusal the upload would
+	// meet. It stores nothing.
+	PlanPictures(ctx context.Context, owner asking.Owner, uploads []AskPictureUpload) ([]AskPictureInput, error)
+	// PreflightOpen checks a new ask against its owner, its anchor and the people it names, as opening
+	// it would, without storing it.
+	PreflightOpen(ctx context.Context, ask asking.NewAsk, actor model.Actor) error
+	// PreflightReword checks an edit of the words of the stored ask id, and the image uploads it
+	// plans on the ask's owner, as the edit and the uploads would, without storing any of them. Each
+	// upload is one more picture after the edit's pictures, which uploads requires to be set.
+	PreflightReword(ctx context.Context, id string, input EditAskInput, editor asking.Editor, uploads []AskPictureUpload) error
+	// PreflightHandOn checks that the stored ask id may be handed to the person login, as handing it
+	// on would, without storing anything.
+	PreflightHandOn(ctx context.Context, id, login string) error
+
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.

@@ -23,6 +23,7 @@ export interface Issue {
   readonly status?: IssueStatus;
   readonly spec?: IssueDocument;
   readonly conversationNodes?: boolean;
+  readonly labels?: readonly string[];
 }
 
 export interface ThreadReply {
@@ -44,7 +45,22 @@ export interface AskThread {
   readonly readThrough: string | null;
 }
 
-type SessionAskCount = NonNullable<Result<"/api/v1/me/asks/by-session", "get">["sessions"]>[number];
+export type ConversationRow = NonNullable<
+  Result<"/api/v2/agents/{session_id}/comments", "get">["items"]
+>[number];
+export type DirectPost = Omit<ConversationRow, "replies" | "unread">;
+
+export interface AgentConversation {
+  readonly message: DirectPost;
+  readonly replies: readonly DirectPost[];
+  readonly readThrough: string | null;
+}
+
+export function conversationSession(conversation: Pick<AgentConversation, "message">): string {
+  return conversation.message.direct_session_id ?? "";
+}
+
+type SessionAskCount = NonNullable<Result<"/api/v2/me/asks/by-session", "get">["sessions"]>[number];
 type CredentialRequest = NonNullable<
   NonNullable<Result<"/api/v1/credential-requests", "get">>["pending"]
 >[number];
@@ -54,6 +70,7 @@ export type AgentSession = Agent & { state: AgentStateRow["state"] };
 export interface World {
   readonly agentSessions: readonly AgentSession[];
   readonly asksBySession: readonly SessionAskCount[];
+  readonly conversations: readonly AgentConversation[];
   readonly pods: readonly AgentPodRow[];
   readonly signedInAs: Person;
   readonly projects: readonly Project[];
@@ -102,6 +119,7 @@ export function world(given: WorldInput = {}): World {
     asksBySession: [],
     asksWaiting: 0,
     at: "2026-01-01T00:00:10.000Z",
+    conversations: [],
     credentialRequests: [],
     inbox: [],
     issues: [],

@@ -485,11 +485,11 @@ type podSessionBody struct {
 }
 
 func (c *Client) RegisterPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (time.Time, error) {
-	expires, _, err := c.registerPodSession(ctx, podUID, podToken, session, thumbprint, generation)
+	expires, _, err := c.registerPodSession(ctx, podUID, podToken, session, thumbprint, generation, false)
 	return expires, err
 }
 
-func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64) (expires time.Time, answered bool, err error) {
+func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, session, thumbprint string, generation int64, exact bool) (expires time.Time, answered bool, err error) {
 	if thumbprint == "" {
 		return time.Time{}, false, &MissingThumbprintError{Session: session}
 	}
@@ -511,6 +511,7 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	}
 	var answer struct {
 		PodUID     string    `json:"pod_uid"`
+		Session    string    `json:"session"`
 		Thumbprint string    `json:"thumbprint"`
 		Generation int64     `json:"generation"`
 		ExpiresAt  time.Time `json:"expires_at"`
@@ -523,6 +524,13 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	}
 	if answer.Generation > generation {
 		return time.Time{}, true, &SupersededError{Pod: podUID, Session: session, Sent: generation, Answered: answer.Generation}
+	}
+	if exact && answer.Generation != generation {
+		return time.Time{}, true, &AnswerMismatchError{Field: "generation", Pod: podUID, Session: session,
+			Sent: fmt.Sprint(generation), Answered: fmt.Sprint(answer.Generation)}
+	}
+	if exact && answer.Session != session {
+		return time.Time{}, true, &AnswerMismatchError{Field: "session", Pod: podUID, Session: session, Sent: session, Answered: answer.Session}
 	}
 	if answer.Thumbprint != thumbprint {
 		return time.Time{}, true, &AnswerMismatchError{Field: "thumbprint", Pod: podUID, Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
@@ -798,6 +806,7 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	if client == nil {
 		client = http.DefaultClient
 	}
+	// arch: sends id=daemon-broker-worker-enrollment in="Legion daemon" to="Secrets broker" via="HTTP or HTTPS broker API" crosses="pod enrollment and revocation, plus registration and release of pod and tmux pane session names" direction="two-way" when="runtime.kubernetes.agent_secrets or dispatch_token_broker=true"
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, nil, false, fmt.Errorf("broker %s %s: %w", method, path, err)

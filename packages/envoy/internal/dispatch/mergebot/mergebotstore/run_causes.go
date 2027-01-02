@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -21,7 +22,7 @@ func (s *Store) RecordRunCause(ctx context.Context, c mergebot.RunCause) (bool, 
 	if base == nil {
 		base = []mergebot.BaseRun{}
 	}
-	tag, err := s.pool.Exec(ctx, `insert into merge_bot_run_causes
+	tag, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_run_causes
   (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled, base_runs)
   values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
   on conflict (repo, run, attempt) do nothing`,

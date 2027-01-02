@@ -3,7 +3,7 @@ body: |-
   The Inbox's Filter has a Labels field. It keeps the asks and threads whose issue carries every
   picked label, compared without regard to case, counts beside each label the rows that carry it
   and every label already picked, and keeps each pick in the address as its own `label=`. Mark
-  all read is not offered while a label narrows the list. Done has no Labels field yet.
+  all read is not offered while a label narrows the list.
 
   Each entry of `GET /api/v2/me/inbox` carries `labels`, the labels its issue carries (at a cut,
   as it carried them then), also under `check_ins=true`; an entry with no issue carries an empty

@@ -80,9 +80,8 @@ import (
 // of them can be inside Exclusive at once.
 // The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
 // until its progress reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
-// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
-// other caller.
+// skipped pass; an operator can pause the key fill and the meaning fill. Each connection goes back
+// once its pass is done, so each fill is counted like any other caller.
 // The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -106,6 +105,12 @@ import (
 // (poolguard.ErrNestedAcquire). Its passes run one at a time on its one goroutine, the pass after
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
+//
+// The merge bot's staging step (mergebot.Bot.StagingLeases) is one caller too, with a lease of a
+// name per repository (merge-bot-staging:<repo>): each staging step of a repository holds it on a
+// connection of this pool for the whole step, which can outlast the staging claim that paces the
+// steps, so no two processes step one repository's stagings at once. The bot's steps run one at a
+// time and step the repositories one after another, so one connection serves it.
 //
 // Each of the two take-over intakes holds its durable's hold, every statement of which runs alone
 // on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
@@ -146,8 +151,9 @@ import (
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
-// The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// The merge window readiness repair and sweep reserve two more leases, and the merge bot's staging
+// step one more.
+// A process running all roles at the default sizes opens at most 142 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -163,7 +169,7 @@ import (
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 51
+const LeasePoolSize = 52
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

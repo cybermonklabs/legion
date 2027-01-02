@@ -112,6 +112,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		counted := &countingReader{r: r.Body}
 		ctx, cancel := context.WithDeadline(r.Context(), readBy)
 		defer cancel()
+		// arch: receives id=github-listener at="Envoy listener" from="GitHub" via="HTTP or HTTPS" crosses="signed GitHub deliveries and HTTP acknowledgements" direction="two-way" when="ENVOY_WEBHOOKS includes github"
 		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
 		if err != nil {
@@ -197,10 +198,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			ciIDs = claim.ciIDs
 		}
 		defer claim.release(answer)
-		readiness := (event == "repository_ruleset" || carriesCopy && (event == "status" || event == "check_run")) && targetedApp
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		carried := deliveryBody{input: input, size: len(body)}
-		if line.duplicate && (!readiness || event != "check_run") {
+		if line.duplicate {
 			webhookUncountedOK(line)
 			return
 		}
@@ -221,6 +221,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			item = carried.prepare(answer, publisher, item)
+			// arch: sends id=listener-dispatch-github-events in="Envoy listener" to="Dispatch server" via="NATS (JetStream)" crosses="GitHub activity, including pull request and workflow events" when="ENVOY_WEBHOOKS includes github"
+			// arch: sends id=listener-copier-webhooks in="Envoy listener" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="GitHub events and continuous integration event envelopes" when="ENVOY_WEBHOOKS includes github"
 			held, err := publishOne(answer, publisher, item, hold, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())
@@ -231,34 +233,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return contracts.Envelope{}, false
 			}
 			return held, true
-		}
-		publishReadiness := func() (bool, bool) {
-			item, ok := contracts.GithubReadinessEnvelope(input)
-			if !ok {
-				return false, true
-			}
-			if guard == nil || event != "check_run" {
-				_, published := publish(item, false)
-				return published, published
-			}
-			readyClaim, proceed := guard.begin(answer, line, "github.readiness", delivery, ciPublishIDs{})
-			if !proceed || readyClaim == nil {
-				return false, proceed
-			}
-			defer readyClaim.release(answer)
-			_, published := publish(item, false)
-			return published, published && readyClaim.finish(answer, line)
-		}
-		if line.duplicate {
-			input.EventID, input.TraceID = id.New(), id.New()
-			if published, proceed := publishReadiness(); proceed {
-				if published {
-					webhookOK(line)
-				} else {
-					webhookUncountedOK(line)
-				}
-			}
-			return
 		}
 		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
 		defer cancelStore()
@@ -465,7 +439,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// decides on them, so no envelope carries the ruleset or GitHub's body of it.
 		ruleset := event == "repository_ruleset"
 		ordinary := len(obs) == 0 && event != "status" && !ruleset
-		if ordinary || readiness {
+		wakesWindow := ruleset && targetedApp
+		if ordinary || wakesWindow {
 			input.EventID, input.TraceID = id.New(), id.New()
 			if options.bodies && !ruleset {
 				projection, err := githubbody.Project(event, body)
@@ -499,6 +474,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		var original contracts.Envelope
 		for i, item := range items {
 			var ok bool
+			// arch: sends id=listener-agent-webhook-events in="Envoy listener" to="Agents (their plugins and worker shim)" via="NATS (JetStream and Core) or the listener WebSocket relay" crosses="Followed GitHub and Slack updates and pull request merge status" when="ENVOY_WEBHOOKS"
 			if original, ok = publish(item, bodyCopy != nil && i == len(items)-1); !ok {
 				return
 			}
@@ -507,18 +483,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if ordinary && options.repositoryCache {
 			if item, ok := contracts.GithubRepositoryCacheEnvelope(input); ok {
 				item.EventID = id.New()
+				// arch: sends id=listener-daemon-repository-cache in="Envoy listener" to="Legion daemon" via="NATS (JetStream publish, Core subscription)" crosses="Repository and branch identities for cached data that needs refreshing" when="ENVOY_GITHUB_REPOSITORY_CACHE=on"
 				if _, ok := publish(item, false); !ok {
 					return
 				}
 				cachePublished = true
 			}
 		}
-		readinessPublished := false
-		if readiness {
-			var proceed bool
-			readinessPublished, proceed = publishReadiness()
-			if !proceed {
-				return
+		windowWoken := false
+		if wakesWindow {
+			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
+				if _, ok := publish(item, false); !ok {
+					return
+				}
+				windowWoken = true
 			}
 		}
 		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
@@ -584,11 +562,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || windowWoken || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
-		case readinessPublished:
+		case stored != nil:
 			effect = "published"
 		}
 		if effect == "ci-recorded" && heldRecords > 0 {

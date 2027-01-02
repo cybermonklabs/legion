@@ -536,6 +536,9 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 	req.Push = true
 	req.Ref = push.Ref
 	req.ExpectSHA = s.SHA
+	if err := b.Stagings.LeaseStands(ctx); err != nil {
+		return false, err
+	}
 	answer, err := b.Builder.Stage(ctx, req)
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
 		access, grant := b.stagingAccess(ctx, s.Repo, true)
@@ -552,6 +555,9 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission; sending it again with the workflows profile",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
 		req.Token, req.Proxy = access.Token, access.Proxy
+		if err := b.Stagings.LeaseStands(ctx); err != nil {
+			return false, err
+		}
 		answer, err = b.Builder.Stage(ctx, req)
 		if err == nil && unconfirmedPush(s, answer) {
 			err = errUnconfirmedStagingPush

@@ -28,14 +28,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"mentions, are reached by their own rules and are not listed. Any credential that can read the comment's " +
 			"project may call it. 404 COMMENT_NOT_FOUND for an id no comment has, or a comment of a project the " +
 			"caller cannot read; 409 ASK_THREAD for a comment in an ask's thread, whose followers GET " +
-			"/api/v1/asks/{id}/followers lists; 409 THREAD_ROOTLESS (INVALID_COMMENT under /api/v1) for a thread " +
+			"/api/v2/asks/{id}?include=thread lists; 409 THREAD_ROOTLESS (INVALID_COMMENT under /api/v1) for a thread " +
 			"that reaches no first comment.",
 		Handler:  (&Server{Server: s}).listCommentThreadFollowers,
 		Resource: "followers", Kind: routing.KindReport,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: commentThreadFollowers{}},
 		IDs:   V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, CommentMissingRefusal,
+			core.UndeclaredKeyRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, CommentMissingRefusal,
+			core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

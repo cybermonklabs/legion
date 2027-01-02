@@ -46,11 +46,11 @@ func TestTheReviewersEventsNameThePersonWhoAskedForTheRewrite(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
 		select coalesce(string_agg(distinct said, ', ' order by said), '') from (
 			select type || ' ' || coalesce(caused_by::text, 'nobody') as said from events
-			where actor->>'id' = $1 and type in ('ask.edited', 'message.created')
+			where actor->>'id' = $1 and type in ('ask.edited', 'comment.created')
 		) reviewed`, conversationkit.ReviewerActorForTest.ID).Scan(&got); err != nil {
 		t.Fatalf("read the reviewer's events: %v", err)
 	}
-	if want := "ask.edited {alice}, message.created {alice}"; got != want {
+	if want := "ask.edited {alice}, comment.created {alice}"; got != want {
 		t.Errorf("the reviewer's events and their causes are %q, want %q", got, want)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -360,7 +361,7 @@ func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(na
 // Tell writes the word down. Where the sessions sign in, one that wants new rights asks the auth service for a new
 // token. Else its rights never change, and it gets the same ones again.
 func (s *session) Tell(w nativeclient.Word) {
-	s.hears(time.Now(), string(w.Kind), cmp.Or(w.Reason, w.MessageID, w.Project))
+	s.hears(time.Now(), string(w.Kind), cmp.Or(w.Reason, w.MessageID, w.Project, strings.Join(w.Topics, " ")))
 	if w.Kind == nativeclient.WordRightsWanted {
 		go s.givesRights()
 	}
@@ -393,7 +394,7 @@ func (s *session) Save(_ context.Context, news nativeclient.SessionNews, stored 
 func (s *session) keeps(news nativeclient.SessionNews) {
 	isOver := func(c nativeclient.TopicChange) bool {
 		return slices.Contains(news.Answered, c.ID) || !c.Ends && c.WasFollowed && slices.ContainsFunc(news.TakenOff, func(n nativeclient.TopicNotice) bool {
-			return n.Topic == c.Topic && n.Reason != "changed_elsewhere"
+			return n.Topic == c.Topic && n.Reason != nativeclient.ChangedElsewhere
 		})
 	}
 	s.mail.Changes = slices.DeleteFunc(slices.Concat(news.Changes, s.mail.Changes), isOver)
