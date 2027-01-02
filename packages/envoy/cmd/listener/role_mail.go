@@ -181,6 +181,12 @@ func (h roleMailHost) TellGap(ctx context.Context, sessionID string, held native
 	return path.publish(ctx, h.cfg, notice, msgID)
 }
 
+func (h roleMailHost) ServedHere(ctx context.Context, held native.HeldRole) bool {
+	role := contracts.RoleClaimKey(held.Project, held.Role)
+	side := h.cfg.sides.of(role)
+	return side.listener() && side.number > 0 && h.cfg.sides.stillServes(ctx, rolelease.ActGiveOut, role) == nil
+}
+
 func (h roleMailHost) Refusal(sessionID string, item contracts.Envelope) string {
 	entry, err := h.cfg.sessions.Get(sessionID)
 	if err != nil || deliveryModeVerdict(sessionID, entry, item.Payload).kind == forwardAllowed {
@@ -209,19 +215,8 @@ func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy
 }
 
 func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCopy, at uint64) holdermail.Verdict {
-	if m == nil {
+	if m == nil || m.sides.of(contracts.RoleClaimKey(copied.held.Project, copied.held.Role)).side == roles.GroupMoving {
 		return holdermail.Wait
-	}
-	role := contracts.RoleClaimKey(copied.held.Project, copied.held.Role)
-	switch side := m.sides.of(role); {
-	case side.side == roles.GroupMoving:
-		return holdermail.Wait
-	case side.listener() && side.number > 0:
-		if m.sides.stillServes(ctx, rolelease.ActGiveOut, role) != nil {
-			return holdermail.Wait
-		}
-		m.reader.Left(sessionID, copied.held, copied.id, at)
-		return holdermail.PassOver
 	}
 	return m.reader.Judge(ctx, sessionID, copied.held, copied.id, at)
 }
