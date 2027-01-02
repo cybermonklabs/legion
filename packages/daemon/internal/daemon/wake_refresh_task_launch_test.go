@@ -119,7 +119,7 @@ func newOlderPluginWorker(t *testing.T) *olderPluginWorker {
 	p := &olderPluginWorker{t: t, st: st, r: r, m: m, worker: worker, held: held, older: older, oldConn: oldConn, place: place, teamRun: take.TeamRun,
 		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt, previous}},
 		slot:     dispatch.WorkflowTaskSlot{ID: olderPluginTask, Key: olderPluginTask, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}}
-	p.client = &olderPluginConfirmations{placement: place, starts: p.starts}
+	p.client = &olderPluginConfirmations{placement: place, starts: p.starts, stops: func() int { return len(r.rt.CallsOf("Stop")) }}
 	p.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: p.client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 	return p
 }
@@ -178,6 +178,9 @@ func TestAnOlderPluginsWorkerMovesOnceForItsNextTaskLaunch(t *testing.T) {
 		resumes[0].Spec.Generation != given.ProcessGeneration || resumes[0].Spec.ResumeSessionID != olderPluginSession {
 		t.Fatalf("the start stopped %+v and the runtime saw %v, want the older plugin's process %s ended once and session %q resumed once at generation %d",
 			stops, r.rt.Methods(), held.Locator.Incarnation, olderPluginSession, given.ProcessGeneration)
+	}
+	if seen := p.client.seen(); len(seen) == 0 || seen[0].stopsBefore != 0 {
+		t.Fatalf("Dispatch confirmed %+v, want the first confirmation before the older plugin's process was stopped", seen)
 	}
 	confirmed := 0
 	for _, c := range p.client.seen() {
@@ -303,6 +306,7 @@ type olderPluginConfirmation struct {
 	number       uint64
 	binding      report.Binding
 	startsBefore int
+	stopsBefore  int
 }
 
 type olderPluginConfirmations struct {
@@ -311,6 +315,7 @@ type olderPluginConfirmations struct {
 	dispatch.RunReports
 	placement report.Placement
 	starts    func() int
+	stops     func() int
 	mu        sync.Mutex
 	made      []olderPluginConfirmation
 	retired   []uint64
@@ -319,7 +324,7 @@ type olderPluginConfirmations struct {
 func (c *olderPluginConfirmations) ConfirmTaskLaunch(_ context.Context, _, _ string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.made = append(c.made, olderPluginConfirmation{number: number, binding: binding, startsBefore: c.starts()})
+	c.made = append(c.made, olderPluginConfirmation{number: number, binding: binding, startsBefore: c.starts(), stopsBefore: c.stops()})
 	return report.Confirmation{Placement: &c.placement}, nil
 }
 
