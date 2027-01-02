@@ -595,7 +595,7 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
   }
 })
 
-test("a SessionStart of a fork names the session it came from, and one of a /clear alone names the session that it replaces", async () => {
+test("a SessionStart of a fork names the session it came from, and one of a /clear alone names the session that it replaces, until the person resumes that one", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-fork-"))
   const pluginData = join(scratch, "plugin-data")
   const file = sessionHandoffFile(pluginData, process.pid)
@@ -618,6 +618,11 @@ test("a SessionStart of a fork names the session it came from, and one of a /cle
     for (const session of ["s-fork", "s-resumed"]) {
       expect(await readLeftSession(pluginData, session)).toBeUndefined()
     }
+
+    expect(await start("s-later", "clear")).toBe(0)
+    expect(await start("s-fork", "resume")).toBe(0)
+    expect(await readLeftSession(pluginData, "s-cleared")).toBeUndefined()
+    expect(await readLeftSession(pluginData, "s-later")).toBe("s-resumed")
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
