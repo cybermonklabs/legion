@@ -245,8 +245,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
 		return err
 	}
-	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
-	job, err := newClusteredHubBucketJob(ctx, s, append(child, pulumi.DependsOn(jobWaits))...)
+	job, err := newClusteredHubBucketJob(ctx, s, append([]pulumi.Resource{chart, policy}, classRead...), child...)
 	if err != nil {
 		return err
 	}

@@ -2,7 +2,7 @@
   "metadata": {
     "annotations": {
       "checksum/event-store-reader": "event-store-reader-resource-version",
-      "envoy-infra.sjawhar.dev/reader-config": "SHA-256 of eventstore.ReaderConfig()"
+      "envoy-infra.sjawhar.dev/reader-config": "SHA-256 of eventstore.ReaderTokenConfig()"
     },
     "labels": {
       "app.kubernetes.io/component": "event-store-reader",
@@ -18,14 +18,20 @@
           "run",
           "/etc/legion/reader/redpanda-connect.yaml"
         ],
+        "command": [
+          "/bin/sh",
+          "-c",
+          "set -eu\ntoken=/var/run/secrets/envoy/nats-token started=/var/run/legion-reader/token-mtime\nstat -L -c %Y \"$token\" \u003e\"$started\"\nLEGION_READER_NATS_PASSWORD=$(cat \"$token\")\ncase $LEGION_READER_NATS_PASSWORD in '' | *[!A-Za-z0-9._-]*)\n  echo \"reader: $token holds no token of a JWT's form, which the auth service takes\" \u003e\u00262\n  exit 1 ;;\nesac\nexport LEGION_READER_NATS_PASSWORD\nexec /redpanda-connect \"$@\"\n",
+          "reader"
+        ],
         "env": [
           {
             "name": "LEGION_READER_NATS_URLS",
             "value": "nats://example-nats.envoy.svc.cluster.local:4222"
           },
           {
-            "name": "LEGION_READER_NATS_NKEY_FILE",
-            "value": "/var/run/secrets/envoy/nats-seed"
+            "name": "LEGION_READER_NATS_USER",
+            "value": "clickhouse"
           },
           {
             "name": "LEGION_READER_CLICKHOUSE_ADDRESS",
@@ -47,11 +53,14 @@
         ],
         "image": "example.invalid/connect@sha256:4444444444444444444444444444444444444444444444444444444444444444",
         "livenessProbe": {
-          "failureThreshold": 6,
-          "httpGet": {
-            "path": "/ping",
-            "port": 4195
+          "exec": {
+            "command": [
+              "/bin/sh",
+              "-c",
+              "token=/var/run/secrets/envoy/nats-token started=/var/run/legion-reader/token-mtime\nif [ \"$(stat -L -c %Y \"$token\")\" != \"$(cat \"$started\")\" ]; then\n  echo \"the NATS token was renewed after the reader started, so the reader restarts to sign in with the new one\"\n  exit 1\nfi\nexec wget -q -T 4 -O /dev/null http://127.0.0.1:4195/ping\n"
+            ]
           },
+          "failureThreshold": 6,
           "periodSeconds": 10,
           "timeoutSeconds": 5
         },
@@ -97,15 +106,18 @@
           },
           {
             "mountPath": "/var/run/secrets/envoy",
-            "name": "nats-seed",
+            "name": "nats-token",
             "readOnly": true
+          },
+          {
+            "mountPath": "/var/run/legion-reader",
+            "name": "started"
           }
         ]
       }
     ],
     "enableServiceLinks": false,
     "securityContext": {
-      "fsGroup": 10001,
       "runAsGroup": 10001,
       "runAsNonRoot": true,
       "runAsUser": 10001,
@@ -113,6 +125,7 @@
         "type": "RuntimeDefault"
       }
     },
+    "serviceAccountName": "event-store-reader",
     "terminationGracePeriodSeconds": 40,
     "volumes": [
       {
@@ -122,17 +135,25 @@
         "name": "config"
       },
       {
-        "name": "nats-seed",
-        "secret": {
-          "defaultMode": 288,
-          "items": [
+        "name": "nats-token",
+        "projected": {
+          "sources": [
             {
-              "key": "seed",
-              "path": "nats-seed"
+              "serviceAccountToken": {
+                "audience": "example-nats-audience",
+                "expirationSeconds": 3600,
+                "path": "nats-token"
+              }
             }
-          ],
-          "secretName": "event-store-reader-seed"
+          ]
         }
+      },
+      {
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "1Mi"
+        },
+        "name": "started"
       }
     ]
   }
