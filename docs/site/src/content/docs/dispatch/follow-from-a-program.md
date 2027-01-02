@@ -164,12 +164,17 @@ the program keeps refusing one, the command names it in its output.
 **A message can come twice,** for example when the command stops before Envoy has heard that the message
 is handled. A program that must not act on it twice keeps the `event_id` of what it has handled.
 
-**A `gap` says: look once at everything that you watch.** It comes at the first start of a new program,
-after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
-cannot be read or whose text Envoy does not have any more.
+**A `gap` says: look once at everything that you watch.** It comes
 
-One gap is not told: where a project was private for a time and is public again, the messages of that time do not come,
-and the program is not told. If a topic names that project, start the command again.
+- at the first start of a new program
+- each time a topic comes onto the program's list, for example with a new version that follows one more
+- at a start, if the program has handled no message since the start before it or its last change of topics. Nothing has
+  to be missing then
+- after more than 72 hours away, since Envoy keeps messages for that long
+- for a single message that cannot be read or whose text Envoy does not have any more
+
+One gap is not told: where a project was private for a time and is public again, the messages of that time do not come. If
+a topic names that project, start the command again.
 
 ## What it can follow
 
@@ -186,7 +191,22 @@ way for a topic that you took out still comes.
 ## Run one copy
 
 Run one copy of the program at a time, as `replicas: 1` and `strategy: Recreate` above do. Two copies under one account
-share one list and one place in it, so a message can go to either of them or to both.
+share one list and one place in it. So of two copies only the one that started last hands on messages. The older one
+says `a newer copy of this program runs`, at its next message or within two minutes, and ends with an error after ten.
+
+**To roll out a new version, start it as you started the old one.** The old copy can stop first, as with `Recreate`: what
+is sent in between waits for the new copy. Or the new copy can start first: the old one then stops handing on messages by
+itself, within about ten seconds. In those seconds a message can go to both.
+
+**If the new version adds or leaves out a topic, let the old copy stop first,** as with `Recreate`. While both run, messages
+of that topic can be missing, or go to the other copy alone. That also holds after a rollback, when the new version ends
+and the old one goes on. The copy that goes on with the topic gets a `gap` after them.
+
+If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
+the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
+
+A copy that is started again counts as the newest. So two copies that something starts again each time they end take the
+work from each other every ten minutes.
 
 ## When it does not work
 
@@ -196,9 +216,15 @@ share one list and one place in it, so a message can go to either of them or to 
 | `Envoy does not let in the account …` and it goes on trying | Ask whoever runs your deployment whether it knows the account's cluster or Google Cloud project. Envoy's login can also be down, and then the command gets in by itself later |
 | `Envoy does not let in the account …` and it ends | The line names the fault, such as an account that several programs share. Give the program an account of its own |
 | `no topic is left to follow` and it ends | The lines above it name the reason for each topic |
+| `a newer copy of this program runs` and it hands on nothing | Another copy started later under the same account. Stop one of the two. In a rollout that happens by itself |
+| `Envoy does not say whether a newer copy of this program runs` | Envoy cannot be reached, or its read service is older than the command. Ask whoever runs your deployment |
+| `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right. If it does not, ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
 
 ## If you run Envoy
+
+Update Envoy's read service, `envoy-catchup`, before the programs take a new `envoy-follow`. The command changes no topic
+until the read service says whether a newer copy of the program runs, and an older read service never says it.
 
 Wherever programs run, set `ENVOY_CATCHUP_OLD_MAIL_GIB` to 2 or more in each replica of Envoy's read service,
 `envoy-catchup`. One of them then reads old mail for all programs and agents. Two kinds of programs need it:

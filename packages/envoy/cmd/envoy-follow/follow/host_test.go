@@ -1,8 +1,10 @@
 package follow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -17,6 +20,7 @@ import (
 
 type library struct {
 	*rig
+	word    func(maxAge time.Duration) (isNewer, isFresh bool)
 	host    *host
 	changes []nativeclient.TopicChange
 	renewed int
@@ -31,13 +35,35 @@ func (l *library) Change(changes ...nativeclient.TopicChange) {
 
 func (l *library) SetRights(nativeclient.Rights) { l.renewed++ }
 
+func (l *library) NewerCopy(_ context.Context, maxAge time.Duration) (isNewer, isFresh bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.word(maxAge)
+}
+
+func (l *library) says(isNewer, isFresh bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.word = func(time.Duration) (bool, bool) { return isNewer, isFresh }
+}
+
 func newLibrary(t *testing.T, topics ...string) *library {
-	l := &library{rig: newRig(t), answers: map[string][]string{}}
+	l := &library{answers: map[string][]string{}}
+	fails := func(err error) { l.failed = err }
+	newer := newNewerCopy(clock.Real(), func(line string) { l.h.say(line) }, fails, l.NewerCopy)
+	l.rig = newRigThatAsks(t, newer.letsPost)
+	l.says(false, true)
 	l.host = &host{
-		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: func(err error) { l.failed = err },
-		session: func() sessionOf { return l },
+		program: "program_a_b_c", out: l.h, list: newTopicList(topics), say: l.h.say, fails: fails,
+		session: func() sessionOf { return l }, newer: newer, clock: clock.Real(), isDue: make(chan struct{}, 1),
 	}
+	go l.host.watches(l.ctx)
 	return l
+}
+
+func (l *library) hasItsList() {
+	l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled})
+	l.host.Save(l.t.Context(), nativeclient.SessionNews{List: listOf(l.host.list.wants...)}, func(error) {})
 }
 
 func (l *library) gives(name string, item nativeclient.Item) {
@@ -64,7 +90,7 @@ func (l *library) gives(name string, item nativeclient.Item) {
 
 func messageOf(project, id string) nativeclient.Item {
 	return nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{
-		Mail: native.SessionMailCopy{OriginProject: project}, Envelope: listenerwire.Envelope{Topic: pushes, EventID: id},
+		Mail: native.SessionMailCopy{OriginProject: project, OriginSubject: "notifications.github.acme.app.push"}, Envelope: listenerwire.Envelope{Topic: pushes, EventID: id},
 	}}}
 }
 
@@ -86,6 +112,7 @@ func (l *library) said(part string) int {
 func TestHost_AMessageIsHandledOnlyAfterTheProgramsWord(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
+		l.hasItsList()
 		release := make(chan struct{})
 		l.answer = func(http.ResponseWriter, *http.Request, int) { <-release }
 		l.gives("one", messageOf("ACME", "e-1"))
@@ -96,6 +123,37 @@ func TestHost_AMessageIsHandledOnlyAfterTheProgramsWord(t *testing.T) {
 		l.wantsAnswers("one", "handled")
 		if got := l.bodies(); len(got) != 1 || !strings.Contains(got[0], `"event_id":"e-1"`) {
 			t.Errorf("the program got %q", got)
+		}
+	})
+}
+
+func TestHost_AChangeOfTheListWaitsForNoTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team)
+		synctest.Wait()
+		var ids []string
+		l.host.WholeList(t.Context(), func(changes []nativeclient.TopicChange, _ bool, _ error) { _, ids = saysOf(changes) })
+		synctest.Wait()
+		if len(ids) != 2 {
+			t.Errorf("the library gets %q for the whole list at once, want 2 changes", ids)
+		}
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, team, dropped), Answered: ids}, func(error) {})
+		synctest.Wait()
+		wantsChanges(t, "at once", l.changes, "end "+dropped)
+	})
+}
+
+func TestHost_AMessageForTheRecordAloneDoesNotReachTheProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		message := messageOf("ACME", "e-1")
+		message.RecordOnly = true
+		l.gives("it", message)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		l.wantsAnswers("it", "never")
+		if got := l.bodies(); len(got) != 0 {
+			t.Errorf("the program gets %q", got)
 		}
 	})
 }
@@ -145,13 +203,22 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
 		at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
-		isUp := false
-		l.answer = func(w http.ResponseWriter, _ *http.Request, _ int) {
+		mayTake, taken := 0, []string(nil)
+		l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
 			l.mu.Lock()
 			defer l.mu.Unlock()
-			if !isUp {
+			if len(taken) == mayTake {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
+			taken = append(taken, l.got[n-1].body)
+		}
+		takes := func(n int) {
+			l.mu.Lock()
+			mayTake = n
+			l.mu.Unlock()
+			time.Sleep(time.Minute)
+			synctest.Wait()
 		}
 		var stored []error
 		saves := func(missing ...nativeclient.MissingMail) {
@@ -167,14 +234,13 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 			t.Errorf("before the program takes the gaps the library hears %v", stored[1:])
 		}
 		refused := l.bodies()
-		l.mu.Lock()
-		isUp = true
-		l.mu.Unlock()
-		time.Sleep(time.Minute)
-		if synctest.Wait(); len(stored) != 2 || stored[1] != nil {
+		if takes(1); len(stored) != 1 {
+			t.Errorf("after the program took one of three gaps the library hears %v", stored[1:])
+		}
+		if takes(3); len(stored) != 2 || stored[1] != nil {
 			t.Errorf("after the program took the gaps the library hears %v", stored[1:])
 		}
-		got := l.bodies()[len(refused):]
+		got := taken
 		if len(got) != 3 || len(refused) < 2 || got[0] != refused[0] || refused[0] != refused[1] {
 			t.Fatalf("the program refuses %q and takes %q, want three gaps, the first as it came before", refused, got)
 		}
@@ -192,6 +258,275 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
 	})
 }
 
+func TestHost_ATopicThatComesOntoTheListBringsAGapAfterIt(t *testing.T) {
+	for name, row := range map[string]struct {
+		before []nativeclient.SessionNews
+		answer nativeclient.SessionNews
+		want   int
+	}{
+		"an own topic that the list did not hold": {
+			[]nativeclient.SessionNews{{List: listOf(pushes)}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
+		},
+		"one that another copy had taken off": {
+			[]nativeclient.SessionNews{{List: listOf(pushes, team)}, {List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}}}},
+			nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
+		},
+		"one gap for two topics": {
+			[]nativeclient.SessionNews{{List: listOf()}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
+		},
+		"Envoy's own gap beside the topic stands for both": {
+			[]nativeclient.SessionNews{{List: listOf(pushes)}}, nativeclient.SessionNews{List: listOf(pushes, team), Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys", OpenStart: true}}}, 1,
+		},
+		"a first start, whose gap Envoy brings with the mail": {
+			[]nativeclient.SessionNews{{ListWasAsked: true}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 0,
+		},
+		"the list as a restart finds it": {nil, nativeclient.SessionNews{List: listOf(pushes, team)}, 0},
+		"the same list once more":        {[]nativeclient.SessionNews{{List: listOf(pushes, team)}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 0},
+		"a topic that only another copy follows": {
+			[]nativeclient.SessionNews{{List: listOf(pushes, team)}}, nativeclient.SessionNews{List: listOf(pushes, team, dropped), TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}}}, 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes, team)
+				stored := 0
+				save := func(n nativeclient.SessionNews) {
+					l.host.Save(t.Context(), n, func(err error) {
+						if err != nil {
+							t.Errorf("the library hears %v", err)
+						}
+						stored++
+					})
+					synctest.Wait()
+				}
+				for _, n := range row.before {
+					save(n)
+					if n.ListWasAsked {
+						l.host.WholeList(t.Context(), func([]nativeclient.TopicChange, bool, error) {})
+						synctest.Wait()
+					}
+				}
+				if got := l.bodies(); len(got) != 0 || stored != len(row.before) {
+					t.Fatalf("before the topic is on the list the program gets %q, and %d of %d news are stored", got, stored, len(row.before))
+				}
+				l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
+					if n == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				}
+				save(row.answer)
+				if row.want != 0 && stored != len(row.before) {
+					t.Error("the news are stored though the program has refused the gap")
+				}
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				got := l.bodies()
+				if len(got) != 2*row.want || stored != len(row.before)+1 {
+					t.Fatalf("the program gets %q and %d news are stored, want %d gap, refused once and taken", got, stored, row.want)
+				}
+				if row.want != 0 && (got[0] != got[1] || !strings.Contains(got[0], `"kind":"gap"`)) {
+					t.Errorf("the program gets %q, want the same gap twice", got)
+				}
+			})
+		})
+	}
+}
+
+func at(number uint64, topics ...string) *nativeclient.SavedList {
+	return &nativeclient.SavedList{At: nativeclient.ListAt{LogID: "log", ListSeq: number}, Topics: topics}
+}
+
+func under(list uint64, topic, id string) nativeclient.Item {
+	item := mailOn(topic, id)
+	item.Mail.Message.Mail.LogID, item.Mail.Message.Mail.ListSeq = "log", list
+	return item
+}
+
+func TestHost_NoMessageComesBeforeTheListIsTheCommandsOwn(t *testing.T) {
+	for name, row := range map[string]struct {
+		left  []string
+		names int
+	}{
+		"Envoy takes the topic off":              {[]string{pushes}, 0},
+		"Envoy answers and keeps it on the list": {[]string{pushes, dropped}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes)
+				asked := 0
+				l.mu.Lock()
+				l.word = func(time.Duration) (bool, bool) { asked++; return false, true }
+				l.mu.Unlock()
+				posts := func(when string, want int) {
+					t.Helper()
+					time.Sleep(time.Minute)
+					if synctest.Wait(); len(l.bodies()) != want {
+						t.Fatalf("%s the program gets %q, want %d messages", when, l.bodies(), want)
+					}
+				}
+				l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 1})
+				l.gives("own", under(2, "notifications.github.acme.app.push", "e-1"))
+				l.gives("other", under(2, dropped, "e-2"))
+				posts("before the list is known", 0)
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(1, pushes)}, func(error) {})
+				asked = 0
+				posts("while the command knows an older list than the messages", 0)
+				if asked == 0 {
+					t.Error("the command waits for the newer list and does not ask for it")
+				}
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(2, pushes, dropped)}, func(error) {})
+				posts("while the list holds the topic of another copy", 0)
+				for _, why := range []string{"Envoy has not said yet", "Envoy has a newer list", "the list of topics still holds " + dropped} {
+					if l.said("no message is handed on: "+why) != 1 {
+						t.Errorf("the command does not say once that it waits since %q:\n%s", why, strings.Join(l.lines, "\n"))
+					}
+				}
+				_, ids := saysOf(l.changes)
+				answered := time.Now()
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(3, row.left...), Answered: ids}, func(error) {})
+				synctest.Wait()
+				if got := l.bodies(); len(got) != 2 || time.Since(answered) != 0 || l.said("so messages go on") != 1 {
+					t.Errorf("right after the answer the program gets %q, want both messages, and the command says:\n%s", got, strings.Join(l.lines, "\n"))
+				}
+				l.wantsAnswers("own", "handled")
+				l.wantsAnswers("other", "handled")
+				if got := l.said(dropped + "\n    is not in the command: Envoy keeps it"); got != row.names {
+					t.Errorf("the command says %d times that Envoy keeps the topic, want %d", got, row.names)
+				}
+			})
+		})
+	}
+}
+
+func TestHost_ACopyAloneHandsOnWithoutAWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const sent = 400
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		l.says(false, false)
+		began := time.Now()
+		for n := range sent {
+			l.gives(fmt.Sprint(n), under(7, "notifications.github.acme.app.push", fmt.Sprint("e-", n)))
+		}
+		synctest.Wait()
+		if got := len(l.bodies()); got != sent || time.Since(began) != 0 {
+			t.Errorf("while Envoy does not say whether a newer copy runs, a copy alone hands on %d of %d messages in %v, want all at once", got, sent, time.Since(began))
+		}
+	})
+}
+
+func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.T) {
+	handled := func(number uint64) func(*library) {
+		return func(l *library) {
+			l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: number})
+		}
+	}
+	list := func(l *library) {
+		l.host.Save(l.t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+	}
+	signsIn := func(l *library) {
+		l.host.Save(l.t.Context(), nativeclient.SessionNews{List: at(9, pushes)}, func(error) {})
+	}
+	shorter := func(l *library) {
+		l.host.Save(l.t.Context(), nativeclient.SessionNews{List: at(6)}, func(error) {})
+		synctest.Wait()
+	}
+	one := func(l *library) {
+		l.gives("one", under(7, "notifications.github.acme.app.push", "one"))
+	}
+	whole := func(l *library) {
+		l.host.WholeList(l.t.Context(), func([]nativeclient.TopicChange, bool, error) {})
+		synctest.Wait()
+	}
+	envoys := func(l *library) {
+		l.gives("gap", nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys"}}}})
+	}
+	for name, row := range map[string]struct {
+		start []func(*library)
+		want  string
+	}{
+		"the last message is older than the list":          {[]func(*library){list, handled(6), one}, "gap one two"},
+		"the same, and the list comes later":               {[]func(*library){handled(6), one, list}, "gap one two"},
+		"a message of the list has been handled":           {[]func(*library){list, handled(8), one}, "one two"},
+		"the same, and the list comes later than the word": {[]func(*library){handled(8), one, list}, "one two"},
+		"no message has ever been handled":                 {[]func(*library){list, handled(0), one}, "gap one two"},
+		"the command's own sign-in writes the list anew":   {[]func(*library){list, signsIn, handled(8), one}, "one two"},
+		"Envoy brings a gap itself":                        {[]func(*library){handled(6), one, list, envoys}, "one gap two"},
+		"a topic that comes onto the list brings one":      {[]func(*library){handled(5), shorter, one, list}, "gap one two"},
+		"Envoy asks for the whole list, and owes its gap":  {[]func(*library){whole, list, one}, "one two"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes)
+				for _, step := range row.start {
+					step(l)
+				}
+				l.gives("two", under(7, "notifications.github.acme.app.push", "two"))
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				var got []string
+				for _, body := range l.bodies() {
+					var one messageBody
+					if err := json.Unmarshal([]byte(body), &one); err != nil {
+						t.Fatal(err)
+					}
+					if one.Kind == "gap" {
+						one.EventID = "gap"
+					}
+					got = append(got, one.EventID)
+				}
+				if strings.Join(got, " ") != row.want {
+					t.Errorf("the program gets %q, want %q", got, row.want)
+				}
+			})
+		})
+	}
+}
+
+func TestHost_AGapPassesAMessageThatWaitsForTheList(t *testing.T) {
+	for name, tried := range map[string]int{"before its first try": 0, "after a try that the program refused": 1} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLibrary(t, pushes)
+				l.hasItsList()
+				l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
+					if n <= tried {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				}
+				waits := func() {
+					l.gives("one", mailOn("notifications.github.acme.app.push", "e-1"))
+					synctest.Wait()
+				}
+				if tried > 0 {
+					waits()
+				}
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, dropped)}, func(error) {})
+				if tried == 0 {
+					waits()
+				}
+				stored := false
+				l.host.Save(t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}, {Since: time.UnixMilli(1)}}}, func(err error) { stored = err == nil })
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				got := l.bodies()
+				if len(got) != tried+2 || !stored || strings.Contains(strings.Join(got[tried:], ""), "e-1") {
+					t.Fatalf("while the list holds a topic of another copy the program gets %q after %d tries, and the news are stored: %v", got, tried, stored)
+				}
+				if !strings.Contains(got[tried+1], `"since":1`) {
+					t.Errorf("the program gets the gaps as %q, want them in their order", got[tried:])
+				}
+				_, ids := saysOf(l.changes)
+				l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes), Answered: ids}, func(error) {})
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				l.wantsAnswers("one", "handled")
+			})
+		})
+	}
+}
+
 func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes, agents)
@@ -204,6 +539,7 @@ func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {
 			})
 		}
 		saves(nativeclient.SessionNews{List: listOf(pushes, dropped)})
+		synctest.Wait()
 		if l.said("following as") != 0 {
 			t.Error("the command reports before Envoy has answered its changes")
 		}
@@ -225,6 +561,7 @@ func TestHost_SaysARefusalWhileAnotherTopicWaits(t *testing.T) {
 		l := newLibrary(t, pushes, agents)
 		saves := func(n nativeclient.SessionNews) { l.host.Save(t.Context(), n, func(error) {}) }
 		saves(nativeclient.SessionNews{List: listOf()})
+		synctest.Wait()
 		ids := wantsChanges(t, "at the start", l.changes, "follow "+pushes, "follow "+agents)
 		saves(nativeclient.SessionNews{Answered: ids[1:], Refused: []nativeclient.TopicRefusal{{Topic: agents, Reason: native.SessionTopicReasonPrivateLane}}})
 		if l.said("not followed: "+agents+": this is mail to single agents") != 1 || l.said("following as") != 0 {
@@ -262,6 +599,7 @@ func TestHost_TheSameMissingMailHasTheSameIdAfterARestart(t *testing.T) {
 func TestHost_AProjectThatBecomesPrivateTakesItsMessagesBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
+		l.hasItsList()
 		release := make(chan struct{})
 		l.answer = func(http.ResponseWriter, *http.Request, int) { <-release }
 		for name, project := range map[string]string{"first": "OPS"} {
@@ -277,6 +615,13 @@ func TestHost_AProjectThatBecomesPrivateTakesItsMessagesBack(t *testing.T) {
 		close(release)
 		synctest.Wait()
 		l.wantsAnswers("first", "handled")
+		l.putOffs = 0
+		l.gives("from before", messageOf("OPS", "from before"))
+		l.putOffs = 0
+		l.gives("given again", again(messageOf("OPS", "given again")))
+		synctest.Wait()
+		l.wantsAnswers("from before", "not now")
+		l.wantsAnswers("given again", "handled")
 		if got := strings.Join(l.bodies(), ""); strings.Contains(got, "secret") || l.renewed != 1 {
 			t.Errorf("the program got %s, and the rights were given again %d times", got, l.renewed)
 		}

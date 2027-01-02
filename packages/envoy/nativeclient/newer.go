@@ -41,7 +41,7 @@ func newCopies() copies {
 // answer until ctx or the session ends.
 //
 // A word that is not fresh is the last one that came, false before the first. It comes at once while the
-// session pauses after a refused or unanswered heartbeat, since this call shortens no pause, and from a
+// session pauses after a refused or unanswered heartbeat, since this call shortens no such pause, and from a
 // service that does not say who is newer. So a program that has to have a fresh word waits before it asks
 // again. Without Config.NewerWanted it is always that.
 func (s *Session) NewerCopy(ctx context.Context, maxAge time.Duration) (isNewer, isFresh bool) {
@@ -125,7 +125,7 @@ func (s *Session) hearsOfCopies(answer native.HeartbeatAnswer) {
 	s.mu.Unlock()
 	switch {
 	case is && !was:
-		s.log.Warn("a newer process of the session runs, so this one has to stand back", "newer_id", id)
+		s.log.Info("a newer process of the session runs, so this one has to stand back", "newer_id", id)
 	case was && !is:
 		s.log.Info("no newer process of the session runs any more, so this one can go on", "newer_id", id)
 	}

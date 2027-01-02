@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -191,7 +192,7 @@ func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.Sessi
 			c.list.pageNames(a.Result.LogID)
 		}
 		if !c.hadPage {
-			c.hadPage, c.lastHandled = true, a.Result.HostHandled
+			c.hadPage, c.lastHandled = true, cmp.Or(a.Result.HostHandled, &native.SessionHandled{LogID: a.Result.LogID})
 		}
 	}
 	c.settles()

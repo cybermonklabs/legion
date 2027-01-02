@@ -91,7 +91,8 @@ type TopicChange struct {
 }
 
 // ListAt names a list in the service's log and the stay of the session that it belongs to. The host stores it
-// whole and compares nothing in it. CameBy is 0 for a session that has never moved between the two paths. Write is
+// whole. It compares ListSeq alone, and only with that of a copy of the same LogID: a copy with a higher one came
+// under a newer list. CameBy is 0 for a session that has never moved between the two paths. Write is
 // empty where the service speaks version 58 of the calls.
 type ListAt struct {
 	LogID   string
@@ -169,8 +170,11 @@ type TopicRefusal struct {
 	Instead string
 }
 
-// TopicNotice is a topic that changed without the host. Reason is the service's word, "changed_elsewhere" where the
-// change shows only in a list that this session did not make, or in TakenOn "move".
+// ChangedElsewhere is the Reason of a TopicNotice whose change shows only in a list that this session did not make.
+const ChangedElsewhere = "changed_elsewhere"
+
+// TopicNotice is a topic that changed without the host. Reason is the service's word, ChangedElsewhere, or in TakenOn
+// "move".
 type TopicNotice struct {
 	Topic  string
 	Reason string
