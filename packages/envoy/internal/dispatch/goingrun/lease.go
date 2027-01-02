@@ -85,23 +85,23 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if limit > 0 {
-		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
-			return nil, fmt.Errorf("lock the instance's runs: %w", err)
-		}
-		var held int64
-		if err := tx.QueryRow(ctx, `
-			select count(*) from going_runs where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
-		`, instance).Scan(&held); err != nil {
-			return nil, fmt.Errorf("count the instance's working runs: %w", err)
-		}
-		if held >= limit {
-			return nil, nil
-		}
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
+		return nil, fmt.Errorf("lock the instance's runs: %w", err)
+	}
+	var held int64
+	var heldAlone bool
+	if err := tx.QueryRow(ctx, `
+		select count(*), coalesce(bool_or(claim_alone), false) from going_runs
+		where state = 'working' and lease_owner = $1 and lease_ends_at > statement_timestamp()
+	`, instance).Scan(&held, &heldAlone); err != nil {
+		return nil, fmt.Errorf("count the instance's working runs: %w", err)
+	}
+	if heldAlone || (limit > 0 && held >= limit) {
+		return nil, nil
 	}
 
 	rows, err := tx.Query(ctx, `
-		select r.id::text, r.author_login from going_runs r
+		select r.id::text, r.author_login, coalesce(r.claim_alone, false) from going_runs r
 		where r.state in ('queued', 'working') and r.shape <= $1
 		  and ((r.state = 'queued' and `+notHeld+`) or r.lease_ends_at <= statement_timestamp())
 		order by r.state = 'queued' and r.lease_ends_at is not null, r.created_at, r.id
@@ -110,10 +110,13 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 	if err != nil {
 		return nil, fmt.Errorf("read ready runs: %w", err)
 	}
-	type candidate struct{ id, login string }
+	type candidate struct {
+		id, login string
+		alone     bool
+	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.id, &c.login)
+		err := row.Scan(&c.id, &c.login, &c.alone)
 		return c, err
 	})
 	if err != nil {
@@ -142,6 +145,9 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		if working >= workingPerPerson {
 			unavailable[c.login] = true
 			continue
+		}
+		if c.alone && held > 0 {
+			return nil, nil
 		}
 		claimed := Claimed{Login: c.login}
 		var kills int
@@ -396,8 +402,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 			on conflict (run_id, step) do nothing
 			returning created_at
 		), stamped as (
-			update going_runs r set first_step_at = saved.created_at from saved
-			where r.id = $1::uuid and r.first_step_at is null
+			update going_runs r set first_step_at = coalesce(r.first_step_at, saved.created_at), claim_alone = null from saved
+			where r.id = $1::uuid and (r.first_step_at is null or r.claim_alone)
 		)
 		select created_at from saved
 	`, id, step.Number, step.Kind, []byte(step.Body), step.Note, step.Whole)
@@ -598,7 +604,8 @@ func unmadeChanges(rows []int) string {
 // it, so a deploy costs a run none of its tries. A run whose lease has ended, as a step that gave
 // up its lease leaves it, stays for Claim, which counts that stop of its work as it counts any
 // lease that ran out. A crash while working on one run alone counts against that run. On its
-// third such crash the run ends instead.
+// third such crash the run ends instead. A crash marks each run it held, so that Claim takes each
+// alone, for an instance that holds no other run and takes none beside it, until it saves a new step.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -623,6 +630,15 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 		return 0, false, err
 	}
 	alone := len(held) == 1
+	if crashed {
+		ids := make([]string, len(held))
+		for i, run := range held {
+			ids[i] = run.id
+		}
+		if _, err := tx.Exec(ctx, `update going_runs set claim_alone = true where id = any($1::uuid[])`, ids); err != nil {
+			return 0, alone, err
+		}
+	}
 	if alone && crashed {
 		var kills int
 		if err := tx.QueryRow(ctx, countKillQuery, held[0].id).Scan(&kills); err != nil {
