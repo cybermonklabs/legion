@@ -30,7 +30,20 @@ func addAPI(r dispatchcli.Registrar) {
 		},
 		Run: runAPI,
 	})
-	r.Migrate(clikit.MigrationRow{Old: "dispatch api", Class: clikit.MigrationUnchanged})
+	r.Migrate(
+		clikit.MigrationRow{Old: "dispatch api", Class: clikit.MigrationUnchanged},
+		clikit.MigrationRow{Old: "dispatch lens", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v2/issues/KEY/lenses."},
+		clikit.MigrationRow{Old: "dispatch finding", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v2/issues/KEY/nodes/NODE/findings."},
+		clikit.MigrationRow{Old: "dispatch risk", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v2/issues/KEY/risks."},
+		clikit.MigrationRow{Old: "dispatch constraint", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v2/issues/KEY/constraints."},
+		clikit.MigrationRow{Old: "dispatch constraints", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route GET /api/v2/issues/KEY/constraints."},
+		clikit.MigrationRow{Old: "dispatch pointer", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v2/issues/KEY/nodes/NODE/pointers."},
+		clikit.MigrationRow{Old: "dispatch lenses", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route GET /api/v2/lenses?on=NODE."},
+		clikit.MigrationRow{Old: "dispatch state", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route PUT /api/v2/issues/KEY/nodes/NODE/state."},
+		clikit.MigrationRow{Old: "dispatch settle", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route PUT /api/v2/issues/KEY/nodes/NODE/state and the state settled."},
+		clikit.MigrationRow{Old: "dispatch proposed", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route GET /api/v2/issues/KEY/nodes?state=proposed."},
+		clikit.MigrationRow{Old: "dispatch premortem-convert", Class: clikit.MigrationRetired, New: []string{"dispatch api"}, Note: "With the route POST /api/v1/issues/KEY/artifacts/SLUG/premortem-convert."},
+	)
 }
 
 func newAPICommand() *cobra.Command {

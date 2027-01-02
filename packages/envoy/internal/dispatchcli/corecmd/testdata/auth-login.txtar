@@ -7,14 +7,14 @@ fake-route broker POST /v1/oauth/device_authorization authorization.route
 fake-route broker POST /v1/oauth/token approved.route
 
 # leaf: auth login output
-exec $CLI_BINARY auth login --device --scope settings
+exec $CLI_BINARY auth login --device
 stdout 'Approved. Saved device credential login-example'
-stdout 'Approved Dispatch scopes: settings'
+stdout 'Approved Dispatch scopes: person'
 stderr 'Open https://example.test/approve and enter code E5F6'
 fake-fed broker stdout POST /v1/oauth/device_authorization
 
 # leaf: auth login json,whole
-exec $CLI_BINARY auth login --device --scope settings --json
+exec $CLI_BINARY auth login --device --scope person,p0,issue-create --json
 cmp stdout approved.json
 stderr 'Open https://example.test/approve and enter code E5F6'
 ! stdout '(E5F6|fixture-private)'
@@ -22,26 +22,30 @@ stderr 'Open https://example.test/approve and enter code E5F6'
 fake-fed broker stdout POST /v1/oauth/device_authorization
 
 # leaf: auth login fields
-exec $CLI_BINARY auth login --device --scope settings --fields credential_id
+exec $CLI_BINARY auth login --device --fields credential_id
 stdout '^login-example$'
 
 # leaf: auth login refused-field
 fake-mark broker
-exits 2 $CLI_BINARY auth login --device --scope settings --fields unknown --json
+exits 2 $CLI_BINARY auth login --device --fields unknown --json
 ! stdout .
 stderr '"code":"USAGE"'
+exits 2 $CLI_BINARY auth login --device --scope settings --json
+! stdout .
+stderr '"code":"USAGE"'
+stderr 'person, p0, issue-create'
 fake-idle broker
 
 # leaf: auth login stderr
 fake-route broker POST /v1/oauth/token denied.route
-exits 1 $CLI_BINARY auth login --device --scope settings --json
+exits 1 $CLI_BINARY auth login --device --json
 ! stdout .
 stderr 'the device login was denied'
 ! stderr 'fixture-private'
 
 # leaf: auth login old-forms
 fake-mark broker
-exits 2 $CLI_BINARY login --device --scope settings
+exits 2 $CLI_BINARY login --device
 ! stdout .
 stderr 'dispatch auth login'
 fake-idle broker
@@ -53,9 +57,9 @@ fake-idle broker
 -- approved.route --
 [{"body_file":"token.json","headers":{"Content-Type":["application/json"]}}]
 -- token.json --
-{"token_type":"DPoP","credential_id":"login-example","credential_expires_at":"2028-01-02T10:48:53Z","expires_in":120,"scope":"dispatch","dispatch_scopes":["settings"],"access_token":"fixture-private-access","refresh_token":"fixture-private-refresh"}
+{"token_type":"DPoP","credential_id":"login-example","credential_expires_at":"2028-01-02T10:48:53Z","expires_in":120,"scope":"dispatch","dispatch_scopes":["person"],"access_token":"fixture-private-access","refresh_token":"fixture-private-refresh"}
 -- approved.json --
-{"credential_id":"login-example","expires_at":"2028-01-02T10:48:53Z","scopes":["settings"]}
+{"credential_id":"login-example","expires_at":"2028-01-02T10:48:53Z","scopes":["person"]}
 -- denied.route --
 [{"status":400,"body_file":"denied.json","headers":{"Content-Type":["application/json"]}}]
 -- denied.json --

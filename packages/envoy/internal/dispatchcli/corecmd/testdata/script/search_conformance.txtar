@@ -33,6 +33,7 @@ fake-expect dispatch cold.json
 # leaf: search json
 dispatch-exit 0 search --query 'cache miss' --project DSP --json
 stdout 'DSP-2'
+fake-fed dispatch stdout GET /api/v2/openapi
 
 # leaf: search fields
 dispatch-exit 0 search cache miss --project DSP --fields id
