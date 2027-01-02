@@ -729,9 +729,12 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 
 func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 	t.Parallel()
-	for _, held := range []time.Duration{1500 * time.Millisecond, 2500 * time.Millisecond, 5 * time.Second} {
+	for _, held := range []time.Duration{0, 4500 * time.Millisecond, 7 * time.Second} {
 		t.Run("the project busy for "+held.String(), func(t *testing.T) {
 			w := newVectorArmWorld(t, "VACC")
+			if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			holder, err := w.database.Pool.Begin(context.Background())
 			if err != nil {
 				t.Fatal(err)
