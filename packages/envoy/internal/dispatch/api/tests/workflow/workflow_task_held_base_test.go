@@ -112,11 +112,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     it, 2m30s; the settler's own check after its commit finds the row of the base written, and
 //     the settler reads by 2m35s after its first read and sends join's delivery back.
 //   - write_just_after_a_step: half a second after the chain's step at 3m30s, GitHub's head of
-//     main goes back to the recorded base and the window reconcile writes that same base. Main's
-//     step comes later than the chain's by main's own settle times, so a write in that gap is read
-//     by main at its step and by the settler at the chain's next step, 7m30s. The settler reads by
-//     7m35s after its first read, at most one backoff step after main, and sends join's delivery
-//     back with main's verdict.
+//     main goes back to the recorded base and the window reconcile writes that same base. The
+//     settler reads that head at the chain's next step, 7m30s, by 7m35s after its first read, and
+//     sends join's delivery back, main's verdict. Main's steps come later than the chain's by
+//     main's own settle times, and main reads a write in that gap at its step, so the settler reads
+//     such a write at most one backoff step after main.
 //   - other_owed_states_publish: while the return waits and nothing moves, the issue's check sets
 //     lose their verification stamp at five minutes, so they are still to tell again (the mark a
 //     settle in parts leaves on heads it has not told), an owe that is not the held mark. They are
