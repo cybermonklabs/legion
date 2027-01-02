@@ -229,7 +229,6 @@ type writersRigOptions struct {
 	envoyURL    string
 	session     string
 	readers     []answersReader
-	atSend      bool
 }
 
 // writersRig drives one session's writers and reads its answers as each reader: read is each
@@ -269,7 +268,6 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsByLookup: options.atSend,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
@@ -1296,11 +1294,10 @@ func requireReplied(t *testing.T, session string, answer *httptest.ResponseRecor
 	}
 }
 
-func directMessageRows() []answersWriterRow {
-	var rows []answersWriterRow
-	for recorded, atSend := range map[string]bool{"commit": false, "send": true} {
-		rows = append(rows, answersWriterRow{name: "direct messages between the reads, with recipients recorded at the " + recorded, run: func(t *testing.T) {
-			rig := newWritersRig(t, writersRigOptions{atSend: atSend})
+func otherWriterRows() []answersWriterRow {
+	return []answersWriterRow{
+		{name: "direct messages between the reads", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
 			first := rig.DirectMessage(t, "Please look at the shard.", "btw")
 			rig.checkListing(t, "a direct message that the outbox has not published", first, true)
 			second := rig.DirectMessage(t, "And at the pool.", "btw")
@@ -1308,13 +1305,7 @@ func directMessageRows() []answersWriterRow {
 			rig.publishEveryEvent(t, "the outbox to publish both")
 			rig.checkListing(t, "both direct messages published", first, true)
 			rig.requireListed(t, rig.session, second, true)
-		}})
-	}
-	return rows
-}
-
-func otherWriterRows() []answersWriterRow {
-	return []answersWriterRow{
+		}},
 		{name: "the relay's 24-hour stop, on the clock the relay reads", run: func(t *testing.T) {
 			fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 			rig := newWritersRig(t, writersRigOptions{clock: fake})
@@ -2157,8 +2148,8 @@ func otherWriterRows() []answersWriterRow {
 
 // Each writer that can change a session's answers list in this build - a post's own write, the
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
-// successor's reply, the delivery sweep, the outbox's lookup path and adoption, the kept role
-// copy's expiry and the catch-up pass - driven through its real route or pass, keeps three
+// successor's reply, the delivery sweep, the outbox's adoption, the kept role copy's expiry and the
+// catch-up pass - driven through its real route or pass, keeps three
 // invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of
 // the one before. I1: the client's list after an after read is its list before it with the changed
@@ -2168,20 +2159,20 @@ func otherWriterRows() []answersWriterRow {
 // that read's since, which an after read named changed over its 7 days or which aged out with no
 // event. I2: a second after read with no write between names nothing, the catch-up pass run between
 // the two after reads, after the read that answered the cursor. Where the pass had not passed an
-// event when the cursor was answered - a lookup path's event, at the step that publishes it - the
-// second after read may name the event's item again, as the list holds it and with nothing
-// removed, and the third names nothing. An older build's event whose copy reached the session's
-// subject while it owes others holds every cursor's Unsettled until it is published, so until
-// then each after read may name its item again in the same way; once it is published the reads go
-// quiet as above. I3: after a step that leaves nothing in flight (nothingInFlight), the list List
-// reads as the current state decides it, a read with max_chars, holds the items of the full read's
-// list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
-// in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full
-// read after that setup, since the setup is no writer of this build, and so does a row that changes
-// its readers. The relay's settlements and the changes of an attempt have a test of their own, below.
+// event when the cursor was answered, the second after read may name the event's item again, as the
+// list holds it and with nothing removed, and the third names nothing. An older build's event whose
+// copy reached the session's subject while it owes others holds every cursor's Unsettled until it is
+// published, so until then each after read may name its item again in the same way; once it is
+// published the reads go quiet as above. I3: after a step that leaves nothing in flight
+// (nothingInFlight), the list List reads as the current state decides it, a read with max_chars,
+// holds the items of the full read's list as of its horizon (ListAsOf), from the same since, each
+// rendered the same. A row that stands in for an older build's data (an unmarked event, an attempt
+// with no intent) takes a fresh full read after that setup, since the setup is no writer of this
+// build, and so does a row that changes its readers. The relay's settlements and the changes of an
+// attempt have a test of their own, below.
 func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole(t *testing.T) {
 	t.Parallel()
-	eachWriterKeepsAfterReadsWhole(t, slices.Concat(directMessageRows(), otherWriterRows()))
+	eachWriterKeepsAfterReadsWhole(t, otherWriterRows())
 }
 
 // TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges holds the

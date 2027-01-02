@@ -431,61 +431,40 @@ func TestABatchOpensATryForEachRoleThatItSendsTo(t *testing.T) {
 func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	t.Parallel()
 
-	for _, atCommit := range []bool{false, true} {
-		for _, failedElsewhere := range []bool{false, true} {
-			for _, end := range []string{"age", "first refusal", "third keep"} {
-				t.Run(fmt.Sprintf("record at commit %t, another destination failed %t, %s", atCommit, failedElsewhere, end), func(t *testing.T) {
-					t.Parallel()
-					rig := newTriedRig(t, true)
-					if !atCommit {
-						rig.broker.LeaveRecipients()
-					}
-					event := rig.event(t)
-					first := rig.now()
-					if failedElsewhere {
-						rig.bus.topic = errLaneTakesNothing
-					}
-					switch end {
-					case "age":
-						rig.fail(t)
-						rig.pass(t)
-						rig.bus.topic = nil
-						rig.age(t, 73*time.Hour)
-						rig.pass(t)
-					case "first refusal":
-						rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "bad_request"})
-						rig.pass(t)
-						rig.bus.topic = nil
-						rig.pass(t)
-					case "third keep":
-						rig.keep(t)
-						rig.pass(t)
-						rig.bus.topic = nil
-						rig.pass(t)
-						rig.expireNewest(t, event, false)
-						rig.expireNewest(t, event, false)
-						rig.expireNewest(t, event, false)
-					}
-					rig.requireEventTold(t, event, first, notDelivered)
-				})
-			}
+	for _, failedElsewhere := range []bool{false, true} {
+		for _, end := range []string{"age", "first refusal", "third keep"} {
+			t.Run(fmt.Sprintf("another destination failed %t, %s", failedElsewhere, end), func(t *testing.T) {
+				t.Parallel()
+				rig := newTriedRig(t, true)
+				event := rig.event(t)
+				first := rig.now()
+				if failedElsewhere {
+					rig.bus.topic = errLaneTakesNothing
+				}
+				switch end {
+				case "age":
+					rig.fail(t)
+					rig.pass(t)
+					rig.bus.topic = nil
+					rig.age(t, 73*time.Hour)
+					rig.pass(t)
+				case "first refusal":
+					rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "bad_request"})
+					rig.pass(t)
+					rig.bus.topic = nil
+					rig.pass(t)
+				case "third keep":
+					rig.keep(t)
+					rig.pass(t)
+					rig.bus.topic = nil
+					rig.pass(t)
+					rig.expireNewest(t, event, false)
+					rig.expireNewest(t, event, false)
+					rig.expireNewest(t, event, false)
+				}
+				rig.requireEventTold(t, event, first, notDelivered)
+			})
 		}
-		t.Run(fmt.Sprintf("record at commit %t, an earlier attempt without a row", atCommit), func(t *testing.T) {
-			t.Parallel()
-			rig := newTriedRig(t, true)
-			if !atCommit {
-				rig.broker.LeaveRecipients()
-			}
-			event := rig.event(t)
-			rig.exec(t, `delete from event_recipients where event_id = $1`, event.ID)
-			rig.exec(t, `delete from event_recipients_written where event_id = $1`, event.ID)
-			rig.exec(t, `update event_delivery_state set attempt_count = 1 where id = $1`, event.ID)
-			rig.fail(t)
-			rig.pass(t)
-			rig.age(t, 73*time.Hour)
-			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
-		})
 	}
 
 	t.Run("another record changes the event after the batch read", func(t *testing.T) {
@@ -762,31 +741,23 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		})
 	})
 
-	for name, change := range map[string][]string{
-		"an event with no row": {`delete from event_recipients where event_id = $1`, `delete from event_recipients_written where event_id = $1`,
-			`update event_delivery_state set attempt_count = 1 where id = $1`},
-		"an older build's row": {`update event_recipients set first_try_unknown = true where event_id = $1`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newTriedRig(t, true)
-			event := rig.event(t)
-			for _, statement := range change {
-				rig.exec(t, statement, event.ID)
-			}
-			rig.fail(t)
-			first := rig.now()
-			rig.pass(t)
-			rig.requireTried(t, event, first, failure)
-			rig.age(t, 71*time.Hour)
-			rig.pass(t)
-			rig.requireOwed(t, event)
-			rig.requireTried(t, event, first, failure)
-			rig.age(t, 61*time.Minute)
-			rig.pass(t)
-			rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
-		})
-	}
+	t.Run("an older build's row", func(t *testing.T) {
+		t.Parallel()
+		rig := newTriedRig(t, true)
+		event := rig.event(t)
+		rig.exec(t, `update event_recipients set first_try_unknown = true where event_id = $1`, event.ID)
+		rig.fail(t)
+		first := rig.now()
+		rig.pass(t)
+		rig.requireTried(t, event, first, failure)
+		rig.age(t, 71*time.Hour)
+		rig.pass(t)
+		rig.requireOwed(t, event)
+		rig.requireTried(t, event, first, failure)
+		rig.age(t, 61*time.Minute)
+		rig.pass(t)
+		rig.requireEventTold(t, event, time.Time{}, mayBeThere, lookFirst)
+	})
 
 	t.Run("another destination failed before", func(t *testing.T) {
 		t.Parallel()

@@ -647,8 +647,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
   mention. The session that holds the issue's claim still gets the reply, and so does the session
-  the issue is routed to: as both stand when the reply is written, or, with
-  `DISPATCH_RECIPIENTS_AT_COMMIT=off`, when the outbox sends it. A later comment of the session in the thread rejoins it,
+  the issue is routed to: as both stand when the reply is written. A later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -659,9 +658,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session.
   The write records at the event's commit every session that the event goes to, whatever the reason.
-  With `DISPATCH_RECIPIENTS_AT_COMMIT=off` Dispatch instead reads the claim's holder and the route when it sends the copy.
   A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
-  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  An edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
   A role route's copy reaches whoever holds the role when the copy is delivered.
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,

@@ -4,9 +4,9 @@
 `publish_order_delivery.qnt` states which send waits for which over several owners and every kind of destination, what a refusal comes to and when an event is marked.
 `publish_order_role_service.qnt` states the sends through Envoy's role service, which the outbox uses where `Deps.RoleSender` is set.
 
-`tests/models/manifest.json` registers them as seven entries:
+`tests/models/manifest.json` registers them as five entries:
 
-- `publish-order`, `publish-order-small`, `publish-order-release`, `publish-order-handover` and `publish-order-lookup` are instances of the first module.
+- `publish-order`, `publish-order-small` and `publish-order-changes` are instances of the first module.
 
 - `publish-order-delivery` and `publish-order-role-service` are the other two.
 
@@ -37,26 +37,15 @@ The faults of a run are a rollback, a kill, a hold that runs out under a live ho
 
 ## Recipients
 
-- **Recorded at the commit** (`commit`). Every pass takes the same recipients, whatever a lookup finds.
+- **Recorded at the commit** (`commit`). Every pass takes the same recipients.
 
-- **Looked up** (`commitUnrecorded`). Each pass looks the recipients up again, and the answer can change between two passes (`changeLookup`).
-  This is every event while `DISPATCH_RECIPIENTS_AT_COMMIT` is off.
-
-- **A wake** (`changeWakes`). Each pass reads which issues wait, for recorded events too.
+- **A wake** (`changeWakes`). Each pass reads which issues wait.
   An issue that no longer waits when the marking pass reads gets no wake, and the model does not count that as a loss.
 
-- **Access** (`changeAccess`). Each pass asks whether a session's person may see the owner's project now, for recorded recipients too, and leaves the session's copy out if not (`leaveOutUnseenCopies`).
+- **Access** (`changeAccess`). Each pass asks whether a session's person may see the owner's project now, and leaves the session's copy out if not (`leaveOutUnseenCopies`).
   The event is then marked without that copy, and the model does not count that as a loss.
   One pass judges all events of an owner alike, so access that comes back keeps the order (`accessThatComesBackKeepsTheOrderTest`).
   Where the question gets no answer, the copy fails as a send with no answer does.
-
-`EARLIER` names the processes of the build that a release replaces.
-That build has the same rules for the hold, for batches and for events sent before.
-It does not ask for a session's access, and no instance with that build changes the access.
-It also looks up the recipients of every event, whatever the commit recorded.
-So the setting stays off until no process of that build is left, and the model has the same rule (`RECORDS`).
-Nothing in the server enforces it.
-With the setting off and the access unchanged the two builds act alike, so `publish-order-release` and `publish-order-handover` differ from `publish-order-small` only in their stops, their recipients and their planted fault.
 
 ## Properties
 
@@ -74,17 +63,10 @@ With the setting off and the access unchanged the two builds act alike, so `publ
 | `refusedIsFinal` | A copy that was refused for good is never delivered. |
 | `laneOrder`, `settledStored` | Each role gets an owner's events in order, and the service has each copy that settled. |
 
-Two of them are declared as violations, because the outbox breaks them today:
-
-- `inOrder` of `publish-order-lookup`.
-  A process sends the second event's session copy and is killed before its record.
-  The next process looks the recipients up again, finds the session for the first event too, and sends that copy after the second's (`aLaterLookupBreaksTheOrderTest`).
-  Recipients recorded at the commit keep the order over the same steps (`recordedRecipientsKeepTheOrderTest`).
-
-- `inOrder` of `publish-order-delivery`.
-  `handOverKept` lets an event settle when the handover of its kept copy failed and the connection answers a probe.
-  A later event's forward then passes the kept copy (`aFailedKeptHandoverLeavesAnOpenOrderFailureTest`).
-  The outbox's `doc.go` states this limit, and when it can occur.
+One of them is declared as a violation, because the outbox breaks it today: `inOrder` of `publish-order-delivery`.
+`handOverKept` lets an event settle when the handover of its kept copy failed and the connection answers a probe.
+A later event's forward then passes the kept copy (`aFailedKeptHandoverLeavesAnOpenOrderFailureTest`).
+The outbox's `doc.go` states this limit, and when it can occur.
 
 A repair of the outbox changes the model and the declaration with it.
 
@@ -107,9 +89,7 @@ The others are caught by the entry's searches.
 | `publish-order` | `mark-after-the-hold` | `nothingLost` | `markAfterTheHoldTest`, `stopAfterTheHoldTest` |
 | `publish-order` | `stop-marks-open-sends` | `nothingLost` | `stopMarksNoOpenSendTest` |
 | `publish-order-small` | `deferred-event-never-due`, at `deep` alone | `everyEventPublished` | |
-| `publish-order-release` | `recipients-recorded-beside-the-earlier-build` | `nothingLost` | `theEarlierBuildLooksRecipientsUpTest` |
-| `publish-order-handover` | `recipients-recorded-beside-the-earlier-build` | `strictOrder` | `aHandoverKeepsTheSessionsOrderTest` |
-| `publish-order-lookup` | `wake-left-out-of-the-settle` | `nothingLost` | `anEventSettlesWithItsWakeTest` |
+| `publish-order-changes` | `wake-left-out-of-the-settle` | `nothingLost` | `anEventSettlesWithItsWakeTest` |
 | `publish-order-delivery` | `role-forward-on-a-key-of-its-own` | `directOrder` | `aKnownHolderSharesTheSessionAndIntentKeyTest` |
 | `publish-order-delivery` | `sequence-outside-the-lock` | `directOrder` | `oneOwnerHasOneOpenTransactionTest` |
 | `publish-order-delivery` | `mark-before-each-answer` | `settledWhole` | `anEventIsMarkedAfterItsLastAnswerTest` |
@@ -129,12 +109,7 @@ The others are caught by the entry's searches.
 | `publish_order_small` | 2 events, 1 fault | The whole search of `publish-order-small` at `ci`. |
 | `publish_order_small_deep` | 3 events, 1 fault, 1 stop | Its whole search at `deep`. |
 | `publish_order_small_stop` | 2 events, 1 fault, 1 stop | `everyEventPublished` at `deep`. |
-| `publish_order_release` | 2 events, 1 fault, one process of the earlier build | The whole search of `publish-order-release` at `ci`. |
-| `publish_order_release_deep` | The same with 2 faults | Its whole search at `deep`. |
-| `publish_order_handover` | 2 events, 1 fault, 1 stop, one process of the earlier build | Random runs of `publish-order-handover` at `ci`, and its whole search at `deep`. |
-| `publish_order_handover_straight` | The same, straight to the end with no fault | Its witness at `ci`. |
-| `publish_order_lookup` | 2 events, 1 fault, a lookup, a wake and an access that change | Random runs of `publish-order-lookup`. |
-| `publish_order_lookup_straight` | The same, straight to the order that a lookup breaks | Its violation. |
+| `publish_order_changes` | 2 events, 1 fault, a wake and an access that change | Random runs of `publish-order-changes`. |
 | `publish_order_delivery_ci` | 3 events of 2 owners | Random runs of `publish-order-delivery`. |
 | `publish_order_role_service` | 2 events of 2 owners, 2 projects' roles | Random runs of `publish-order-role-service`. |
 | `publish_order_replay` | 5 events, 4 faults, batches of at least 3 | Traces for the replay. |
@@ -144,7 +119,7 @@ The others are caught by the entry's searches.
 | `publish_order_deadline_replay` | 4 faults, a batch and a single send that meet the hold's deadline first | Traces for the replay. |
 
 The outbox's shortest batch has three sends.
-The searches make a batch of two, so that few events reach it, but for `publish_order_lookup`, which makes none.
+The searches make a batch of two, so that few events reach it, but for `publish_order_changes`, which makes none.
 Three events for the session are the fewest that can make a fast batch of its copies, since the answer for a topic send frees one copy at a time.
 
 ## The replays
@@ -158,7 +133,6 @@ A replay fails where an archive is missing, holds another number of traces or be
 A stand-in for the stream gives each answer that the model gives, and a clock of its own tells each process whether it slept past its hold.
 The outbox may read two answers that are in from two destinations in either order, and the order decides whether the session's copies go as a batch, so after each answer that says that a copy is stored the test waits until the pass has read it.
 After each step the test compares what the outbox handed off, what the rows say and which events the outbox counts as sent before.
-The traces take turns between recipients recorded at the commit and recipients looked up.
 The test names the behaviours that its traces must hold, and fails if one is absent.
 Its Bazel target replays four traces at a time, each on a database of its own.
 
@@ -194,15 +168,14 @@ The listener's tests import no package of Dispatch, so the test takes two copies
 The outbox's own sends to a role are in the replay of the delivery paths.
 
 **Two builds.**
-No test here runs the earlier build, whose code is not in this package.
-What the model says of it comes from its source.
+No test here runs two builds.
 A test that runs two builds beside one stream can follow the model with this mapping:
 
 | In the model | In such a test |
 | --- | --- |
 | `p1`, `p2` | The two builds under one hold. Take over in both directions. |
-| `commit` | An event whose commit recorded its recipients. While the earlier build runs, no commit does. |
-| `commitUnrecorded`, `changeLookup`, `changeWakes` | An event without that record, and a change of its recipients or of the issues that wait, between two passes. |
+| `commit` | An event whose commit recorded its recipients. |
+| `changeWakes`, `changeAccess` | A change, between two passes, of the issues that wait or of who may see the project. |
 | `read`, `readHighest` | A pass, and the read of the highest event id after the take. |
 | `arrive`, `replicate`, `hear` | A message that reaches the stream, its commit and its answer. |
 | `fenceBatch`, and a send that `handOffs` fences | A process that was paused past its hold's deadline. |
@@ -242,19 +215,15 @@ The assumptions on NATS come from the source of the pinned nats-server.
   The delivery paths and the role service have several owners and one process.
 
 - The access of a session's person is in the core alone, and no replay changes it.
-  Only scripted runs check the order beside it, since `inOrder` of `publish-order-lookup` is a declared violation.
+  Random runs of `publish-order-changes` check the order beside it.
   `TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject` checks the outbox.
 
 - In the delivery paths each copy has an id of its own.
   A session's copy of a comment can go under the key of a mention of that comment, and is left out if that mention comes to the session (`decideUndecidedCopy`).
 
-- It has no recipient lookup that comes back incomplete, which holds the owner's later events back (`event.incomplete` in `plan_chains.go`).
-
 - It has no edit that waits for a mention that can still reach its session (`decideUndecidedCopy` in `intents_copy.go`).
 
 - It has no send without an answer that is released at once because the connection changed or its probe failed (`releaseUnacknowledged` in `publisher.go`): the models and the replays assume a standing connection.
-
-- It has no recipients that become fixed after the commit: `recordBatch` in `publisher.go` checks `event_recipients_written` for them, and `TestALateRecordLeavesAnEventSettledSinceItsReadOpen` covers that.
 
 - A pass has one record.
   The outbox records several owners in one statement, and some owners before the others have ended (`settleOwners`).
@@ -275,7 +244,7 @@ The assumptions on NATS come from the source of the pinned nats-server.
 
 ## The targets
 
-`tests/models/publish-order-ci-targets.txt` lists the 17 targets that run and typecheck these models and their replays.
+`tests/models/publish-order-ci-targets.txt` lists the 15 targets that run and typecheck these models and their replays.
 `//tests/models:publish_order_ci_selection_test` compares that list with what Bazel's dependency graph reaches from each input, and checks that it notices each declaration that is left out of a BUILD file.
 It checks the graph, not which targets a pull request selects.
 `.github/scripts/ci-required.py` selects the small tests of each changed package and has no rule for these targets, so a pull request that changes only the outbox does not run that check, and one that changes only `events`, `internal/bus`, `duty` or the delivery state's migrations runs none of these models and replays.

@@ -7,18 +7,12 @@ module publish_order {
   const STOPS: int            // how many orderly stops one run has at most
   const SECOND: Set[int]      // the events that also go to the second destination
   const MIN_BATCH: int        // the shortest run that goes as one fast batch
-  const EARLIER: Set[str]     // the processes of the build that a release replaces
-  const LOOKUP: Set[int]      // the events that a pass's own lookup sends to the second destination at first
   const DESTS: Set[str]       // the keys that a run sends to, TOPIC among them
 
   pure val TOPIC = "topic"      // the owner's topic, which every event goes to
   pure val SESSION = "session"  // the second destination, whose reader hears the topic too
   pure val WAKE = "wake"        // the topic of an issue that waits for the owner's
   pure val PROCESSES = Set("p1", "p2")
-
-  /// Whether a commit records its event's recipients. The earlier build does not read that record, so the setting stays
-  /// off until none of its processes is left.
-  pure val RECORDS: bool = EARLIER == Set()
 
   type Copy = { event: int, to: str }
 
@@ -65,8 +59,6 @@ module publish_order {
     marked: Set[int],         // published_at
     got: Set[Copy],           // published_destinations
     later: Set[int],          // next_attempt_at is still to come
-    unrecorded: Set[int],     // events whose commit recorded no recipients
-    lookup: Set[int],         // the events that a lookup sends to the second destination now
     wakes: Set[int],          // the events that an issue waits for now
     sees: bool,               // the session's person may see the owner's project now
     unseen: Set[int],         // the events that were marked by a pass that found that this person may not
@@ -99,23 +91,17 @@ module publish_order {
   pure def idsOf(events: Set[int], f: Flight): Set[Id] = events.map(e => idOf(f, e))
   pure def idSet(l: List[Id]): Set[Id] = l.indices().map(i => l[i])
 
-  /// The earlier build does not ask whether the session's person may see the project.
-  def finds(p: str): bool = rows.sees or EARLIER.contains(p)
-
-  def goesTo(p: str, e: int, d: str): bool =
+  def goesTo(e: int, d: str): bool =
     if (d == TOPIC) true
     else if (d == WAKE) rows.wakes.contains(e)
-    else if (not(finds(p))) false
-    else if (RECORDS and not(EARLIER.contains(p)) and not(rows.unrecorded.contains(e))) SECOND.contains(e)
-    else rows.lookup.contains(e)
+    else rows.sees and SECOND.contains(e)
 
-  def recipientsOf(p: str, events: Set[int]): Set[Copy] =
-    DESTS.map(d => copies(events.filter(e => goesTo(p, e, d)), d)).flatten()
+  def recipientsOf(events: Set[int]): Set[Copy] =
+    DESTS.map(d => copies(events.filter(e => goesTo(e, d)), d)).flatten()
 
   /// The copies that commits recorded.
   def recorded: Set[Copy] =
-    if (RECORDS) copies(rows.committed, TOPIC).union(copies(rows.committed.exclude(rows.unrecorded).intersect(SECOND), SESSION))
-    else Set()
+    copies(rows.committed, TOPIC).union(copies(rows.committed.intersect(SECOND), SESSION))
 
   pure def allOf(l: List[Copy]): Set[Copy] = l.indices().map(i => l[i])
 
@@ -178,22 +164,6 @@ module publish_order {
   action commit = all {
     rows.next <= EVENTS,
     rows' = { ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)) },
-    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
-  }
-
-  /// A commit that records no recipients: the setting is off, or the writer's build knows no such record.
-  action commitUnrecorded = all {
-    rows.next <= EVENTS,
-    rows' = {
-      ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)),
-      unrecorded: rows.unrecorded.union(Set(rows.next)),
-    },
-    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
-  }
-
-  action changeLookup(events: Set[int]): bool = all {
-    events.subseteq(1.to(EVENTS)), events != rows.lookup,
-    rows' = { ...rows, lookup: events },
     same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
   }
 
@@ -268,13 +238,13 @@ module publish_order {
     val q = process.get(p)
     val due = readable.exclude(rows.later)
     val alone = due.filter(e => e <= q.through or q.sent.contains(e))
-    def owes(e, d) = goesTo(p, e, d) and not(rows.got.contains({ event: e, to: d }))
+    def owes(e, d) = goesTo(e, d) and not(rows.got.contains({ event: e, to: d }))
     def heldBack(e, d) = readable.intersect(rows.later).exists(x => x < e and (owes(x, d) or owes(x, TOPIC)))
     all {
       mayRead(p), not(q.busy), due != Set(),
       process' = process.set(p, {
         ...q,
-        busy: true, due: due, recipients: recipientsOf(p, due), sees: finds(p),
+        busy: true, due: due, recipients: recipientsOf(due), sees: rows.sees,
         alone: DESTS.map(d => copies(alone, d)).flatten(),
         todo: DESTS.mapBy(d => due.filter(e => owes(e, d) and not(heldBack(e, d)))),
         has: rows.got.filter(c => due.contains(c.event)),
@@ -529,7 +499,7 @@ module publish_order {
   action init = all {
     rows' = {
       next: 1, committed: Set(), marked: Set(), got: Set(), later: Set(),
-      unrecorded: Set(), lookup: LOOKUP, wakes: Set(), sees: true, unseen: Set(), selected: Set(),
+      wakes: Set(), sees: true, unseen: Set(), selected: Set(),
     },
     hold' = { take: 1, live: true },
     process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
@@ -611,7 +581,7 @@ module publish_order {
 
 /// Three events that all go to the session too: the fewest that make a fast batch of its copies.
 module publish_order_ci {
-  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(1, 2, 3), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -625,7 +595,7 @@ module publish_order_ci {
 
 /// The witnesses of publish_order_ci: every event is published, by way of a batch for the session.
 module publish_order_ci_straight {
-  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(1, 2, 3), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = if (M::published) M::step else M::straightOn
   val published = M::published
@@ -634,7 +604,7 @@ module publish_order_ci_straight {
 
 /// Two faults, such as a hold that runs out and a lost leader, and a process that stops in order.
 module publish_order_deep {
-  import publish_order(EVENTS = 2, FAULTS = 2, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 2, FAULTS = 2, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -647,7 +617,7 @@ module publish_order_deep {
 
 /// One fault of any kind.
 module publish_order_small {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -660,70 +630,26 @@ module publish_order_small {
 
 /// The same with an orderly stop, for the property that every event is published in the end.
 module publish_order_small_stop {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
   temporal everyEventPublished = M::everyEventPublished
 }
 
 module publish_order_small_deep {
-  import publish_order(EVENTS = 3, FAULTS = 1, STOPS = 1, SECOND = Set(2, 3), MIN_BATCH = 2, EARLIER = Set(), LOOKUP = Set(2, 3), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 3, FAULTS = 1, STOPS = 1, SECOND = Set(2, 3), MIN_BATCH = 2, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
   val once = M::once
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
-  val published = M::published
-}
-
-/// A release: p1 runs the earlier build and p2 the new one. A commit would record the session for both events, and a
-/// lookup finds it for the second alone.
-module publish_order_release {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(1, 2), MIN_BATCH = 2, EARLIER = Set("p1"), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
-  action init = M::init
-  action step = M::step
-  val onlyCommitted = M::onlyCommitted
-  val once = M::once
-  val strictOrder = M::strictOrder
-  val nothingLost = M::nothingLost
-  val published = M::published
-}
-
-module publish_order_release_deep {
-  import publish_order(EVENTS = 2, FAULTS = 2, STOPS = 0, SECOND = Set(1, 2), MIN_BATCH = 2, EARLIER = Set("p1"), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
-  action init = M::init
-  action step = M::step
-  val onlyCommitted = M::onlyCommitted
-  val once = M::once
-  val strictOrder = M::strictOrder
-  val nothingLost = M::nothingLost
-  val published = M::published
-}
-
-/// The same release, in which a process can also stop in order and hand over.
-module publish_order_handover {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(1, 2), MIN_BATCH = 2, EARLIER = Set("p1"), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
-  action init = M::init
-  action step = M::step
-  val onlyCommitted = M::onlyCommitted
-  val once = M::once
-  val strictOrder = M::strictOrder
-  val nothingLost = M::nothingLost
-  val published = M::published
-}
-
-/// What publish_order_handover must reach: p1 publishes both events.
-module publish_order_handover_straight {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(1, 2), MIN_BATCH = 2, EARLIER = Set("p1"), LOOKUP = Set(2), DESTS = Set("topic", "session")) as M
-  action init = M::init
-  action step = if (M::published) M::step else M::straightOn
   val published = M::published
 }
 
 /// The outbox as it is built, whose shortest batch has three sends.
 module publish_order_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2, 3, 4, 5), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, DESTS = Set("topic", "session")) as M
   action init = M::init
   action step = M::step
 }
@@ -732,7 +658,7 @@ module publish_order_replay {
 /// random: one pass reads all five events, and the topic's answers for the first four come before
 /// the session's first.
 module publish_order_session_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2, 3, 4, 5), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, DESTS = Set("topic", "session")) as M
   action init = M::init
 
   action towardsTheBatch = {
@@ -758,7 +684,7 @@ module publish_order_session_replay {
 /// and p2 waits for its hold. p2's batch is stopped, a publish is refused beside an uncommitted copy of that batch, another
 /// has no answer, and the record fails. p2 loses the hold in its next pass, p1 loses it between two, and p2 is killed in one.
 module publish_order_fault_replay {
-  import publish_order(EVENTS = 5, FAULTS = 12, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2, 3, 4, 5), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 5, FAULTS = 12, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, DESTS = Set("topic", "session")) as M
   var at: int
   action init = all { M::init, at' = 0 }
 
@@ -817,7 +743,7 @@ module publish_order_fault_replay {
 /// message stored. p2's topic send of the third event fails while its session copy of the second is in flight, which the
 /// stream then stores and nothing records.
 module publish_order_deadline_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2, 3, 4, 5), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, DESTS = Set("topic", "session")) as M
   var at: int
   action init = all { M::init, at' = 0 }
 
@@ -858,7 +784,7 @@ module publish_order_deadline_replay {
 /// A stop between passes, a stop with open sends and a failed send before a third stop. The last
 /// pass leaves the failed session copy backed off and the topic copy cut off by the stop due at once.
 module publish_order_stop_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2, 3, 4, 5), DESTS = Set("topic", "session")) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, DESTS = Set("topic", "session")) as M
   action init = M::init
 
   action throughTheStops = {
@@ -883,14 +809,12 @@ module publish_order_stop_replay {
   action step = if (M::stops > 1) throughTheStops else M::step
 }
 
-/// Recipients that no commit recorded, so that each pass looks them up again, beside a wake for the first event's waiting
-/// issue and the access of the session's person to the project. All three can change between two passes.
-module publish_order_lookup {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session", "wake")) as M
+/// A wake for the first event's waiting issue, and the access of the session's person to the project. Both can change
+/// between two passes.
+module publish_order_changes {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(1, 2), MIN_BATCH = 3, DESTS = Set("topic", "session", "wake")) as M
   action init = M::init
   action step = any {
-    M::commitUnrecorded,
-    all { M::rows.next > 2, M::changeLookup(Set(1, 2)) },
     all { M::rows.committed != Set(), M::changeWakes(Set(1)) },
     all { M::rows.wakes != Set(), M::changeWakes(Set()) },
     all { M::rows.committed != Set(), M::changeAccess },
@@ -898,35 +822,6 @@ module publish_order_lookup {
   }
   val onlyCommitted = M::onlyCommitted
   val once = M::once
-  val inOrder = M::inOrder
-  val sessionInOrder = M::sessionInOrder
+  val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
-}
-
-/// Straight to the order that a lookup breaks: p1 sends the second event's session copy and is killed before its record,
-/// and p2's lookup then finds the session for the first event too.
-module publish_order_lookup_straight {
-  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session", "wake")) as M
-  var at: int
-  action init = all { M::init, at' = 0 }
-  action path =
-    if (at < 2) M::commitUnrecorded
-    else if (at == 2) M::read("p1")
-    else if (at == 3) M::arrive("p1", M::TOPIC)
-    else if (at == 4) M::replicate
-    else if (at == 5) M::hear("p1", M::TOPIC)
-    else if (at == 6) M::arrive("p1", M::TOPIC)
-    else if (at == 7) M::arrive("p1", M::SESSION)
-    else if (at == 8) M::replicate
-    else if (at == 9) M::kill("p1")
-    else if (at == 10) M::expire
-    else if (at == 11) M::changeLookup(Set(1, 2))
-    else if (at == 12) M::ask("p2")
-    else if (at == 13) M::readHighest("p2")
-    else if (at == 14) M::read("p2")
-    else if (at == 15) M::arrive("p2", M::SESSION)
-    else if (at == 16) M::replicate
-    else M::step
-  action step = all { path, at' = at + 1 }
-  val inOrder = M::inOrder
 }

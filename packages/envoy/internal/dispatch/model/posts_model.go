@@ -399,23 +399,18 @@ func MentionLeftToLaterReleaseSQL(row string) string {
 		or ` + mentionLaterAttemptSQL(row, laterReleaseSendsAloneSQL("later")) + `))`
 }
 
-// OwedTopicFamily and OwedAnySession are the two words of event_delivery.owed_keys that name no subject:
-// what an event still owes once the outbox's last record of it was written (recordBatch and
-// owedKeys in internal/dispatch/outbox). OwedTopicFamily is a send to the event's owner's topic
-// family, the notifications.dispatch. subjects of its issue, document or project, which reach
-// every session that follows them. OwedAnySession is the session an event whose recipient read
-// failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
-// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
-// is owed as notifications.agent.<session> - or a role's topic in the old form, which names no
-// project (contracts.RoleTopicPrefix), whichever form the copy goes on: a role route not reached
-// yet, whatever session holds the role - the holder is read when a copy asks (MentionCopyRolesSQL),
-// as the outbox reads it again at each batch, so a holder that changed between the record and the
-// copy is the one asked about.
-const (
-	OwedTopicFamily = "topic-family"
-	OwedAnySession  = "any-session"
-)
+// OwedTopicFamily is the one word of event_delivery.owed_keys that names no subject: what an event
+// still owes once the outbox's last record of it was written (recordBatch and owedKeys in
+// internal/dispatch/outbox). It is a send to the event's owner's topic family, the
+// notifications.dispatch. subjects of its issue, document or project, which reach every session
+// that follows them. Every other word is a subject: notifications.agent.<session>, a send to that
+// session, whichever form the copy goes on - a copy on Dispatch's form,
+// notifications.dispatch.agent.<project>.<session>, is owed as notifications.agent.<session> - or a
+// role's topic in the old form, which names no project (contracts.RoleTopicPrefix), whichever form
+// the copy goes on: a role route not reached yet, whatever session holds the role - the holder is
+// read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a
+// holder that changed between the record and the copy is the one asked about.
+const OwedTopicFamily = "topic-family"
 
 const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
@@ -426,9 +421,8 @@ const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.pay
 // doc names). It waits while an earlier event of the same owner - an issue, a document or a
 // project, spelled as the outbox orders an owner's events - is unpublished, is no pending
 // subscription command, and still owes a send that session may take before the copy: one to the
-// owner's topic family, which any session may follow and the outbox cannot know which do, one to
-// that very key, or one to a session its failed recipient read did not name (OwedAnySession). The
-// earliest such event is the one read. A role route an earlier event still owes holds the copy
+// owner's topic family, which any session may follow and the outbox cannot know which do, or one to
+// that very key. The earliest such event is the one read. A role route an earlier event still owes holds the copy
 // only when the role's holder is that session, which this statement cannot read:
 // MentionCopyRuleSQL reads MentionCopyRolesSQL's rows for those routes beside it, in the same
 // statement, when this one answers no row.
@@ -494,7 +488,7 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		  and (k.owed_keys is null
 		       or k.owed_seq is null
 		       or k.owed_seq < o.last_seq
-		       or k.owed_keys && array['` + OwedTopicFamily + `', '` + OwedAnySession + `', $2::text]::text[])
+		       or k.owed_keys && array['` + OwedTopicFamily + `', $2::text]::text[])
 		order by k.id
 		limit 1`
 

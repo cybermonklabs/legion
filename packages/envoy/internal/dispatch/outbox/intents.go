@@ -234,17 +234,17 @@ func intervalOf(bound time.Duration) string {
 // loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
 // and whether a later attempt has the place of each: a newer pending intent, which holds it back
 // (newerPendingIntentOf), or an attempt that delivered its mention (overtakenIntentOf).
-// An event's intents map is populated for every event_id that has at least one delivery_intents
-// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
-// that names nobody.
+// An event that has no delivery_intents row (pending or settled) has no entry: a build that wrote no
+// intents wrote it, or it names nobody.
 //
 // It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
 // stopped process left looks in its row as one that is on its way. So the batch reads this before
 // its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
 // before that send.
-func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64) (map[int64][]eventIntent, error) {
+	found := map[int64][]eventIntent{}
 	if len(eventIDs) == 0 {
-		return nil
+		return found, nil
 	}
 	sending := map[string]model.DeliveryIntent{}
 	relaying.addTo(sending)
@@ -257,39 +257,57 @@ func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingI
 		order by d.event_id, d.created_at, d.id
 	`, eventIDs)
 	if err != nil {
-		return fmt.Errorf("load the batch's delivery intents: %w", err)
+		return nil, fmt.Errorf("load the batch's delivery intents: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var leftToLater, pastBound, laterRelease bool
 		intent, err := scanIntent(rows, &leftToLater, &pastBound, &laterRelease)
 		if err != nil {
-			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
+			return nil, fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
 		intent.PastBound = pastBound
 		if intent.EventID == nil {
 			continue
 		}
 		eid := *intent.EventID
-		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
+		found[eid] = append(found[eid], eventIntent{
 			intent:       intent,
 			leftToLater:  leftToLater,
 			laterRelease: laterRelease,
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	relaying.addTo(sending)
 	for _, id := range eventIDs {
-		for index := range found.eventIntents[id] {
-			one := &found.eventIntents[id][index]
+		for index := range found[id] {
+			one := &found[id][index]
 			before, sent := sending[one.intent.ID]
 			if !sent {
 				before = one.intent
 			}
 			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
 		}
+	}
+	return found, nil
+}
+
+// readIntents reads the intents of those of events that can have one (loadEventIntents).
+func readIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, events []*batchEvent) error {
+	var carrying []int64
+	for _, item := range events {
+		if mayCarryIntents(item.event) || targetedMessage(item.event) {
+			carrying = append(carrying, item.event.ID)
+		}
+	}
+	found, err := loadEventIntents(ctx, db, relaying, carrying)
+	if err != nil {
+		return err
+	}
+	for _, item := range events {
+		item.intents = found[item.event.ID]
 	}
 	return nil
 }
