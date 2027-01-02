@@ -111,7 +111,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if recorded, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
 			return holderWrite{}, err
 		}
-		settled, written, err = attempts.failCarried(ctx, deps, tx, end, recorded, recorded.KeepFor == model.RoleServiceKeepFor.String())
+		settled, written, err = attempts.failCarried(ctx, deps, tx, end, recorded, false)
 		return written, err
 	}); err != nil {
 		return err

@@ -537,9 +537,6 @@ func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 		end.KeepFor = keptFor.String()
 	} else if !notice.NamesKeepFor() {
 		end.KeepFor = roleholder.KeptRoleWindow.String()
-		if notice.FinalReason != "" {
-			end.KeepFor = model.RoleServiceKeepFor.String()
-		}
 	}
 	switch notice.Cause {
 	case "":
