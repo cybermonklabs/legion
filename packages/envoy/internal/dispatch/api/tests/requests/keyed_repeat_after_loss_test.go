@@ -60,7 +60,7 @@ func requireARepeatShowsWhoLostTheProject(t *testing.T, version string) {
 		}
 	}
 	reworded, edited := later(`update asks set question = $2 where id = $1::uuid`), later(`update comments set body = $2 where id = $1::uuid`)
-	corrected, renamed := later(`update messages set body = $2 where id = $1::uuid`), later(`update artifacts set name = $2 where id = $1::uuid`)
+	renamed := later(`update artifacts set name = $2 where id = $1::uuid`)
 	answered := func(t *testing.T, id string) {
 		t.Helper()
 		apitest.RequireTaken(t, "answer the question", rig.AsPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/answer",
@@ -84,7 +84,7 @@ func requireARepeatShowsWhoLostTheProject(t *testing.T, version string) {
 		{name: "a question on a document, answered", path: onDocument + "/asks", body: question, later: answered},
 		{name: "a comment on an issue", path: onIssue + "/comments", body: remark, later: edited, keptToo: true},
 		{name: "a comment on a document", path: onDocument + "/comments", body: remark, later: edited, keptToo: true},
-		{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: corrected, keptToo: true},
+		{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: edited, keptToo: true},
 		{name: "a file on an issue", path: onIssue + "/artifacts", later: renamed},
 		{name: "a file of the project", path: version + "/projects/" + apitest.PrivateTestProject + "/artifacts", later: renamed},
 	}

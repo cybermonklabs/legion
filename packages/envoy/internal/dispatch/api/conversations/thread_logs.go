@@ -112,6 +112,7 @@ func commentThreadsPageText(page threadpage.Page) string {
 }
 
 func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Request) {
+	r = conversationkit.AsMessageRoute(r, true)
 	key := r.PathValue("key")
 	query := core.V2Query[messageThreadsV2Query](r)
 	page, err := query.Page()

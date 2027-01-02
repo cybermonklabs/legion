@@ -4711,8 +4711,9 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
 	cause := storetext.FarSideError(refusal.Error())
 	remedy := "The issue stays open until a later version of its plan, or a person, removes what Dispatch names."
 	if refusal.Code == "CLOSE_CHECK_FAILED" || refusal.Code == "CLOSE_CHECK_PENDING" {
-		remedy = "For each check Dispatch names, you can run the check and record its result yourself, " +
-			"or add a task with role design that waits for delivery, runs the check and records its result."
+		remedy = "For each check Dispatch names, record the observation of a CI job that ran its case at the tested commit; " +
+			"where no job can run it, run the check. Record the result yourself, or add a task with role design " +
+			"that waits for delivery and records it."
 	}
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"Dispatch did not close %s after its selected tasks finished. %s. %s "+

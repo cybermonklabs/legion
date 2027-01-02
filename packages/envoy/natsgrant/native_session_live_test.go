@@ -84,6 +84,7 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 	}
 	foreignSubscribes := []string{
 		"notifications.envoy.deliver.ses_a", "notifications.>", "_INBOX.>", "_INBOX_envoy" + own + ".>",
+		"_INBOX_envoy.>", "_INBOX_envoy.session.*.*.catchup.>", "envoy.live.session.>",
 		"_INBOX_envoy" + anotherSession + ".catchup.>", "_INBOX_envoy" + anotherContext + ".catchup.>",
 		"_INBOX_envoy" + anotherSession + ".roles.>", "_INBOX_envoy" + anotherContext + ".roles.>",
 		"envoy.live" + anotherSession, "envoy.live" + anotherContext, "envoy.catchup.v1.heartbeat" + own,
