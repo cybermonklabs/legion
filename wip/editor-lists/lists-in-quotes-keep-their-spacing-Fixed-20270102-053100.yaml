@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In a quote, Dispatch's page no longer spreads the items of a list apart when another list, a
+  quote or a footnote follows it. In a panel inside a quote, the same holds for other blocks.
+time: 2027-01-02T05:31:00Z
+custom:
+  Issue: INFRA-10563
