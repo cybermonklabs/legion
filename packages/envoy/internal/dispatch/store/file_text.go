@@ -70,6 +70,12 @@ func SearchedFileText(text string) string {
 	         from (select convert_to(left(%[1]s, %[2]d + 1), 'UTF8') as bytes offset 0) head) end)`, text, filetext.SearchLimit)
 }
 
+// FileTextIsCut is the SQL of whether a search reads only the first part of a file text, so that an
+// ask there can be open at its end.
+func FileTextIsCut(text string) string {
+	return fmt.Sprintf("octet_length(%s) > %d", text, filetext.SearchLimit)
+}
+
 // FileObjectOpener opens the object a file store holds under the hash sha: its body, which the
 // caller closes, and the length the store declares for it. documents.RunFileTextExtractor makes one
 // of the deployment's files.Store, or passes nil where none is configured. It is a function here
@@ -260,7 +266,7 @@ const (
 
 var queueOwedFileSearchItemsQuery = fmt.Sprintf(`
 	with newest as materialized (
-	  select o.artifact_id, f.owed_at, coalesce(least(octet_length(f.text), %[1]d), 0) as bytes
+	  select o.artifact_id, f.owed_at, least(coalesce(octet_length(f.text), 0), %[1]d) as bytes
 	    from file_text_search_owed o left join file_text f using (artifact_id)
 	   order by f.owed_at desc nulls last, o.artifact_id
 	   limit %[2]d

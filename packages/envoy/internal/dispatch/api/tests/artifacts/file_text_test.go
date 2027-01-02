@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -214,8 +215,21 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 	searchFinds("previousquince", raced, false)
 }
 
-// A file is replaced by a text that PostgreSQL's parser refuses, 150 KB of 1a@. The worker cannot write
-// its item, so the search finds the file by neither version, and the file stays queued. A third version
+// unreadableFileText is a text whose first 64 KiB end every batch that holds them: by its build,
+// PostgreSQL's parser either passes its stack on them at once or reads on past the statement_timeout.
+var unreadableFileText = strings.Repeat("1a@", 50_000)
+
+// withStatementsEndedSoon is a second store on database whose statements end after three seconds and not
+// after the role's thirty, so a batch that unreadableFileText holds up ends soon.
+func withStatementsEndedSoon(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "3000"
+	})
+}
+
+// A file is replaced by unreadableFileText. The worker cannot write its item, so the search finds the
+// file by neither version, and the file stays queued. A third version
 // that the parser reads is found once the worker's wait before the retry of the file is over.
 //
 // Negative control: a worker that moves the queue row alone leaves the first version's item, and the
@@ -226,14 +240,14 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
-	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	worker := search.SearchItemsWorkerForTest(withStatementsEndedSoon(t, database), nil, fake)
 	for _, version := range []struct {
 		text    string
 		written bool
 		found   map[string]bool
 	}{
 		{"the oldquokka of version one\n", true, map[string]bool{"oldquokka": true, "newquokka": false}},
-		{"the unreadquokka of version two " + strings.Repeat("1a@", 50_000), false, map[string]bool{"oldquokka": false, "unreadquokka": false}},
+		{"the unreadquokka of version two " + unreadableFileText, false, map[string]bool{"oldquokka": false, "unreadquokka": false}},
 		{"the newquokka of version three\n", true, map[string]bool{"oldquokka": false, "newquokka": true}},
 	} {
 		file, number := testserver.UploadFileVersion(t, handler, issue, "data.txt", "text/plain", []byte(version.text))
@@ -256,8 +270,8 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 	}
 }
 
-// TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow: a file is replaced by the text that PostgreSQL's parser
-// refuses, and another file and a comment are queued behind it. An open transaction holds the first
+// TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow: a file is replaced by unreadableFileText, and another
+// file and a comment are queued behind it. An open transaction holds the first
 // file's search item, as the write that moves a document to another project does until it commits. The
 // worker's pass cannot write the new item and passes over the old one: its queue rows go to the end,
 // and the other file and the comment are written in the same pass. Until the retry the search finds
@@ -272,7 +286,7 @@ func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
-	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	worker := search.SearchItemsWorkerForTest(withStatementsEndedSoon(t, database), nil, fake)
 	upload := func(name, text string) string {
 		t.Helper()
 		file, number := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
@@ -290,7 +304,7 @@ func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 		t.Fatalf("after its pass over the first version the worker asks to run again at %v, want a rest", next)
 	}
 
-	upload("held.txt", "the unreadquokka of version two "+strings.Repeat("1a@", 50_000))
+	upload("held.txt", "the unreadquokka of version two "+unreadableFileText)
 	other := upload("other.txt", "the numbat of another file\n")
 	execFileText(t, database, "write a comment behind the files", `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'About the wombat.')`, issue)
 	last := apitest.CountRows(t, database, `select max(id) from search_items_queue`)

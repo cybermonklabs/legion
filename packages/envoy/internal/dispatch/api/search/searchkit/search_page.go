@@ -171,9 +171,11 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-func searchRerankDocumentText(text string) string {
-	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d)",
-		text, searchHitRankChars, searchRerankPlanTaskOpening)
+var searchRerankFileCut = "exists (select from file_text f where f.artifact_id = r.artifact_id and f.state = 'text' and " + store.FileTextIsCut("f.text") + ")"
+
+func searchRerankDocumentText(text, cut string) string {
+	return fmt.Sprintf("search_document_text(regexp_replace(left(%[1]s, %[2]d), %[3]s), length(left(%[1]s, %[2]d + 1)) > %[2]d or %[4]s)",
+		text, searchHitRankChars, searchRerankPlanTaskOpening, cut)
 }
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
@@ -196,7 +198,8 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- specification as cut, so it takes out an ask the cut leaves open to the end of the cut, as it
     -- takes out every other one, and no part of it reaches the reranker, which reads an opening and
     -- at most one later passage. Its length is read on the characters up to one past the bound, and
-    -- the key and title or the name and slug before it do not count toward the bound.
+    -- the key and title or the name and slug before it do not count toward the bound. An uploaded
+    -- file's text comes cut to what its search item holds, so its stored text says whether it is longer.
   left join lateral (
     select case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
@@ -213,7 +216,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     end as rerank_text
     where r.position <= %[1]d
   ) indexed on true
-`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown"), searchRerankDocumentText("coalesce(txt.text, '')"))
+`, SearchRerankDepth, searchHitRankChars, searchRerankDocumentText("s.markdown", "false"), searchRerankDocumentText("coalesce(txt.text, '')", searchRerankFileCut))
 	}
 	statement := fmt.Sprintf(`page as (
   %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score

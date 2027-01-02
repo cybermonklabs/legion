@@ -20,8 +20,9 @@ const TextLimit = 1 << 20
 const SearchLimit = 64 << 10
 
 // Text says whether content is a text file and answers its file text where it is. A file is text
-// when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared: a declared type misses .jsonl, .py and files with no extension,
-// and http.DetectContentType reads 512 bytes only and calls Latin-1 text. The file text is the
+// when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared: a
+// declared type misses .jsonl, .py and files with no extension, and http.DetectContentType reads 512
+// bytes only and calls Latin-1 text. The file text is the
 // first TextLimit bytes, cut back to the end of the last whole character, so a character that
 // crosses the limit is left out whole. An empty file is text, with an empty text.
 func Text(content []byte) (string, bool) {
