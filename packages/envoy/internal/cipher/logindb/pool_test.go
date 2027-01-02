@@ -172,6 +172,16 @@ func TestAPoolOpensAllItsConnectionsAtTheStart(t *testing.T) {
 	})
 }
 
+func TestTheLoginsPoolsRunWithoutJIT(t *testing.T) {
+	t.Parallel()
+	login := open(t, storetest.DatabaseURL(t)+"&jit=on")
+	for name, pool := range map[string]*pgxpool.Pool{"the login's pool": login.Pool, "a pool of OpenPool": pathPool(t, login, 1)} {
+		var jit string
+		require.NoError(t, pool.QueryRow(t.Context(), `show jit`).Scan(&jit))
+		require.Equal(t, "off", jit, name)
+	}
+}
+
 func TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade(t *testing.T) {
 	t.Parallel()
 	var made trips
