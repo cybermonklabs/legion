@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -19,7 +19,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { api, type SubscriberList } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { Artifact, DispatchEvent, IssueDetails, Subscriber } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { activityDescription } from "../activity/activity-model";
 import { DocumentRuntime } from "../doc/runtime";

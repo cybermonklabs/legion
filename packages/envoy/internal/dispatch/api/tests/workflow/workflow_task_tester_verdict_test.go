@@ -212,15 +212,17 @@ func TestTaskTesterRefusedAndStaleReportsChangeNothingWithPassingChecks(t *testi
 			commit       string
 			status       int
 			code         string
+			names        []string
 		}{
 			{name: "invalid binding", run: current, binding: uuid.NewString(), caller: worker, status: http.StatusConflict, code: "RUN_REPORT_CONFLICT"},
 			{name: "wrong reporter", run: current, binding: binding, caller: intruder, status: http.StatusForbidden, code: "RUN_REPORT_FORBIDDEN"},
-			{name: "wrong commit", run: current, binding: binding, caller: worker, commit: apitest.LifecycleNextHead, status: http.StatusConflict, code: "RUN_REPORT_CONFLICT"},
+			{name: "wrong commit", run: current, binding: binding, caller: worker, commit: apitest.LifecycleNextHead, status: http.StatusConflict, code: "RUN_REPORT_CONFLICT",
+				names: []string{apitest.LifecycleNextHead, apitest.TaskWorkflowHead}},
 			{name: "another attempt's run", run: stale, binding: binding, caller: worker, status: http.StatusForbidden, code: "RUN_REPORT_FORBIDDEN"},
 		} {
 			sent := facts
 			sent.Commit = tc.commit
-			apitest.RequireRefused(t, f.Submit(t, tc.run, tc.binding, tc.caller, sent), tc.status, tc.code)
+			apitest.RequireRefused(t, f.Submit(t, tc.run, tc.binding, tc.caller, sent), tc.status, tc.code, tc.names...)
 			unchanged(tc.name + " " + evidence)
 		}
 		kept := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "keep the stale attempt's report "+evidence,
