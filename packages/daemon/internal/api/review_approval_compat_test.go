@@ -7,19 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cipheraddr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,10 +26,11 @@ import (
 )
 
 func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
+	cli := buildReviewApprovalCLI(t)
 	reviewWriteEnvironment(t)
 	const issue, repo = "LEGION-208", "acme/widgets"
 	const head = "2222222222222222222222222222222222222222"
-	for _, trial := range []string{"none", "repository", "pull request", "recover", "wrong reviewer", "wrong commit", "wrong direct credential", "missing credentials", "omitted head"} {
+	for _, trial := range []string{"none", "repository", "pull request", "recover", "wrong reviewer", "wrong commit", "wrong direct credential", "missing credentials", "omitted head", "historical assignment", "lost instructions"} {
 		t.Run(trial, func(t *testing.T) {
 			var sawTarget atomic.Bool
 			var writes, replacementWrites atomic.Int64
@@ -42,11 +39,18 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 			var replaced atomic.Bool
 			var review atomic.Pointer[string]
 			const actor = "BOT_original"
-			const directToken = "reviewer-fixture"
+			const directToken = cipheraddr.PlaceholderPrefix + "reviewer-fixture"
+			var directReads atomic.Int64
 			body := "Ship it." + "\n\n" + reviewFooter("ses_reviewer_"+issue, head, 1)
-			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			provider := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /repos/acme/widgets/pulls/42":
+					if trial == "historical assignment" {
+						sawTarget.Store(true)
+						fmt.Fprintf(w, `{"number":42,"state":"open","head":{"sha":%q,"repo":{"full_name":%q}},"base":{"repo":{"full_name":%q}}}`, head, repo, repo)
+						return
+					}
 					repositoryID, pullID := 301, 420
 					if sawTarget.Load() {
 						switch trial {
@@ -111,6 +115,7 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 						return
 					}
 					if strings.HasSuffix(r.Header.Get("Authorization"), " "+directToken) {
+						directReads.Add(1)
 						viewer := actor
 						switch trial {
 						case "repository", "pull request":
@@ -142,7 +147,8 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 					t.Errorf("unexpected provider request %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
 				}
-			}})
+			})
+			github := githubtest.Server(t, githubtest.Spec{Handle: provider})
 			var serverOpts Options
 			h, _, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 				opts.Tokens, opts.GitHubAPI = tokenSource{}, github
@@ -172,6 +178,15 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 			if assigned.Code != http.StatusOK || !sawTarget.Load() {
 				t.Fatalf("assignment status = %d %s; read provider identity = %t", assigned.Code, assigned.Body, sawTarget.Load())
 			}
+			if trial == "historical assignment" {
+				err := store.TransactScoped(ctx, pool, "restore the predecessor's assignment row", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `update issues set retained_review_assignment_history='{}'::jsonb where key=$1`, issue)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			submit := func() *httptest.ResponseRecorder {
 				reviewedHead := head
 				if trial == "omitted head" {
@@ -198,8 +213,30 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 				t.Errorf("approval changed provider or daemon state: %s", answer.Body)
 			}
 			message := refused(t, answer, http.StatusConflict, "REVIEW_APPROVAL_DIRECT_REQUIRED")
-			if trial == "omitted head" && strings.Contains(message, "gh approve-direct") {
-				t.Fatalf("an approval with no proved head returned direct instructions: %s", message)
+			if trial == "omitted head" || trial == "historical assignment" {
+				var pending int
+				if err := pool.QueryRow(ctx, `select count(*) from submitted_reviews where issue=$1`, issue).Scan(&pending); err != nil ||
+					pending != 0 || strings.Contains(message, "gh approve-direct") {
+					t.Fatalf("approval preparation recorded %d pending requests, error %v: %s", pending, err, message)
+				}
+				t.Logf("no instructions or pending authority for %s", trial)
+			}
+			if trial == "lost instructions" {
+				if !strings.Contains(message, "gh approve-direct") {
+					t.Fatalf("the lost response had no command: %s", message)
+				}
+				serverOpts.Now = func() time.Time { return time.Now().UTC().Add(3 * time.Minute) }
+				h.handler = NewServer("127.0.0.1", 8437, serverOpts).Handler
+				for range 2 {
+					refused(t, submit(), http.StatusConflict, "REVIEW_APPROVAL_UNCERTAIN")
+				}
+				if err := pool.QueryRow(ctx, `select (select count(*) from submitted_reviews where issue=$1 and review_id is not null),
+					(select count(*) from review_assignments where issue=$1)`, issue).Scan(&receipts, &assignments); err != nil ||
+					writes.Load() != 0 || directRequests.Load() != 0 || receipts != 0 || assignments != 1 {
+					t.Fatalf("the lost reply changed state: daemon writes=%d mutations=%d receipts=%d assignments=%d error=%v",
+						writes.Load(), directRequests.Load(), receipts, assignments, err)
+				}
+				t.Log("both retries refused with zero provider writes and the assignment open")
 			}
 			switch trial {
 			case "recover", "wrong reviewer", "wrong commit", "repository", "pull request", "wrong direct credential":
@@ -215,10 +252,10 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 				case "wrong direct credential":
 					wantRequests, wantDirectWrites = 0, 0
 				}
-				if err := runDirectApprovalInstructions(t, message, github, directToken); err == nil ||
-					directRequests.Load() != wantRequests || directWrites.Load() != wantDirectWrites {
-					t.Fatalf("the direct command returned %v, sent %d mutations and made %d writes; want an error and %d mutations, %d writes",
-						err, directRequests.Load(), directWrites.Load(), wantRequests, wantDirectWrites)
+				if err := cli.run(t, message, directToken, provider); err == nil ||
+					directReads.Load() != 1 || directRequests.Load() != wantRequests || directWrites.Load() != wantDirectWrites {
+					t.Fatalf("the managed command returned %v, confirmed %d identities, sent %d mutations and made %d writes; want an error, one identity query, %d mutations and %d writes",
+						err, directReads.Load(), directRequests.Load(), directWrites.Load(), wantRequests, wantDirectWrites)
 				}
 				if trial == "recover" {
 					down, err := migrations.WayBack(20270102054225)
@@ -265,56 +302,4 @@ func TestTheDaemonRefusesANewApprovalOfAnAssignedPull(t *testing.T) {
 			}
 		})
 	}
-}
-
-func runDirectApprovalInstructions(t *testing.T, message, endpoint, token string) error {
-	t.Helper()
-	_, command, found := strings.Cut(message, "\n")
-	if !found {
-		t.Fatal("the approval instructions have no command")
-	}
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	script := "#!/bin/sh\nexec \"$REVIEW_TEST_BINARY\" -test.run='^TestReviewApprovalGitHubCommandFixture$' -- \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
-	cmd.Env = append(os.Environ(), "PATH="+dir, "REVIEW_TEST_BINARY="+binary, "REVIEW_TEST_PROVIDER="+endpoint, "REVIEW_TEST_TOKEN="+token)
-	return cmd.Run()
-}
-
-func TestReviewApprovalGitHubCommandFixture(t *testing.T) {
-	endpoint := os.Getenv("REVIEW_TEST_PROVIDER")
-	if endpoint == "" {
-		return
-	}
-	direct := githubrest.Client{Token: os.Getenv("REVIEW_TEST_TOKEN"), API: githubrest.GraphQLEndpoint(endpoint)}
-	args := os.Args[slices.Index(os.Args, "--")+1:]
-	if len(args) != 7 || args[0] != "approve-direct" || args[1] != "acme/widgets" {
-		t.Fatalf("unexpected gh args: %v", args)
-	}
-	var answer struct {
-		Viewer struct{ ID string }
-		Node   struct {
-			ID, HeadRefOID, State string
-			Repository            struct{ ID string }
-		}
-	}
-	if err := direct.GraphQL(t.Context(), githubrest.ApprovalTargetQuery, map[string]any{"pull": args[4]}, &answer); err != nil {
-		t.Fatal(err)
-	}
-	if answer.Viewer.ID != args[2] || answer.Node.Repository.ID != args[3] || answer.Node.ID != args[4] ||
-		answer.Node.HeadRefOID != args[5] || answer.Node.State != "OPEN" {
-		t.Fatal("GitHub did not confirm the original reviewer or target")
-	}
-	if err := direct.GraphQL(t.Context(), githubrest.ApprovalMutation, map[string]any{
-		"owner": "acme", "pull": args[4], "head": args[5], "body": args[6],
-	}, nil); err != nil {
-		t.Fatal(err)
-	}
-	os.Exit(0)
 }

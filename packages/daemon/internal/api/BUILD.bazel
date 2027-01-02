@@ -8,6 +8,7 @@ SETTINGS_TLS_TESTS = [
 
 # keep
 REVIEW_PUBLIC_WRITE_TESTS = [
+    "TestTheDaemonRefusesANewApprovalOfAnAssignedPull",
     "TestReviewPublicWriteSharedCheck",
     "TestReviewPublicWriteKeepsDestinationAndReplay",
     "TestReviewPublicWriteSetupFailure",
@@ -137,7 +138,6 @@ go_test(
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
@@ -153,6 +153,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
@@ -171,6 +172,7 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -194,16 +196,23 @@ go_test(
 go_test_part(
     name = "api_review_public_write_test",
     size = "small",
-    timeout = "short",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
         anchored(REVIEW_PUBLIC_WRITE_TESTS),
     ],
-    deadline = 60,
+    data = ["//packages/daemon/cmd/legion"],
+    deadline = 120,
+    env = {"LEGION_TEST_REVIEW_CLI": "$(rlocationpath //packages/daemon/cmd/legion)"},
     services = ["postgres"],
+    shared = True,
     tags = ["x86_64"],
-    tools = ["jj"],
+    tools = [
+        "gh",
+        "git",
+        "jj",
+    ],
 )
 
 # keep
