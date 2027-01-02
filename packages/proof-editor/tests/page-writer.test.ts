@@ -151,17 +151,19 @@ test("a paragraph whose trial reading fails is written with its escapes", () => 
 
 test("a root handler of its own keeps the names of the footnotes through preparedRoot", () => {
   const text = "a \\[^b] **c** [^b] **(x)**&#x20BB7;**(y)**\n\n[^b]: k\n";
-  const writtenBy = (root: Handle) => {
+  const writtenBy = (root: Handle, document = text) => {
     const handlers = { ...markdownWriterSettings.handlers, root };
     const processor = unified()
       .use(remarkParse)
       .use(remarkGfm)
       .use(remarkStringify, { ...markdownWriterSettings, handlers });
-    return String(processor.processSync(text));
+    return String(processor.processSync(document));
   };
   expect(writtenBy(preparedRoot(defaultHandlers.root))).toBe(text);
   expect(writtenBy(preparedRoot(preparedRoot(defaultHandlers.root)))).toBe(text);
-  expect(() => writtenBy(defaultHandlers.root)).toThrow("preparedRoot");
+  for (const document of [text, "~~(x)~~&#x20BB7;\n"]) {
+    expect(() => writtenBy(defaultHandlers.root, document)).toThrow("preparedRoot");
+  }
 });
 
 const COMMENT_OPENS = '<span data-proof="comment" data-id="c1" data-by="user:alice">';
