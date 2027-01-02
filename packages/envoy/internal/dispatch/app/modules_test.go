@@ -193,6 +193,22 @@ func TestAServerNeverStartsWithAToolThatNoModuleServes(t *testing.T) {
 	}
 }
 
+// TestAComposedServerNeverStartsWithoutAReadThatAReadOfSeveralRecordsNames: the sets are left out, since
+// a server without a module of theirs refuses before it looks at the reads.
+func TestAComposedServerNeverStartsWithoutAReadThatAReadOfSeveralRecordsNames(t *testing.T) {
+	t.Parallel()
+	const want = "the read of several records names GET /api/v2/asks/{id}, a route the server does not hold"
+	leaving := slices.DeleteFunc(app.Modules(), func(module app.Module) bool { return module.Name == "asks" })
+	refusal := func() (refusal string) {
+		defer func() { refusal, _ = recover().(string) }()
+		app.BuildSets(leaving, nil, core.Deps{}).Mount(http.NewServeMux(), t.Context())
+		return ""
+	}()
+	if !strings.HasSuffix(refusal, want) {
+		t.Errorf("a server composed without the asks refused %q, want it to end %q", refusal, want)
+	}
+}
+
 func modulesWithout(address string) []app.Module {
 	leaving := app.Modules()
 	whole := leaving[0].Build

@@ -26,6 +26,7 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
 	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects"}
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		mux.Handle("GET /api/v2/asks/{id}", http.NotFoundHandler())
 		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
 	ctx.endedV2 = newEndedRoutes(map[string]string{

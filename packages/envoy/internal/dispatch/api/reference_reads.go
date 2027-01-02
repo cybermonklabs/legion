@@ -10,7 +10,7 @@ import (
 
 // referenceReadsMux is the mux of the single reads that a read of several records takes. Huma makes
 // the handler of a module's operation as it mounts it, so operationChain adds the reads that an
-// operation serves.
+// operation serves. A server that no module composes serves no operation, so it leaves those reads out.
 func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 	byName := make(map[string]core.ApiRoute, len(routes))
 	for _, route := range routes {
@@ -19,6 +19,9 @@ func referenceReadsMux(s *server, routes []core.ApiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, name := range referenceReadRoutes() {
 		route, held := byName[name]
+		if !held && s.Deps.Routes == nil {
+			continue
+		}
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the server does not hold")
 		}
