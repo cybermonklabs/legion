@@ -6,7 +6,7 @@ import "net/http"
 // OIDC token of a hosted job that one DISPATCH_HOSTED_CI_GRANTS grant admits, or whose grant does
 // not cover what it asks for. Its message names the rule the token or the grant failed, never a
 // claim's value or the token.
-var HostedCICallerRefused = v2Only("HOSTED_CI_CALLER_REFUSED", http.StatusForbidden, "The request's credential is no GitHub Actions OIDC token of a hosted job that one DISPATCH_HOSTED_CI_GRANTS grant admits, or the grant that admits it does not cover what the request names. The message names the failed rule, such as configured, event_name, ref, repository_id, read, census or producer, and never a claim's value.")
+var HostedCICallerRefused = internalOnly("HOSTED_CI_CALLER_REFUSED", http.StatusForbidden, "The request's credential is no GitHub Actions OIDC token of a hosted job that one DISPATCH_HOSTED_CI_GRANTS grant admits, or the grant that admits it does not cover what the request names. The message names the failed rule, such as configured, event_name, ref, repository_id, read, census or producer, and never a claim's value.")
 
 var (
 	// HostedCITokenMissing is a request to a hosted CI route that presents no bearer token shaped
