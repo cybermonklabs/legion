@@ -1,0 +1,5 @@
+kind: Fixed
+body: In a window narrower than 1280 px, a project's lists of open and done issues, and the two lists of issues on Priorities, go down to the foot of the page, as they do in a wider one. Before, 128 px stayed empty under them.
+time: 2027-01-02T02:25:00Z
+custom:
+  Issue: INFRA-10522

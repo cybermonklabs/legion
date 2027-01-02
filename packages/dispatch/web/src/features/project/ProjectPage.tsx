@@ -18,6 +18,7 @@ import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, TabRow } from "../../components/Tabs";
+import { TABLE_TO_FOOT_MARK } from "../../components/table-keys";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
@@ -116,7 +117,7 @@ function ProjectIssues({
           { count: counts.done, id: "done", label: "Done" },
         ]}
       />
-      <TabPanel value={view}>
+      <TabPanel {...TABLE_TO_FOOT_MARK} value={view}>
         <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
