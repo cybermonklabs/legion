@@ -14,7 +14,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
-import { useInHeldFoot } from "../threads/held-foot-context";
+import { useInHeldFoot, useReplyQuoteInFoot } from "../threads/held-foot-context";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
 import { ComposerFoot } from "./ComposerFoot";
@@ -66,6 +66,7 @@ export function ComposerHead({
   readonly title: string;
 }): ReactNode {
   const inHeldFoot = useInHeldFoot();
+  const quotedInFoot = useReplyQuoteInFoot();
   const quoted = compact ? undefined : anchor;
   return (
     <>
@@ -77,7 +78,7 @@ export function ComposerHead({
         sending={sending}
         standing={standing}
       >
-        {replyTo !== null && !(inHeldFoot && standing) && (
+        {replyTo !== null && !(inHeldFoot && standing && !quotedInFoot) && (
           <ReplyQuote
             agentNames={agentNames}
             author={replyTo.actor}

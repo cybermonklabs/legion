@@ -991,7 +991,7 @@ function CommentThreadBody({
         ) : (
           <StoredReplies key={`composer:${thread.thread_id}`} value={posts}>
             <PostReplyBox root={known}>
-              {(parent) => (
+              {(parent, sent) => (
                 <MentionComposer
                   box="inbox-thread-reply"
                   closed={issue.data !== undefined && issue.data.closed_at !== null}
@@ -1000,7 +1000,7 @@ function CommentThreadBody({
                   kind="comment"
                   mutationKey={threadSendKey(thread.thread_id)}
                   onClose={noReturn}
-                  onSent={noReturn}
+                  onSent={sent}
                   owner={owner}
                   readPending={root === undefined}
                   replyParent={parent}

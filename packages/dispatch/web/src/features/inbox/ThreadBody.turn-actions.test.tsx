@@ -6,9 +6,10 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { InHeldFoot } from "../threads/held-foot-context";
 import { ThreadBody, type TurnActions } from "./ThreadBody";
 import { ThreadPane } from "./ThreadPane";
 
@@ -177,13 +178,15 @@ test("the pane hands its turn actions to the thread it draws", async () => {
   expect(screen.getByText("Pin comment-1").closest("[data-inbox-turn-actions]")).not.toBeNull();
 });
 
-async function drawnOnPage(): Promise<HTMLElement> {
+async function drawnOnPage(inHeldFoot = false): Promise<HTMLElement> {
   serveThread();
   const { container } = render(
     <MemoryRouter>
       <QueryClientProvider client={client()}>
         <NoTooltips>
-          <ThreadBody thread={THREAD} />
+          <InHeldFoot value={inHeldFoot}>
+            <ThreadBody thread={THREAD} />
+          </InHeldFoot>
         </NoTooltips>
       </QueryClientProvider>
     </MemoryRouter>
@@ -196,6 +199,17 @@ function turnOf(container: HTMLElement, id: string): HTMLElement {
   const turn = container.querySelector<HTMLElement>(`[data-inbox-thread-turn="${id}"]`);
   if (turn === null) throw new Error(`the thread draws no turn ${id}`);
   return turn;
+}
+
+function replyOf(container: HTMLElement, id: string): HTMLElement {
+  return within(turnOf(container, id)).getByRole("button", { name: "Reply" });
+}
+
+function footBox(container: HTMLElement): HTMLTextAreaElement {
+  const field = within(container).getByRole("textbox", { name: "Reply" });
+  if (!(field instanceof HTMLTextAreaElement))
+    throw new Error("the box at the foot is no textarea");
+  return field;
 }
 
 function answered(container: HTMLElement): string {
@@ -214,33 +228,58 @@ test("the Inbox draws no Reply on the posts of a thread", async () => {
 test("on the one page a post's Reply makes the box answer that post, and a second press or Escape takes it back to the first post", async () => {
   const container = await drawnOnPage();
   const user = userEvent.setup();
-  const replyOf = (id: string) =>
-    within(turnOf(container, id)).getByRole("button", { name: "Reply" });
-  expect(replyOf("comment-1").hasAttribute("aria-label")).toBe(false);
-  expect(replyOf("comment-1").hasAttribute("title")).toBe(false);
+  expect(replyOf(container, "comment-1").hasAttribute("aria-label")).toBe(false);
+  expect(replyOf(container, "comment-1").hasAttribute("title")).toBe(false);
   expect(answered(container)).toBe("Replying to alice");
 
-  await user.click(replyOf("comment-2"));
+  await user.click(replyOf(container, "comment-2"));
+  expect(document.activeElement).toBe(footBox(container));
   await waitFor(() => expect(answered(container)).toBe("Replying to bob"));
-  await user.click(replyOf("comment-2"));
+  await user.click(replyOf(container, "comment-2"));
   await waitFor(() => expect(answered(container)).toBe("Replying to alice"));
 
-  await user.click(replyOf("comment-2"));
+  await user.click(replyOf(container, "comment-2"));
   await waitFor(() => expect(answered(container)).toBe("Replying to bob"));
-  await user.click(within(container).getByRole("textbox", { name: "Reply" }));
+  await user.click(footBox(container));
   await user.keyboard("{Escape}");
   await waitFor(() => expect(answered(container)).toBe("Replying to alice"));
 
   const createComment = spyOn(api, "createComment").mockResolvedValue(
-    comment("comment-3", "Thanks.", { reply_to: "comment-1" }) as never
+    comment("comment-3", "Thanks.", { answers: "comment-2", reply_to: "comment-1" }) as never
   );
   restores.push(createComment);
-  await user.click(replyOf("comment-2"));
-  await user.type(within(container).getByRole("textbox", { name: "Reply" }), "Thanks.");
+  await user.click(replyOf(container, "comment-2"));
+  await user.type(footBox(container), "Thanks.");
   await user.click(within(container).getByRole("button", { name: "Send" }));
   await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
   expect(createComment.mock.calls[0]?.[1]).toMatchObject({
     body: "Thanks.",
     reply_to: "comment-2",
   });
+  await waitFor(() => expect(answered(container)).toBe("Replying to alice"));
+  expect(footBox(container).value).toBe("");
+});
+
+test("in the held foot the box names a chosen post alone, and a refused send keeps the choice and the words", async () => {
+  const container = await drawnOnPage(true);
+  const user = userEvent.setup();
+  expect(answered(container)).toBe("");
+
+  await user.click(replyOf(container, "comment-2"));
+  expect(document.activeElement).toBe(footBox(container));
+  await waitFor(() => expect(answered(container)).toBe("Replying to bob"));
+  await user.click(replyOf(container, "comment-2"));
+  await waitFor(() => expect(answered(container)).toBe(""));
+
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(400, { code: "COMMENT_INPUT", error: "the comment was refused" })
+  );
+  restores.push(createComment);
+  await user.click(replyOf(container, "comment-2"));
+  await user.type(footBox(container), "Thanks.");
+  await user.click(within(container).getByRole("button", { name: "Send" }));
+  await screen.findByText("Couldn't send — the comment was refused");
+  expect(createComment.mock.calls[0]?.[1]).toMatchObject({ reply_to: "comment-2" });
+  expect(answered(container)).toBe("Replying to bob");
+  expect(footBox(container).value).toBe("Thanks.");
 });

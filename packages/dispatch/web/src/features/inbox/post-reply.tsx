@@ -1,13 +1,24 @@
 import type { CommentWithTrees } from "@legion/contracts";
 import { Button, CONTROL_ROW, PaletteScope } from "@legion/design/ui";
-import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { postDeletion } from "../refs/post-marks";
+import { ReplyQuoteInFoot } from "../threads/held-foot-context";
 
 interface PostReply {
   readonly back: () => void;
+  readonly box: RefObject<HTMLDivElement | null>;
   readonly choose: (id: string) => void;
   readonly chrome: Readonly<Record<string, string>>;
   readonly post: CommentWithTrees | undefined;
@@ -26,6 +37,7 @@ export function usePostReply(
   posts: readonly CommentWithTrees[]
 ): PostReply | null {
   const page = usePageWords();
+  const box = useRef<HTMLDivElement>(null);
   const [chosen, setChosen] = useState<Chosen>();
   const post =
     chosen?.thread === threadId
@@ -37,8 +49,11 @@ export function usePostReply(
         ? null
         : {
             back: () => setChosen(undefined),
-            choose: (id: string) =>
-              setChosen(id === post?.id ? undefined : { post: id, thread: threadId }),
+            box,
+            choose: (id: string) => {
+              setChosen(id === post?.id ? undefined : { post: id, thread: threadId });
+              box.current?.querySelector("textarea")?.focus();
+            },
             chrome: page.pageChrome,
             post,
             word: page.CONTROL_LABELS.reply,
@@ -72,31 +87,38 @@ export function PostReplyLine({
   );
 }
 
+function sentNowhere(): void {}
+
 export function PostReplyBox<Root>({
   children,
   root,
 }: {
-  readonly children: (parent: CommentWithTrees | Root) => ReactNode;
+  readonly children: (parent: CommentWithTrees | Root, sent: () => void) => ReactNode;
   readonly root: Root;
 }): ReactNode {
   const reply = useContext(PostReplyContext);
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const box = reply?.box;
   const back = reply?.post === undefined ? undefined : reply.back;
   useEffect(() => {
-    if (box === null || back === undefined) return;
+    if (box === undefined || back === undefined) return;
     const heard = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || inputMethodKey(event)) return;
-      if (!(event.target instanceof Node) || !box.contains(event.target)) return;
+      const element = box.current;
+      if (!(event.target instanceof Node) || element === null || !element.contains(event.target)) {
+        return;
+      }
       event.preventDefault();
       back();
     };
     document.addEventListener("keydown", heard);
     return () => document.removeEventListener("keydown", heard);
   }, [back, box]);
-  if (reply === null) return children(root);
+  if (reply === null) return children(root, sentNowhere);
   return (
-    <div className="contents" ref={setBox}>
-      {children(reply.post ?? root)}
+    <div className="contents" ref={reply.box}>
+      <ReplyQuoteInFoot value={reply.post !== undefined}>
+        {children(reply.post ?? root, reply.back)}
+      </ReplyQuoteInFoot>
     </div>
   );
 }

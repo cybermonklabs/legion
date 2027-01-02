@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  On the one issue page, a press on a post's Reply in Threads puts the cursor in the box at the foot
+  of the thread, so a phone opens its keyboard at once. While the box answers that post, the box
+  shows "Replying to" and the post's author; for the first post of the thread it shows nothing, as
+  before. After the server accepts the reply, the box answers the first post again. If the server
+  refuses it, the box keeps the words and still answers the chosen post.
+time: 2027-01-02T14:01:41Z
+custom:
+  Issue: INFRA-1253

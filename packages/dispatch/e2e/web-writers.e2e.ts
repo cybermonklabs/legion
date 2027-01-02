@@ -253,9 +253,18 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     const answerId = answer.id;
     const turn = shippedTurn(page, answerId);
     await expect(turn, "the agent's answer comes into its thread").toBeVisible();
-    await turn.getByRole("button", { exact: true, name: REPLY }).click();
     const box = shippedPane(page);
-    await box.getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("Thanks.");
+    const field = box.getByRole("textbox", { exact: true, name: REPLY_BOX });
+    const form = box
+      .locator("form")
+      .filter({ has: page.getByRole("textbox", { exact: true, name: REPLY_BOX }) });
+    const replyingTo = form.getByText(/^Replying to /);
+    await expect(form, "the pane draws one box at its foot").toHaveCount(1);
+    await expect(replyingTo, "the box names no post while it answers the first").toHaveCount(0);
+    await turn.getByRole("button", { exact: true, name: REPLY }).click();
+    await expect(field, "the press puts the focus in the box").toBeFocused();
+    await expect(replyingTo, "the box names the post it answers").toContainText(AGENT.title);
+    await field.fill("Thanks.");
     const replySent = posted(page, commentsPath);
     await box.getByRole("button", { exact: true, name: SEND }).click();
     const replyResponse = await replySent;
@@ -271,6 +280,14 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       mentions: (comment.mentions ?? []).map(({ target }) => target),
       replyTo: comment.reply_to,
     }).toEqual({ answers: answerId, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
+    await expect(replyingTo, "after the send the box answers the first post again").toHaveCount(0);
+    await field.fill("Noted.");
+    const nextSent = posted(page, commentsPath);
+    await box.getByRole("button", { exact: true, name: SEND }).click();
+    expect(
+      (await nextSent).request().postDataJSON(),
+      "the next reply answers the first post"
+    ).toMatchObject({ reply_to: root });
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {
     await alice.close();
