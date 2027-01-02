@@ -1,20 +1,45 @@
-import { CopyNote, useCopy } from "./copy";
+import type { MouseEvent } from "react";
+import { createPortal } from "react-dom";
+import { CopyResult, useCopy, useCopyHeard } from "./copy";
 import { IconButton } from "./IconButton";
-import { Tooltip } from "./Tooltip";
 
 export interface CopyButtonProps {
+  readonly className?: string;
+  readonly copiedMark?: boolean;
+  readonly failureIn?: Element | null;
   readonly label: string;
-  readonly text: string;
+  readonly text: string | ((event: MouseEvent<HTMLElement>) => string);
 }
 
-export function CopyButton({ label, text }: CopyButtonProps) {
-  const { copy, status } = useCopy(text);
+export function CopyButton({
+  className = "",
+  copiedMark = false,
+  failureIn,
+  label,
+  text,
+}: CopyButtonProps) {
+  const { copy, state, status } = useCopy();
+  useCopyHeard(state);
+  const marked = copiedMark && status === "copied";
+  const host = status === "failed" ? (failureIn ?? null) : null;
+  const note = (
+    <CopyResult className={host === null ? "ml-1" : ""} marked={copiedMark} state={state} />
+  );
   return (
-    <span className="relative inline-flex shrink-0 items-center">
-      <Tooltip label={label}>
-        <IconButton icon="copy" label={label} onClick={copy} pending={status === "pending"} />
-      </Tooltip>
-      <CopyNote className="pointer-events-none absolute end-0 top-full" status={status} />
-    </span>
+    <>
+      <span
+        className={`inline-flex shrink-0 items-center justify-center *:max-h-full *:max-w-full ${className}`}
+      >
+        <IconButton
+          data-copy-mark={marked ? "" : undefined}
+          icon={marked ? "check" : "copy"}
+          label={label}
+          onClick={(event) => copy(typeof text === "string" ? text : text(event), event)}
+          pending={state.pending}
+          title={label}
+        />
+      </span>
+      {host === null ? note : createPortal(note, host)}
+    </>
   );
 }

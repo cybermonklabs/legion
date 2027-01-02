@@ -1,5 +1,6 @@
 /** @stack real writes a reply and re-reads the thread; live event feed; lands in the document's
  *  live room */
+import { COPY_HEARD_ATTRIBUTE } from "@legion/design/ui";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -136,8 +137,12 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await handles.getByRole("menuitem", { name: "Copy session ID e2e-session" }).click();
-    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
+    const copyId = handles.getByRole("menuitem", { name: "Copy session ID e2e-session" });
+    await copyId.click();
+    await Promise.all([
+      expect(copyId.locator('[data-icon="check"]')).toBeVisible(),
+      expect(page.locator(`[${COPY_HEARD_ATTRIBUTE}]`)).toHaveText("Copied to the clipboard"),
+    ]);
     await handles.getByRole("menuitem", { name: "Copy session title e2e-session-title" }).click();
     await handles.getByRole("menuitem", { name: "Copy tmux target dev:4.7" }).click();
     await handles.getByRole("menuitem", { name: `Copy reference ${reference}` }).click();

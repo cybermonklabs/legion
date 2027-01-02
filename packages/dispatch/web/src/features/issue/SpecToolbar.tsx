@@ -1,10 +1,8 @@
-import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, CopyResult, useCopy, useCopyHeard, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import { successText } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import { useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -30,7 +28,8 @@ export function SpecToolbar({
   toolbar: DocumentToolbar;
   version: number | undefined;
 }): ReactNode {
-  const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
+  const { copy, state } = useCopy();
+  useCopyHeard(state);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const nameRefusal = isClosed ? CLOSED_ISSUE_VERSION_REFUSAL : undefined;
   const shown = version === undefined ? "" : String(version);
@@ -100,24 +99,13 @@ export function SpecToolbar({
         <>
           <Button
             aria-label="Copy link to block"
-            onClick={() => {
-              void toolbar.copyBlockLink().then(
-                (copied) => setCopyFeedback(copied ? "copied" : "failed"),
-                () => setCopyFeedback("failed")
-              );
-            }}
+            onClick={(event) => copy(toolbar.blockLink(), event)}
+            pending={state.pending}
             variant="ghost"
           >
             Copy link
           </Button>
-          {copyFeedback === undefined ? null : (
-            <span
-              className={`text-xs font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
-              role="status"
-            >
-              {copyFeedback === "copied" ? "Copied" : "Copy failed - select the text"}
-            </span>
-          )}
+          <CopyResult className="min-w-0 wrap-anywhere" state={state} />
         </>
       ) : (
         <Button onClick={() => onShowDiffChange(!showDiff)} variant="ghost">

@@ -1,4 +1,11 @@
-import { Icon, IconButton, PaletteScope, ToolbarButton, ToolbarGlyph } from "@legion/design/ui";
+import {
+  CopyResult,
+  Icon,
+  IconButton,
+  PaletteScope,
+  ToolbarButton,
+  ToolbarGlyph,
+} from "@legion/design/ui";
 import {
   Fragment,
   type KeyboardEvent,
@@ -11,7 +18,6 @@ import {
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { type MoreRowProps, PanelAction } from "./BarAction";
-import { CopyNote } from "./CopyNote";
 import { CONTROL, type ControlSize } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { armHandOff, armHeldControl } from "./focus-place";
@@ -19,7 +25,7 @@ import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";
 import { bringAnchorIntoSight } from "./panel-room";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
 const LABEL = "More";
@@ -34,7 +40,7 @@ function words({ children, copied, icon, label, refusal }: MoreRowProps): ReactN
       </span>
       {copied === undefined ? null : (
         <span className="ms-auto shrink-0">
-          <Icon name={copied === "copied" ? "check" : "copy"} />
+          <Icon name={copied.status === "copied" ? "check" : "copy"} />
         </span>
       )}
     </>
@@ -135,8 +141,10 @@ export function MoreMenu({
               >
                 {words(action)}
               </MoreMenuItem>
-              {copied === undefined ? null : (
-                <CopyNote className="block max-w-64 px-2 wrap-anywhere" marked status={copied} />
+              {copied?.status !== "failed" ? null : (
+                <PagePalette>
+                  <CopyResult className="block max-w-64 px-2 wrap-anywhere" state={copied} />
+                </PagePalette>
               )}
             </Fragment>
           );

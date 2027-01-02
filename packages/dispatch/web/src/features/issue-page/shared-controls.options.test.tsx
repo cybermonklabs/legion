@@ -16,6 +16,7 @@ import type {
   IssueDetails,
   UserIssueState,
 } from "@legion/contracts";
+import { CopyButton } from "@legion/design/ui";
 import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -45,7 +46,6 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { CopyButton } from "../../components/CopyButton";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -2508,7 +2508,7 @@ test("a copy pressed by Enter keeps the focus on its button", async () => {
             : { writeText: async () => Promise.reject(new Error("denied")) }
         );
         copied.length = 0;
-        const view = draw(<CopyButton value="CORE-1" what="issue key" />, surface);
+        const view = draw(<CopyButton label="Copy issue key CORE-1" text="CORE-1" />, surface);
         try {
           const scope = within(view.container);
           const button = scope.getByRole("button", { name: "Copy issue key CORE-1" });
@@ -2549,7 +2549,7 @@ test("a copy leaves a focus the reader moved elsewhere where it is", async () =>
       copied.length = 0;
       const view = draw(
         <>
-          <CopyButton value="CORE-1" what="issue key" />
+          <CopyButton label="Copy issue key CORE-1" text="CORE-1" />
           <button type="button">Elsewhere</button>
         </>,
         surface
@@ -2577,7 +2577,7 @@ test("a copy leaves a focus the reader moved elsewhere where it is", async () =>
   });
 });
 
-test("inside NoTooltips a copy pressed again by Enter while its write is out makes no second write", async () => {
+test("a copy pressed again by Enter while its write is out makes no second write", async () => {
   const user = userEvent.setup();
   const originalClipboard = navigator.clipboard;
   const writes: { resolve: () => void }[] = [];
@@ -2591,7 +2591,7 @@ test("inside NoTooltips a copy pressed again by Enter while its write is out mak
   try {
     for (const surface of ["inside", "outside"] as const) {
       writes.length = 0;
-      const view = draw(<CopyButton value="CORE-1" what="issue key" />, surface);
+      const view = draw(<CopyButton label="Copy issue key CORE-1" text="CORE-1" />, surface);
       try {
         const scope = within(view.container);
         const button = scope.getByRole("button", { name: "Copy issue key CORE-1" });
@@ -2600,23 +2600,17 @@ test("inside NoTooltips a copy pressed again by Enter while its write is out mak
         await waitFor(() => expect(writes).toHaveLength(1));
         await user.keyboard("{Enter}");
         await settleReads();
-        expect(writes).toHaveLength(surface === "inside" ? 1 : 2);
-        if (surface === "inside") {
-          expect(scope.queryByText("Copied")).toBeNull();
-          expect(document.activeElement).toBe(button);
-          expect(button.getAttribute("aria-disabled")).toBe("true");
-        } else {
-          expect(button.hasAttribute("aria-disabled")).toBe(false);
-        }
+        expect(writes).toHaveLength(1);
+        expect(scope.queryByText("Copied")).toBeNull();
+        expect(document.activeElement).toBe(button);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
         for (const write of writes) write.resolve();
         await scope.findByText("Copied");
         await waitFor(() => expect(button.hasAttribute("aria-disabled")).toBe(false));
-        if (surface === "inside") {
-          await user.keyboard("{Enter}");
-          await waitFor(() => expect(writes).toHaveLength(2));
-          expect(document.activeElement).toBe(button);
-          expect(button.getAttribute("aria-disabled")).toBe("true");
-        }
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(writes).toHaveLength(2));
+        expect(document.activeElement).toBe(button);
+        expect(button.getAttribute("aria-disabled")).toBe("true");
       } finally {
         for (const write of writes) write.resolve();
         undraw(view);

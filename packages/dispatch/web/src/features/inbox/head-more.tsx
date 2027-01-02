@@ -1,14 +1,13 @@
 import type { MyReplyRow } from "@legion/contracts";
-import { Button } from "@legion/design/ui";
+import { Button, CopyResult, useCopy, useCopyHeard } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { MoreRowProps } from "../../components/BarAction";
-import { CopyNote } from "../../components/CopyNote";
 import { firstFocusableIn } from "../../components/focus-place";
 import { type MenuSection, MoreMenu } from "../../components/MoreMenu";
+import { PagePalette } from "../../components/tooltips";
 import { observeStrip } from "../../hooks/observe-strip";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
@@ -87,7 +86,8 @@ export function AskMoreMenu({
   const [open, setOpen] = useState(false);
   const [away, setAway] = useState<readonly GivenWay[]>([]);
   const [copied, setCopied] = useState("");
-  const { copy, reset, status } = useCopyFeedback();
+  const { copy, reset, state, status } = useCopy();
+  useCopyHeard(state);
   const box = useRef<HTMLSpanElement>(null);
   const owner = useRef<HTMLAnchorElement>(null);
   const menuSection = useContext(HeadMenuSectionContext);
@@ -104,18 +104,24 @@ export function AskMoreMenu({
   const copyRow = (words: string, what: string, text: string): MoreRowProps => {
     const name = `Copy ${what} ${text}`;
     return {
-      copied: copied === name ? status : "idle",
+      copied: copied === name ? state : { pending: false, status: "idle" },
       label: words,
       name,
       onPress: () => {
-        reset();
+        if (copied !== name) reset();
         setCopied(name);
         copy(text);
       },
       stays: true,
     };
   };
-  const failed = typeof status === "object";
+  const refusal = status === "failed" ? refusalIn : null;
+  const note = (className = "") =>
+    open || status === "idle" ? null : (
+      <PagePalette>
+        <CopyResult className={className} state={state} />
+      </PagePalette>
+    );
   const copyReference =
     reference === undefined
       ? undefined
@@ -192,17 +198,13 @@ export function AskMoreMenu({
         )}
       </span>
       <span
-        aria-label="Reference copy status"
         // biome-ignore lint/plugin/literal-style: the head's lasting notes keep the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
-        role="status"
       >
-        {open || (failed && refusalIn !== null) ? null : <CopyNote status={status} />}
+        {refusal === null ? note() : null}
       </span>
-      {open || !failed || refusalIn === null
-        ? null
-        : createPortal(<CopyNote className="wrap-anywhere" status={status} />, refusalIn)}
+      {refusal === null ? null : createPortal(note("wrap-anywhere"), refusal)}
       {reviews === undefined || !reviewsOpen ? null : (
         <ReviewsDialog
           artifactId={reviews.artifactId}

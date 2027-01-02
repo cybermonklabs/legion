@@ -21,7 +21,8 @@ test("PlaceActions renders buttons and copy controls in the supplied order", asy
     fireEvent.click(assign);
     expect(press).toHaveBeenCalledTimes(1);
     fireEvent.click(copy);
-    expect(await screen.findByText("Copied")).toBeDefined();
+    expect(await screen.findByText("Copied to the clipboard")).toBeDefined();
+    expect(copy.querySelector("svg")?.getAttribute("data-icon")).toBe("check");
     expect(writeText.mock.calls).toEqual([["CORE-42"]]);
     expect(press).toHaveBeenCalledTimes(1);
   } finally {

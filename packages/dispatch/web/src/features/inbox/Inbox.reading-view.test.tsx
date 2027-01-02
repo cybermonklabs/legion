@@ -1968,12 +1968,51 @@ test("below the split width `1`-`9` and `y` on a focused ask row open it and act
     await user.keyboard("y");
     const next = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
-    expect(await within(next).findByText(/^(Copied|Copy failed - select the text)$/)).toBeTruthy();
+    expect(await within(next).findByText("Copied")).toBeTruthy();
   } finally {
     unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+test("below the split width `y` on a thread row leaves the focus on the row when the browser refuses the clipboard", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const threads = holdThreadsRead();
+  const refused = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+  const { execCommand } = document;
+  const boxes: (string | undefined)[] = [];
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: () => {
+      const box = document.querySelector<HTMLTextAreaElement>("[data-copy-fallback]");
+      box?.focus();
+      boxes.push(box?.value);
+      return true;
+    },
+  });
+  const { unmount } = renderInbox();
+  try {
+    await threads.land([replyRow("c1")]);
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    const row = shortRow("reply:c1");
+    act(() => row.focus());
+    await user.keyboard("y");
+    expect(await within(row).findByText("Copied")).toBeTruthy();
+    expect(boxes).toEqual(["dispatch://CORE-1/comment/c1"]);
+    expect(row).toHaveFocus();
+  } finally {
+    unmount();
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    refused.mockRestore();
+    threads.restore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
   }
 });
 

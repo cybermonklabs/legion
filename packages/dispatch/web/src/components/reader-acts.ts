@@ -1,8 +1,7 @@
+import { READER_ACTS } from "@legion/design/ui";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { watchFocusLeaving } from "../lib/roving";
-
-export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 
 export function abortOnReaderAct(then?: () => void): AbortController {
   const acts = new AbortController();

@@ -1,7 +1,6 @@
-import { ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
+import { type CopyState, ToolbarButton, type ToolbarGlyphValue } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import type { CopyStatus } from "../hooks/useCopyFeedback";
 import type { BarActionChoice, MoreRowChoice } from "./bar-action-choice";
 import { CONTROL, type ControlSize } from "./control-names";
 import { heldPress } from "./held-press";
@@ -16,7 +15,7 @@ export interface BarActionProps extends BarActionChoice {
 
 export interface MoreRowProps extends BarActionProps, MoreRowChoice {
   readonly children?: ReactNode;
-  readonly copied?: CopyStatus;
+  readonly copied?: CopyState;
   readonly id?: string;
   readonly stays?: boolean;
 }

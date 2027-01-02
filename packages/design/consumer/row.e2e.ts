@@ -577,7 +577,10 @@ test("the in-progress issue ring has 3:1 boundary contrast in both schemes", asy
   }
 });
 
-test("the copy action copies and says Copied in place", async ({ browserName, page }) => {
+test("the copy action copies, shows a mark in place and says Copied to a screen reader", async ({
+  browserName,
+  page,
+}) => {
   await page.addInitScript(() => {
     const clipboard = navigator.clipboard;
     const write = clipboard.writeText.bind(clipboard);
@@ -595,7 +598,8 @@ test("the copy action copies and says Copied in place", async ({ browserName, pa
   await copy.scrollIntoViewIfNeeded();
   const before = await box(copy);
   await copy.click();
-  await expect(row.getByText("Copied", { exact: true })).toBeVisible();
+  await expect(copy.locator('[data-icon="check"]')).toBeVisible();
+  await expect(page.locator("[data-copy-heard]")).toHaveText("Copied to the clipboard");
   await expect(page.locator("html")).toHaveAttribute("data-copied-text", COPY_TEXT);
   if (browserName === "chromium")
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(COPY_TEXT);

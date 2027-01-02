@@ -1,5 +1,5 @@
 import { PressButton } from "./Button";
-import { CopyNote, useCopy } from "./copy";
+import { CopyResult, useCopy, useCopyHeard } from "./copy";
 import { Icon } from "./Icon";
 
 export interface CopyWordsButtonProps {
@@ -10,14 +10,14 @@ export interface CopyWordsButtonProps {
 }
 
 export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonProps) {
-  const { copy, failedText, status } = useCopy(text);
-  const failed = status === "failed";
+  const { copy, state } = useCopy();
+  useCopyHeard(state);
   return (
     <span className="relative inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
       <PressButton
         aria-label={label}
-        onClick={copy}
-        pending={status === "pending"}
+        onClick={(event) => copy(text, event)}
+        pending={state.pending}
         square={false}
         title={label}
         variant="ghost"
@@ -28,17 +28,14 @@ export function CopyWordsButton({ label, marks, text, words }: CopyWordsButtonPr
           {words}
         </span>
       </PressButton>
-      <CopyNote
+      <CopyResult
         className={
-          failed
-            ? ""
+          state.status === "failed"
+            ? "min-w-0 wrap-anywhere"
             : "pointer-events-none absolute end-0 top-[calc(100%-0.5rem)] z-10 rounded-sm bg-surface px-1 leading-none md:top-[calc(100%-0.25rem)]"
         }
-        status={status}
+        state={state}
       />
-      {failed ? (
-        <code className="min-w-0 font-mono text-xs wrap-anywhere select-all">{failedText}</code>
-      ) : null}
     </span>
   );
 }

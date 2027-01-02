@@ -5659,7 +5659,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await copyId.focus();
       await page.keyboard.press("Enter");
       await expect(
-        facts.getByRole("status").filter({ hasText: "Copied" }),
+        facts.getByText("Copied", { exact: true }),
         "a copy from the asker's handles says nothing"
       ).toBeVisible();
       await expect(copyId, "a copy from the asker's handles took the focus").toBeFocused();
@@ -5728,12 +5728,13 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
           const button = facts.getByRole("button", { name: new RegExp(`^${copy}`) });
           const part = button.locator("..");
           await button.click();
-          const note = part.getByRole("status");
-          await expect(note).toHaveText(says);
+          const note = part.getByText(says === "Copied" ? /^Copied$/ : /^Copy failed - /);
+          await expect(note).toBeVisible();
           const said = `at ${width} px ${hasTouch ? "by touch" : "with a mouse"} with a font of ${font} px, "${says}" of "${copy.trim()}"`;
           expect.soft(await wordsUnder(note), said).toEqual([]);
           if (says === "Copied") continue;
-          expect.soft(await wordsUnder(part.locator("code")), `${said}, its text`).toEqual([]);
+          const past = await note.evaluate((box) => box.scrollWidth - box.clientWidth);
+          expect.soft(past, `${said}, its text runs out of the note`).toBe(0);
         }
       }
     } finally {

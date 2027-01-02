@@ -8,7 +8,7 @@ import {
   type Subscriber,
 } from "@legion/contracts";
 import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
-import { Button, Chip, ChipText, IconButton } from "@legion/design/ui";
+import { Button, Chip, ChipText, CopyButton, IconButton } from "@legion/design/ui";
 import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -16,7 +16,6 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
-import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityControl, PriorityEditor } from "../../components/list/priority";
@@ -415,8 +414,8 @@ const MOUNTS: readonly Mount[] = [
     name: "CopyButton, copied and refused",
     node: () => (
       <>
-        <CopyButton value="session-1" what="session ID" />
-        <CopyButton value="CORE-1" what="issue key" />
+        <CopyButton label="Copy session ID session-1" text="session-1" />
+        <CopyButton label="Copy issue key CORE-1" text="CORE-1" />
       </>
     ),
     settle: async (view, user) => {
@@ -435,7 +434,7 @@ const MOUNTS: readonly Mount[] = [
         within(view.container).getByRole("button", { name: "Copy issue key CORE-1" })
       );
       await within(view.container).findByText("Copied");
-      await within(view.container).findByText(/Copy failed/);
+      await within(view.container).findByText(/Copy failed -/);
     },
   },
   {

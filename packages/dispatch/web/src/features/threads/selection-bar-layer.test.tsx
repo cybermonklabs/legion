@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { Dialog, DialogPopup } from "@legion/design/ui";
+import { copyText, Dialog, DialogPopup } from "@legion/design/ui";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -7,7 +7,6 @@ import { type ReactNode, useRef } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { copyText } from "../../lib/clipboard";
 import { type QuoteTarget, useQuoteTarget } from "./quote-reply";
 import { SelectedWordsBar, stepAsideFromSelection } from "./SelectedWordsBar";
 

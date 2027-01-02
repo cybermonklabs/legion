@@ -10,6 +10,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { copyText } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -33,7 +34,6 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useUserPreference } from "../../hooks/userPreference";
-import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { type IssueStatus, issueStatuses } from "../../lib/issue-status";
 import { usePageAddress } from "../../lib/page-address";

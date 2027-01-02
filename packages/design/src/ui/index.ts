@@ -39,6 +39,15 @@ export {
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
+  COPY_FALLBACK_ATTRIBUTE,
+  COPY_HEARD_ATTRIBUTE,
+  CopyResult,
+  type CopyState,
+  copyText,
+  useCopy,
+  useCopyHeard,
+} from "./copy";
+export {
   Dialog,
   DialogClose,
   type DialogCloseProps,
@@ -151,6 +160,7 @@ export {
 export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { READER_ACTS } from "./reader-acts";
 export {
   SEARCH_HINT_ROOM,
   SEARCH_ROW_SIDES,

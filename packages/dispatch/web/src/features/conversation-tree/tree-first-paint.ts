@@ -1,8 +1,8 @@
+import { READER_ACTS } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import { READER_ACTS } from "../../components/reader-acts";
 import { movesTheReader, thePageMovedIt } from "../../lib/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";

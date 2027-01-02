@@ -66,7 +66,6 @@ import { useTooltips } from "../../components/tooltips";
 import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { copyText } from "../../lib/clipboard";
 import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
 import {
   dangerText,
@@ -245,7 +244,7 @@ export interface DocumentToolbar {
   pending: ShownPending | undefined;
   isNamingVersion: boolean;
   requestNamedVersion(): void;
-  copyBlockLink(): Promise<boolean>;
+  blockLink(): string | undefined;
   versions: Version[];
   versionCount?: number | undefined;
   approvedVersion?: number | undefined;
@@ -726,14 +725,12 @@ export function ProofDocument({
     [blockAsks]
   );
 
-  const copyBlockLink = useCallback(async (): Promise<boolean> => {
+  const blockLink = useCallback(() => {
     const blockId = editorRef.current?.blockIdAtSelection();
     if (blockId === null || blockId === undefined) {
-      return false;
+      return undefined;
     }
-    return copyText(
-      `${window.location.origin}${window.location.pathname}${blockFragment(blockId)}`
-    );
+    return `${window.location.origin}${window.location.pathname}${blockFragment(blockId)}`;
   }, []);
   const whenSent = useCallback(
     (timeoutMs: number): Promise<void> => pendingWaiter.whenSent(artifact.id, timeoutMs),
@@ -873,7 +870,7 @@ export function ProofDocument({
       artifactId: artifact.id,
       connection,
       pending: shownPending,
-      copyBlockLink,
+      blockLink,
       isNamingVersion,
       requestNamedVersion,
       versions,
@@ -884,7 +881,7 @@ export function ProofDocument({
     artifact.id,
     connection,
     shownPending,
-    copyBlockLink,
+    blockLink,
     isNamingVersion,
     onToolbarChange,
     page,

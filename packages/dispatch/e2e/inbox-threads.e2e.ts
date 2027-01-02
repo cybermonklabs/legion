@@ -1,5 +1,7 @@
 /** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
  *  a recording answers with the cancelled entry */
+import { COPY_FALLBACK_ATTRIBUTE } from "@legion/design/ui";
+
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
@@ -415,15 +417,15 @@ for (const host of ["split pane", "drawer"] as const) {
     await more.click();
     await expect(copy).toBeVisible();
     await expectCopyFallbackFits(failure);
-    await page.evaluate(() => {
+    await page.evaluate((fallback) => {
       document.execCommand = () => {
         document.body.toggleAttribute(
           "data-test-copy-fallback-focused",
-          document.activeElement?.hasAttribute("data-copy-fallback") === true
+          document.activeElement?.hasAttribute(fallback) === true
         );
         return false;
       };
-    });
+    }, COPY_FALLBACK_ATTRIBUTE);
     await copy.click();
     await expect(page.locator("body")).toHaveAttribute("data-test-copy-fallback-focused", "");
     await expect(copy).toBeFocused();

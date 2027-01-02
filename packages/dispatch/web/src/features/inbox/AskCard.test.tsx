@@ -12,6 +12,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "@legion/contracts";
+import { COPY_HEARD_ATTRIBUTE } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
@@ -3176,15 +3177,28 @@ test("Open page in the head's More opens an agent in the workspace from inside t
   }
 });
 
-for (const { outcome, tone, words, works } of [
-  { outcome: "finished", tone: successText, words: "Copied", works: true },
-  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
+for (const { heard, outcome, tone, words, works } of [
+  {
+    heard: "Copied to the clipboard",
+    outcome: "finished",
+    tone: successText,
+    words: "Copied",
+    works: true,
+  },
+  {
+    heard: "Copy failed",
+    outcome: "failed",
+    tone: dangerText,
+    words: "Copy failed - planner",
+    works: false,
+  },
 ] as const) {
   test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
     const user = userEvent.setup();
     const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
       if (!works) throw new Error("Clipboard denied");
     });
+    document.querySelector(`[${COPY_HEARD_ATTRIBUTE}]`)?.remove();
     const { view } = renderCard(
       <AskMoreMenu
         label="Ship it?"
@@ -3195,34 +3209,71 @@ for (const { outcome, tone, words, works } of [
       />
     );
     const page = within(document.body);
-    const inHead = () => within(view.container).queryByText(words, { ignore: "code" });
-    const said = (place: HTMLElement) =>
-      place.querySelector("[data-copy-status]")?.textContent ?? place.textContent;
     try {
       const more = view.getByRole("button", { name: "More" });
-      const status = view.getByRole("status", { name: "Reference copy status" });
+      const box = view.container.querySelector("[data-ask-copy-status]");
+      const line = document.querySelector(`[${COPY_HEARD_ATTRIBUTE}]`);
+      expect(line).toBeEmptyDOMElement();
       await user.click(more);
       const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
       expect(row).toHaveAttribute("title", "Copy session ID planner");
-      await user.click(row);
       const menu = page.getByRole("menu", { name: "More" });
-      await waitFor(() => expect(said(menu)).toBe(words));
+      await user.click(row);
+      await waitFor(() => expect(line?.textContent).toBe(heard));
+      expect(box).toBeEmptyDOMElement();
+      const inMenu = menu.querySelector("[data-copy-status]");
+      expect(inMenu?.textContent).toBe(works ? undefined : words);
+      expect(inMenu?.getAttribute("data-palette") ?? null).toBeNull();
       expect(row).toHaveFocus();
-      expect(inHead()).toBeNull();
-      expect(status).toBeEmptyDOMElement();
       await user.keyboard("{Escape}");
       expect(page.queryByRole("menu")).toBeNull();
       expect(more).toHaveFocus();
-      expect(said(status)).toBe(words);
-      const note = status.querySelector("[data-copy-status]");
+      const note = box?.querySelector("[data-copy-status]");
+      expect(note?.textContent).toBe(words);
       expect(note).toHaveClass("text-xs", "font-medium", tone);
       expect(note).not.toHaveClass("max-w-64");
+      expect(note).not.toHaveAttribute("role");
     } finally {
       write.mockRestore();
       view.unmount();
     }
   });
 }
+
+test("the text of a failed copy in the head's More stays while its row copies again, and goes at the press of another row", async () => {
+  const user = userEvent.setup();
+  const { promise: unanswered } = Promise.withResolvers<void>();
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementationOnce(async () => {
+    throw new Error("Clipboard denied");
+  });
+  write.mockImplementation(() => unanswered);
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={{ id: "planner", title: "Plans" }}
+    />
+  );
+  const page = within(document.body);
+  const note = () => page.getByRole("menu").querySelector("[data-copy-status]");
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+    await user.click(row);
+    await waitFor(() => expect(note()).toHaveTextContent("Copy failed - planner"));
+    await user.click(row);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(note()).toHaveTextContent("Copy failed - planner");
+    await user.click(page.getByRole("menuitem", { name: "Copy session title Plans" }));
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(note()).toBeNull();
+  } finally {
+    write.mockRestore();
+    view.unmount();
+  }
+});
 
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, useCopy } from "@legion/design/ui";
 import { editText } from "@legion/proof-editor/pending-rows";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import {
@@ -19,7 +19,6 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -177,10 +176,10 @@ function KeptEditEntry({
   const [discarding, setDiscarding] = useState(false);
   const discardHeld = useHeldThroughAnswer(discarding);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
-  const { copy, status } = useCopyFeedback();
+  const { copy, status } = useCopy();
   const { insertedText, insertsText } = entry.summary;
   const copySaid =
-    typeof status === "object"
+    status === "failed"
       ? "This text could not be copied: select it above and copy it yourself."
       : status === "copied"
         ? "Copied"
@@ -229,9 +228,7 @@ function KeptEditEntry({
         {insertsText ? (
           <>
             <p
-              className={`text-xs ${
-                typeof status === "object" ? dangerText : textSecondaryOnSurface
-              }`}
+              className={`text-xs ${status === "failed" ? dangerText : textSecondaryOnSurface}`}
               role="status"
             >
               {copySaid}
