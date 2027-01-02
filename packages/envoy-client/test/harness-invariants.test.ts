@@ -1023,6 +1023,7 @@ describe("a limit that a guide names", () => {
         readonly acts?: readonly ScheduleEntry[];
         readonly beat?: boolean;
         readonly hosts?: Observation["hosts"];
+        readonly sent?: readonly Arrival[];
       } = {}
     ) => {
       const { acts = [start("p2"), named], beat = false } = parts;
@@ -1041,6 +1042,7 @@ describe("a limit that a guide names", () => {
           call(2, "p1", "subscribe", [BASE]),
           ...(beat ? [call(3, "p2", "subscribe", [BASE, WIDE])] : []),
           call(calls, "p2", "unsubscribe", [BASE, WIDE]),
+          ...(parts.sent ?? []),
         ],
         row: { topics: [AGENT, BRAVO] },
         hosts: parts.hosts ?? [],
@@ -1058,6 +1060,13 @@ describe("a limit that a guide names", () => {
         acts: [start("p2"), named, act("follow", "p2", 3, [BRAVO], { named: [BRAVO] })],
       }),
       registeredSince: ended({ beat: true }),
+      leftByTheAskedOneToo: ended({
+        hosts: restarted,
+        sent: [call(4, "p1", "subscribe", [AGENT]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
+      putBackAndThenLeft: ended({
+        sent: [call(4, "p1", "subscribe", [BASE]), call(5, "p1", "unsubscribe", [BASE, WIDE])],
+      }),
     }).toEqual({
       unread: [],
       unreadAndRestarted: [],
@@ -1065,6 +1074,8 @@ describe("a limit that a guide names", () => {
       startedAfterTheAsk: LOST,
       followedSince: LOST,
       registeredSince: LOST,
+      leftByTheAskedOneToo: [],
+      putBackAndThenLeft: LOST,
     });
   });
 

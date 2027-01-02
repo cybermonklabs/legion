@@ -619,11 +619,23 @@ export const OTHER_ASK_UNREAD: NamedLimit = {
     "Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.",
   invariants: ["followed-survives", "restart-follows-user"],
   covers: ({ schedule, log }, follow, topic) => {
-    const off = lastApplied(log, "unsubscribe", topic);
-    if (follow.kind !== "follow" || off === undefined) return false;
+    const last = lastApplied(log, "unsubscribe", topic)?.appliedAt;
+    if (follow.kind !== "follow" || last === undefined) return false;
+    const since = Math.max(
+      0,
+      ...log
+        .filter((arrival) => arrival.op === "subscribe" && names(arrival, topic))
+        .map(({ appliedAt = 0 }) => appliedAt)
+        .filter((at) => at < last)
+    );
+    const offs = log.filter(
+      (arrival) =>
+        appliedRemoval(arrival) && names(arrival, topic) && (arrival.appliedAt ?? 0) > since
+    );
     return schedule.some((entry, position) => {
-      if (entry.kind !== "unfollow" || entry.process !== off.process) return false;
-      if (position < follow.position || off.index < entry.calls) return false;
+      if (entry.kind !== "unfollow" || position < follow.position) return false;
+      if (!offs.some((off) => off.process === entry.process && off.index >= entry.calls))
+        return false;
       const hasReadSince = (act: Act | Removal, since: number): boolean =>
         schedule
           .slice(since, position)
