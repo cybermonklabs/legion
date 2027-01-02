@@ -194,7 +194,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	if offer != "" {
 		c.add(replayKey{kind: replayOffer, name: offer}, w.answerCause(i, offer), i)
 	}
-	if take, _ := w.botTake(i); take.Unread == "" && offer == "" {
+	if take, _ := w.botTake(i); take.Unread == "" && offer == "" || w.queueAlone(i) {
 		return
 	}
 	for _, k := range slices.Sorted(maps.Keys(w.reach[i])) {
