@@ -18,7 +18,6 @@ go_library(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/ciphertest/brokercontract",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/dpopproof",
