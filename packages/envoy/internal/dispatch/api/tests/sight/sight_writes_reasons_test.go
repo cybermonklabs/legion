@@ -273,6 +273,7 @@ var sightWriteParts = map[string]int{
 	"DELETE /api/v2/issues/{key}/claim":                                      2,
 	"POST /api/v1/issues/{key}/claim":                                        2,
 	"PUT /api/v2/issues/{key}/claim":                                         2,
+	"PUT /api/v2/issues/{key}/claim-plan":                                    1,
 	"POST /api/v2/issues/{key}/close":                                        1,
 	"POST /api/v1/issues/{key}/comments":                                     2,
 	"POST /api/v2/issues/{key}/comments":                                     2,
