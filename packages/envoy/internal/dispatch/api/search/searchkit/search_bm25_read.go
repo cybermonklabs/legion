@@ -102,18 +102,16 @@ func pickBM25Candidates(ctx context.Context, tx pgx.Tx, parameters SearchParamet
 			read.broadened = true
 		}
 	}
-	batch := &pgx.Batch{}
 	if len(parameters.ownKeys) > 0 {
 		text := parameters.Text
 		if read.broadened {
 			text = searchBroadenedSnippetQuery(read.engine.ranked)
 		}
-		batch.Queue(searchNamedMeetingSQL, text, parameters.ownKeys, access.VisibilityArgument(parameters.Viewer)).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&read.namedMeeting)
-		})
+		if err := tx.QueryRow(ctx, searchNamedMeetingSQL, text, parameters.ownKeys, access.VisibilityArgument(parameters.Viewer)).Scan(&read.namedMeeting); err != nil {
+			return searchBM25Read{path: read.path}, fmt.Errorf("read which named issues meet the search: %w", err)
+		}
 	}
-	store.QueueExec(batch, "reset the read's settings", reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now())))
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if _, err := tx.Exec(ctx, reset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	read.deadline = deadline
