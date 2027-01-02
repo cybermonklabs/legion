@@ -115,10 +115,10 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
 // decode 400 INVALID_QUERY, and its handler never runs. A row whose request Huma reads
-// (ApiRoute.HumaReads) answers the same, and keeps its own handler in the walk, since Huma refuses
-// the query inside it. Every row of kind answers runs its handler
-// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
-// runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// (ApiRoute.HumaReads) answers a query that does not decode 400 INVALID_INPUT, and is asked at the
+// mounted server, since Huma refuses the query inside the handler that the server gives the row.
+// Every row of kind answers runs its handler once, with the cut on its context, rounded down to the
+// microsecond; sent again with no as_of, it runs its handler with no cut. The test identity records the person it resolves, a write, and the
 // cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
 // (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
 // as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
@@ -130,7 +130,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	mountedServer, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
@@ -166,16 +166,21 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
-		if !route.HumaReads {
-			route.Handler = recorder.Handler
+		route.Handler = recorder.Handler
+		chain := http.Handler(api.ServerRouteHandlerForTest(served, route))
+		if route.HumaReads {
+			chain = mountedServer
 		}
-		chain := api.ServerRouteHandlerForTest(served, route)
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
-			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
+			unreadable := apicode.InvalidQuery
+			if route.HumaReads {
+				unreadable = apicode.InvalidInput
+			}
+			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), unreadable, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)
