@@ -11,14 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// respellCandidate is a block whose text moved and may still be what the index recorded for it: in the spelling of
-// another renderer version, or with another state of a question.
 type respellCandidate struct {
-	block              pmdoc.BlockOffset
-	body, sum, excerpt string
-	storedAt           int
-	// otherRenderer says that another renderer version stored the version storedAt, and alone that the text of the
-	// block can be read without the text around it.
+	block                pmdoc.BlockOffset
+	body, sum, excerpt   string
+	storedAt             int
 	otherRenderer, alone bool
 }
 
@@ -50,8 +46,6 @@ func KeptVersions(ctx context.Context, q store.Queryer, artifactID, markdown str
 	return versionOf, nil
 }
 
-// aloneCandidates keeps the candidates whose text can be read alone: another spelling of a block inside an untyped
-// block, such as a list, depends on that block. The state of a question does not.
 func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) []respellCandidate {
 	kept := candidates[:0]
 	untypedEnd, next := -1, 0

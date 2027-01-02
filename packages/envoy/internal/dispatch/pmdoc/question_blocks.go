@@ -76,11 +76,6 @@ func WithoutAskState(markdown string) string {
 	return bare.String()
 }
 
-// scanBlocks reads markdown's blocks line by line, as QuestionBlocks describes, and answers the
-// scan it leaves: the question blocks it found always, and, where valuesOf is given, the range of
-// each attribute of an ask opener that it names for the opener's type. The ranges cost the scan the
-// byte offset of each line and a map per opener. The offsets count the byte order mark the scan
-// reads past.
 func scanBlocks(markdown string, valuesOf func(typeName string) []string) *blockScan {
 	unmarked, mark := text.WithoutLeadingMark(markdown)
 	lines := strings.Split(unmarked, "\n")
@@ -135,9 +130,6 @@ func frontMatterFence(line string) bool {
 }
 
 type blockScan struct {
-	// lines is the markdown's lines past its front matter, and index the one being read. starts
-	// is the byte offset of each of them in the markdown, which only a scan that records the
-	// ranges of attributes holds (scanBlocks).
 	lines                             []string
 	starts                            []int
 	index                             int
@@ -147,10 +139,8 @@ type blockScan struct {
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
 	waitingTypes                      map[string]bool
-	// valuesOf names the attributes of an ask opener whose ranges this scan records in values, in
-	// byte order.
-	valuesOf func(typeName string) []string
-	values   []attributeValue
+	valuesOf                          func(typeName string) []string
+	values                            []attributeValue
 }
 
 type attributeValue struct {
@@ -568,10 +558,6 @@ func (scan *blockScan) record(attrs BlockValues) {
 // (AnswerAttributeSpans).
 var askAnswerAttributes = [...]string{"selected", "answer"}
 
-// recordValues records the byte range in the markdown of each attribute that valuesOf names of the
-// ask opener the scan just read: spans holds each value's range in the line as the parser passed
-// it, at is where that text starts in the line, and the line's own offset is the scan's
-// (blockScan.starts). The ranges of one line go in byte order, so the whole list is in byte order.
 func (scan *blockScan) recordValues(typeName string, at int, spans map[string][2]int) {
 	if scan.valuesOf == nil {
 		return

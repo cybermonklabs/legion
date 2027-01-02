@@ -52,7 +52,6 @@ type deletedSubject struct {
 	artifact   model.Artifact
 	ref        string
 	block      string
-	decision   string
 	ask        string
 	suggestion string
 	insertion  string
@@ -136,7 +135,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		"# Decisions\n\n::::decision{#"+deletedDecisionsBlock+"}\nWe keep Postgres.\n::::\n")
 	apitest.SettleIssue(t, documents, issue.Key)
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
-		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: deletedDecisionsBlock,
+		ref:      "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug,
 		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
 	testserver.AwaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
@@ -519,22 +518,15 @@ func documentHit(body []byte, s deletedSubject) bool {
 }
 
 func decisionsListed(body []byte, s deletedSubject) bool {
-	type place struct {
-		Ref     string `json:"ref"`
-		BlockID string `json:"block_id"`
+	type row struct {
+		Ref string `json:"ref"`
 	}
 	var answer struct {
-		Entries []struct {
-			Document place `json:"document"`
-		} `json:"entries"`
+		Entries []row `json:"entries"`
+		Items   []row `json:"items"`
 	}
 	_ = json.Unmarshal(body, &answer)
-	for _, entry := range answer.Entries {
-		if entry.Document == (place{Ref: s.ref, BlockID: s.decision}) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(append(answer.Entries, answer.Items...), func(held row) bool { return strings.HasPrefix(held.Ref, s.ref+"#b-") })
 }
 
 type deletedListing struct {

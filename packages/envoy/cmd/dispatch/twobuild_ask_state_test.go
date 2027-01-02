@@ -145,7 +145,6 @@ func (s *questionsScene) approve(t *testing.T, p *dispatchProcess, version int) 
 	}
 }
 
-// saveTheSameWords has p save every document once where only a comment's mark is new.
 func (s *questionsScene) saveTheSameWords(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	for _, document := range s.documents {
@@ -224,8 +223,6 @@ func (s *questionsScene) requireAnswered(t *testing.T, when string, document *qu
 	}
 }
 
-// edit types one paragraph on side and requires that the notice of the edit and the event of a named version name that
-// paragraph, and that neither they nor the comparison with the version before name a question.
 func (s *questionsScene) edit(t *testing.T, side documentSide, document *questionsDocument, before int) int {
 	t.Helper()
 	paragraph := "Typed on the " + side.name + "."

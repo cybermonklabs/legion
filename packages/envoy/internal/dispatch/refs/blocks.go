@@ -668,15 +668,6 @@ func (b *BlockIndexing) indexedNodes(blocks []pmdoc.BlockOffset) versionNodes {
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes versionNodes, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = index.unindexed()
-	// The blocks whose text this version changed (new, changed or restored), and those it
-	// deleted. held is each block's row as the indexing leaves it, which a later indexing of the
-	// document in this transaction plans against (Held): a row the pass writes names its node
-	// wherever its address fits, since the parents' projection names it on every placed row.
-	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and a block that holds a question may
-	// differ in the question's state alone. Each of the two is a candidate for KeepRespelled; every
-	// other block whose text moved takes this version, which this build renders, so the index holds
-	// it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes.blocks))
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -1880,13 +1871,12 @@ func FirstMarkerSum(markdown string, blocks []pmdoc.BlockOffset) func(sum string
 // (numberBlocks), nil for none, and the parent that ReadBlockIndex read of the row, "" for none. The Held of an indexing has no parents
 // here, but in BlockIndex.placed.
 type storedBlock struct {
-	sum    string
-	typ    string
-	joined time.Time
-	node   string
-	parent string
-	number *int32
-	// changedAt is the version that the block's text last changed in.
+	sum       string
+	typ       string
+	joined    time.Time
+	node      string
+	parent    string
+	number    *int32
 	changedAt int
 }
 

@@ -8,8 +8,6 @@ type Pending interface {
 	PendingMarkdown(artifactID string) (string, bool)
 	PendingBlockAsks(artifactID string) []PendingBlockAsk
 	PendingAsk(id string) (PendingBlockAsk, bool)
-	// PendingCopies answers, by block id, the ask that each question block of the pending version was copied from,
-	// and "" for a block that is no copy.
 	PendingCopies(artifactID string) map[string]string
 }
 

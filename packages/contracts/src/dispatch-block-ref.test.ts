@@ -312,4 +312,3 @@ test("askOpenerBlockId reads back each id as the renderer writes it, and no othe
     expect(askOpenerBlockId(line)).toBeUndefined();
   }
 });
-

@@ -42,8 +42,6 @@ func (s *Server) versionOfText(ctx context.Context, artifactID, markdown string)
 	return s.versionHolding(ctx, artifactID, markdown, found)
 }
 
-// versionHolding asks the documents about a text with a question that the newest version does not match word for word:
-// the two can differ in the state of their questions alone, where an older version matches the text or none does.
 func (s *Server) versionHolding(ctx context.Context, artifactID, markdown string, found versionsOfText) (version *int, unsettled bool, err error) {
 	if found.newest == nil {
 		return nil, true, nil

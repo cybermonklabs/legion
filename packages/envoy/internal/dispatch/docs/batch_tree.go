@@ -511,8 +511,7 @@ type batchTree struct {
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
 	distinctIDs      bool
-	// askIsOpen reads whether the stored question of an ask block is open. Without it, each question counts as open.
-	askIsOpen func(ask *pmdoc.Node) (bool, error)
+	askIsOpen        func(ask *pmdoc.Node) (bool, error)
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {

@@ -116,8 +116,6 @@ var versionTextRead = `
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-// readVersionText answers no text for a version whose size alone shows that it is not rendering. The state of a
-// question has a size of its own, so the size says nothing where rendering holds a question.
 func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored savedText, read bool, err error) {
 	var size any
 	anySize := false

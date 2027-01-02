@@ -79,8 +79,6 @@ var movedProseCase = carryCase{
 	},
 }
 
-// executionCarryCases are the edits that change no word of what a parent architect approved: how the
-// document's work runs, and the state of its questions. No other case carries a parent's approval.
 var executionCarryCases = []carryCase{attributeRemovalCase, checkRunCase, movedProseCase}
 
 var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
