@@ -112,17 +112,22 @@ func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) te
 // hour, ending at a failure on any copy, and marking a rewrite still open at the end unknown.
 func (r *storeCheckRun) rewrite(ctx context.Context) {
 	end := time.Now().Add(r.rewriteFor)
+	bounded, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
 	var previous telemetry.CheckResult
 	for {
 		began := time.Now()
-		result := telemetry.Carry(previous, r.phase(ctx, r.check.Rewrite))
+		read := r.phase(bounded, r.check.Rewrite)
 		if ctx.Err() != nil {
 			return
 		}
-		open, failed := telemetry.RewriteOpen(result)
+		// Whether to read again follows this reading alone: a refused or unanswered read is no open
+		// change, so the phase ends rather than ask again; what it publishes keeps the last counts.
+		open, failed := telemetry.RewriteOpen(read)
+		result := telemetry.Carry(previous, read)
 		next := began.Add(r.rewriteEvery)
 		last := !next.Before(end)
-		if open && !failed && last {
+		if (open && !failed && last) || bounded.Err() != nil {
 			result = telemetry.TimedOut(result)
 		}
 		r.gauges.publish(telemetry.CheckPhaseRewrite, result)

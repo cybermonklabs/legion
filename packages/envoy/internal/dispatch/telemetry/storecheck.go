@@ -652,11 +652,20 @@ type grantTuple struct {
 	option        bool
 }
 
-// ParseGrants reads the lines SHOW GRANTS answers into one tuple for each privilege, and counts the
-// grants of a role, whose own rights SHOW GRANTS does not list.
-func ParseGrants(text string) (tuples map[grantTuple]bool, roles int) {
+// ParseGrants reads the lines SHOW GRANTS answers into one tuple for each privilege, counts the
+// grants of a role, whose own rights SHOW GRANTS does not list, and counts each privilege a REVOKE
+// line takes back from a wider grant.
+func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 	tuples = map[grantTuple]bool{}
 	for line := range strings.Lines(text) {
+		if body, ok := strings.CutPrefix(strings.TrimSpace(line), "REVOKE "); ok {
+			if on := strings.LastIndex(body, " ON "); on >= 0 {
+				revoked += len(strings.Split(body[:on], ","))
+			} else {
+				revoked++
+			}
+			continue
+		}
 		body, ok := strings.CutPrefix(strings.TrimSpace(line), "GRANT ")
 		if !ok {
 			continue
@@ -681,7 +690,7 @@ func ParseGrants(text string) (tuples map[grantTuple]bool, roles int) {
 			tuples[grantTuple{privilege: strings.TrimSpace(privilege), on: target, option: option}] = true
 		}
 	}
-	return tuples, roles
+	return tuples, roles, revoked
 }
 
 // expectedGrants are the schema login's grants as eventstoreaccess.SchemaGrants states them.
@@ -695,10 +704,11 @@ func expectedGrants() map[grantTuple]bool {
 	return tuples
 }
 
-// CompareGrants counts the expected grants that text lacks and the grants it holds that are not
-// expected.
+// CompareGrants counts the expected grants that text lacks, each privilege a REVOKE line takes back
+// among them, and the grants it holds that are not expected.
 func CompareGrants(text string) (missing, extra, roles int) {
-	held, roles := ParseGrants(text)
+	held, roles, revoked := ParseGrants(text)
+	missing = revoked
 	want := expectedGrants()
 	for tuple := range want {
 		if !held[tuple] {
@@ -774,7 +784,8 @@ func readReplicas(ctx context.Context, client *eventstoreaccess.Client, reading 
 		Delay          float64 `json:"delay"`
 	}](ctx, client, checkReplicasStatement)
 	r := classify(err)
-	if err == nil && len(rows) != 1 {
+	if err == nil && (len(rows) != 1 || rows[0].Tables == 0) {
+		// No replicated table of events was read: nothing was inspected, which is no pass.
 		r = read{state: readUnknown}
 	}
 	replicas.add(r)
@@ -875,8 +886,11 @@ func readRewrite(ctx context.Context, client *eventstoreaccess.Client, reading *
 	if partsRead.state == readOK {
 		rewrite.diffs["old_parts"] = float64(oldParts(change, parts))
 	}
+	// ClickHouse retries a part whose rewrite failed and clears latest_fail_reason when it succeeds,
+	// so a fail reason leaves the change open (the changes item counts it as failed); only a killed
+	// change has ended without its rewrite.
 	switch {
-	case change.Failed != 0 || change.IsKilled != 0:
+	case change.IsKilled != 0:
 		rewrite.diffs["failed"] = 1
 		rewrite.state = CheckFail
 	case change.IsDone == 0:

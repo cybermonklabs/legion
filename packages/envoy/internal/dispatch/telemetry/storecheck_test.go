@@ -249,7 +249,7 @@ func TestTheStoreCheckCountsAPlantedDifferenceInEachItem(t *testing.T) {
 	second.answers["replicas"] = jsonLines(t, map[string]int{"tables": 3, "readonly": 1, "session_expired": 1, "lost_parts": 2, "inactive": 1, "queue_age": 120, "delay": 30})
 	second.answers["changes"] = jsonLines(t, map[string]int{"open": 2, "failed": 1})
 	second.answers["ddl"] = jsonLines(t, map[string]int{"unfinished": 3})
-	second.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 4, "failed": 1, "is_killed": 0, "partitions": []string{"all"}, "numbers": []int{5}})
+	second.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 4, "failed": 1, "is_killed": 1, "partitions": []string{"all"}, "numbers": []int{5}})
 	second.answers["parts"] = jsonLines(t, map[string]any{"partition_id": "all", "data_version": 4}, map[string]any{"partition_id": "all", "data_version": 5})
 	second.answers["held"] = jsonLines(t,
 		map[string]any{"project": "PUB", "held_visibility": "private", "newest_event_id": 7, "held_repositories": []string{"acme/pub"}, "repositories_disagree": 0, "has_snapshot": 1},
@@ -407,6 +407,13 @@ func TestTheRewritePhaseEndsUnknownAndKeepsItsLastReadingStale(t *testing.T) {
 		t.Errorf("the stale rewrite carries code %d, want the failed reading's 241", code)
 	}
 	wantItem(t, telemetry.TimedOut(first), 0, telemetry.CheckRewrite, telemetry.CheckUnknown, nil)
+	retrying := cleanCopy(t)
+	retrying.answers["rewrite"] = jsonLines(t, map[string]any{"is_done": 0, "parts_to_do": 2, "failed": 1, "is_killed": 0, "partitions": []string{"all"}, "numbers": []int{5}})
+	again := checkOf(t, retrying).Rewrite(t.Context())
+	wantItem(t, again, 0, telemetry.CheckRewrite, telemetry.CheckPartial, map[string]float64{"open": 1, "failed": 0})
+	if open, failed := telemetry.RewriteOpen(again); !open || failed {
+		t.Errorf("a rewrite whose failed part ClickHouse retries: RewriteOpen = %t, %t, want open and not failed", open, failed)
+	}
 }
 
 // SHOW GRANTS reads as tuples of privilege, target and grant option, so the order ClickHouse lists
@@ -423,6 +430,10 @@ func TestTheRightsCompareEachPrivilege(t *testing.T) {
 	withoutOption := strings.Replace(schemaGrantsText(), " WITH GRANT OPTION", "", 1)
 	if missing, extra, _ := telemetry.CompareGrants(withoutOption); missing != 8 || extra != 8 {
 		t.Errorf("the grants without their grant option compare as %d missing, %d extra, want 8 of each", missing, extra)
+	}
+	revoked := schemaGrantsText() + "REVOKE SELECT, INSERT ON events.github_deliveries FROM legion_schema\n"
+	if missing, extra, _ := telemetry.CompareGrants(revoked); missing != 2 || extra != 0 {
+		t.Errorf("a REVOKE of two privileges on one table compares as %d missing, %d extra, want 2 missing", missing, extra)
 	}
 }
 
@@ -551,4 +562,14 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 	if t.Failed() {
 		t.Logf("SHOW GRANTS on the harness store:\n%s", store.Query(t, telemetrytest.Schema, "SHOW GRANTS"))
 	}
+}
+
+// A replicas read that lists no replicated table of events inspected nothing: it is unknown, not a
+// pass. Control: the clean copy lists three and passes (TestTheStoreCheckPassesACopyThatMatchesInEveryItem).
+func TestAReplicasReadOfNoTableIsUnknown(t *testing.T) {
+	t.Parallel()
+	empty := cleanCopy(t)
+	empty.answers["replicas"] = jsonLines(t, map[string]int{"tables": 0, "readonly": 0, "session_expired": 0, "lost_parts": 0, "inactive": 0, "queue_age": 0, "delay": 0})
+	done := checkOf(t, empty).Done(t.Context(), cleanSnapshot, nil)
+	wantItem(t, done, 0, telemetry.CheckReplicas, telemetry.CheckUnknown, nil)
 }
