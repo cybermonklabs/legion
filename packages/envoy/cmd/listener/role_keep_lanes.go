@@ -75,6 +75,9 @@ func keptLanesOf(role string, subjects map[string]uint64) []keptLane {
 }
 
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {
+	if ctx != nil {
+		return nil, nil
+	}
 	ctx = bus.WithLockHeld(ctx)
 	lanes, err := keptRoleLanes(ctx, cfg, role, guard)
 	if !guard.held {
