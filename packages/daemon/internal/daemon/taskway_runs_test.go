@@ -259,6 +259,54 @@ func agentChild(generation uint64, turn string) shimwire.LauncherChild {
 		Agent: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "conv-1", Turn: turn}}
 }
 
+func TestOnlyTheEndOfATurnThatIsSettledIsToldToTheClaimsMachine(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(*shimwire.LauncherTurnEnd)
+		told   bool
+	}{
+		"a turn that completed":        {told: true},
+		"a turn that a person stopped": {change: func(e *shimwire.LauncherTurnEnd) { e.Reason = "stopped" }, told: true},
+		"a turn that failed with no new try": {change: func(e *shimwire.LauncherTurnEnd) {
+			e.Reason, e.Error = "failed", &shimwire.LauncherTurnError{Message: "the model refused"}
+		}, told: true},
+		"a turn that failed and gets a new try": {change: func(e *shimwire.LauncherTurnEnd) {
+			e.Reason, e.Error, e.NextTry = "failed", &shimwire.LauncherTurnError{Message: "overloaded"}, time.Now().Add(time.Minute)
+		}},
+		"a turn that the end of its run cut off": {change: func(e *shimwire.LauncherTurnEnd) { e.Reason = "interrupted" }},
+		"a turn that asked the model nothing":    {change: func(e *shimwire.LauncherTurnEnd) { e.Unasked = true }},
+		"a compaction":                           {change: func(e *shimwire.LauncherTurnEnd) { e.Compaction = true }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+			registry := taskway.NewRegistry()
+			registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+			told := newToldEvents(true)
+			runs := newTaskwayRuns()
+			runs.serve(taskway.NewAgents(), registry, told.post, recordsRuns{}, time.Now, quietLogger())
+			ended := turnEnd(7, "ses-1", "turn-1", 1)
+			if tc.change != nil {
+				tc.change(&ended.End)
+			}
+			if err := runs.TurnEnded(t.Context(), token, "pod-1", ended); err != nil {
+				t.Fatalf("the end of the turn = %v, want it saved and answered", err)
+			}
+			got := told.of(token)
+			if !tc.told {
+				if len(got) != 0 {
+					t.Errorf("the machine was told %+v, want nothing of a turn that is not settled", got)
+				}
+				return
+			}
+			want := supervise.Event(supervise.StreamTurnEnd{Claim: token, Generation: 7, Saved: "turn-1"})
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("the machine was told %+v, want only %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestOnlyARunTheDaemonOrderedThisWayWorksTheClaimsMachine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

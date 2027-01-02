@@ -141,7 +141,8 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	p.issue = firstMessageIssue(t, r, "Add a tester while the sibling works", false)
 	p.authority = &pendingNativeDispatch{issue: p.issue}
 	origin := p.authority.proxy(t, r.scratch.base)
-	identity := issueCreateDaemonIdentity(nil, broker.URL, os.Getenv("LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE"))
+	exchangeTokenFile := os.Getenv("LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE")
+	identity := issueCreateDaemonIdentity(nil, broker.URL, exchangeTokenFile)
 	p.tasks = firstMessageTaskClient(t, r, podURLForward(t, host, origin), identity...)
 
 	path := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, p.kubeconfig, p.kubecontext,
@@ -232,6 +233,7 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	r.cfg.WorkerStreamPort = port
 	external := "tcp://" + podTCPForward(t, host, "127.0.0.1:"+strconv.Itoa(port))
 	o := r.overrides()
+	o.environ = issueCreateDaemonIdentity(o.environment(), broker.URL, exchangeTokenFile)
 	o.streamListen = heldSocketListen(streamSocket, port)
 	o.taskQueue = func(q *taskIssueQueue) { p.queue.Store(q) }
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
