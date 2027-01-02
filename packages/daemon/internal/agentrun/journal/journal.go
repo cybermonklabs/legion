@@ -411,6 +411,30 @@ func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync
 	return j, nil
 }
 
+// Look gives what the journal in dir held at its last save, also while another one has it open: it takes no lock and
+// changes nothing on the disk. It refuses each change, as a closed journal does.
+func Look(dir string) (*Journal, error) {
+	dir = filepath.Clean(dir)
+	j := &Journal{path: filepath.Join(dir, fileName), now: time.Now, closed: true}
+	parent, err := rolefile.OpenDir(dir)
+	if err == nil {
+		j.dir = parent
+		j.data, err = j.read()
+		err = errors.Join(err, parent.Close())
+		j.dir = nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return j, nil
+	}
+	if err == nil {
+		j.state, err = decode(j.data)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look at the journal %s: %w", j.path, err)
+	}
+	return j, nil
+}
+
 // Close waits for a save that runs and gives the lock back, so that the journal can be opened again, in
 // this process or in another one. After it, each change is refused with os.ErrClosed, and the journal
 // still answers from what it had. A second Close does nothing.
