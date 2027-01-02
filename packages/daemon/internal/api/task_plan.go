@@ -62,7 +62,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	if held != nil && held.Generation == int64(generation) {
 		id = held.ID
 		group = held.Group
-		keepFixedTaskTypes(held, tasks)
+		keepFixedTaskShapes(held, tasks)
 	}
 	var session string
 	if attempt != "" {
@@ -204,7 +204,7 @@ func (s *server) planChanges(r *http.Request, current dispatch.WorkflowSnapshot,
 	if len(refusals) != 0 {
 		return nil
 	}
-	keepFixedTaskTypes(current.Plan, tasks)
+	keepFixedTaskShapes(current.Plan, tasks)
 	next := make(map[string]dispatch.WorkflowTask, len(tasks))
 	for _, task := range tasks {
 		next[task.ID] = task
@@ -230,14 +230,18 @@ func equalPointed[T comparable](a, b *T) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func keepFixedTaskTypes(held *dispatch.WorkflowPlan, tasks []dispatch.WorkflowTask) {
+func keepFixedTaskShapes(held *dispatch.WorkflowPlan, tasks []dispatch.WorkflowTask) {
 	if held.Group != string(config.PlanGroupDefault) && held.Group != string(config.PlanGroupOwnerAlone) {
 		return
 	}
 	for i := range tasks {
 		for _, kept := range held.Tasks {
-			if kept.ID == tasks[i].ID && kept.Role == tasks[i].Role {
-				tasks[i].Type = kept.Type
+			if kept.ID != tasks[i].ID || kept.Role != tasks[i].Role {
+				continue
+			}
+			tasks[i].Type = kept.Type
+			if len(kept.Needs) == 0 && len(tasks[i].Needs) == 0 {
+				tasks[i].Needs = kept.Needs
 			}
 		}
 	}

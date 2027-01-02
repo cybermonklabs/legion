@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,21 +23,28 @@ const fixedPlanRefusal = "the recorded plan experiment allows only the default w
 
 func TestAnOwnerAlonePlanTakesATextEditAndRefusesAStructuralChange(t *testing.T) {
 	t.Parallel()
-	editFixedPlan(t, "c", config.PlanGroupOwnerAlone, claim.RoleImplementer, func(tasks []dispatch.WorkflowTask) error {
-		want := []dispatch.WorkflowTask{
-			{ID: "implementer", Role: "implementer", Type: "implementation", Agent: "owner"},
-			{ID: "acceptance", Role: "acceptance", Agent: "owner", Needs: []string{"implementer"}},
-		}
-		if !slices.EqualFunc(tasks, want, sameFixedTask) {
-			return fmt.Errorf("Dispatch holds the owner-alone plan %+v; want the architect's implementation, and its acceptance with no type and no attestation", tasks)
-		}
-		return nil
-	})
+	editFixedPlan(t, "c", config.PlanGroupOwnerAlone, claim.RoleImplementer, false, ownerAlonePlanMade)
+}
+
+func TestAnOwnerAlonePlanStoredWithNoNeedsListTakesATextEditAndRefusesAStructuralChange(t *testing.T) {
+	t.Parallel()
+	editFixedPlan(t, "c", config.PlanGroupOwnerAlone, claim.RoleImplementer, true, ownerAlonePlanMade)
+}
+
+func ownerAlonePlanMade(tasks []dispatch.WorkflowTask) error {
+	want := []dispatch.WorkflowTask{
+		{ID: "implementer", Role: "implementer", Type: "implementation", Agent: "owner"},
+		{ID: "acceptance", Role: "acceptance", Agent: "owner", Needs: []string{"implementer"}},
+	}
+	if !slices.EqualFunc(tasks, want, sameFixedTask) {
+		return fmt.Errorf("Dispatch holds the owner-alone plan %+v; want the architect's implementation, and its acceptance with no type and no attestation", tasks)
+	}
+	return nil
 }
 
 func TestADefaultPlanTakesATextEditAndRefusesAStructuralChange(t *testing.T) {
 	t.Parallel()
-	editFixedPlan(t, "b", config.PlanGroupDefault, claim.RolePlanner, func(tasks []dispatch.WorkflowTask) error {
+	editFixedPlan(t, "b", config.PlanGroupDefault, claim.RolePlanner, false, func(tasks []dispatch.WorkflowTask) error {
 		roles := make([]string, len(tasks))
 		for i, task := range tasks {
 			roles[i] = task.Role
@@ -49,7 +58,7 @@ func TestADefaultPlanTakesATextEditAndRefusesAStructuralChange(t *testing.T) {
 	})
 }
 
-func editFixedPlan(t *testing.T, variant string, group config.PlanGroup, first claim.Role, created func([]dispatch.WorkflowTask) error) {
+func editFixedPlan(t *testing.T, variant string, group config.PlanGroup, first claim.Role, unlisted bool, created func([]dispatch.WorkflowTask) error) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 1)
 	declared := planningExperiment(config.ExperimentOn, variant)
@@ -63,10 +72,20 @@ func editFixedPlan(t *testing.T, variant string, group config.PlanGroup, first c
 		dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
 		return selected.Plan != nil && selected.Plan.Source == record.PlanSourceDefault && selected.Plan.Group == string(group) && len(selected.Plan.Tasks) != 0
 	})
-	made := selected.Plan.Tasks
-	if err := created(made); err != nil {
+	if err := created(selected.Plan.Tasks); err != nil {
 		t.Fatal(err)
 	}
+	if unlisted {
+		if selected.Plan.Tasks[0].Needs == nil {
+			t.Fatalf("Dispatch holds the plan of %s with no needs list on its implementer before the test removes it: %+v", issue.Key, selected.Plan.Tasks)
+		}
+		r.dropStoredNeedsList(selected.Plan.ID)
+		dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &selected)
+		if selected.Plan == nil || len(selected.Plan.Tasks) == 0 || selected.Plan.Tasks[0].Needs != nil {
+			t.Fatalf("Dispatch serves the plan of %s as %+v after its stored implementer lost its needs list; want no list", issue.Key, selected.Plan)
+		}
+	}
+	made := selected.Plan.Tasks
 
 	work := "Build the widget."
 	document, version := r.planDocument(issue.Key, fixedPlanDocument(issue.Key, made, work))
@@ -170,6 +189,21 @@ func (r *personHandoverRig) planDocument(key, content string) (string, int) {
 		r.t.Fatalf("Dispatch stored the plan of %s as %+v; want a document and its version", key, uploaded)
 	}
 	return uploaded.Artifact.ID, uploaded.Version.Number
+}
+
+func (r *personHandoverRig) dropStoredNeedsList(plan string) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	conn, err := pgx.Connect(ctx, r.scratch.database)
+	if err != nil {
+		r.t.Fatalf("open scratch Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	tag, err := conn.Exec(ctx, `update workflow_nodes set attributes = attributes #- '{tasks,0,needs}'
+		where kind = 'plan' and id = $1 and attributes #>> '{tasks,0,id}' = 'implementer'`, plan)
+	if err != nil || tag.RowsAffected() != 1 {
+		r.t.Fatalf("remove the implementer's needs list from the stored plan %s: %v rows, %v", plan, tag.RowsAffected(), err)
+	}
 }
 
 func (r *personHandoverRig) registerVersion(key, document string, version int, grant func() string) (int, api.PlanRefusal) {
