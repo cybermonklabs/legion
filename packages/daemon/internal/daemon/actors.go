@@ -79,10 +79,10 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		GH:                    workerImageTools.GH,
 		BootTimeout:           cfg.WorkerBootTimeout,
 		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		DaemonURL:             actorDaemonURL(block),
-		EnvoyURL:              block.Egress.EnvoyListener.Origin(),
-		NATSURLs:              []string{"wss://" + block.Egress.EnvoyWSS.String()},
-		DispatchURL:           block.Egress.Dispatch.Origin(),
+		DaemonURL:             cfg.DaemonURL,   // PLANT: the daemon's own addresses
+		EnvoyURL:              cfg.EnvoyURL,    // PLANT
+		NATSURLs:              cfg.NatsURLs,    // PLANT
+		DispatchURL:           cfg.DispatchURL, // PLANT
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),
 		AgentSecretsKeyDir:    sandbox.AgentSecretsKeyDir,
@@ -100,7 +100,8 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 // DNS name, which the egress gateway passes through to the daemon's API server, where the daemon
 // serves its API and its worker stream on one TLS listener. A role's clients trust the system's
 // roots, so the certificate at that name must chain to them.
-func actorDaemonURL(block *config.Actors) string {
+func actorDaemonURL(block *config.Actors) string { // PLANT: unused
+	_ = block
 	return "https://" + block.WorkerStreamHost
 }
 
