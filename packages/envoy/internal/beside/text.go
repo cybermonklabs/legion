@@ -97,17 +97,6 @@ func handedOver(e listenerwire.Envelope) bool {
 	return strings.HasPrefix(e.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(e.DedupeKey, bus.PublishDedupePrefix+"takeover.")
 }
 
-func (e dispatchEvent) version() string {
-	edited := e.Payload.EditedAt
-	if edited == "" {
-		return e.Payload.ID
-	}
-	if at, err := time.Parse(time.RFC3339, edited); err == nil {
-		edited = at.UTC().Format(time.RFC3339Nano)
-	}
-	return e.Payload.ID + "@" + edited
-}
-
 func (e dispatchEvent) cut() bool { return e.Payload.Truncated || e.Payload.Omitted }
 
 func (e dispatchEvent) read() string {

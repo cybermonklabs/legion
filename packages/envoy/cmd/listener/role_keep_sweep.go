@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const roleKeepSweepHandovers = 16
@@ -497,8 +498,8 @@ type wakingCopies struct {
 
 func (w *wakingCopies) add(item contracts.Envelope) {
 	w.wakes = true
-	if item.EventID != "" {
-		w.messages = append(w.messages, item.EventID)
+	if delivery := listenerwire.DeliveryID(item, ""); delivery != "" {
+		w.messages = append(w.messages, delivery)
 	}
 }
 

@@ -217,7 +217,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	message := Message{ID: m.names.id(e, listenerwire.DeliveryID(e, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -285,7 +285,7 @@ func (m *Mail) fromPerson(d *delivery) {
 	m.person = handed
 	go func() {
 		defer close(handed)
-		message := Message{ID: d.event.version(), Blocks: textBlocks(cardText(d.envelope, d.topic))}
+		message := Message{ID: listenerwire.DeliveryID(d.envelope, d.key), Blocks: textBlocks(cardText(d.envelope, d.topic))}
 		if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
 			message.Writer = "person:" + d.event.Payload.Author.ID
 			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)

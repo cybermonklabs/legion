@@ -418,10 +418,13 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 }
 
 func keptMessages(kept keptRoleCopy, err error) []string {
-	if err != nil || kept.item.EventID == "" {
+	if err != nil {
 		return nil
 	}
-	return []string{kept.item.EventID}
+	if delivery := listenerwire.DeliveryID(kept.item, ""); delivery != "" {
+		return []string{delivery}
+	}
+	return nil
 }
 
 func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, key bus.MsgKey, read legionEntryRead) {
