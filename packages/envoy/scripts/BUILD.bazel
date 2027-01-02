@@ -9,7 +9,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_image")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
@@ -1016,6 +1016,20 @@ filegroup(
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
+]
+
+[
+    dispatch_release_image(
+        name = "dispatch_%s_release_image" % build,
+        commit = PINS[pin],
+        tags = ["manual"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    )
+    for build, pin in [
+        ("broker", "BROKER_RELEASE_COMMIT"),
+        ("failed", "FAILED_RELEASE_COMMIT"),
+    ]
+    if PINS[pin]
 ]
 
 # A release that holds the migrations the newest baseline covers.

@@ -302,3 +302,41 @@ dispatch_tree_build = rule(
     },
     doc = "This tree's build in build-dispatch-build.sh's layout, from Bazel outputs and source files.",
 )
+
+def _dispatch_release_image_impl(ctx):
+    if not _is_commit(ctx.attr.commit):
+        fail("%s: commit must be a full sha of 40 lower-case hex, not %r" % (ctx.label, ctx.attr.commit))
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = "exec /bin/bash \"$@\"",
+        arguments = [
+            ctx.file._script.path,
+            ctx.file._extract.path,
+            ctx.executable._crane.path,
+            ctx.executable._jq.path,
+            ctx.attr.image,
+            ctx.attr.commit,
+            output.path,
+        ],
+        inputs = [ctx.file._script, ctx.file._extract],
+        tools = [ctx.executable._crane, ctx.executable._jq],
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
+        mnemonic = "DispatchReleaseImage",
+        progress_message = "Pulling the release image of %s for %%{label}" % ctx.attr.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_image = rule(
+    implementation = _dispatch_release_image_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True, doc = "The full commit of a published legion-envoy release."),
+        "image": attr.string(default = "ghcr.io/cybermonklabs/legion/envoy", doc = "The repository of the envoy image, which tags each release's image with its commit."),
+        "_crane": attr.label(default = "//bazel/tools:crane", executable = True, allow_single_file = True, cfg = "exec"),
+        "_extract": attr.label(default = "//packages/envoy/scripts:extract-envoy-image.sh", allow_single_file = True),
+        "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
+        "_script": attr.label(default = "//packages/envoy/scripts:release-image.sh", allow_single_file = True),
+    },
+    doc = "The released linux/amd64 envoy image of a commit, in extract-envoy-image.sh's layout: envoy-broker, envoy-dispatch, web/, COMMIT and DIGEST.",
+)

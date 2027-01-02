@@ -62,7 +62,11 @@ dispatch_release_source: makes the three from the commit, the Bun registry and t
 names an npm registry, the first of its three Bun installs reads that registry, and the later ones
 the registry that Bun's configuration names (npm's by default), as bun.lock's entries name none.
 
-Those two are actions of their own, and the only ones with the network. Where the remote cache holds
+dispatch_release_image: the released envoy image of a published legion-envoy release, by its commit,
+in extract-envoy-image.sh's layout (release-image.sh): its broker, its Dispatch server and web app,
+COMMIT and the image's DIGEST.
+
+Those three are actions of their own, and the only ones with the network. Where the remote cache holds
 the result of one of them, Bazel takes its outputs' digests from that result and does not run it.
 With minimal downloads, as CI builds, Bazel then writes those files only for an action that runs on
 this machine and reads them; where the cache holds the result of each action that reads them too, it
@@ -88,6 +92,7 @@ load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
+    _dispatch_release_image = "dispatch_release_image",
     _dispatch_release_fetch = "dispatch_release_fetch",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
@@ -358,5 +363,7 @@ dispatch_release_fetch = _dispatch_release_fetch
 dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
+
+dispatch_release_image = _dispatch_release_image
 
 dispatch_tree_build = _dispatch_tree_build

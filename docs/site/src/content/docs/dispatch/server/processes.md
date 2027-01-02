@@ -538,6 +538,22 @@ The stamp is a commit that no release has, so every row still tells this tree fr
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
+The broker's NATS grants follow the same one-day rule as the builds: Dispatch N works beside the broker of each published release from the release that `.github/actions/setup-bazel/day-old-release.sh` names for N's commit up to N, and a subject leaves a broker grant only when no Dispatch release of that day uses it.
+So add a subject to the broker at least a day before a Dispatch release uses it.
+`packages/envoy/cmd/dispatch/twobuild_forward_repair_test.go` runs Dispatch through a broker's NATS auth callout as the Dispatch server and as the listener.
+Each identity must deliver, and a publish that its grant denies must fail with a Permissions Violation that names the subject.
+`TestForwardRepairBesideAFailedBuildThatKeepsServing` serves three builds over one database beside one broker: the earlier build, a failed build whose processes keep serving, and the repair build.
+A migration that renames a column the failed build writes must then fail that build's write.
+To run these tests against released builds, give `dispatch_twobuild_previous_test` the commits of published `legion-envoy-v*` releases:
+`--repo_env=TWO_BUILDS_PREVIOUS=<commit>` for the earlier build, `--repo_env=TWO_BUILDS_BROKER=<commit>` for the broker and `--repo_env=TWO_BUILDS_FAILED=<commit>` for the failed build.
+The last two pull the release's image, `ghcr.io/cybermonklabs/legion/envoy:<commit>`, for linux/amd64 (`dispatch_release_image`), and without them the tests take this tree's broker and server.
+For example:
+
+```sh
+bazel test --config=ci --repo_env=TWO_BUILDS_BROKER=<commit> --test_sharding_strategy=disabled \
+  '--test_arg=-test.run=^TestForwardRepair' //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+```
+
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.

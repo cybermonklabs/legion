@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s --image <ref@sha256:64-hex-digest> --out <dir>\n' "$0" >&2
+  printf 'Usage: %s --image <ref@sha256:64-hex-digest> --out <dir> [--platform <os>/<arch>]\n' "$0" >&2
   exit 2
 }
 
@@ -13,6 +13,7 @@ fail() {
 
 image=
 out=
+platform=()
 while (($# > 0)); do
   case "$1" in
     --image)
@@ -23,6 +24,11 @@ while (($# > 0)); do
     --out)
       (($# >= 2)) || usage
       out=$2
+      shift 2
+      ;;
+    --platform)
+      (($# >= 2)) || usage
+      platform=(--platform "$2")
       shift 2
       ;;
     *) usage ;;
@@ -76,18 +82,18 @@ stage=$scratch/build
 case "$tool" in
   crane)
     command -v jq >/dev/null 2>&1 || fail 'The crane backend needs jq to read the OCI revision label.'
-    crane config "$image" >"$scratch/config.json"
+    crane config ${platform[@]+"${platform[@]}"} "$image" >"$scratch/config.json"
     commit=$(jq -er '.config.Labels["org.opencontainers.image.revision"] | select(type == "string")' "$scratch/config.json") ||
       fail 'The image has no OCI revision label.'
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'
     mkdir -- "$scratch/rootfs"
-    crane export "$image" - | tar -xf - -C "$scratch/rootfs" -- \
+    crane export ${platform[@]+"${platform[@]}"} "$image" - | tar -xf - -C "$scratch/rootfs" -- \
       usr/local/bin/envoy-dispatch usr/local/bin/envoy-broker srv/dispatch-web
     mv -- "$scratch/rootfs/usr/local/bin/envoy-dispatch" "$scratch/rootfs/usr/local/bin/envoy-broker" "$stage/"
     mv -- "$scratch/rootfs/srv/dispatch-web" "$stage/web"
     ;;
   docker)
-    container=$(docker create --entrypoint /bin/false "$image")
+    container=$(docker create ${platform[@]+"${platform[@]}"} --entrypoint /bin/false "$image")
     commit=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$container")
     [[ "$commit" =~ ^[[:xdigit:]]{40}$ ]] || fail 'The OCI revision label must be a 40-hex commit.'
     docker cp "$container:/usr/local/bin/envoy-dispatch" "$stage/envoy-dispatch"

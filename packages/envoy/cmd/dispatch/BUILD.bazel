@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")  # keep
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
@@ -2347,6 +2348,16 @@ _TWOBUILD_SAME_DEDICATED = [
 _TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 
 # keep
+_RELEASE_IMAGE_BUILDS = {
+    variable: "//packages/envoy/scripts:dispatch_%s_release_image" % build
+    for variable, build, pin in [
+        ("DISPATCH_BROKER_BUILD", "broker", "BROKER_RELEASE_COMMIT"),
+        ("DISPATCH_FAILED_BUILD", "failed", "FAILED_RELEASE_COMMIT"),
+    ]
+    if PINS[pin]
+}
+
+# keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
@@ -2366,7 +2377,7 @@ dispatch_build_test(
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
-    },
+    } | _RELEASE_IMAGE_BUILDS,
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
