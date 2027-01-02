@@ -938,6 +938,7 @@ type manager struct {
 	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
 	lastStop           uint64
+	startMayHaveRun    uint64
 	requests           map[string]request
 	credentialRead     func(matched bool)
 	childStarting      func(mark startMark)
@@ -1071,13 +1072,25 @@ func (m *manager) state() error {
 	return nil
 }
 
+func (m *manager) unstarted(generation uint64) shimwire.StartDisposition {
+	if generation <= m.startMayHaveRun {
+		return shimwire.StartMayHaveRun
+	}
+	return shimwire.StartNotStarted
+}
+
 func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mark startMark) shimwire.LauncherStartResult {
+	uncertain := func(reason string) shimwire.LauncherStartResult {
+		return shimwire.LauncherStartResult{ID: command.ID, Error: reason, Disposition: shimwire.StartMayHaveRun}
+	}
 	if err := command.Validate(); err != nil {
-		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
+		return uncertain(err.Error())
 	}
 	body, _ := json.Marshal(command)
 	refuse := func(cause error) shimwire.LauncherStartResult {
-		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error(), Disposition: m.unstarted(command.Generation)}
 		if ended, ok := commandEnded(cause); ok && shimwire.EnvValue(command.Env, workspace.TaskWorktreeNameVariable) != "" {
 			exitStatus := ended.Code
 			result.CheckoutUnavailable = exitStatus == shimwire.LauncherExitMissingCheckout
@@ -1089,40 +1102,47 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			}
 		}
 		if !errors.Is(cause, errConnectionEnded) {
-			m.remember(command.ID, body, result)
+			m.requests[command.ID] = request{body: body, result: result}
 		}
 		return result
 	}
 	m.mu.Lock()
 	if prior, ok := m.requests[command.ID]; ok {
 		result, matches := prior.result.(shimwire.LauncherStartResult)
+		mayHaveRun := command.Generation <= m.startMayHaveRun
 		m.mu.Unlock()
 		if !matches || string(prior.body) != string(body) {
-			return shimwire.LauncherStartResult{ID: command.ID, Error: "launcher_start reused an id with a different payload"}
+			return uncertain("launcher_start reused an id with a different payload")
+		}
+		if result.Disposition == shimwire.StartNotStarted && mayHaveRun {
+			result.Disposition = shimwire.StartMayHaveRun
 		}
 		return result
 	}
 	if current := m.child; current != nil {
 		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", current.generation)}
+		return uncertain(fmt.Sprintf("generation %d is still running", current.generation))
 	}
 	if m.lastExit != nil && command.Generation <= m.lastExit.Generation {
 		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d already exited", command.Generation)}
+		return uncertain(fmt.Sprintf("generation %d already exited", command.Generation))
 	}
 	if command.Generation <= m.lastStop {
 		m.mu.Unlock()
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
+		return uncertain(fmt.Sprintf("generation %d was stopped", command.Generation))
 	}
 	if m.inPane() {
 		m.paneState = shimwire.EnvValue(command.Env, "XDG_STATE_HOME")
 	}
 	m.mu.Unlock()
 	if why := m.waitForReports(ctx, mark); why != "" {
-		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d waits: %s", command.Generation, why), WaitsFor: why}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d waits: %s", command.Generation, why),
+			WaitsFor: why, Disposition: m.unstarted(command.Generation)}
 	}
 	if err := m.beginScope(command.Generation); err != nil {
-		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
+		return uncertain(err.Error())
 	}
 	if command.Agent != nil {
 		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
@@ -1163,10 +1183,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if m.namespaced {
 			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
 		}
-		cause = errors.Join(cause, m.endScope(command.Generation))
+		unended := m.endScope(command.Generation)
 		login.Close()
 		keeper.close()
-		endSession(proxy, dir)
+		if proxy != nil {
+			unended = errors.Join(unended, proxy.Close())
+		}
+		if unended != nil {
+			m.mu.Lock()
+			m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
+			m.mu.Unlock()
+		}
+		if left := errors.Join(unended, rolefile.RemoveTree(dir)); left != nil {
+			cause = errors.Join(cause, left)
+		}
 		return refuse(cause)
 	}
 	// refuseUnheld ends, as a stop does, a program that has started and whose namespace is not held.
@@ -1308,7 +1338,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		return abandon(refusal)
 	}
+	startedBefore := m.startMayHaveRun
+	m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
 	if err := process.start(); err != nil {
+		m.startMayHaveRun = startedBefore
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
@@ -1923,11 +1956,12 @@ func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }
 
 const sessionDrain = time.Second
 
-func endSession(proxy *sessionproxy.Proxy, dir string) {
+func endSession(proxy *sessionproxy.Proxy, dir string) error {
+	var err error
 	if proxy != nil {
-		_ = proxy.Close()
+		err = proxy.Close()
 	}
-	_ = rolefile.RemoveTree(dir)
+	return errors.Join(err, rolefile.RemoveTree(dir))
 }
 
 func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {

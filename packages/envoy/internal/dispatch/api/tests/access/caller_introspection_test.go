@@ -467,9 +467,9 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 			}
 			switch class.Name {
 			case "cut":
-				response := rig.Serve(class.Request(t, http.MethodGet, "/api/v2/block-schema", nil))
+				response := rig.Serve(class.Request(t, http.MethodGet, "/api/v2/schema", nil))
 				if why := apitest.NotTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", core.CutTextForTest(cut.Time())); why != "" {
-					t.Fatalf("GET /api/v2/block-schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
+					t.Fatalf("GET /api/v2/schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
 				}
 			case "service-broker":
 				response := rig.Serve(class.Request(t, http.MethodPost, "/api/v2/issues", nil))
