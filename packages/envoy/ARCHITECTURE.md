@@ -747,6 +747,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
   Above it, each subject has a package under `api` for its handlers and route declarations.
   `issues/lists` holds the routes that list issues, above `issues`.
+  `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
   From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `asks`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
   None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.
@@ -900,6 +901,17 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `RepairIssueAsksOf` (`internal/dispatch/api/issues/issuekit/issue_ask_repair.go`), which puts right the asks of an issue that closed or reopened, stands in `api/issues/issuekit`, since `api/issues` and `api/usecases` both call it, although what touches an ask and a document at once is a use case elsewhere.
   It reads asks through `internal/dispatch/asks` and `asks/rows`, writes them through `internal/dispatch/usecases/asking` under the lock of their owner, and reads the issue, its events and its documents by their tables.
+
+- `internal/dispatch/agreements` alone writes the table `agreements`, which holds what each person agreed with: an answer to an ask, or a decision.
+  A person has one row for an answer, and for a decision one for each text of it that they agreed with.
+  So another person's agreement takes none away, and neither does a change of the text.
+  A row names the token or the session of the agent that agreed for the person.
+  The person's own agreement takes the place of one that an agent made, and never the other way round; the person takes back both, and an agent only what an agent made.
+  Each other package reads the table through what this one gives it (`OnAnswers`, `OnDecisions`, `Standing`), and a decision shows the newest agreement with its present words, or the newest of all where none has them (`Kept`).
+
+- For a build that does not know `agreements`, the database keeps what such a build reads and writes: the view `answer_agreements`, and for decisions the table `decision_keeps`, the link `kept_by` and the value `kept_text_sum` of the graph.
+  Three deferred triggers, over two functions, carry each agreement with a decision over at the commit, in both directions.
+  No program of this release reads or writes these places, so they can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
 
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
@@ -2194,6 +2206,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   Only the handler moves.
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
+  So does the read of what the caller may see: the one before the handler, and the one after a wait (`ViewerAfterWait`).
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
@@ -4238,6 +4251,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only an issue list that `route_status` narrows, which picks its issues by their holders, asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist (`access.ReadsDelivery`).
+  Only the session that holds such a role reads itself there.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.
@@ -4303,6 +4318,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.
   The answers to the agent's own questions go by who answered, and by who changed the question last where another person did.
+  What an agent gets from a full member names an issue by its title and a document by its name, whoever gave them, because that agent can open the item and read all of it.
   The cursor of the list goes by the same rule: an event that Dispatch has not sent yet holds it back only for an agent that gets the item of the event.
   The statement tests this for every agent, also while no project is private, and for no browser.
 
