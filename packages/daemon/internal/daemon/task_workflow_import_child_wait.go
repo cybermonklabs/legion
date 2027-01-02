@@ -88,11 +88,14 @@ func importedOpenChildren(ctx context.Context, pool *store.Pool, issue string) (
 		if err != nil {
 			return nil, err
 		}
-		var open []string
-		for _, child := range waits[issue].Open {
-			if child.Cycle == "" {
-				open = append(open, child.Key)
-			}
+		_ = waits
+		rows, err := tx.Query(ctx, `select key from dispatch_issues where parent = $1`, issue)
+		if err != nil {
+			return nil, err
+		}
+		open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
 		}
 		slices.Sort(open)
 		return open, nil
