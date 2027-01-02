@@ -147,6 +147,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
   "AskEditV2.question",
+  "AskReadV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
