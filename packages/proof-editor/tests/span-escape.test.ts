@@ -347,9 +347,7 @@ test("live: each shape under each mark holds live's unmarked bytes and reads bac
       for (const shape of fixture.shapes) {
         handle.setDocumentJSON(document(shapeParagraph(shape)));
         const control = handle.getMarkdown();
-        expect(control, shape.name).toBe(
-          shape.name === "strong-punct" ? "see a**!Zed** here\n" : shape.unmarked
-        );
+        expect(control, shape.name).toBe(shape.unmarked);
         const controlReading = runs(engine.parseMarkdown(control)).map(({ text, marks }) => ({
           text: text ?? "",
           marked: true,
@@ -365,9 +363,7 @@ test("live: each shape under each mark holds live's unmarked bytes and reads bac
             after: "\n",
           });
           expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(controlReading, [mark]));
-          if (control === shape.unmarked) {
-            expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(shape.reading, [mark]));
-          }
+          expect(back, `${shape.name}/${mark.mark}`).toEqual(expected(shape.reading, [mark]));
         }
       }
     },

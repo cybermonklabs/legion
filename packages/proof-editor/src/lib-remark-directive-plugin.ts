@@ -1,9 +1,10 @@
-import { directiveFromMarkdown, directiveToMarkdown } from "mdast-util-directive";
+import { directiveFromMarkdown } from "mdast-util-directive";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkParse from "remark-parse";
 import { type Processor, unified } from "unified";
 import { boundBlockNesting } from "./block-nesting.js";
 import { directiveContainerSyntax } from "./directive-container.js";
+import { typedBlocksToMarkdown } from "./typed-block-fence.js";
 
 boundBlockNesting();
 
@@ -14,7 +15,7 @@ export function remarkContainerDirectives(this: Processor): void {
   if (!data.fromMarkdownExtensions) data.fromMarkdownExtensions = [];
   data.fromMarkdownExtensions.push(directiveFromMarkdown());
   if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
-  data.toMarkdownExtensions.push(directiveToMarkdown());
+  data.toMarkdownExtensions.push(typedBlocksToMarkdown());
 }
 
 export function hasContainerDirective(markdown: string, name: string): boolean {

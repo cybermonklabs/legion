@@ -70,6 +70,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
+    It gives the markdown writer `typedBlocksToMarkdown` from `./typed-block-fence`, legion's own, in place of mdast-util-directive's `directiveToMarkdown`: the same handlers, with a typed block's fence longer than each line of colons in the block that would close it, counted in columns from where the block stands.
 
 23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `unsupportedDirectiveReason` takes the count of `containerDirective` nodes around the line, which the walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts for each paragraph.
 
@@ -261,6 +262,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 74. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
+    The module's `root` handler writes the document inside `writingMarkEdges` from `./mark-edge-spaces`, legion's own, which puts its own `text` handler around the one in use for that one write.
+    There a space at the edge of bold, italic or strikethrough, and a letter that keeps its delimiter from closing or opening, are written as character references.
+    The delimiter is the one the mark's own handler writes.
+    Two neighbouring marks of one type that get the same delimiter are written as one mark.
+    Where such a character has no reference, as a control character has none, the marks that close or open beside it give up their spaces at that place.
+    The `break` and `html` handlers have one more rule.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.

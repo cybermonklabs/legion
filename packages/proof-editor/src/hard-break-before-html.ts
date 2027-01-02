@@ -2,6 +2,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { isWrittenOnOneLine, writingMarkEdges } from "./mark-edge-spaces.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -93,7 +94,7 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
     for (const child of node.children ?? []) phrasing(child);
   };
   const flow = (node: TreeNode): void => {
-    if (node.type === "tableCell" || (node.type === "heading" && (node.depth ?? 0) >= 3)) return;
+    if (isWrittenOnOneLine(node)) return;
     if (node.type !== "paragraph" && node.type !== "heading") {
       for (const child of node.children ?? []) flow(child);
       return;
@@ -108,8 +109,10 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
-  breakLineHtml.set(state, htmlOnBreakLines(node));
-  return defaultHandlers.root(node, parent, state, info);
+  return writingMarkEdges(node, state, info, () => {
+    breakLineHtml.set(state, htmlOnBreakLines(node));
+    return defaultHandlers.root(node, parent, state, info);
+  });
 }
 
 function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {

@@ -127,12 +127,12 @@ test("only a link around one whole image is read as a linked image", async () =>
     [
       "a link around text and an image",
       "[a ![x](i.png) b](https://u.com)\n",
-      "[a](https://u.com) ![x](i.png) [b](https://u.com)\n",
+      "[a ](https://u.com)![x](i.png)[ b](https://u.com)\n",
     ],
     [
       "a label with whitespace around the image",
       "[ ![x](i.png) ](https://u.com)\n",
-      "[](https://u.com) ![x](i.png)[](https://u.com)&#x20;\n",
+      "[ ](https://u.com)![x](i.png)[ ](https://u.com)\n",
     ],
     ["a marked image inside the link", "[**![x](i.png)**](https://u.com)\n", "![x](i.png)\n"],
     ["an empty destination", "[![x](i.png)]()\n", "![x](i.png)\n"],
