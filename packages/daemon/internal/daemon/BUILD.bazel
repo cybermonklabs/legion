@@ -518,6 +518,40 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "daemon_finish_step_restarts_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestFinishStepAcrossDaemonAndDispatchRestarts"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + ["//packages/dispatch-client:dispatch_js"],
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_TEST_STEP_RECORDS_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_js)/dispatch.js",
+    ),
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
     name = "stale_task_release_live_test",
     size = "small",
     timeout = "short",

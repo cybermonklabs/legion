@@ -56,11 +56,11 @@ type keepsRig struct {
 	pool   *pgxpool.Pool
 }
 
-func newKeepsRig(t *testing.T, project string) *keepsRig {
+func newKeepsRig(t *testing.T, project string, dispatchEnv ...string) *keepsRig {
 	t.Helper()
 	natsURL := testnats.URL(t)
 	github := newKeepsGitHub(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github.address(t, "dispatch")})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github.address(t, "dispatch"), env: dispatchEnv})
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
 	cfg.AdmissionCap = 2
 	cfg.Gates.Design = config.DesignGateOff.Steps()
