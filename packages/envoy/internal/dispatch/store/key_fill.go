@@ -442,14 +442,14 @@ func endKeyFillStep(step string) string {
 }
 
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	var leaving []string
+	leaving := []string{"answer_agreements", "decision_keeps"}
 	for name, table := range classes {
 		if table.Leaving != "" {
 			leaving = append(leaving, name)
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "decision_keeps"))
+		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
 	if err != nil {
 		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
 	}
@@ -458,9 +458,6 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		return fmt.Errorf("read which tables of the older search upkeep a server dropped: %w", err)
 	}
 	leaving = append(leaving, dropped...)
-	if len(leaving) == 0 {
-		return nil
-	}
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
 		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))

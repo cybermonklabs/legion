@@ -412,9 +412,10 @@ From the merge until every server runs the new build, start no fill and let no p
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
-It does the same for a table that a server drops while it serves (`retiredUpkeepSteps`), once it is gone, and for `decision_keeps`, whose step an older server can add again.
+It does the same for a table that a server drops while it serves (`retiredUpkeepSteps`), once it is gone, and for `answer_agreements` and `decision_keeps`.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
-The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+The migration that drops it leaves the table's row in `key_fills` as it is, because an older server would add a missing one again.
+Name the table in `endStepsOfLeavingTables` in that release, so that the key fill still ends the row behind a restore and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and names the table's stamp in `stampsOfGoneTables`, which takes it out of `onePlanFunctions` and leaves it in `firstOnePlanFunctions`.
 An `init` function that names the table writes an entry for it again, so its name leaves those functions too, and each other list of the code, such as `tablesOfOneComment`.

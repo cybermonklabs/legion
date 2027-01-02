@@ -44,6 +44,3 @@ drop function decision_keeps_make_agreement();
 drop function agreement_actor(agreements);
 -- squawk-ignore ban-drop-function
 drop function decision_keeps_row_security_stamp();
-
--- No server of this schema fills these two.
-delete from key_fills where table_name in ('answer_agreements', 'decision_keeps');

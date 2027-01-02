@@ -130,7 +130,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102062300_agreements_old_places_cut": {
 			"answer_agreements": {"AccessExclusiveLock"},
 			"decision_keeps":    {"AccessExclusiveLock"},
-			"key_fills":         {"RowExclusiveLock"},
 		},
 		"20270102062301_drop_decision_keeps": {
 			"artifacts":      {"AccessExclusiveLock"},
