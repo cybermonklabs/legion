@@ -507,7 +507,9 @@ if (checkCICaseJobRecorded === undefined) {
     "CHECK_CI_CASES_ENDED holds no job_recorded: the generator writes it into Go as CheckCICaseJobRecorded"
   );
 }
-const checkCICasesTestReportEnded = CHECK_CI_CASES_ENDED.filter((ciCase) => ciCase.startsWith("test_"));
+const checkCICasesTestReportEnded = CHECK_CI_CASES_ENDED.filter((ciCase) =>
+  ciCase.startsWith("test_")
+);
 if (checkCICasesTestReportEnded.length === 0) {
   throw new Error(
     "CHECK_CI_CASES_ENDED holds no test_ case: the generator writes them into Go as CheckCICasesTestReportEnded"

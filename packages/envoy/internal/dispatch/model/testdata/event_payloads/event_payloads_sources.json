@@ -5777,9 +5777,7 @@
     },
     {
       "event_type": "test_report.recorded",
-      "files": [
-        "test_report.recorded-writer.json"
-      ],
+      "files": ["test_report.recorded-writer.json"],
       "payload_members": [
         "commit_sha",
         "pull_request",
