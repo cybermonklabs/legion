@@ -168,7 +168,7 @@ func TestARoomThatFailsToLoadOrToCatchUpHoldsTheNextAttempt(t *testing.T) {
 		}},
 		{"the guarded part of a loaded room", func(ctx context.Context, t *testing.T) string {
 			service, room := newTestService(t)
-			service.beginRoomLoad(store.RoomAttemptFrom(ctx), room).read(guardedLoadResult{guarded: guardedPart{update: broken}}, admissionRendering{})
+			service.beginRoomLoad(store.RoomAttemptFrom(ctx), room).read(guardedLoadResult{guarded: guardedPart{updates: [][]byte{broken}}}, admissionRendering{})
 			service.onRoomReady(room, crdt.New())
 			return room
 		}},

@@ -265,8 +265,8 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		if err != nil {
 			return err
 		}
-		if len(guarded.update) > 0 {
-			ids, err := crdt.ContentIDsFromUpdateV1(guarded.update)
+		for _, waiting := range guarded.updates {
+			ids, err := crdt.ContentIDsFromUpdateV1(waiting)
 			if err != nil {
 				return fmt.Errorf("read guarded content at update %d: %w", version, err)
 			}

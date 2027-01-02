@@ -1440,9 +1440,12 @@ The six share one module, which pins their dependency versions, and one image; t
   A load error ends the turn and is the edit's answer.
   An open document that holds an update which waits for a missing one is copied under the lock, because only the document itself can take the missing one.
   Where the stored rows of a closed document give more items than an edit can own, the edit's load answers a clone that joins them (`editDocument`).
-  Where the history holds such an update, or the clone still has too many items, the edit folds that history before its lock (`foldedDocument`).
+  Where the history holds an update that waits for a missing one, or the clone still has too many items, the edit folds that history before its lock (`foldedDocument`).
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
+  A load restores such parts in the order of their rows, one after the other, and joins only neighbours that have at most 1 MiB together (`joinSmallUpdates`).
+  None of them lands before the last one is restored, so edits that wait together are judged together, and only once (`applyGuardedUpdates`).
+  The later parts are restored in an observer of the first one's transaction, because ygo lands nothing while a transaction's observers run.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
@@ -1471,7 +1474,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - An edit that takes its document past the number of items which one update can hold is judged on a clone of its own document (`liveWrite.joinTypedText`).
   A document that took in text one letter at a time holds one item for each letter, and that clone holds one for each run of letters that still stands.
-  Where the clone still holds too many items, its deleted text is joined too (`joinedCopy`).
+  Where the clone still holds too many items and no update in it waits for a missing one, its deleted text is joined too (`joinedCopy`).
   It is joined only there, because compaction reads a history before and after it joins the deleted text, and keeps the join only where both read the same (`mergeDeleted`).
   A load joins the stored rows' text in the same way (`fold`), so the items of an edit are counted as the next load counts them.
   So neither a load nor another copy of the open document is needed for that decision, and what a page typed after the edit's copy does not get the edit refused.
