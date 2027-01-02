@@ -72,3 +72,13 @@ These stop as R1 says: a fixed time with its zone in a `jsonb`, a `text` and a `
 On a full runner, other parallel tests can also take the place that `holder` needs. I did not see that. A goroutine in place of the second parallel subtest needs no such place.
 
 Command, in `packages/envoy` with `DISPATCH_TEST_DATABASE_URL` set: `go test -count=1 -parallel 1 ./cmd/dispatch -run '^TestATestTakesItsProcessSlotBeforeItMakesATemplate$'`
+
+## 10. `store_test` part 25: a flaky test, from my run beside the new baseline (not of this change)
+
+`TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp` (`search_index_compaction_test.go:873`) races with its fake clock.
+
+- The test moves the clock from 0 to 15 min in one call. `moveLocked` (`packages/envoy/clock/clocktest/clocktest.go:217`) first stops at 2 s, fires the timer of the look, and gives the lock back before it goes on.
+- If `lookAfterSearchIndexStep` reads the clock in that gap, it sees 2 s and sends no cancel. Its next look is due 2 s after the target, and the test never moves the clock again. So the test waits one minute and gives up.
+- **To see it:** put `time.Sleep(20 * time.Millisecond)` between that `c.mu.Unlock()` and `continue`, and run the test alone. Red 3 of 3 times, with the message of the big job. Without the sleep: green 3 of 3 times.
+- The log of the PostgreSQL server agrees: one cancel in each green run, none in a red one, and none in the red run of the big job (`20270102T112629Z-530bf23b35ef-3e53`).
+- A possible repair, in the test: move the clock on by the time between two looks until the step is at the gate.
