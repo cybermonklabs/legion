@@ -20,6 +20,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { fileVersion } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
@@ -1131,9 +1132,7 @@ const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
 test("a pick of a version that holds a file, not text, says it could not open and keeps the drawn document", async () => {
   const user = userEvent.setup();
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const { view } = renderApproval(unmarkedSpecApproval());
 
@@ -1159,9 +1158,7 @@ test("a pick of a version that holds a file, not text, retried without a connect
   const user = userEvent.setup();
   let file = true;
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3 && file
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 && file ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const stopFocusFixup = emulateChromiumFocusFixup();
   const { view } = renderApproval(unmarkedSpecApproval(), undefined, PaneInMain);
