@@ -11,14 +11,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_workflow_nodes_ci_attester_insert after insert on workflow_nodes
-  for each row when (new.kind in ('step', 'plan'))
-  execute function verification_owe_on_ci_attester_nodes();
-create trigger verification_owe_workflow_nodes_ci_attester_update after update on workflow_nodes
-  for each row when ((old.kind in ('step', 'plan') or new.kind in ('step', 'plan'))
-    and (old.kind, old.state, old.attributes) is distinct from (new.kind, new.state, new.attributes))
-  execute function verification_owe_on_ci_attester_nodes();
-create trigger verification_owe_workflow_nodes_ci_attester_delete after delete on workflow_nodes
-  for each row when (old.kind in ('step', 'plan'))
-  execute function verification_owe_on_ci_attester_nodes();
