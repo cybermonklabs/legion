@@ -105,34 +105,40 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 	if !ok {
 		return
 	}
+	missing := func(err error) error { return constraintIssueMissing(r, err) }
+	answer, err := s.storeConstraint(r.Context(), caller, r.PathValue("key"), input, texttrees.Wanted(r), missing, nil)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusCreated, answer)
+}
+
+func (s *Server) storeConstraint(
+	ctx context.Context, caller issuekit.ReasoningCaller, key string, input constraintInput, trees bool, missing func(error) error, read *nodeRead,
+) (issuekit.ConstraintRead, error) {
 	input.Standard = lineending.ToLF(input.Standard)
 	input.Measurement = lineending.ToLF(input.Measurement)
 	input.Reference = lineending.ToLF(input.Reference)
 	input.Value = lineending.ToLF(input.Value)
 	input.TakenWhere = lineending.ToLF(input.TakenWhere)
 	if refusal := input.constraintShape(); refusal != "" {
-		core.WriteError(w, r, apicode.ConstraintInput, refusal)
-		return
+		return issuekit.ConstraintRead{}, core.Errorf(apicode.ConstraintInput, "%s", refusal)
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Proving); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return issuekit.ConstraintRead{}, err
 	}
-	ctx, key := r.Context(), r.PathValue("key")
 	if err := s.RefuseMissingIssueOnPool(ctx, key); err != nil {
-		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
-		return
+		return issuekit.ConstraintRead{}, missing(err)
 	}
 	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return issuekit.ConstraintRead{}, err
 	}
 	defer tx.Rollback(ctx)
 	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return issuekit.ConstraintRead{}, err
 	}
 	id := uuid.NewString()
 	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
@@ -143,12 +149,13 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		}},
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, constraintIssueMissing(r, err))
-		return
+		return issuekit.ConstraintRead{}, missing(err)
+	}
+	if err := read.of(ctx, tx, caller.Reader, graphstore.KindConstraint, id); err != nil {
+		return issuekit.ConstraintRead{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return issuekit.ConstraintRead{}, err
 	}
 	node := written[0]
 	answer := issuekit.ConstraintRead{
@@ -158,9 +165,9 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 		TakenWhere: namedOrNull(input.TakenWhere), Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
+	texttrees.ShapeBuilt(trees, answer.Shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
-	routing.WriteJSON(w, http.StatusCreated, answer)
+	return answer, nil
 }
 
 func constraintIssueMissing(r *http.Request, err error) error {

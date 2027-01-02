@@ -1,0 +1,2 @@
+v2 problem v2 NODE_DELETED 410, v1 none	410	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#node_deleted","title":"Gone","status":410,"detail":"m","code":"NODE_DELETED","error":"m"}
+v2 v2 NODE_DELETED 410, v1 none	410	application/json	{}	{"code":"NODE_DELETED","error":"m"}

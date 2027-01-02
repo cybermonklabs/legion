@@ -252,7 +252,7 @@ func TestTheRouteListNamesAnOperationThatReleasesItsRefusals(t *testing.T) {
 			for _, composed := range app.Build([]app.Module{apptest.Serving("scratch", binding)}, core.Deps{}).Routes {
 				routes = append(routes, composed.Route)
 			}
-			declared := api.RouteDeclarations(routes)
+			declared := api.RouteDeclarations()
 			if len(declared) != 1 || declared[0].Path != "/api/v2/projects/{key}/paints" || declared[0].ReleasesRefusals != listed.releases {
 				t.Errorf("the list holds %+v, want the one operation, which releases its refusals: %t", declared, listed.releases)
 			}

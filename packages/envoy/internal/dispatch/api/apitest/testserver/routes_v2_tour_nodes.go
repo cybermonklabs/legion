@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -37,7 +38,30 @@ func nodesTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{"key": issue.Key, "id": lens.Address}, Body: body(lens), As: alice}
 		}
 	}
+	node := func(name string, body func(lens string) map[string]any) TourStep {
+		return TourStep{
+			Method: http.MethodPost, Pattern: "/nodes", Name: name, Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Issue(t).Key
+				members := body(premortem(t, tour, key).Address)
+				members["issue"], members["kind"] = key, name
+				return TourRequest{Body: members, As: alice}
+			},
+		}
+	}
 	return []TourStep{
+		node(nodes.KindConstraint, func(string) map[string]any {
+			return map[string]any{"standard": "WCAG 2.2 AA", "reference": "https://www.w3.org/TR/WCAG22/"}
+		}),
+		node(nodes.KindLens, func(lens string) map[string]any {
+			return map[string]any{"on": lens, "lens_kind": "trade-off", "findings": []string{"The queue has no bound"}}
+		}),
+		node(nodes.KindRisk, func(lens string) map[string]any {
+			return map[string]any{"lens": lens, "heading": "The disk fills", "early_warning": "Free space falls below a tenth", "prevention": "Rotate the logs"}
+		}),
+		node(nodes.KindFinding, func(lens string) map[string]any {
+			return map[string]any{"lens": lens, "text": "The queue has no bound"}
+		}),
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/constraints", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
