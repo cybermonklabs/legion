@@ -1921,52 +1921,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/writes/press-follows-write.test.tsx": {
-    "react-hooks/exhaustive-deps": {
-      "count": 1
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/writes/second-press.test.tsx": {
-    "react-hooks/globals": {
-      "count": 14
-    }
-  },
-  "packages/dispatch/web/src/features/writes/stable-mutation-options.test.tsx": {
-    "react-hooks/immutability": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/writes/stable-mutation-options.ts": {
-    "react-hooks/immutability": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 12
-    }
-  },
-  "packages/dispatch/web/src/features/writes/useKeyedWrite.ts": {
-    "react-hooks/refs": {
-      "count": 7
-    }
-  },
-  "packages/dispatch/web/src/features/writes/useListedWrite.ts": {
-    "react-hooks/refs": {
-      "count": 13
-    }
-  },
-  "packages/dispatch/web/src/features/writes/useSendMarkOnce.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/writes/useWrites.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/hooks/keymap.ts": {
     "react-hooks/refs": {
       "count": 1
