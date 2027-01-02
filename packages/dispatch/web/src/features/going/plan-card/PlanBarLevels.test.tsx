@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { askOpenRun } from "../open-ask";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
+  answered,
   astrolabe,
   type Bar,
   box,
@@ -210,6 +212,36 @@ test("the level and Auto-review chosen before Enter go with the run, and the mod
     expect(approvals()).toBe("Approvals: Ask");
     await startRun(bar, "set DEMO-16 to P2");
     expect(started(bar)[1]).toEqual(expect.objectContaining({ level: "deep", mode: "ask" }));
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a kept conversation opened after Auto-review was chosen in another shows and sends its own mode", async () => {
+  const bar = openBar();
+  const first = "set DEMO-9 to P2";
+  try {
+    await startRun(bar, first);
+    await answered(bar, "run-1", "DEMO-9 is P2 already.");
+    bar.reopen();
+    await flush();
+    await chooseMode(bar, "Auto-review");
+    await startRun(bar, ASKED);
+    await answered(bar, "run-2", "Two are open.");
+    expect(approvals()).toBe("Approvals: Auto-review");
+    act(() => {
+      askOpenRun("run-1", "bar");
+    });
+    await flush();
+    expect(document.querySelector("[data-plan-head] h2")?.textContent).toBe(first);
+    expect(approvals()).toBe("Approvals: Ask");
+    await typeWords(bar, "and DEMO-16 too");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await tick(300, 50);
+    expect(started(bar).at(-1)).toEqual(
+      expect.objectContaining({ continues: "run-1", mode: "ask" })
+    );
   } finally {
     bar.restore();
   }
