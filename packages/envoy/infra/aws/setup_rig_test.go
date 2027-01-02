@@ -83,6 +83,7 @@ type setupTask struct {
 	env        map[string]string
 	secrets    map[string]string
 	files      map[string]string
+	kept       map[string]bool
 }
 
 // constructed is the children of one component, whose roles have the ARNs that IAM would give them.
@@ -123,9 +124,16 @@ func taskOf(t *testing.T, children map[string]pulumitest.Registration, definitio
 	t.Helper()
 	child, ok := children[definition]
 	require.True(t, ok, "the component makes no %s", definition)
-	task := &setupTask{name: definition, hosts: hosts, env: map[string]string{}, secrets: map[string]string{}, files: map[string]string{}}
+	task := &setupTask{name: definition, hosts: hosts, env: map[string]string{}, secrets: map[string]string{}, files: map[string]string{}, kept: map[string]bool{}}
 	if role, ok := child.Inputs["taskRoleArn"]; ok && role.IsString() {
 		task.role = role.StringValue()
+	}
+	if volumes, ok := child.Inputs["volumes"]; ok && volumes.IsArray() {
+		for _, volume := range volumes.ArrayValue() {
+			if _, ok := volume.ObjectValue()["efsVolumeConfiguration"]; ok {
+				task.kept[volume.ObjectValue()["name"].StringValue()] = true
+			}
+		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(child.Inputs["containerDefinitions"].StringValue()), &task.containers))
 	task.containers = slices.DeleteFunc(task.containers, func(c taskContainer) bool { return strings.Contains(c.Image, "tailscale") })
@@ -202,7 +210,7 @@ func (r *setupRig) certificate(t *testing.T, hosts ...string) (dir string) {
 }
 
 func tryDocker(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -295,18 +303,32 @@ func (r *setupRig) accessKey(t *testing.T, role string) string {
 	return key
 }
 
-// remove takes the task's containers away and leaves its volumes, as the end of an ECS task does to its file system.
+// remove takes the task's containers away, and the volumes that ECS keeps for the life of a task alone.
 func (r *setupRig) remove(t *testing.T, task *setupTask) {
 	t.Helper()
+	mounted := map[string]bool{}
 	for i, c := range task.containers {
 		name := r.name(task.name, c.Name)
 		if i == 0 {
 			docker(t, "stop", "--time", "30", name)
 		}
-		r.keepLog(name)
-		docker(t, "rm", "--force", name)
-		r.started = slices.DeleteFunc(r.started, func(other string) bool { return other == name })
+		r.discard(t, name)
+		for _, m := range c.MountPoints {
+			mounted[m.SourceVolume] = true
+		}
 	}
+	for volume := range mounted {
+		if !task.kept[volume] {
+			docker(t, "volume", "rm", r.name(task.name, volume))
+		}
+	}
+}
+
+func (r *setupRig) discard(t *testing.T, name string) {
+	t.Helper()
+	r.keepLog(name)
+	docker(t, "rm", "--force", name)
+	r.started = slices.DeleteFunc(r.started, func(other string) bool { return other == name })
 }
 
 func (r *setupRig) keepLog(name string) {

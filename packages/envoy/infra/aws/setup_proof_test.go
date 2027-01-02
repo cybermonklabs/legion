@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nuid"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -22,7 +24,11 @@ import (
 	"github.com/sjawhar/envoy/infra/buckets"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -78,6 +84,7 @@ type awsSetup struct {
 	urls                              []string
 	operator, stranger                string
 	services                          map[string]string
+	startPostgres                     func(t *testing.T)
 }
 
 func (s *awsSetup) members() []string {
@@ -157,7 +164,7 @@ func newAWSSetup(t *testing.T) *awsSetup {
 func (s *awsSetup) constructHub(t *testing.T) {
 	t.Helper()
 	args := clusterNatsArgs()
-	args.MaxFileStoreGb = pulumi.IntRef(200)
+	args.MaxFileStoreGb, args.NatsImage = pulumi.IntRef(200), envoyaws.DefaultNatsImage
 	publish, subscribe := buckets.Grant()
 	var provision []string
 	for name := range rolestoretest.Configs() {
@@ -241,7 +248,10 @@ func (s *awsSetup) startDatabases(t *testing.T, r *setupRig) {
 			dispatchHost = e.Value
 		}
 	}
-	r.startPostgres(t, master, map[string]string{"agent_secrets": "agent_secrets", "dispatch_admin": ""}, brokerHost, dispatchHost)
+	s.startPostgres = func(t *testing.T) {
+		r.startPostgres(t, master, map[string]string{"agent_secrets": "agent_secrets", "dispatch_admin": ""}, brokerHost, dispatchHost)
+	}
+	s.startPostgres(t)
 	s.brokerDatabase.secrets, s.dispatchDatabase.secrets["DISPATCH_MASTER_PASSWORD"] = map[string]string{"PGPASSWORD": master}, master
 	command := s.brokerDatabase.containers[0].Command
 	for i, text := range command {
@@ -335,22 +345,124 @@ func TestTheAWSSetup(t *testing.T) {
 	s.startAuthService(t, r)
 	r.job(t, s.buckets)
 	t.Log(r.job(t, s.topology))
+	s.startListeners(t, r)
+	s.closeTheLog(t, r)
+	s.provisionRoles(t, r)
+	t.Log(r.job(t, s.topology))
+	s.startPrograms(t, r)
+
+	t.Run("logins", func(t *testing.T) { s.signsEachProgramInAsItsRole(t, r) })
+	t.Run("refused", func(t *testing.T) { s.refusesEveryOtherLogin(t, r, roles) })
+	t.Run("made-again", func(t *testing.T) { s.keepsAMessageOverNewContainers(t, r) })
+}
+
+func (s *awsSetup) startListeners(t *testing.T, r *setupRig) {
+	t.Helper()
 	for _, listener := range []*setupTask{s.listener, s.dispatchListen} {
 		r.start(t, listener)
 		r.healthy(t, listener)
 	}
-	s.closeTheLog(t, r)
-	s.provisionRoles(t, r)
-	t.Log(r.job(t, s.topology))
-	programs := []*setupTask{s.dispatch, s.roles, s.reads, s.fanout}
-	for _, program := range programs {
+}
+
+func (s *awsSetup) programs() []*setupTask {
+	return []*setupTask{s.dispatch, s.roles, s.reads, s.fanout}
+}
+
+func (s *awsSetup) startPrograms(t *testing.T, r *setupRig) {
+	t.Helper()
+	for _, program := range s.programs() {
 		r.start(t, program)
 	}
-	for _, program := range programs {
+	for _, program := range s.programs() {
 		r.healthy(t, program)
 	}
+}
 
-	t.Run("logins", func(t *testing.T) { s.signsEachProgramInAsItsRole(t, r) })
+// refusesEveryOtherLogin asks the hub for a login as the role service, with one thing wrong each time.
+func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []string) {
+	t.Helper()
+	r.startSTS(t, "other", "sts.other.example.internal", roles...)
+	right := r.token(t, "aws", s.roles.role, setupAudience)
+	_, err := r.dial(t, s.hub[0], natscred.RoleServiceUser, right, natsgrant.RoleServiceInbox)
+	require.NoError(t, err, "the right token")
+	_, err = nats.Connect("nats://" + r.address(t, r.name(s.hub[0].name, "nats")) + ":4222")
+	require.ErrorIs(t, err, nats.ErrAuthorization, "no credential")
+	for what, token := range map[string]string{
+		"another issuer":                r.token(t, "other", s.roles.role, setupAudience),
+		"another audience":              r.token(t, "aws", s.roles.role, "another-audience"),
+		"a role that no setting names":  r.token(t, "aws", s.stranger, setupAudience),
+		"the role of another service":   r.token(t, "aws", s.listener.role, setupAudience),
+		"a signature that does not fit": right[:len(right)-8] + strings.Repeat("A", 8),
+	} {
+		_, err := r.dial(t, s.hub[0], natscred.RoleServiceUser, token, natsgrant.RoleServiceInbox)
+		require.ErrorIs(t, err, nats.ErrAuthorization, what)
+	}
+}
+
+// keepsAMessageOverNewContainers takes each container of the setup away while a message waits for its role, and makes
+// all of them again: what ECS, EFS and Aurora keep is all that is left.
+func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
+	t.Helper()
+	role := "example-waiting"
+	require.Equal(t, native.RoleSendOutcomeStored, s.sendAsDispatch(t, r, role))
+	require.Equal(t, 1, s.waiting(t, r))
+	for _, task := range slices.Concat(s.programs(), []*setupTask{s.dispatchListen, s.listener, s.broker}, s.hub) {
+		r.remove(t, task)
+	}
+	docker(t, "stop", r.name("aurora", "postgres"))
+	r.discard(t, r.name("aurora", "postgres"))
+
+	s.startPostgres(t)
+	s.startHub(t, r)
+	r.start(t, s.broker)
+	r.healthy(t, s.broker)
+	s.startListeners(t, r)
+	s.startPrograms(t, r)
+	require.Equal(t, 1, s.waiting(t, r))
+	require.Equal(t, native.RoleSendOutcomeStored, s.sendAsDispatch(t, r, role))
+	require.Equal(t, 2, s.waiting(t, r))
+}
+
+// waiting is how many role messages the hub keeps for a holder that has not come.
+func (s *awsSetup) waiting(t *testing.T, r *setupRig) int {
+	t.Helper()
+	info, err := s.operatorJetStream(t, r).StreamInfo(native.RoleMailboxStream)
+	require.NoError(t, err)
+	return int(info.State.Msgs)
+}
+
+// sendAsDispatch sends a comment to role through the role service, with Dispatch's own login, and answers its outcome.
+func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string {
+	t.Helper()
+	conn, err := r.dial(t, s.hub[0], natscred.ServiceUser, r.token(t, "aws", s.dispatch.role, setupAudience), natsgrant.DispatchOutboxInbox("dispatch"))
+	require.NoError(t, err)
+	defer conn.Close()
+	publication := bus.PublishDedupePrefix + randomText(t)
+	envelope, err := json.Marshal(contracts.Envelope{
+		EventID: id.New(), Source: "dispatch", Topic: contracts.RoleTopicPrefix + contracts.RoleClaimKey(setupProject, role), DedupeKey: publication,
+		SourceEventID: bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: uuid.NewString()}),
+		IssuedAt:      time.Now().UnixMilli(), PayloadSummary: "a comment that waits", TraceID: id.New(),
+	})
+	require.NoError(t, err)
+	body, err := native.EncodeRoleSendRequest(native.RoleSendRequest{
+		PublicationID: publication, Role: role, Project: setupProject, Projects: []string{setupProject}, Envelope: envelope,
+		DeliveryMode: native.RoleDeliveryOrdinary, Authority: native.RoleRequestAuthority{Scope: &native.CanonicalScope{Scope: native.RoleScopeAll}},
+	})
+	require.NoError(t, err)
+	subject, err := native.RoleSendSubject(native.RoleCallerDispatch, "dispatch", "")
+	require.NoError(t, err)
+	prefix, err := native.RoleServiceReplyPrefix(native.RoleCallerDispatch, "dispatch", "")
+	require.NoError(t, err)
+	replies, err := conn.SubscribeSync(prefix + ".>")
+	require.NoError(t, err)
+	require.NoError(t, conn.PublishRequest(subject, prefix+"."+nuid.Next(), body))
+	reply, err := replies.NextMsg(native.RolePassWait + 5*time.Second)
+	require.NoError(t, err)
+	require.Empty(t, reply.Header.Get("Nats-Service-Error"))
+	answer, err := native.DecodeRoleSendAnswer(reply.Data)
+	require.NoError(t, err)
+	t.Logf("the role service's answer for %s: %s %s", role, answer.Outcome, answer.Reason)
+	return answer.Outcome
 }
 
 type hubLogin struct {
