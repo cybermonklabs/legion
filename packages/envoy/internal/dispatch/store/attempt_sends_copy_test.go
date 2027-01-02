@@ -56,10 +56,15 @@ group by found.difference, waits
 order by found.difference, waits`
 
 const pairsSQL = `
-select count(*) as pairs, count(*) filter (where waiting > 0) as pairs_that_wait, min(post_id::text) as one_post
+select count(*) as pairs, count(*) filter (where later_waits) as pairs_that_wait, min(post_id::text) as one_post
 from (
-  select post_id, target, attempt, count(*) filter (where state = 'pending') as waiting
-  from public.delivery_intents
+  select post_id, target, attempt, bool_or(state = 'pending' and place > 1) as later_waits
+  from (
+    select i.post_id, i.target, i.attempt, i.state,
+      row_number() over (partition by i.post_id, i.target, i.attempt order by i.created_at, i.id) as place
+    from public.delivery_intents i
+    join public.comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+  ) queued
   group by post_id, target, attempt
   having count(*) > 1
 ) pair`
@@ -81,7 +86,8 @@ const triedMessagesSQL = `
 select count(*) as tried_and_not_marked, min(i.post_id::text) as one_post
 from public.delivery_intents i
 where i.post_kind in ('message', 'broadcast') and i.state = 'pending' and i.first_tried_at is not null
-  and to_jsonb(i) ->> 'comment_relay_first_tried_at' is null`
+  and to_jsonb(i) ->> 'comment_relay_first_tried_at' is null
+  and exists (select from public.comment_deliveries d where d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt)`
 
 func answersOf(t *testing.T, pool *Pool, statement string) []string {
 	t.Helper()
@@ -656,7 +662,19 @@ func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			tx, _ := w.begin(t)
 			write(t, tx)
+			var pairs, pairsThatWait, triedMessages int
+			if err := tx.QueryRow(t.Context(), pairsSQL).Scan(&pairs, &pairsThatWait, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.QueryRow(t.Context(), triedMessagesSQL).Scan(&triedMessages, nil); err != nil {
+				t.Fatal(err)
+			}
 			_, err := tx.Exec(t.Context(), step)
+			for reason, found := range map[string]bool{"earlier row": pairsThatWait > 0, "as a message": triedMessages > 0} {
+				if stops := err != nil && strings.Contains(err.Error(), reason); stops != found {
+					t.Errorf("the step stops for %q: %t, and the statement for production finds one: %t", reason, stops, found)
+				}
+			}
 			switch {
 			case stopsWith == "" && err != nil:
 				t.Errorf("the step stops with %v, want it to pass", err)
@@ -708,6 +726,10 @@ func TestTheFirstStepOfTheOneRowStopsOnlyWhereSomethingWouldBeLost(t *testing.T)
 		comment := queued(t, tx, "message")
 		triedAsMessage(t, tx, comment)
 		ends(t, tx, comment, "message")
+	})
+	after("a row that differs from its attempt", "", func(t *testing.T, tx pgx.Tx) {
+		oneRowExec(t, tx, "give the row other values", `update delivery_intents set addressee = 'two', delivery = 'steer', connected_only = true
+			where post_id = $1`, queued(t, tx, "comment"))
 	})
 	after("rows whose attempt is gone", "", func(t *testing.T, tx pgx.Tx) {
 		gone := uuid.NewString()

@@ -13,8 +13,18 @@
 --   release before writes on the receipt that the session has it as a message, and an agent with an older plugin reads that
 --   there. Without it, that agent shows the post a second time.
 --
--- A row whose attempt is gone counts for nothing, because nobody can answer such a post. An empty database passes: its copy
--- counts as done from the start, and the indexes come in the same run.
+-- None of the four comes back while the release before runs: it makes one row for an attempt, and with each try it notes that it
+-- tried the post as a comment. So the step asks once.
+--
+-- It passes over what loses nothing:
+--
+-- - A row that waits for an attempt that is gone. The release before ends it as refused and sends nothing, and this one never
+--   reads it.
+-- - A row whose addressee, mode or connected_only is not that of its attempt. The release before sends by the attempt's target,
+--   mode and connected_only, as this one does. A Retry leaves connected_only out of its row.
+-- - An end of a kept copy whose post has no attempt. It stands for good, and nothing asks for it.
+--
+-- An empty database passes: its copy counts as done from the start, and the indexes come in the same run.
 do $ready$
 declare
   open_work text;
