@@ -420,22 +420,38 @@ func TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID(t *testing.T) {
 	}
 }
 
-// A send and a role claim through the pod whose cache trails: the standby sits behind a 150 ms slow
-// link, a session registers through the active pod, and at once a POST /v1/messages/send to it, and
-// for another such session a role set, go to the standby. Both answer 200, read from the bucket.
-// It catches a standby that answers from its cache alone, which has not seen the registration:
-// 404 "no live session" and 404 "session is not registered".
+// A send and a role claim through the pod whose cache trails: the buckets' watches are paused, then a
+// session registers through the active pod, and a POST /v1/messages/send to it, and for another such
+// session a role set, go to the standby. Both answer 200, read from the bucket. It catches a standby
+// that answers from its cache alone, which has not seen the registration: 404 "no live session" and
+// 404 "session is not registered". A slow link would make the cache trail too, but each of the role
+// claim's trips would then spend some of its 3.5 s budget, which a busy machine overruns.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
-	// Not parallel: the role set's round trips over the standby's 150 ms link must land in time.
+	t.Parallel()
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
-	b.relay.delay(150 * time.Millisecond)
-	const target, claimant, role = "ses_mp_unseen_target", "ses_mp_unseen_claimant", "mp-unseen"
+	publisher := mpConnectPublisher(t, uri)
+	const seen, target, claimant, role = "ses_mp_seen", "ses_mp_unseen_target", "ses_mp_unseen_claimant", "mp-unseen"
+	register := func(sessionID string) {
+		t.Helper()
+		a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true}`, sessionID)))
+	}
+	registerUnseen := func(sessionID string) {
+		t.Helper()
+		register(sessionID)
+		if held, unseen := b.cachedSession(seen), b.cachedSession(sessionID); held == nil || unseen != nil {
+			t.Fatalf("%s's cache holds %v for %s and %v for %s right after %s registered the second, want the first alone: it does not trail %s's write", b.instance, held, seen, unseen, sessionID, a.instance, a.instance)
+		}
+	}
 
-	a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true}`, target)))
+	register(seen)
+	mpEventually(t, 10*time.Second, b.instance+" to hold "+seen, func() bool { return b.cachedSession(seen) != nil })
+	publisher.pauseWatches(t, bus.SessionBucket)
+	publisher.pauseWatches(t, bus.InterestBucket)
+	registerUnseen(target)
 	send := b.call(http.MethodPost, "/v1/messages/send", fmt.Sprintf(`{"target_session":%q,"message":"sent through the other pod","source":"agent","source_session":"ses_mp_sender"}`, target))
-	a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[],"self_subscribed":true}`, claimant)))
+	registerUnseen(claimant)
 	claim := b.countedRoleSet(t, claimant, role)
 	if send.status != http.StatusOK {
 		t.Fatalf("send to %s through %s at once after it registered through %s: %d %s %v, want 200", target, b.instance, a.instance, send.status, strings.TrimSpace(send.body), send.err)
@@ -451,8 +467,7 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 }
 
 // The buckets' watches are paused, so the standby's copy trails the active pod's write for as long
-// as the row needs. A slow link would make it trail too, but each of the role claim's trips would
-// then spend some of its 3.5 s budget, which a busy machine overruns.
+// as the row needs.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 	t.Parallel()
 	uri := mpNATS(t)
