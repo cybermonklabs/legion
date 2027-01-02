@@ -27,8 +27,7 @@ type Edit struct {
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
 	Deletes       *int64
 	WordsRevision *string
-	// Read is what the block of the ask must still ask for the edit to change it, or nil.
-	Read *docs.AskBlockWords
+	Read          *docs.AskBlockWords
 	// Rewrite is the rewording by a model that the edit writes.
 	Rewrite        *model.AskRewriteEdit
 	rewriteStarted time.Time
@@ -54,8 +53,7 @@ type Reworded struct {
 	Written
 	Previous model.AskEditPrevious
 	Original model.TextWording
-	// Left is what the block of the ask asks after a rewording by a model, or nil.
-	Left *docs.AskBlockWords
+	Left     *docs.AskBlockWords
 }
 
 // Reword sets the words of an open ask, in its document's block too.
