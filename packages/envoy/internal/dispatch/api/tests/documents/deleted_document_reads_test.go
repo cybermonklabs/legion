@@ -136,7 +136,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		"# Decisions\n\n::::decision{#"+deletedDecisionsBlock+"}\nWe keep Postgres.\n::::\n")
 	apitest.SettleIssue(t, documents, issue.Key)
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
-		ref:      "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug,
+		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: deletedDecisionsBlock,
 		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
 	testserver.AwaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
