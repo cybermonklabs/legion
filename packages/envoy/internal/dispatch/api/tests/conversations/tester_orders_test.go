@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -124,8 +125,21 @@ func TestTesterAKeptCopysEndWaitsBeforeTheRightToSend(t *testing.T) {
 			holder := beginHolding(t, database, holdAttemptSQL, post, "role:"+role, 1)
 			answered := make(chan error, 1)
 			go func() { answered <- write() }()
-			requireQueued(t, holder, name, answered)
-			testerHoldIsFree(t, database, name)
+			testwait.UntilBeforeAnswer(t, "the end of the copy to give its locks back and wait for the held attempt", name, answered, func() (int, bool) {
+				waiting := database.Pool.WritersInMemoryForTest()
+				return waiting, waiting == 1
+			})
+			held := 0
+			for range 300 {
+				if _, err := database.Pool.Exec(ctx, `select 1 from duty_holds for update nowait`); err != nil {
+					held++
+				}
+				time.Sleep(time.Millisecond)
+			}
+			t.Logf("TESTER %s: while it waits, the right to send was held in %d of 300 looks", name, held)
+			if held != 0 {
+				t.Errorf("%s waits and holds the right to send in %d of 300 looks", name, held)
+			}
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
