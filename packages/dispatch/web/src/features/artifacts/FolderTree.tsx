@@ -201,9 +201,7 @@ function FolderRow({
     >
       <div
         className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md py-2 ${
-          acts.dropAt === folder.id && takes
-            ? `border border-dashed ${calloutInfoBorder} ${calloutInfoBg}`
-            : ""
+          acts.dropAt === folder.id && takes ? "outline-2 outline-focus outline-dashed" : ""
         }`}
         data-folder-target={takes ? "" : undefined}
         {...dropProps(acts, folder.id, takes)}
@@ -615,8 +613,8 @@ export function FolderTree({
           ) : null}
           {dragging === null ? null : (
             <div
-              className={`rounded-md border border-dashed px-3 py-3 text-sm ${borderDefault} ${
-                dropAt === null ? `${calloutInfoBorder} ${calloutInfoBg}` : ""
+              className={`rounded-md border border-dashed px-3 py-3 text-sm ${
+                dropAt === null ? `${calloutInfoBorder} ${calloutInfoBg}` : borderDefault
               }`}
               data-drop-top=""
               {...dropProps(acts, null, true)}
