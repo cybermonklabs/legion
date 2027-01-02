@@ -1,5 +1,5 @@
 Fault: The project release restores the read of each pod's workspace through the role's shim alone (no launcher read), and the pod is still deleted.
-Expect: the implementer of .+ saw .+ reads of its workspace through its shim, want none
+Expect: the implementer of [A-Z0-9-]+ saw [1-9][0-9]* reads of its workspace through its shim, want none
 diff --git a/packages/daemon/internal/daemon/projectrelease_inventory.go b/packages/daemon/internal/daemon/projectrelease_inventory.go
 index ecd1fcbb5b5..22b209cbfa4 100644
 --- a/packages/daemon/internal/daemon/projectrelease_inventory.go
