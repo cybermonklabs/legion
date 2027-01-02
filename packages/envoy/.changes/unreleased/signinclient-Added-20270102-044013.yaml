@@ -1,0 +1,5 @@
+kind: Added
+body: Go services can read and verify the signed, numbered list of ended sign-ins.
+time: 2027-01-02T04:40:13.214455Z
+custom:
+    Issue: signinclient
