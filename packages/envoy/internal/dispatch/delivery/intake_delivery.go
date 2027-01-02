@@ -395,6 +395,10 @@ func (d *intakeDelivery) mayAnswer() bool {
 }
 
 func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (key string, envelope *contracts.Envelope, wanted bool) {
+	return intakeKeyWithAuthority(msg, windowRepos, cancels, 0)
+}
+
+func intakeKeyWithAuthority(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry, authorityFrom uint64) (key string, envelope *contracts.Envelope, wanted bool) {
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
 		return "", nil, false
@@ -406,6 +410,11 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])
+	if authority && authorityFrom != 0 {
+		if meta, err := msg.Metadata(); err == nil && meta.Stream == bus.Stream && meta.Sequence.Stream >= authorityFrom {
+			return "", nil, false
+		}
+	}
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
 	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
 		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
@@ -418,6 +427,9 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	decoded, err := decodeEnvelope(msg.Data)
 	if err != nil {
 		return subjectKey(msg.Subject, tokens), nil, true
+	}
+	if authority {
+		decoded.Topic = msg.Subject
 	}
 	var event struct {
 		Kind  string `json:"kind"`
@@ -457,6 +469,22 @@ func subjectKey(subject string, tokens []string) string {
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
+}
+
+func (t *intakeTuning) admitsRepository(subject string) bool {
+	if t.repository == "" {
+		return true
+	}
+	tokens := strings.SplitN(subject, ".", 5)
+	return len(tokens) == 5 && subjectNamesRepo(tokens, t.repository)
+}
+
+func (t *intakeTuning) repositorySubjectPrefix() string {
+	owner, name, err := refs.SplitGitHubRepo(t.repository)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(contracts.GithubRepositoryPrefix(owner, name)) + "."
 }
 
 func subjectNamesRepo(tokens []string, repo string) bool {

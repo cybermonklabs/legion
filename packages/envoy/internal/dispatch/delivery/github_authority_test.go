@@ -9,18 +9,29 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	githubapitest "github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Envelope {
@@ -164,8 +175,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
+func TestAnAuthorityWriteThatNeverCommitsHasARecoverableEnd(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
@@ -175,8 +185,10 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	redeliverHeadWritesSoon(t)
 	ackWaitPastTheRun(t)
 	client := intakeTestClient(t)
-	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	wake := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel)[0]
+	testwait.Receive(t, "the authority retry LISTEN to begin", wake)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.authorityWake = wake
 	startIntake(t, in)
 	awaitBoundDurable(t, client)
 	before := deliveryConsumerInfo(t, client).Delivered.Consumer
@@ -184,46 +196,105 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	if err := client.Publish(*envelope); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return deliveryConsumerInfo(t, client).Delivered.Consumer >= before+4 },
-		func() string { return fmt.Sprint(deliveryConsumerInfo(t, client)) })
-	warned, failed := 0, 0
-	for _, record := range logs() {
-		if record["delivery_guid"] != envelope.SourceEventID {
-			continue
-		}
-		if record["msg"] != eventHandedBackLine {
-			continue
-		}
-		level := "WARN"
-		if delivery, _ := record["delivery"].(float64); delivery > 2 {
-			level = "ERROR"
-			failed++
-		} else {
-			warned++
-			if delivery != float64(warned) {
-				t.Errorf("hand-back through the cap = %v, want delivery %d", record, warned)
-			}
-		}
-		if record["level"] != level || record["subject"] != envelope.Topic || record["error"] == nil {
-			t.Errorf("hand-back = %v, want %s with subject %s and the error", record, level, envelope.Topic)
-		}
-	}
-	if warned != 2 || failed == 0 {
-		t.Fatalf("hand-backs logged %d WARN and %d ERROR lines, want two WARN lines and at least one ERROR: %v", warned, failed, logs())
-	}
-	info := deliveryConsumerInfo(t, client)
-	if info.AckFloor.Stream >= streamLastSeq(t, client) {
-		t.Fatalf("failed application was acknowledged: %+v", info)
-	}
-	var effects int
-	if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where delivery_id = 'retry'`).Scan(&effects); err != nil || effects != 0 {
-		t.Fatalf("rolled-back delivery left %d effects: %v", effects, err)
+	awaitAcknowledged(t, client)
+	requireAuthorityGiveUp(t, pool, envelope, 2, "github_repository_generations")
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(logs(), func(record map[string]any) bool {
+			return record["msg"] == eventGivenUpLine && record["part"] == string(partAuthority) &&
+				record["delivery_guid"] == envelope.SourceEventID && record["delivery"] == float64(2)
+		})
+	}, func() string { return fmt.Sprintf("no give-up line names the stopped authority write: %v", logs()) })
+	if deliveries := deliveryConsumerInfo(t, client).Delivered.Consumer - before; deliveries != 1 {
+		t.Fatalf("revocation used %d JetStream deliveries, want one", deliveries)
 	}
 	restoreGenerations()
-	awaitAcknowledged(t, client)
-	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
+	if _, err := pool.Exec(ctx, `
+		with rearmed as (
+			update delivery_owed_envelopes set attempts = 0, next_attempt_at = now()
+			where delivery_guid = $1 and next_attempt_at = 'infinity' returning delivery_guid
+		)
+		select pg_notify($2, '') from rearmed`, envelope.SourceEventID, AuthorityRetryChannel); err != nil {
+		t.Fatal(err)
 	}
+	waitFor(t, func() bool {
+		generation, effects, notices := authorityApplicationState(t, ctx, pool)
+		return generation == 1 && effects == 1 && notices == 1 &&
+			count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry'`) == 0
+	}, func() string { return "the recovered revocation did not commit or its retry did not clear" })
+}
+
+func TestAnAccessEventWhoseRetryCannotBeSavedLeavesARecoverableLog(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.HideGenerations(t, pool)
+	if _, err := pool.Exec(ctx, `alter table delivery_owed_envelopes add constraint refuse_authority_retry check (false) not valid`); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureIntakeLogs(t)
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	before := deliveryConsumerInfo(t, client).Delivered.Consumer
+	envelope := authorityTestEnvelope(t, "retry-save-refused", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+	if deliveries := deliveryConsumerInfo(t, client).Delivered.Consumer - before; deliveries != 1 {
+		t.Fatalf("the save was permanently refused after %d deliveries, want one", deliveries)
+	}
+	waitFor(t, func() bool {
+		return slices.ContainsFunc(logs(), func(record map[string]any) bool {
+			return record["msg"] == eventGivenUpLine && record["part"] == string(partAuthority) &&
+				record["delivery_guid"] == envelope.SourceEventID && record["subject"] == envelope.Topic &&
+				record["payload"] == envelope.Payload && record["save_error"] != nil
+		})
+	}, func() string {
+		return fmt.Sprintf("the original envelope was not logged with the save error: %v", logs())
+	})
+}
+
+func TestAnAccessEventSurvivesATemporaryFailureToSaveItsRetry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	restoreGenerations := githubtest.HideGenerations(t, pool)
+	if _, err := pool.Exec(ctx, `
+		create sequence authority_saves;
+		create function briefly_refuse_authority_save() returns trigger language plpgsql as $$
+		begin
+			if nextval('authority_saves') <= 2 then
+				raise lock_not_available using message = 'the test temporarily refuses the retry save';
+			end if;
+			return new;
+		end $$;
+		create trigger briefly_refuse_authority_save before insert on delivery_owed_envelopes
+			for each row execute function briefly_refuse_authority_save()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	envelope := authorityTestEnvelope(t, "retry-save-recovers", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry-save-recovers'`); saved != 1 {
+		t.Fatalf("saved %d retries after the first two saves were refused, want one", saved)
+	}
+	restoreGenerations()
+	waitFor(t, func() bool {
+		generation, effects, notices := authorityApplicationState(t, ctx, pool)
+		return generation == 1 && effects == 1 && notices == 1 &&
+			count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry-save-recovers'`) == 0
+	}, func() string { return "the saved revocation did not retry automatically after its write was restored" })
 }
 
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
@@ -365,6 +436,9 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
 			t.Fatalf("%s: route: %v", row.name, failures)
 		}
+		if _, err := in.retryNextAuthority(ctx); err != nil {
+			t.Fatalf("%s: apply the saved grant: %v", row.name, err)
+		}
 		var want []recordedReach
 		if row.reach != (recordedReach{}) {
 			want = []recordedReach{row.reach}
@@ -375,24 +449,30 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
 			t.Fatalf("%s: route again: %v", row.name, failures)
 		}
+		if _, err := in.retryNextAuthority(ctx); err != nil {
+			t.Fatalf("%s: replay the duplicate grant: %v", row.name, err)
+		}
 		if got := imports.recordedReaches(); !slices.Equal(got, want) {
 			t.Fatalf("%s: duplicate delivery left marks %+v, want %+v", row.name, got, want)
 		}
 	}
 
 	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
-	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, failures := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
-		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
-	if len(failures) != 1 || failures[0].part != partAuthority || !errors.Is(failures[0].err, errGrantNotMarked) {
-		t.Fatalf("a grant whose mark the importer refused routed to %v; want one authority failure wrapping errGrantNotMarked", failures)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuning}}
+	refused := envelope(t, "a refused grant", "installation",
+		map[string]any{"action": "created", "installation": installation, "repositories": widgets})
+	if _, failures := in.route(ctx, nil, refused); len(failures) != 0 {
+		t.Fatalf("save the grant before its mark: %v", failures)
 	}
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatalf("retry the grant after saving: %v", err)
+	}
+	requireAuthorityGiveUp(t, pool, refused, 1, errGrantNotMarked.Error())
 }
 
-// A grant whose marks of the architecture sources it reaches fail on every delivery is handed back
-// to NATS until the head write's delivery bound is spent, then acknowledged: a grant the importer
-// never marks holds no in-flight slot past that bound.
-func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
+func TestAGrantWhoseMarkFailsStopsAtTheRetryBoundWithItsPayload(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	redeliverHeadWritesSoon(t)
@@ -419,11 +499,32 @@ func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t
 		t.Fatalf("publish %s: %v", items[0].Topic, err)
 	}
 	awaitAcknowledged(t, natsClient)
+	requireAuthorityGiveUp(t, pool, &items[0], 3, "the test refuses the mark")
 	if got := imports.markAttempts(); got != 3 {
-		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
+		t.Fatalf("the grant's mark was tried %d times before giving up, want three", got)
 	}
 	if got := imports.recordedReaches(); len(got) != 0 {
 		t.Fatalf("a grant whose every mark failed recorded %+v, want none", got)
+	}
+}
+
+func requireAuthorityGiveUp(t *testing.T, pool *store.Pool, envelope *contracts.Envelope, bound int64, wantError string) {
+	t.Helper()
+	var attempts int64
+	var subject, payload, lastError string
+	var err error
+	waitFor(t, func() bool {
+		err = pool.QueryRow(t.Context(), `
+			select attempts, subject, payload, last_error from delivery_owed_envelopes
+			where delivery_guid = $1 and next_attempt_at = 'infinity'`, envelope.SourceEventID).
+			Scan(&attempts, &subject, &payload, &lastError)
+		return err == nil
+	}, func() string {
+		return fmt.Sprintf("read terminal authority delivery %s: %v", envelope.SourceEventID, err)
+	})
+	if attempts != bound || subject != envelope.Topic || payload != envelope.Payload || !strings.Contains(lastError, wantError) {
+		t.Fatalf("terminal authority delivery has attempts=%d, subject=%q, payload=%q, error=%q",
+			attempts, subject, payload, lastError)
 	}
 }
 
@@ -496,4 +597,1040 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	if _, err := github.Installation(ctx, "acme", "widgets"); err == nil || requests.Load() == 0 {
 		t.Fatalf("the control request through the intake's client: error %v, %d requests counted; want its refusal, counted", err, requests.Load())
 	}
+}
+
+func TestFourFailedAccessEventsDoNotHoldTheNextPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, grant := range []bool{false, true} {
+		name := "revocations"
+		if grant {
+			name = "grants"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliveryProject(t, ctx, pool)
+			githubtest.SeedGeneration(t, pool, "acme/poison", 3130)
+			if _, err := pool.Exec(ctx, `
+				create sequence failed_access_writes;
+				create function refuse_poison_authority() returns trigger language plpgsql as $$
+				begin
+					perform nextval('failed_access_writes');
+					raise exception 'the test refuses the authority write';
+				end $$;
+				create trigger refuse_poison_authority before update on github_repository_generations
+					for each row when (old.repository = 'acme/poison') execute function refuse_poison_authority()
+			`); err != nil {
+				t.Fatal(err)
+			}
+
+			client := intakeTestClient(t)
+			tuning := tuningFor(t)
+			tuning.headWriteRedeliverAfter = time.Minute
+			imports := &recordingPushes{markError: errors.New("the test refuses the grant mark")}
+			in := newIntake(tuning, client, pool, deliveryTestLeases(t, pool),
+				noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			in.pushes = imports
+			startIntake(t, in)
+			awaitBoundDurable(t, client)
+
+			topic := "notifications.github.unknown.unknown.installation_repositories"
+			payload := `{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130"}`
+			if grant {
+				payload = `{"kind":"installation_repositories","action":"added","installation_id":"2","account":"acme","repository_ids":"3130","added_repositories":"acme/poison"}`
+			}
+			for range 4 {
+				publishGitHubEnvelope(t, client, topic, payload)
+			}
+			publishPullRequestEnvelope(t, client, "acme", "widgets", 42, map[string]string{
+				"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "42",
+				"state": "open", "body_truncated": "true",
+				"head_repo": "acme/widgets", "head_ref": "feature", "base_ref": "main",
+				"head_sha": "5555555555555555555555555555555555555555",
+			})
+
+			wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			var applied bool
+			var attempts int
+			for wait.Err() == nil {
+				if err := pool.QueryRow(wait, `select exists (
+					select 1 from pull_request_heads where repo = 'acme/widgets' and number = 42
+				)`).Scan(&applied); err != nil && wait.Err() == nil {
+					t.Fatal(err)
+				}
+				attempts = imports.markAttempts()
+				if !grant {
+					if err := pool.QueryRow(wait, `select case when is_called then last_value else 0 end from failed_access_writes`).Scan(&attempts); err != nil && wait.Err() == nil {
+						t.Fatal(err)
+					}
+				}
+				if applied && attempts == 4 {
+					break
+				}
+				select {
+				case <-tick.C:
+				case <-wait.Done():
+				}
+			}
+			if attempts != 4 || !applied {
+				t.Fatalf("%d of 4 access writes reached their fault, later pull request applied = %v before redelivery", attempts, applied)
+			}
+		})
+	}
+}
+
+func TestBlockedGrantMarksDoNotHoldTheNextPullRequest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(3663)`); err != nil {
+		t.Fatal(err)
+	}
+
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool),
+		noGitHubRequests(t), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.pushes = &blockedGrantMark{}
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	for range 4 {
+		publishGitHubEnvelope(t, client, "notifications.github.unknown.unknown.installation",
+			`{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`)
+	}
+	waitFor(t, func() bool {
+		var blocked bool
+		err := pool.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where datname = current_database()
+			and wait_event = 'advisory' and query like '%refuse a grant mark%'
+		)`).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	}, func() string { return "the injected grant-mark lock was never reached" })
+	requirePullRequestBesideBlockedAccessWrite(t, ctx, pool, client, "grant mark")
+}
+
+func TestBlockedAccessWritesDoNotHoldTheNextPullRequest(t *testing.T) {
+	t.Parallel()
+	const revoke = `{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`
+	const grant = `{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`
+	const lockRevocation = `select generation from github_repository_generations where repository_id = 3130 for update`
+	for _, row := range []struct {
+		name, sql string
+		payloads  []string
+	}{
+		{"first revocation", lockRevocation, []string{revoke, revoke, revoke, revoke}},
+		{"grant save", `lock table delivery_owed_envelopes in share mode`, []string{grant, grant, grant, grant}},
+		{"mixed", lockRevocation, []string{revoke, grant, revoke, grant}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliveryProject(t, ctx, pool)
+			githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+			lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback(ctx) }()
+			if _, err := lock.Exec(ctx, row.sql); err != nil {
+				t.Fatal(err)
+			}
+			var pid int32
+			if err := lock.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+
+			publisher := intakeTestClient(t)
+			running, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop, err := startIntakes(running, tuningFor(t), IntakeDeps{
+				Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+				Pool:    pool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+				Broker: events.NewBroker(), Attributor: NewAttributor(),
+				Pushes: &recordingPushes{markError: errors.New("the test refuses the grant mark")},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				cancel()
+				stop()
+			})
+			awaitBoundDurable(t, publisher)
+			for _, payload := range row.payloads {
+				publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation", payload)
+			}
+			waitFor(t, func() bool {
+				var blocked bool
+				err := pool.QueryRow(ctx, `select exists (
+					select from pg_stat_activity where datname = current_database()
+					and $1 = any(pg_blocking_pids(pid))
+				)`, pid).Scan(&blocked)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return blocked
+			}, func() string { return "the intake never waited on the " + row.name + " lock" })
+
+			requirePullRequestBesideBlockedAccessWrite(t, ctx, pool, publisher, row.name)
+			waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+				return info.NumAckPending == len(row.payloads) && info.NumPending == 0
+			})
+		})
+	}
+}
+
+func TestNewAuthorityConsumerRecoversTheSharedConsumersPendingRevocation(t *testing.T) {
+	t.Parallel()
+	t.Run("authority starts at the shared floor", func(t *testing.T) {
+		checkPendingSharedRevocation(t, false)
+	})
+	t.Run("authority starts after the revocation", func(t *testing.T) {
+		checkPendingSharedRevocation(t, true)
+	})
+}
+
+func checkPendingSharedRevocation(t *testing.T, startsLate bool) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	config := startingAt(deliveryConsumerConfig(tuningFor(t)), 1)
+	if _, err := publisher.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	if info := deliveryConsumerInfo(t, publisher); info.NumPending != 1 || info.AckFloor.Stream != 0 {
+		t.Fatalf("the old shared consumer did not retain the unpublished effect: %+v", info)
+	}
+	var retryWake, appliedWake <-chan struct{}
+	var firstScan <-chan struct{}
+	var saving pgx.Tx
+	intakePool := pool
+	if startsLate {
+		config := startingAt(authorityConsumerConfig(tuningFor(t)), 2)
+		if _, err := publisher.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		wakes := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel, github.AuthorityChannel)
+		retryWake, appliedWake = wakes[0], wakes[1]
+		testwait.Receive(t, "the authority retry LISTEN to begin", retryWake)
+		testwait.Receive(t, "the GitHub authority LISTEN to begin", appliedWake)
+
+		var err error
+		saving, err = pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = saving.Rollback(ctx) }()
+		if _, err := saving.Exec(ctx, `lock table delivery_owed_envelopes in share mode`); err != nil {
+			t.Fatal(err)
+		}
+		scanned := make(chan struct{})
+		firstScan = scanned
+		scan := storetest.NewCommitBetweenReads("from delivery_owed_envelopes o")
+		scan.Arm(func() { close(scanned) })
+		intakePool = storetest.Traced(t, pool, scan, nil)
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := startIntakes(run, tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    intakePool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(), AuthorityRetryWake: retryWake,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	if startsLate {
+		testwait.Receive(t, "the retry worker's first scan before the shared save", firstScan)
+		if err := saving.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+			return info.PushBound && info.Config.OptStartSeq == 2
+		})
+		awaitBoundDurable(t, publisher)
+		awaitAcknowledged(t, publisher)
+		testwait.Receive(t, "the pending revocation to commit after the retry wake", appliedWake)
+	} else {
+		waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Consumer == 1 && info.AckFloor.Stream == 1
+		})
+	}
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("authority effects for the shared consumer's pending revocation: %v", effects)
+	}
+}
+
+func TestTheSharedIntakeAppliesRevocationsBeforeTheAuthorityGrantArrives(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	wakes := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel, github.AuthorityChannel)
+	testwait.Receive(t, "the authority retry LISTEN to begin", wakes[0])
+	testwait.Receive(t, "the GitHub authority LISTEN to begin", wakes[1])
+	saved := authorityTestEnvelope(t, "already-owed-before-grant", "privatized")
+	in := &Intake{pool: pool, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if stored, err := in.saveAuthorityEnvelope(ctx, saved, saved.Topic, 1, 0, "refused", false); err != nil || !stored {
+		t.Fatalf("seed a revocation that was already saved: stored=%t, err=%v", stored, err)
+	}
+	var refused atomic.Bool
+	tuning := tuningFor(t)
+	tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+		if config.Durable == bus.DispatchAuthorityDurable {
+			refused.Store(true)
+			return nil, bus.ErrPublishDenied
+		}
+		return addDurable(js, config, opts...)
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := startIntakes(run, tuning, IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(), AuthorityRetryWake: wakes[0],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitBoundDurable(t, publisher)
+	if !refused.Load() {
+		t.Fatal("the older grant was not exercised")
+	}
+	waitFor(t, func() bool {
+		return count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, saved.SourceEventID) == 0
+	}, func() string { return "the refused consumer grant stranded a previously saved revocation" })
+	if effects := appliedEffects(t, ctx, pool, saved.SourceEventID); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("previously saved revocation effects while the broker grant was missing: %v", effects)
+	}
+	testwait.Receive(t, "the previously saved revocation to notify its commit", wakes[1])
+
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, `select generation from github_repository_generations where repository_id = 3130 for update`); err != nil {
+		t.Fatal(err)
+	}
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	awaitAcknowledged(t, publisher)
+	if effects := appliedEffects(t, ctx, pool, id); len(effects) != 0 {
+		t.Fatalf("the shared copy already applied the locked revocation: %v", effects)
+	}
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, id); saved != 1 {
+		t.Fatalf("the shared acknowledgment left %d saved revocations under the older broker grant, want one", saved)
+	}
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the shared copy to commit through the retry worker under the older broker grant", wakes[1])
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("the retry worker's revocation effects under the older broker grant: %v", effects)
+	}
+}
+
+func TestAnAccessRetryKeepsItsLimitWhenTheAuthorityGrantArrives(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	publisher := intakeTestClient(t)
+	imports := &recordingPushes{markError: errors.New("the test refuses every grant mark")}
+	wake := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel)[0]
+	testwait.Receive(t, "the authority retry LISTEN to begin", wake)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 2
+	tuning.headWriteRedeliverAfter = 200 * time.Millisecond
+	var grantAvailable atomic.Bool
+	tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+		if config.Durable == bus.DispatchAuthorityDurable && !grantAvailable.Load() {
+			return nil, bus.ErrPublishDenied
+		}
+		return addDurable(js, config, opts...)
+	}
+	run, cancel := context.WithCancel(ctx)
+	stop, err := startIntakes(run, tuning, IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(), Pushes: imports, AuthorityRetryWake: wake,
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitBoundDurable(t, publisher)
+	envelope := &contracts.Envelope{
+		Topic:   "notifications.github.unknown.unknown.installation",
+		Payload: `{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`,
+	}
+	envelope.SourceEventID = publishGitHubEnvelope(t, publisher, envelope.Topic, envelope.Payload)
+	waitFor(t, func() bool { return imports.markAttempts() >= 1 },
+		func() string {
+			return "the first grant attempt did not reach the importer under the older broker grant"
+		})
+	grantAvailable.Store(true)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Consumer == 1 && info.NumAckPending == 0
+	})
+	requireAuthorityGiveUp(t, pool, envelope, 2, "the test refuses every grant mark")
+	if got := imports.markAttempts(); got != 2 {
+		t.Fatalf("the authority consumer restarted the retry limit: got %d grant attempts, want 2 across both consumers", got)
+	}
+}
+
+func TestAnAuthorityConsumerWithNoCursorRecoversRetainedRevocations(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
+	if _, err := duty.AdvanceGeneration(ctx, leases.events, intakeHoldName(bus.DispatchAuthorityDurable)); err != nil {
+		t.Fatal(err)
+	}
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	run, cancel := context.WithCancel(ctx)
+	stop, err := startIntakes(run, tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: leases, GitHub: noGitHubRequests(t), Broker: events.NewBroker(), Attributor: NewAttributor(),
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Consumer == 1 && info.AckFloor.Stream == 1
+	})
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("retained revocation effects after cursor loss: %v", effects)
+	}
+}
+
+func TestTheAuthorityConsumerAppliesOnlyItsConfiguredRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.SeedGeneration(t, pool, "acme/gadgets", 3131)
+	publisher := intakeTestClient(t)
+	tuning := tuningFor(t)
+	WithIntakeRepository("ACME/Widgets")(tuning)
+	run, cancel := context.WithCancel(ctx)
+	stop, err := startIntakes(run, tuning, IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(),
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitBoundDurable(t, publisher)
+	outside := publishGitHubEnvelope(t, publisher, "notifications.github.acme.gadgets.repository",
+		`{"kind":"repository","action":"privatized","repo":"acme/gadgets","repository_id":"3131"}`)
+	inside := publishGitHubEnvelope(t, publisher, "notifications.github.acme.widgets.repository",
+		`{"kind":"repository","action":"privatized","repo":"acme/widgets","repository_id":"3130"}`)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Consumer == 2
+	})
+	if effects := appliedEffects(t, ctx, pool, outside); len(effects) != 0 {
+		t.Fatalf("the authority consumer applied a revocation outside its repository scope: %v", effects)
+	}
+	if effects := appliedEffects(t, ctx, pool, inside); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("the authority consumer missed its configured repository: %v", effects)
+	}
+}
+
+func TestTheAuthorityConsumerAppliesARevokedGitHubAuthorization(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	reader := github.ReaderKey{Issuer: "https://issuer.example", Subject: "alice", GitHubUserID: 10, ConnectionGeneration: 3, TokenGeneration: 5}
+	githubtest.SeedRefreshingConnection(t, pool, reader, "octo-alice")
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := startIntakes(run, tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: deliveryTestIntakeLeases(t, pool), GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitBoundDurable(t, publisher)
+	id := testID(t)
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "github_app_authorization", Delivery: id, EventID: "event-" + id, TraceID: "trace-" + id,
+		Body: map[string]any{"action": "revoked", "sender": map[string]any{"id": float64(10), "login": "octo-alice", "type": "User"}},
+	}, "@legion")
+	if len(envelopes) != 1 {
+		t.Fatalf("the listener normalized the revoked authorization to %d envelopes, want one", len(envelopes))
+	}
+	if _, err := publisher.PublishAckWithin(ctx, envelopes[0]); err != nil {
+		t.Fatal(err)
+	}
+	later := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	last := streamLastSeq(t, publisher)
+	info := waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream == last
+	})
+	if info.AckFloor.Consumer != 2 {
+		t.Fatalf("the dedicated consumer acknowledged %d messages through the installation deletion, want both the authorization and deletion", info.AckFloor.Consumer)
+	}
+	for _, delivery := range []string{id, later} {
+		if effects := appliedEffects(t, ctx, pool, delivery); effects[effectGitHubAuthority] != 1 {
+			t.Fatalf("effects for %s: %v, want one committed access effect", delivery, effects)
+		}
+	}
+	if link := githubtest.StoredLinks(t, pool).Connections[reader.Subject]; link["state"] != "reconnect_required" {
+		t.Fatalf("the revoked authorization left the GitHub connection in state %v", link["state"])
+	}
+}
+
+func TestSharedIntakeSavesRevocationsWhenDispatchDoesNotOwnTheAuthorityBinding(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	config := startingAt(authorityConsumerConfig(tuningFor(t)), 1)
+	config.DeliverSubject = natsgo.NewInbox()
+	subscription, err := publisher.Conn.SubscribeSync(config.DeliverSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = subscription.Unsubscribe() })
+	if _, err := publisher.JS().AddConsumer(bus.Stream, &config, natsgo.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.PushBound && info.Config.DeliverSubject == config.DeliverSubject
+	})
+
+	wakes := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel, github.AuthorityChannel)
+	testwait.Receive(t, "the authority retry LISTEN to begin", wakes[0])
+	testwait.Receive(t, "the GitHub authority LISTEN to begin", wakes[1])
+	leases := deliveryTestIntakeLeases(t, pool)
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := startIntakes(run, tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: leases, GitHub: noGitHubRequests(t), Broker: events.NewBroker(),
+		Attributor: NewAttributor(), AuthorityRetryWake: wakes[0],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		stop()
+	})
+	awaitBoundDurable(t, publisher)
+	token, left, err := duty.HoldToken(ctx, leases.events, intakeHoldName(bus.DispatchAuthorityDurable))
+	if err != nil || left <= 0 || parseIntakeHoldToken(token).subject == config.DeliverSubject {
+		t.Fatalf("the control needs a live Dispatch hold without the bound subject: token=%q, left=%s, err=%v", token, left, err)
+	}
+
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, `select generation from github_repository_generations where repository_id = 3130 for update`); err != nil {
+		t.Fatal(err)
+	}
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	if _, err := subscription.NextMsgWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("the unrelated subscriber did not receive the revocation: %v", err)
+	}
+	awaitAcknowledged(t, publisher)
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, id); saved != 1 {
+		t.Fatalf("shared acknowledged a revocation behind an unowned binding and left %d saved rows, want one", saved)
+	}
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the Dispatch holder to commit the saved revocation", wakes[1])
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("the saved revocation left effects %v, want one committed access effect", effects)
+	}
+}
+
+func TestARepositoryScopedAuthorityHolderLeavesOtherSavedRevocations(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.SeedGeneration(t, pool, "acme/gadgets", 3131)
+	intake := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	outside := &contracts.Envelope{
+		SourceEventID: "outside-before-scope", Topic: "notifications.github.acme.gadgets.repository",
+		Payload: `{"kind":"repository","action":"privatized","repo":"acme/gadgets","repository_id":"3131"}`,
+	}
+	inside := authorityTestEnvelope(t, "inside-before-scope", "privatized")
+	for _, envelope := range []*contracts.Envelope{outside, inside} {
+		if saved, err := intake.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false); err != nil || !saved {
+			t.Fatalf("save %s before narrowing the scope: saved=%t, err=%v", envelope.SourceEventID, saved, err)
+		}
+	}
+	WithIntakeRepository("ACME/Widgets")(intake.tuning)
+	if _, err := intake.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if untried := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1 and attempts = 0`, outside.SourceEventID); untried != 1 {
+		t.Fatalf("the scoped retry worker left %d untried rows for %s, want one", untried, outside.SourceEventID)
+	}
+	if effects := appliedEffects(t, ctx, pool, inside.SourceEventID); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("the scoped retry worker missed its configured repository: %v", effects)
+	}
+	if wait, err := intake.retryNextAuthority(ctx); err != nil || wait >= 0 {
+		t.Fatalf("the scoped retry worker selected a saved revocation outside its repository: wait=%v, err=%v", wait, err)
+	}
+}
+
+func TestAuthorityTakeoverDuringRollbackDrainsWhatSharedAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
+	deps := IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: leases, GitHub: noGitHubRequests(t),
+		Broker: events.NewBroker(), Attributor: NewAttributor(),
+	}
+	start := func(compatibility bool) func() {
+		t.Helper()
+		run, cancel := context.WithCancel(ctx)
+		deps.AuthorityOnShared = compatibility
+		tuning := tuningFor(t)
+		tuning.stopBudget = 500 * time.Millisecond
+		stop, err := startIntakes(run, tuning, deps)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		done := func() {
+			cancel()
+			stop()
+		}
+		t.Cleanup(done)
+		return done
+	}
+	stopSplit := start(false)
+	awaitBoundDurable(t, publisher)
+	before := waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool { return info.PushBound })
+	sharedBefore := deliveryConsumerInfo(t, publisher)
+
+	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	var generation int64
+	if err := lock.QueryRow(ctx, `select generation from github_repository_generations
+		where repository_id = 3130 for update`).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.unknown.unknown.installation",
+		`{"kind":"installation","action":"deleted","installation_id":"2","repository_ids":"3130"}`)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool { return info.NumAckPending == 1 })
+	waitFor(t, func() bool {
+		shared := deliveryConsumerInfo(t, publisher)
+		return shared.AckFloor.Stream > sharedBefore.AckFloor.Stream && shared.NumAckPending == 0
+	}, func() string { return "the shared consumer did not acknowledge the blocked revocation" })
+	if effects := appliedEffects(t, ctx, pool, id); len(effects) != 0 {
+		t.Fatalf("the locked revocation already committed: %v", effects)
+	}
+
+	stopSplit()
+	start(true)
+	after := waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.PushBound && info.Config.DeliverSubject != before.Config.DeliverSubject
+	})
+	if after.AckFloor.Stream >= deliveryConsumerInfo(t, publisher).AckFloor.Stream {
+		t.Fatal("the new authority holder skipped the revocation that only the shared consumer acknowledged")
+	}
+	awaitBoundDurable(t, publisher)
+	requirePullRequestBesideBlockedAccessWrite(t, ctx, pool, publisher, "revocation during rollback")
+
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream > before.AckFloor.Stream && info.NumAckPending == 0
+	})
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("authority effects for %s after rollback: %v", id, effects)
+	}
+	var got int64
+	if err := pool.QueryRow(ctx, `select generation from github_repository_generations
+		where repository_id = 3130`).Scan(&got); err != nil || got != generation+1 {
+		t.Fatalf("generation after rollback = %d, %v, want %d", got, err, generation+1)
+	}
+}
+
+func waitForAuthorityConsumer(t *testing.T, publisher *envoybustest.Client, ready func(*natsgo.ConsumerInfo) bool) *natsgo.ConsumerInfo {
+	t.Helper()
+	var info *natsgo.ConsumerInfo
+	var err error
+	waitFor(t, func() bool {
+		info, err = publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchAuthorityDurable, natsgo.Context(t.Context()))
+		return err == nil && ready(info)
+	}, func() string {
+		return fmt.Sprintf("authority consumer did not reach its expected state: %+v, %v", info, err)
+	})
+	return info
+}
+
+func requirePullRequestBesideBlockedAccessWrite(t *testing.T, ctx context.Context, pool *store.Pool, client *envoybustest.Client, blockedWrite string) {
+	t.Helper()
+	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "42",
+		"state": "open", "body_truncated": "true",
+		"head_repo": "acme/widgets", "head_ref": "feature", "base_ref": "main",
+		"head_sha": "5555555555555555555555555555555555555555",
+	})
+
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for wait.Err() == nil {
+		var applied bool
+		if err := pool.QueryRow(wait, `select exists (
+			select from pull_request_heads where repo = 'acme/widgets' and number = 42
+		)`).Scan(&applied); err != nil && wait.Err() == nil {
+			t.Fatal(err)
+		}
+		if applied {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-wait.Done():
+		}
+	}
+	t.Fatalf("the later pull request did not apply while the %s waited on a lock", blockedWrite)
+}
+
+type blockedGrantMark struct{ recordingPushes }
+
+func (*blockedGrantMark) MarkGranted(ctx context.Context, tx pgx.Tx, _ int64, _ string, _ []string) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(3663) /* refuse a grant mark */`); err != nil {
+		return err
+	}
+	return errors.New("the test refuses the grant mark")
+}
+
+func TestACommittedAccessSaveWakesAnIdleRetryWorker(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	wake := hubtest.Wakes(t, &store.Store{Pool: pool}, AuthorityRetryChannel)[0]
+	testwait.Receive(t, "the authority retry LISTEN to begin", wake)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if wait, err := in.retryNextAuthority(ctx); wait >= 0 || err != nil {
+		t.Fatalf("the empty worker waited %s with error %v", wait, err)
+	}
+	envelope := authorityTestEnvelope(t, "committed-save", "privatized")
+	if _, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 1, 0, "refused", false); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the saved row's commit to wake the idle worker without an intake signal", wake)
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("the wake left generation=%d, effects=%d, notices=%d; want one of each", generation, effects, notices)
+	}
+}
+
+func TestAnInlineFailureRecordsItsAttemptOnAnUntriedSavedAccessEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	in := &Intake{pool: pool, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityTestEnvelope(t, "failed-inline", "privatized")
+	if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false); err != nil || !saved {
+		t.Fatalf("save the untried shared copy: saved=%t error=%v", saved, err)
+	}
+	if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 1, 0, "the inline write failed", true); err != nil || !saved {
+		t.Fatalf("record the inline failure on the untried shared copy: saved=%t error=%v", saved, err)
+	}
+	requireAuthorityGiveUp(t, pool, envelope, 1, "the inline write failed")
+}
+
+func TestASavedAccessEventWaitsForItsInlineAttempt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	in := &Intake{pool: pool, events: events.NewBroker(), authoritySaved: make(chan struct{}, 1),
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityTestEnvelope(t, "in-flight-inline", "privatized")
+	if started, _ := in.beginAuthorityAttempt(envelope.SourceEventID, false); !started {
+		t.Fatal("the inline attempt did not start")
+	}
+	if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false); err != nil || !saved {
+		t.Fatalf("save the shared copy during the inline attempt: saved=%t error=%v", saved, err)
+	}
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1 and attempts = 0`, envelope.SourceEventID); saved != 1 {
+		t.Fatalf("the retry worker spent an attempt while the inline copy still owned it")
+	}
+	in.endAuthorityAttempt(envelope.SourceEventID)
+	testwait.Receive(t, "the inline attempt's release to wake the retry worker", in.authoritySaved)
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("the resumed retry left generation=%d, effects=%d, notices=%d; want one of each", generation, effects, notices)
+	}
+}
+
+func TestAResultsOnlyHolderLeavesAGrantForAnAppHolder(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	grant := &contracts.Envelope{Source: "github", SourceEventID: "saved-grant",
+		Topic:   "notifications.github.unknown.unknown.installation",
+		Payload: `{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`}
+	revocation := authorityTestEnvelope(t, "saved-revocation", "privatized")
+	in := &Intake{pool: pool, events: events.NewBroker(), pushes: &resultsOnlyGrantMarker{},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, envelope := range []*contracts.Envelope{grant, revocation} {
+		if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false); err != nil || !saved {
+			t.Fatalf("save %s: saved=%t error=%v", envelope.SourceEventID, saved, err)
+		}
+	}
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+		t.Fatalf("the results-only holder left generation=%d, effects=%d, notices=%d; want only the revocation", generation, effects, notices)
+	}
+	if pending := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'saved-grant' and attempts = 0`); pending != 1 {
+		t.Fatalf("the results-only holder left %d untried grants, want one", pending)
+	}
+	imports := &recordingPushes{}
+	in.pushes = imports
+	if _, err := in.retryNextAuthority(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := imports.recordedReaches(); !slices.Equal(got, []recordedReach{{installationID: 2, account: "acme"}}) {
+		t.Fatalf("the App holder marked %+v, want the stored grant", got)
+	}
+}
+
+type resultsOnlyGrantMarker struct{ recordingPushes }
+
+func (*resultsOnlyGrantMarker) CanMarkGrant() bool { return false }
+
+func TestACommittedRevocationIsNotSavedAsExhausted(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityTestEnvelope(t, "already-committed", "privatized")
+	if _, failures := in.route(ctx, nil, envelope); len(failures) != 0 {
+		t.Fatal(failures)
+	}
+	if saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 30, 0, "commit reply lost", true); err != nil || saved {
+		t.Fatalf("last delivery reported saved=%t error=%v after the revocation had committed", saved, err)
+	}
+	if rows := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'already-committed'`); rows != 0 {
+		t.Fatalf("the already committed revocation left %d stopped rows, want none", rows)
+	}
+}
+
+func TestARestrictedAuthorityTakeoverKeepsTheBroaderHoldersRevocation(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name       string
+		staged     bool
+		cursorLost bool
+	}{
+		{"split with pending cursor", false, false},
+		{"split with missing cursor", false, true},
+		{"staged with pending cursor", true, false},
+		{"staged with missing cursor", true, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			checkRestrictedAuthorityTakeover(t, scenario.staged, scenario.cursorLost)
+		})
+	}
+}
+
+func checkRestrictedAuthorityTakeover(t *testing.T, stage bool, cursorLost bool) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.SeedGeneration(t, pool, "acme/gadgets", 3131)
+	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
+	deps := IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) { return intakeTestClient(t), nil },
+		Pool:    pool, Leases: leases, Broker: events.NewBroker(), GitHub: noGitHubRequests(t), Attributor: NewAttributor(),
+	}
+	logs := captureIntakeLogs(t)
+	wide := tuningFor(t)
+	narrow := copyTuning(wide)
+	WithIntakeRepository("acme/widgets")(narrow)
+
+	start := func(run func(context.Context)) func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			run(ctx)
+		}()
+		stop := sync.OnceFunc(func() {
+			cancel()
+			testwait.Receive(t, "the intake to stop", done)
+		})
+		t.Cleanup(stop)
+		return stop
+	}
+	startStaged := func() func() {
+		t.Helper()
+		configured := deps
+		configured.AuthorityOnShared = true
+		run, cancel := context.WithCancel(ctx)
+		stop, err := startIntakes(run, narrow, configured)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		stopBoth := sync.OnceFunc(func() {
+			cancel()
+			stop()
+		})
+		t.Cleanup(stopBoth)
+		awaitBoundDurable(t, publisher)
+		return stopBoth
+	}
+	parked := newAuthorityIntake(wide, intakeTestClient(t), deps)
+	parked.handle = func(*intakeDelivery, intakeMessage) {}
+	stopWide := start(parked.runAuthority)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		if !info.PushBound || info.Config.Metadata[authorityScopeKey] != "*" {
+			return false
+		}
+		token, left, err := duty.HoldToken(ctx, leases.events, intakeHoldName(bus.DispatchAuthorityDurable))
+		held := parseIntakeHoldToken(token)
+		return err == nil && left > 0 && held.subject == info.Config.DeliverSubject && held.scope == "*"
+	})
+	shared := newIntake(wide, intakeTestClient(t), pool, leases.events, deps.GitHub, deps.Broker,
+		loadedSettingsCache(t, ctx, pool), deps.Attributor)
+	shared.sharedAuthority = true
+	shared.refreshPeer = shared.checkAuthorityCoverage
+	stopShared := start(shared.Run)
+	awaitBoundDurable(t, publisher)
+
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.acme.gadgets.repository",
+		`{"kind":"repository","action":"privatized","repo":"acme/gadgets","repository_id":"3131"}`)
+	seq := streamLastSeq(t, publisher)
+	awaitAcknowledged(t, publisher)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.NumAckPending == 1 && info.Delivered.Stream == seq && info.AckFloor.Stream < seq
+	})
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1`, id); saved != 0 {
+		t.Fatalf("shared saved %d rows instead of ceding the revocation to the broader consumer", saved)
+	}
+	if effects := appliedEffects(t, ctx, pool, id); len(effects) != 0 {
+		t.Fatalf("the parked revocation was already applied: %v", effects)
+	}
+
+	stopWide()
+	if cursorLost {
+		if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchAuthorityDurable, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("delete the broader consumer's cursor: %v", err)
+		}
+	}
+	var stopNarrow func()
+	if stage {
+		stopShared()
+		stopNarrow = startStaged()
+	} else {
+		standby := newAuthorityIntake(narrow, intakeTestClient(t), deps)
+		stopNarrow = start(standby.runAuthority)
+	}
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchAuthorityDurable, natsgo.Context(ctx))
+		if err == nil && info.Config.Metadata[authorityScopeKey] == "acme/widgets" {
+			t.Fatal("the narrower holder bound before the broader cursor was drained")
+		}
+		return slices.ContainsFunc(logs(), func(record map[string]any) bool {
+			return record["msg"] == authorityScopeNotDrained && record["name"] == bus.DispatchAuthorityDurable
+		})
+	}, func() string { return "the narrower holder did not refuse the broader cursor" })
+	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchAuthorityDurable, natsgo.Context(ctx))
+	if cursorLost {
+		if !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Fatalf("the narrower holder recreated the broader consumer: info=%+v, err=%v", info, err)
+		}
+	} else if err != nil || info.Config.Metadata[authorityScopeKey] != "*" ||
+		info.PushBound || info.AckFloor.Stream >= seq || info.NumPending+info.NumAckPending == 0 {
+		t.Fatalf("the narrower holder did not leave the revocation pending: info=%+v, err=%v", info, err)
+	}
+	recovered := newAuthorityIntake(wide, intakeTestClient(t), deps)
+	stopRecovered := start(recovered.runAuthority)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.Config.Metadata[authorityScopeKey] == "*" && info.AckFloor.Stream >= seq &&
+			info.NumPending == 0 && info.NumAckPending == 0
+	})
+	if effects := appliedEffects(t, ctx, pool, id); effects[effectGitHubAuthority] != 1 {
+		t.Fatalf("the broader successor left effects %v, want one committed revocation", effects)
+	}
+	if pending := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where next_attempt_at < 'infinity'`); pending != 0 {
+		t.Fatalf("the cutover still has %d scheduled retries", pending)
+	}
+	stopNarrow()
+	stopRecovered()
+	stopShared()
+	startStaged()
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.PushBound && info.Config.Metadata[authorityScopeKey] == "acme/widgets"
+	})
 }

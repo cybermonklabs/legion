@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/githubauthorityevents"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,8 +22,136 @@ import (
 )
 
 var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reaches were not marked")
+var errAuthorityNotSaved = errors.New("the GitHub access notification was not saved")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
+
+var authoritySubjects = []string{
+	contracts.GithubFilter("*.*." + githubauthorityevents.KindRepository),
+	contracts.GithubFilter("*.*." + githubauthorityevents.KindInstallation),
+	contracts.GithubFilter("*.*." + githubauthorityevents.KindInstallationRepositories),
+	contracts.GithubFilter("*.*." + githubauthorityevents.KindAuthorization),
+}
+
+const authorityScopeKey = "dispatch.authority-scope"
+
+const authorityScopeNotDrained = "dispatch delivery: keep the previous GitHub authority scope until its consumer is drained"
+
+func authorityScope(tuning *intakeTuning) string {
+	if tuning.repository == "" {
+		return "*"
+	}
+	return strings.ToLower(tuning.repository)
+}
+
+func authorityConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	config := deliveryConsumerConfig(tuning)
+	config.Durable = bus.DispatchAuthorityDurable
+	config.FilterSubjects = authoritySubjects
+	config.Metadata[authorityScopeKey] = authorityScope(tuning)
+	return config
+}
+
+func (d *heldDurable) narrowsAuthorityScope(previous string) bool {
+	return d.name == bus.DispatchAuthorityDurable && d.tuning.repository != "" &&
+		previous != "" && previous != authorityScope(d.tuning)
+}
+
+func (d *heldDurable) blocksAuthorityScopeChange(info *natsgo.ConsumerInfo) bool {
+	if d.name != bus.DispatchAuthorityDurable || d.tuning.repository == "" {
+		return false
+	}
+	previous := d.recorded.scope
+	var deployed string
+	if info != nil {
+		deployed = info.Config.Metadata[authorityScopeKey]
+	}
+	if previous == "" && deployed == "" && d.recorded.subject != "" {
+		previous = "*"
+	}
+	if !d.narrowsAuthorityScope(previous) && !d.narrowsAuthorityScope(deployed) {
+		return false
+	}
+	return !d.authorityOnShared || info == nil || info.NumPending != 0 || info.NumAckPending != 0
+}
+
+func newAuthorityIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
+	in := &Intake{
+		pool: deps.Pool, events: deps.Broker, pushes: deps.Pushes, outcomes: deps.Outcomes,
+		authoritySaved: make(chan struct{}, 1), authorityWake: deps.AuthorityRetryWake,
+	}
+	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, authorityConsumerConfig,
+		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+			if !tuning.admitsRepository(msg.Subject) {
+				return "", nil, false
+			}
+			return intakeKey(msg, nil, nil)
+		}, in.deliver)
+	in.fencedHold = true
+	in.authorityOnShared = deps.AuthorityOnShared
+	in.startWhenMissing = in.authorityStart
+	in.workUnderHold = in.runSavedAuthority
+	return in
+}
+
+func (in *Intake) runAuthority(ctx context.Context) {
+	in.run(ctx)
+	in.authorityRetries.Wait()
+}
+
+func (in *Intake) authorityStart(ctx context.Context, stream bus.NotificationStreamState) (uint64, error) {
+	if in.hadGeneration || in.recorded.subject != "" {
+		return max(stream.FirstSeq, 1), nil
+	}
+	if in.recorded.start != 0 {
+		return in.recorded.start, nil
+	}
+	shared := bus.DispatchDeliveryDurable
+	token, _, err := duty.HoldToken(ctx, in.leases, intakeHoldName(shared))
+	if err != nil {
+		return 0, err
+	}
+	start := parseIntakeHoldToken(token).start
+	info, err := readHeld(ctx, &in.heldDurable, func(call context.Context) (*natsgo.ConsumerInfo, error) {
+		return in.nats.JS().ConsumerInfo(bus.Stream, shared, natsgo.Context(call))
+	})
+	switch {
+	case err == nil:
+		floor := takeOverStart(info, start, stream.LastSeq).start
+		if start == 0 || floor < start {
+			start = floor
+		}
+	case !errors.Is(err, natsgo.ErrConsumerNotFound):
+		return 0, err
+	}
+	return start, nil
+}
+
+func (in *Intake) checkAuthorityCoverage(ctx context.Context) {
+	ctx, cancel := in.withinHold(ctx, intakeHoldRenew)
+	defer cancel()
+	info, err := readHeld(ctx, &in.heldDurable, func(call context.Context) (*natsgo.ConsumerInfo, error) {
+		return in.nats.JS().ConsumerInfo(bus.Stream, bus.DispatchAuthorityDurable, natsgo.Context(call))
+	})
+	var from uint64
+	scope := authorityScope(in.tuning)
+	if err == nil && info.Stream == bus.Stream && info.Name == bus.DispatchAuthorityDurable &&
+		info.PushBound && info.Config.DeliverSubject != "" &&
+		info.Config.DeliverPolicy == natsgo.DeliverByStartSequencePolicy && info.Config.AckPolicy == natsgo.AckExplicitPolicy &&
+		info.Config.Metadata[authorityScopeKey] == scope &&
+		info.Config.FilterSubject == "" && slices.Equal(info.Config.FilterSubjects, authoritySubjects) {
+		token, left, holdErr := duty.HoldToken(ctx, in.leases, intakeHoldName(bus.DispatchAuthorityDurable))
+		if holdErr != nil {
+			in.tuning.log.Warn("dispatch delivery: read the GitHub authority consumer's hold", "error", holdErr)
+		} else if held := parseIntakeHoldToken(token); left > 0 && held.subject == info.Config.DeliverSubject && held.scope == scope {
+			from = info.Config.OptStartSeq
+		}
+	}
+	in.authorityFrom.Store(from)
+	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) && !errors.Is(err, bus.ErrPublishDenied) {
+		in.tuning.log.Warn("dispatch delivery: read the GitHub authority consumer", "error", err)
+	}
+}
 
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope, repo string) error {
 	event, ok, err := githubauthorityevents.Decode(*envelope)
@@ -32,12 +164,25 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
-	if event.Grants() {
+	grant := event.Grants()
+	if grant {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
 		if in.pushes == nil || event.Kind == githubauthorityevents.KindInstallationRepositories && len(event.AddedRepositories) == 0 {
 			return nil
 		}
+	}
+	if ctx.Value(authorityRetryKey{}) == nil && (in.sharedAuthority || grant && !in.canMarkInline()) {
+		saved, err := in.saveAuthorityEnvelope(ctx, envelope, envelope.Topic, 0, 0, "", false)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errAuthorityNotSaved, err)
+		}
+		if saved && !in.sharedAuthority {
+			in.wakeAuthorityRetries()
+		}
+		return nil
+	}
+	if grant {
 		if err := in.markGrant(ctx, event); err != nil {
 			return fmt.Errorf("%w: delivery %s (%s %s): %w", errGrantNotMarked, event.Delivery, event.Kind, event.Action, err)
 		}
@@ -59,7 +204,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
 	if !applied {
-		in.tuning.log.Info("dispatch delivery: a GitHub authority event's delivery was applied before; it ends nothing again",
+		in.tuning.log.Info("dispatch delivery: a GitHub authority event was applied before or saved for retry",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action)
 		return nil
 	}
@@ -68,6 +213,18 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
 	return nil
+}
+
+func (in *Intake) canMarkGrant() bool {
+	if in.pushes == nil {
+		return false
+	}
+	marker, reportsCapability := in.pushes.(interface{ CanMarkGrant() bool })
+	return !reportsCapability || marker.CanMarkGrant()
+}
+
+func (in *Intake) canMarkInline() bool {
+	return in.name == bus.DispatchAuthorityDurable && in.canMarkGrant()
 }
 
 // markGrant marks, in one transaction with the claim of the grant's delivery, each architecture
@@ -80,7 +237,7 @@ func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Eve
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return err
 	}
@@ -97,7 +254,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change github.Authorit
 		return false, ended, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
+	claimed, err := claimAuthorityEffect(ctx, tx)
 	if err != nil || !claimed {
 		return false, ended, err
 	}
