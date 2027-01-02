@@ -140,105 +140,103 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
 			allBut("public.graph_tuples_value_once"), []string{"public.graph_tuples_value_once"}},
 	} {
-		t.Run(pair.name, func(t *testing.T) {
-			for _, failure := range []struct {
-				name    string
-				state   injectedReplacement
-				atCheck bool
-			}{
-				{name: "missing replacement", state: missingReplacement},
-				{name: "replacement becomes invalid at the last check", state: invalidReplacement, atCheck: true},
-				{name: "replacement has the wrong definition", state: wrongReplacementDefinition},
-				{name: "replacement changes definition at the last check", state: wrongReplacementDefinition, atCheck: true},
-			} {
-				if pair.name == "value once" && !failure.atCheck {
-					continue
+		for _, failure := range []struct {
+			name    string
+			state   injectedReplacement
+			atCheck bool
+		}{
+			{name: "missing replacement", state: missingReplacement},
+			{name: "replacement becomes invalid at the last check", state: invalidReplacement, atCheck: true},
+			{name: "replacement has the wrong definition", state: wrongReplacementDefinition},
+			{name: "replacement changes definition at the last check", state: wrongReplacementDefinition, atCheck: true},
+		} {
+			if pair.name == "value once" && !failure.atCheck {
+				continue
+			}
+			t.Run(pair.name+"/"+failure.name, func(t *testing.T) {
+				t.Parallel()
+				store := openTestStore(t)
+				ctx := t.Context()
+				replacement := "public." + pair.replacement
+				wantPresent := failure.state != missingReplacement
+				wantReadable := failure.state == wrongReplacementDefinition
+				requireIndexState(t, store, replacement, true, true)
+				var definition string
+				if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, replacement).Scan(&definition); err != nil {
+					t.Fatal(err)
 				}
-				t.Run(failure.name, func(t *testing.T) {
-					t.Parallel()
-					store := openTestStore(t)
-					ctx := t.Context()
-					replacement := "public." + pair.replacement
-					wantPresent := failure.state != missingReplacement
-					wantReadable := failure.state == wrongReplacementDefinition
-					requireIndexState(t, store, replacement, true, true)
-					var definition string
-					if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef(to_regclass($1))`, replacement).Scan(&definition); err != nil {
+				if _, err := store.Pool.Exec(ctx, "delete from index_build_declarations where index_name = $1", pair.replacement); err != nil {
+					t.Fatal(err)
+				}
+				build := strings.Replace(definition, "INDEX ", "INDEX CONCURRENTLY ", 1)
+				drop := func() {
+					t.Helper()
+					if _, err := store.Pool.Exec(ctx, "drop index "+replacement); err != nil {
 						t.Fatal(err)
 					}
-					if _, err := store.Pool.Exec(ctx, "delete from index_build_declarations where index_name = $1", pair.replacement); err != nil {
-						t.Fatal(err)
-					}
-					build := strings.Replace(definition, "INDEX ", "INDEX CONCURRENTLY ", 1)
-					drop := func() {
-						t.Helper()
-						if _, err := store.Pool.Exec(ctx, "drop index "+replacement); err != nil {
+				}
+				change := func() {
+					t.Helper()
+					drop()
+					switch failure.state {
+					case wrongReplacementDefinition:
+						if _, err := store.Pool.Exec(ctx, "create index "+pgx.Identifier{pair.replacement}.Sanitize()+" on public."+pair.table+" ("+pair.wrongKey+")"); err != nil {
 							t.Fatal(err)
 						}
+					case invalidReplacement:
+						failUnderLockTimeout(t, store, "lock table "+pair.table+" in row exclusive mode", build)
 					}
-					change := func() {
-						t.Helper()
-						drop()
-						switch failure.state {
-						case wrongReplacementDefinition:
-							if _, err := store.Pool.Exec(ctx, "create index "+pgx.Identifier{pair.replacement}.Sanitize()+" on public."+pair.table+" ("+pair.wrongKey+")"); err != nil {
-								t.Fatal(err)
-							}
-						case invalidReplacement:
-							failUnderLockTimeout(t, store, "lock table "+pair.table+" in row exclusive mode", build)
-						}
-						requireIndexState(t, store, replacement, wantPresent, wantReadable)
+					requireIndexState(t, store, replacement, wantPresent, wantReadable)
+				}
+				if !failure.atCheck {
+					change()
+				}
+				checks := 0
+				store.retirementHooks.beforeCheck = func(_ context.Context, name string) {
+					if name != pair.replaced {
+						return
 					}
-					if !failure.atCheck {
+					checks++
+					if failure.atCheck {
 						change()
 					}
-					checks := 0
-					store.retirementHooks.beforeCheck = func(_ context.Context, name string) {
-						if name != pair.replaced {
-							return
-						}
-						checks++
-						if failure.atCheck {
-							change()
-						}
-					}
+				}
 
-					dropped, err := store.RetireIndexes(ctx)
-					if !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), replacement) ||
-						!slices.Equal(dropped, pair.dropped) {
-						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s that no build ends", dropped, err, pair.dropped, replacement)
-					}
-					wantChecks := 0
-					if failure.atCheck {
-						wantChecks = 1
-					}
-					if checks != wantChecks {
-						t.Fatalf("checks on the drop session: got %d, want %d", checks, wantChecks)
-					}
-					requireIndexState(t, store, pair.replaced, true, true)
-					otherStillStands := !slices.Contains(pair.dropped, pair.other)
-					requireIndexState(t, store, pair.other, otherStillStands, otherStillStands)
-					requireIndexState(t, store, pair.otherReplacement, true, true)
-					requireIndexState(t, store, replacement, wantPresent, wantReadable)
+				dropped, err := store.RetireIndexes(ctx)
+				if !errors.Is(err, ErrIndexRetirementDeferred) || errors.Is(err, ErrIndexRetirementBehindBuild) || !strings.Contains(err.Error(), replacement) ||
+					!slices.Equal(dropped, pair.dropped) {
+					t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s that no build ends", dropped, err, pair.dropped, replacement)
+				}
+				wantChecks := 0
+				if failure.atCheck {
+					wantChecks = 1
+				}
+				if checks != wantChecks {
+					t.Fatalf("checks on the drop session: got %d, want %d", checks, wantChecks)
+				}
+				requireIndexState(t, store, pair.replaced, true, true)
+				otherStillStands := !slices.Contains(pair.dropped, pair.other)
+				requireIndexState(t, store, pair.other, otherStillStands, otherStillStands)
+				requireIndexState(t, store, pair.otherReplacement, true, true)
+				requireIndexState(t, store, replacement, wantPresent, wantReadable)
 
-					store.retirementHooks.beforeCheck = nil
-					if wantPresent {
-						drop()
-					}
-					if _, err := store.Pool.Exec(ctx, build); err != nil {
-						t.Fatalf("rebuild %s: %v", replacement, err)
-					}
-					requireIndexState(t, store, replacement, true, true)
-					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
-						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
-					}
-					for _, name := range withReplacedIndexes() {
-						requireIndexState(t, store, name, false, false)
-					}
-					requireIndexState(t, store, replacement, true, true)
-				})
-			}
-		})
+				store.retirementHooks.beforeCheck = nil
+				if wantPresent {
+					drop()
+				}
+				if _, err := store.Pool.Exec(ctx, build); err != nil {
+					t.Fatalf("rebuild %s: %v", replacement, err)
+				}
+				requireIndexState(t, store, replacement, true, true)
+				if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
+					t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
+				}
+				for _, name := range withReplacedIndexes() {
+					requireIndexState(t, store, name, false, false)
+				}
+				requireIndexState(t, store, replacement, true, true)
+			})
+		}
 	}
 }
 
