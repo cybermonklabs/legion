@@ -91,8 +91,7 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
-// /api/v1 path and at a twin under /api/v2/_test.
+// (WithDefaults). TestHook marks a route that only the test build serves.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -159,7 +158,7 @@ type Policy struct {
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
-	TestHook                bool
+	TestHook                TestHookMark
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.

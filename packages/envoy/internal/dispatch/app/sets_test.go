@@ -30,7 +30,7 @@ func TestAnOperationThatNoBindingBindsIsRefused(t *testing.T) {
 		return app.BuildSets(append(app.Modules(), module), sets, deps).Faults
 	}
 	for _, deps := range []core.Deps{{}, everyRouteDeps} {
-		testHooks := deps.TestHooks.On()
+		testHooks := deps.TestHooks.Enabled
 		if faults := faultsWithout("", deps); len(faults) > 0 {
 			t.Errorf("with every operation bound, and test hooks %t, the composition refused %s", testHooks, strings.Join(faults, "; "))
 		}
