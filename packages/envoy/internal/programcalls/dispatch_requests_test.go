@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -180,6 +181,47 @@ func TestDispatchListsTheRolesOfTheSessionsThatRun(t *testing.T) {
 	require.Equal(t, []string{"steer"}, runs.Capabilities)
 	require.Len(t, runs.Roles, 1)
 	require.Contains(t, runs.Roles[0], "triage")
+}
+
+func TestDispatchKeepsTheRolesOfTheLastReadWhileTheRoleServiceIsAway(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.follows("ses_run", []string{"CORE"})
+	h.runs("ses_run", "the reader")
+	h.roles.holds("ses_run", "CORE", "triage", native.HolderLive)
+	now := clocktest.New(time.Now())
+	h.open(func(config *Config) { config.Clock = now })
+	rolesOfRun := func() []string {
+		t.Helper()
+		answer := dispatchAsks(h, listenerwire.DecodeSessionsRolesAnswer, native.DispatchEndpointSessionsRoles, fields{})
+		require.Len(t, answer.Unregistered, 1)
+		return answer.Unregistered[0].Roles
+	}
+	require.Len(t, rolesOfRun(), 1)
+
+	require.NoError(t, h.roles.service.Unsubscribe())
+	require.NoError(t, h.admin.Flush())
+	now.Advance(sharedServes)
+	_, err := h.front.holders.get(t.Context())
+	require.Error(t, err, "control: the roles cannot be read anew")
+	require.Equal(t, []string{contracts.RoleClaimKey("CORE", "triage")}, rolesOfRun())
+}
+
+func TestDispatchListsFollowersWithoutTheirPresence(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	const deploy = "notifications.team.deploy"
+	h.follows("ses_run", nil, deploy)
+	h.runs("ses_run", "the reader")
+	h.open()
+	require.NoError(t, h.js.DeleteKeyValue(native.PresenceBucket))
+
+	rows := h.followersOf(deploy)
+	require.Len(t, rows, 1)
+	require.Equal(t, listenerwire.InterestRow{
+		Interest: listenerwire.Interest{SessionID: "ses_run", Topics: []string{deploy}, UpdatedAt: rows[0].UpdatedAt}, LastSeen: rows[0].UpdatedAt,
+	}, rows[0])
+	require.Positive(t, rows[0].LastSeen)
 }
 
 func TestTheRolesOfAnUnresponsiveSessionStayListed(t *testing.T) {

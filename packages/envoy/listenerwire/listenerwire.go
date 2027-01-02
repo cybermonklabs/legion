@@ -121,9 +121,8 @@ type APIError struct {
 
 // ServiceStarting is the error of the 503 APIError a listener pod answers while it starts: every
 // /v1 and webhook route until the pod serves them, and a broker access token's check until the pod
-// can introspect one. Its code is CodeServiceStarting, except on POST /v1/roles/set and
-// /v1/roles/set-if-holder, where it is CodeRoleClaimNotWritten; a caller sends the request again.
-// A list read the gate holds answers CodeRefilling instead.
+// can introspect one. Its code is CodeServiceStarting; a caller sends the request again. GET
+// /v1/sessions answers CodeRefilling instead.
 const ServiceStarting = "service starting"
 
 type SenderRateLimited struct {

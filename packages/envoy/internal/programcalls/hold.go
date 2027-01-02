@@ -15,14 +15,11 @@ import (
 
 const roleNotInProject = "role_not_in_project"
 
-// rights are the projects that a session's list names. A session with no list has rights that nobody knows.
 type rights struct {
 	projects []string
 	known    bool
 }
 
-// hold is what a caller may see of private projects. A nil hold sees everything. Its own session is judged
-// by issued, which also holds the projects that the token was given and lost since.
 type hold struct {
 	allowed []string
 	issued  []string

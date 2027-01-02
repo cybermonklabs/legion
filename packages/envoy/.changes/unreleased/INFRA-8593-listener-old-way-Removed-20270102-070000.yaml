@@ -5,6 +5,7 @@ body: |-
   The listener keeps the webhooks with the CI records, the news of merge conflicts and the wait for checks.
   It also keeps the HTTP calls that publish and send a message, read a role, a session and the list of sessions, and register a Legion daemon's agents.
   The listener beside Dispatch goes on answering Dispatch's requests over NATS (`ENVOY_DISPATCH_ENDPOINTS`), now from the sessions' own lists, their signs of life and the role service.
+  While the read service is away, nobody can tell who runs, so Dispatch shows no agents until it is back. While the role service is away, Dispatch shows the roles of the last read.
 
   Gone with it: the calls that register a session, follow or leave a topic, claim or release a role and delete a session; the edge listener; the tool `envoy-admin session move` and the read service's call for it, with the series `envoy_catchup_calls_total{call="move_end"}`; the secrets broker's wakes through the listener; and the login kinds `session-move` and `edge-listener` of the auth service.
   `PUT /v1/nats/sessions/{session}/path` takes only the request after a restore, `{"from": "any", "to": "native"}`, and refuses each other one with 409 `old_path_ended`: an agent whose session is on the old path needs a new session.
@@ -14,7 +15,7 @@ body: |-
 
   Before this release on a stack, all of this must be true:
   - Every session and every group of roles there is on the new path. An agent that still registers at the listener gets a refusal that says what to install.
-  - Dispatch there asks the listener over NATS alone (`DISPATCH_SESSION_DELIVERY=envoy`) and sends to roles through the role service (`DISPATCH_ROLE_DELIVERY=service`), on a release that reads none of the stores that step 4 deletes.
+  - Dispatch there asks the listener over NATS alone (`DISPATCH_SESSION_DELIVERY=envoy`) and sends to roles through the role service (`DISPATCH_ROLE_DELIVERY=service`), on a release that reads none of the stores that step 4 deletes. Beside the new listener, a Dispatch that still reads them sends no notices to a project's Legion controller.
   - Where the broker sent its wakes through the listener (`BROKER_ENVOY_URL` was set), `BROKER_ENVOY_WAKE_LANE=brokerwake` has been set for 72 hours, so that no older wake is lost.
   - The auth service there lets a listener call the role service and read the records of the sessions' paths (`envoy_transfers`). The new listener needs both before step 3.
   - Nothing sets `ENVOY_LISTENER_ROLE` or `ENVOY_EDGE_PROJECTS` on a listener: one that is given either refuses to start.
@@ -24,6 +25,8 @@ body: |-
   2. Take the `session-move` and `edge-listener` entries out of `BROKER_NATS_SERVICES`, and `BROKER_ENVOY_URL`, `BROKER_ENVOY_ACCOUNT_TOKEN_FILE`, `BROKER_PROJECT_REPOSITORIES_URL` and `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE` out of the broker's settings.
   3. Move the auth service and the broker. An older listener cannot run beside them.
   4. When the new listener is healthy, take the alarms on the missing old stores away, and then run `envoy-infra buckets retire --apply`. It deletes the stores and the consumers that only the old way used. Without `--apply` it only says what it would delete.
+
+  This release adds login level 9, which denies the same as level 8 and records the smaller rights of the listeners. Keep a hub at its level for this release: the auth service goes on offering the older levels, and raising a hub to 9 shuts out every older auth service.
 
   For programs that use the Pulumi components:
   - `gcp:Dispatch` requires `natsAudience`, also beside `natsSeedSecret`: the app goes on signing in with the seed, and the listener beside it with a token of its own. First add the entry `dispatch-listener/<hostname>/*` for the ServiceAccount `<hostname>-listener` to `BROKER_NATS_SERVICES`. The input `consumerNames` and the output `listenerServiceAccountUid` are gone.

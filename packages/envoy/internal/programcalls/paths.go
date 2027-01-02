@@ -14,9 +14,6 @@ import (
 
 var errPathUnread = errors.New("the listener cannot read now which path serves the session")
 
-// onRecord says whether the login service's record of the session's moves names a session that gets its mail
-// from the log. The log drops a list three days after its last renewal, and the record stays, so it tells a
-// session that stopped long ago from one that never was.
 func (f *Front) onRecord(ctx context.Context, sessionID string) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(f.clock, ctx, sessionReadTimeout)
 	defer cancel()

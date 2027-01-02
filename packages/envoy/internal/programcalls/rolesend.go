@@ -144,7 +144,6 @@ func (p *publication) roleRequest(caller roleCaller) (native.RoleSendRequest, er
 	}, nil
 }
 
-// textDigest tells apart two messages that callers with no name send under one key.
 func textDigest(item contracts.Envelope) string {
 	text := sha256.New()
 	for _, part := range []string{item.Topic, item.PayloadSummary, item.Payload} {
@@ -153,8 +152,6 @@ func textDigest(item contracts.Envelope) string {
 	return hex.EncodeToString(text.Sum(nil))
 }
 
-// forNobody answers a publish that names no sender to a role that no live session holds. The service kept
-// nothing, and says nothing of the holder.
 func (p *publication) forNobody(ctx context.Context) (sendOutcome, error) {
 	held, err := p.resolve(ctx, nil, p.role)
 	if err != nil {
@@ -192,8 +189,6 @@ func (p *publication) noHolder(held roleHolder, sameName []string, why string, o
 	return &refused{status: http.StatusNotFound, outcome: outcome, text: answer.Error, body: answer}
 }
 
-// heldUnderProjects are the topics of the roles of this bare name that sessions hold for a project, without
-// those that the caller may not know of.
 func (p *publication) heldUnderProjects(ctx context.Context) []string {
 	asked, _ := contracts.RoleClaimOf(p.role)
 	if asked.Project != contracts.NoProject {
@@ -311,7 +306,6 @@ func (p *publication) refusedByRole(ctx context.Context, reason string) (sendOut
 	return sendFailed, forbidden(fmt.Sprintf("the role service refuses this sender for role %s: %s", p.role, reason))
 }
 
-// holderRefusal gets in sameName the topics of the roles of the same name that sessions hold for projects.
 func holderRefusal(role string, held roleHolder, sameName []string) listenerwire.RoleRefusal {
 	answer := listenerwire.RoleRefusal{Reason: held.state}
 	if held.state != roles.Lapsed {
@@ -323,9 +317,9 @@ func holderRefusal(role string, held roleHolder, sameName []string) listenerwire
 	}
 	answer.Holder, answer.HolderEpoch, answer.HolderState = held.session, held.epoch, held.sessionState
 	answer.ClientInstanceID, answer.HandedBack, answer.ClaimReleased = held.process, held.handedBack, new(false)
+	answer.LastSeen = held.seen()
 	lastSeen := " (last seen unavailable)"
-	if held.lastSeen != 0 {
-		answer.LastSeen = new(held.lastSeen)
+	if answer.LastSeen != nil {
 		lastSeen = fmt.Sprintf(" (last seen %d)", held.lastSeen)
 	}
 	answer.Error = fmt.Sprintf("role %s holder %s lapsed; claim retained%s", role, held.session, lastSeen)

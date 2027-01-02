@@ -108,7 +108,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
 
 	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/sessions", nil))
+	handler.ServeHTTP(rr, httptest.NewRequest("GET", "/v1/roles/deploy", nil))
 
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d", rr.Code)
@@ -241,21 +241,22 @@ func TestFullMux_StartingState(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/", newStartingGate("v1", logging.NewWithWriter("test", io.Discard)))
 
-	for _, request := range []struct{ method, path string }{
-		{http.MethodGet, "/v1/sessions"},
-		{http.MethodPost, "/v1/messages/send"},
-		{http.MethodPost, "/v1/roles/set"},
-		{http.MethodPut, "/v1/legion/agents"},
-		{http.MethodGet, listenerwire.CheckWaitPath},
+	for _, request := range []struct{ method, path, code, retryAfter string }{
+		{http.MethodGet, "/v1/sessions", listenerwire.CodeRefilling, "5"},
+		{http.MethodPost, "/v1/messages/send", listenerwire.CodeServiceStarting, ""},
+		{http.MethodPost, "/v1/roles/set", listenerwire.CodeServiceStarting, ""},
+		{http.MethodPut, "/v1/legion/agents", listenerwire.CodeServiceStarting, ""},
+		{http.MethodGet, listenerwire.CheckWaitPath, listenerwire.CodeServiceStarting, ""},
 	} {
-		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
+		t.Run(request.method+" "+request.path+" answers "+request.code, func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
-			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
-				t.Fatalf("status %d body %q, want 503 service starting with code %q", rr.Code, body, listenerwire.CodeServiceStarting)
+			var body listenerwire.APIError
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || rr.Code != http.StatusServiceUnavailable || body.Code != request.code {
+				t.Fatalf("status %d body %q, want 503 with code %q", rr.Code, rr.Body, request.code)
 			}
-			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
-				t.Fatalf("Retry-After = %q, want none", retryAfter)
+			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != request.retryAfter {
+				t.Fatalf("Retry-After = %q, want %q", retryAfter, request.retryAfter)
 			}
 		})
 	}

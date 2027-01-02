@@ -25,7 +25,6 @@ const (
 	earlierAttemptInProcessPrefix = "envoy: an earlier attempt of this message is still being stored"
 )
 
-// refused is an answer that says no for a reason of its own, and not for a failure of the hub.
 type refused struct {
 	status     int
 	outcome    requestOutcome
@@ -82,8 +81,6 @@ func writeFailure(w http.ResponseWriter, err error) int {
 	return writeBusFailure(w, err, false)
 }
 
-// writeBusFailure answers a failure of the hub. unsent says that it came before the message went out, so the
-// sender can hear that nothing was stored.
 func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 	inProcess := errors.Is(err, errEarlierAttemptInProcess)
 	stored := mayHaveStored(err) && !unsent
@@ -128,8 +125,6 @@ func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 
 func mayHaveStored(err error) bool { return errors.Is(err, bus.ErrUnacknowledged) }
 
-// neverLeft says that a failed publish stored nothing, since the message did not reach the stream or found it
-// full. A stream that gave no answer is no such failure.
 func neverLeft(err error) bool {
 	switch {
 	case mayHaveStored(err), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, nats.ErrNoStreamResponse):
@@ -156,8 +151,6 @@ func readBody(w http.ResponseWriter, r *http.Request, into any) error {
 	return nil
 }
 
-// nativeWriter is the server's own writer under every wrapper: http.MaxBytesReader closes the
-// connection of a body over the limit through that writer alone.
 func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
 	for {
 		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })

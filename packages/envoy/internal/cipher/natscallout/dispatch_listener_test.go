@@ -122,7 +122,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.l1",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.l1",
 		}, false, true},
-		{"the-agents-of-legion", append(calls("KV_legion_agents", "INFO", "CREATE", "UPDATE"), keys("legion_agents")...), false, true},
+		{"the-agents-of-legion", append(calls("KV_legion_agents", "INFO", "CREATE", "UPDATE", "MSG.GET"), "$JS.API.CONSUMER.CREATE.KV_legion_agents.w1.$KV.legion_agents.>", "$KV.legion_agents.k1"), false, true},
 		{"the-copies-of-the-spent-proofs", calls("KV_envoy_dpop_proofs", "INFO", "CREATE", "UPDATE"), false, true},
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.read.listener.example-dispatch." + dispatchListenerContext,
@@ -132,6 +132,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"a-claim-and-a-release-of-a-role", []string{
 			"envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.release.listener.example-dispatch." + dispatchListenerContext,
 		}, false, false},
+		{"a-read-of-legions-agents-that-any-copy-answers", []string{"$JS.API.DIRECT.GET.KV_legion_agents.$KV.legion_agents.k1"}, false, false},
 		{"who-serves-a-role", roleGroupReads, false, false},
 		{"whether-the-role-service-has-its-stores", roleStoreLooks, false, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), false, false},

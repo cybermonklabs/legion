@@ -34,8 +34,6 @@ func describeSenderLimit(l *senderLimit) string {
 	return fmt.Sprintf("listener sender limit: %s a minute, %d at once, for each agent session in this process", quantity(l.perMinute, "message", "messages"), l.burst)
 }
 
-// admit counts one message of sender, and refuses it where sender has none left. The caller settles the
-// charge, which gives the message back where nothing of it was stored.
 func (l *senderLimit) admit(caller Caller, item contracts.Envelope, sender string) (*senderCharge, error) {
 	sender = strings.TrimSpace(sender)
 	if caller.Broker && caller.Token.Session != "" {

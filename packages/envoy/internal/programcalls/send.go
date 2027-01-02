@@ -121,8 +121,6 @@ func (f *Front) sourceRefusal(source, sourceSession, subject string) error {
 
 func isAlias(address string) bool { return strings.HasPrefix(address, contracts.TaskSubagentPrefix) }
 
-// directSend is one message to one session. sender and recipient are the sessions that own the two
-// addresses, which are the addresses themselves but for a task subagent.
 type directSend struct {
 	*call
 	rec     *record
@@ -169,7 +167,6 @@ func (f *Front) serveSend(w http.ResponseWriter, r *http.Request) {
 	s.rec.accept(http.StatusOK, answer)
 }
 
-// check refuses a send for what the request itself says, before anything is read or counted.
 func (s *directSend) check(r *http.Request) error {
 	request := &s.request
 	s.source, s.target = strings.TrimSpace(request.SourceSession), strings.TrimSpace(request.TargetSession)
@@ -324,8 +321,6 @@ func (s *directSend) itemRefusal() error {
 	return s.messageRefusal(s.item, s.subject, s.msgID, ofCaller)
 }
 
-// messageRefusal refuses what no session may get on subject. ofCaller is the refusal of the one who sends it,
-// or nil, and its place among the others decides which one a sender hears.
 func (f *Front) messageRefusal(item contracts.Envelope, subject, msgID string, ofCaller error) error {
 	fromDispatch := item.Source == "dispatch"
 	if !fromDispatch || ofCaller == nil {
@@ -421,7 +416,6 @@ func (s *directSend) deliver(ctx context.Context, sender requestSender) (listene
 	return answer, nil
 }
 
-// recipientRefusal refuses a message for what the session it goes to is, whether or not that session runs.
 func (f *Front) recipientRefusal(found recipient, sessionID, subject string, item contracts.Envelope) error {
 	if err := found.absence(sessionID); err != nil {
 		return err

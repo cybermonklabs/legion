@@ -37,7 +37,6 @@ func (behindFollowers) Lists(context.Context) (map[string]store.SessionList, err
 
 func (behindFollowers) AnyUndecoded() bool { return false }
 
-// slowFollowers says at its first two reads that the lists are still being read.
 type slowFollowers struct {
 	Followers
 	reads atomic.Int32
@@ -413,6 +412,7 @@ func TestARoleIsAnsweredWithoutThePresenceOfItsHolder(t *testing.T) {
 	require.Equal(t, []string{"ses_b", "ses_b-1", "live", ""}, []string{
 		got.says(t, http.StatusOK).Holder, got.says(t, http.StatusOK).ClientInstanceID, got.says(t, http.StatusOK).HolderState, got.says(t, http.StatusOK).Title,
 	})
+	require.Contains(t, got.body, `"last_seen":null`)
 }
 
 func TestARoleThatMayBeClaimedAgainIsNotCalledUnclaimed(t *testing.T) {

@@ -22,9 +22,6 @@ const (
 	nativeRelease = "49.0.0"
 )
 
-// oldPrograms answers a program that still registers for the listener's delivery, and passes each other
-// request on. It stands before the starting gate and the sign-in, so that the agent is told what to
-// install whatever its credential and whatever state the listener is in.
 type oldPrograms struct {
 	asked  *metrics.Counter
 	logger *logging.Logger

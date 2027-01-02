@@ -72,9 +72,6 @@ func (f *follows) Read(ctx context.Context, pulls ...mergestate.PullRequest) (me
 	return found, nil
 }
 
-// followedPulls holds who follows each pull request: in named under the name that the topic spells, and in
-// moved, for a topic of a repository's former name, under the current name in lower case, since GitHub spells
-// that name in its own letter case.
 type followedPulls struct {
 	whole        bool
 	named, moved map[mergestate.PullRequest][]string

@@ -112,7 +112,6 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 		case <-ctx.Done():
 			return end(conn, sessions)
 		case <-ticker.C:
-			// A rig can stop its server, and its sessions come back with it.
 			if err := beat(ctx, conn, sessions, *hear); err != nil && ctx.Err() == nil {
 				fmt.Fprintf(os.Stderr, "fixturesessions: %v\n", err)
 			}

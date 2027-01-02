@@ -366,15 +366,13 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), largeKinds...)
-	var longest, fits int
+	longest := r.longestAccepted(t)
+	t.Logf("the longest accepted list: %d projects and %d machine ids", longest, listedMachines)
+	_, fits := r.largest(t, r.listing(t, longest))
+	subject, over := r.largest(t, r.listing(t, longest+1))
+	require.LessOrEqual(t, fits, largestAllowed)
+	require.Greater(t, over, largestAllowed)
 	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
-		longest = r.longestAccepted(t)
-		t.Logf("the longest accepted list with the streams made by the operator %t: %d projects and %d machine ids", r.deps.StreamsOperatorMade, longest, listedMachines)
-		_, fits = r.largest(t, r.listing(t, longest))
-		subject, over := r.largest(t, r.listing(t, longest+1))
-		require.LessOrEqual(t, fits, largestAllowed)
-		require.Greater(t, over, largestAllowed)
-
 		service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
 		require.NoError(t, err)
 		service.Close()

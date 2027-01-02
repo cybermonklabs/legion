@@ -44,7 +44,6 @@ var (
 	errAbsenceUnknown = errors.New("nobody can say now whether the session runs, since the service that hears it was away")
 )
 
-// call is one request of one caller. It reads the list of each session once.
 type call struct {
 	*Front
 	caller Caller
@@ -97,8 +96,6 @@ func (e *listEntry) node(sessionID string) mailrules.HandoverNode {
 	return node
 }
 
-// listOf is the last entry of the session's list in the log, and nil where the log has none. Its errors name
-// no session, since the caller may not know the one that was read.
 func (c *call) listOf(ctx context.Context, sessionID string) (*listEntry, error) {
 	c.mu.Lock()
 	last, read := c.lists[sessionID]
@@ -148,8 +145,6 @@ func readList(ctx context.Context, client *bus.Client, sessionID string) (*listE
 	return last, nil
 }
 
-// namesAlias says whether the session's list names the direct topic of its task subagent alias itself. A
-// wildcard names no address.
 func (c *call) namesAlias(ctx context.Context, sessionID, alias string) (bool, error) {
 	last, err := c.listOf(ctx, sessionID)
 	if err != nil || last == nil || last.Kind() != listentry.OwnList {
@@ -162,8 +157,6 @@ func (c *call) namesAlias(ctx context.Context, sessionID, alias string) (bool, e
 	}), nil
 }
 
-// readerOf is the session that gets the mail of sessionID, which another session can have replaced, and
-// empty where nobody gets it.
 func (c *call) readerOf(ctx context.Context, sessionID string) (string, error) {
 	last, err := c.listOf(ctx, sessionID)
 	if err != nil {
@@ -195,8 +188,6 @@ type heard struct {
 
 func (h heard) absenceUnknown(now time.Time) bool { return !h.service.AbsenceKnown(now) }
 
-// hear reads the service's record before the session: an absence counts only where the service was there
-// before the session was found missing.
 func (f *Front) hear(ctx context.Context, sessionID string) (heard, error) {
 	js, err := jetstream.New(f.client.Connection())
 	if err != nil {
@@ -223,8 +214,6 @@ type heardSessions struct {
 	serviceErr error
 }
 
-// hearSessions is hear for several sessions: those of ids, or all that the service heard in the last hour where
-// ids is nil.
 func (f *Front) hearSessions(ctx context.Context, ids []string) (heardSessions, error) {
 	js, err := jetstream.New(f.client.Connection())
 	if err != nil {
@@ -246,7 +235,6 @@ func (f *Front) hearSessions(ctx context.Context, ids []string) (heardSessions, 
 	return held, err
 }
 
-// runningSessions holds in live the sessions that run. One that is not there may run too, unless absenceKnown.
 type runningSessions struct {
 	live         map[string]bool
 	absenceKnown bool
@@ -324,9 +312,6 @@ func tmuxPlace(place *native.TmuxPlace) *listenerwire.TmuxPlace {
 	}
 }
 
-// recipient is what a send needs to know of the session it goes to. unknown says why nobody can tell
-// whether the session runs, and is nil where that is known. onRecord is of a session with no list that does not
-// run: the login service knows it, or unread says why nobody can tell.
 type recipient struct {
 	last         *listEntry
 	onRecord     bool
@@ -340,7 +325,6 @@ type recipient struct {
 
 func (r recipient) runs() bool { return r.state == listenerwire.SessionLive }
 
-// absence is why no message goes to sessionID, and nil where the session runs or can run again.
 func (r recipient) absence(sessionID string) error {
 	switch {
 	case r.last != nil && r.last.Kind() == listentry.MoveEnd:
@@ -391,8 +375,6 @@ func (c *call) presentRecipient(ctx context.Context, sessionID string, last *lis
 	return found
 }
 
-// stamp is what a message says of its sender. It holds more than the id only where readers, the projects of
-// those who read the message, may see that session.
 func (c *call) stamp(ctx context.Context, sessionID string, readers []string) *contracts.EnvelopeSender {
 	if sessionID == "" {
 		return nil

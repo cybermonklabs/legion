@@ -55,7 +55,6 @@ func eachActAfterAStop(t *testing.T, connection string) {
 	p.admin, holder.conn = admin, connect(t, living, holder.credential, holder.inbox)
 	mail, item := p.mailboxes(t), p.open.message(held)
 
-	// The acts begin before the stop and repeat until they succeed after it, so that each of them meets the outage.
 	answers := make(map[string]string)
 	var stopped atomic.Bool
 	var mu sync.Mutex
@@ -69,7 +68,6 @@ func eachActAfterAStop(t *testing.T, connection string) {
 			answer, err := ask(ctx, holder.sender, native.RoleCallVerbRelease, native.RoleReleaseRequest{
 				HeldRole: native.HeldRole{Role: given, Project: openProject, HolderEpoch: givenEpoch}, Mode: native.RoleReleaseModeRelease,
 			}, native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
-			// A repeat of a release that was done hears that the epoch is superseded.
 			return answer.Result, answer.Result == native.RoleEndResultDone || answer.Result == native.RoleEndResultSuperseded, err
 		}, native.RoleEndResultUnavailable),
 		"send":   overHTTP(func() (int, []byte) { return p.publish(t, p.open, item) }),
@@ -126,7 +124,6 @@ func (p *programs) awaitEveryCopy(t *testing.T) {
 
 func overNATS(t *testing.T, call func(ctx context.Context) (result string, done bool, err error), again string) act {
 	return func() (string, bool, error) {
-		// A request that reaches a connection as it ends is never answered.
 		ctx, cancel := context.WithTimeout(testwait.Context(t), callWait)
 		defer cancel()
 		result, done, err := call(ctx)

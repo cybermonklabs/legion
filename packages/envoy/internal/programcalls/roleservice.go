@@ -48,8 +48,6 @@ func (e *roleCallRefused) Error() string {
 	return fmt.Sprintf("the role service refused the call with %d: %s", e.status, e.message)
 }
 
-// roleAway is a role that nobody serves to this caller for a moment. maybeDone says that the call may have
-// been carried out all the same.
 type roleAway struct {
 	role      string
 	dispatch  bool
@@ -106,8 +104,6 @@ func newRoleService(client *bus.Client, machineID string, tryAgain *metrics.Coun
 	return s, err
 }
 
-// granted fails only where the hub refuses this listener the service's answers. Any other error can be an
-// outage, and an outage ends no listener.
 func (s *roleService) granted(ctx context.Context) error {
 	answers := s.replies + ".>"
 	taken, err := s.client.SubscribeAccepted(ctx, s.client.Connection, answers, func() (*nats.Subscription, error) {
@@ -229,7 +225,6 @@ func (s *roleService) later(role string, retryAfter time.Duration, why string) *
 	return away
 }
 
-// silent keeps a refusal of the call as it is, and makes each other failure one that the caller can repeat.
 func (s *roleService) silent(role string, err error) error {
 	if _, refused := errors.AsType[*roleCallRefused](err); refused || errors.Is(err, errRoleCallTooLarge) || errors.Is(err, errCallerUnproved) {
 		return err
@@ -279,7 +274,6 @@ func publicScope(onBehalfOf string) native.CanonicalScope {
 	return native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{}, OnBehalfOf: onBehalfOf}
 }
 
-// roleCaller is the caller as the role service hears of it, who acts as sessionID. A daemon acts as itself.
 func (c *call) roleCaller(sessionID string) (roleCaller, error) {
 	if c.caller.Daemon {
 		name, err := listenerwire.LegionProjectToken(c.caller.DaemonProject)
@@ -306,8 +300,6 @@ func (c *call) roleCaller(sessionID string) (roleCaller, error) {
 	return asks, nil
 }
 
-// roleHolder is who holds a role. record is the presence of the process that the lease names, or else the
-// newest of its session, and is empty where that cannot be read now.
 type roleHolder struct {
 	state        listenerwire.RoleState
 	session      string
@@ -361,7 +353,13 @@ func (c *call) resolve(ctx context.Context, caller *roleCaller, role string) (ro
 	return held, nil
 }
 
-// readHolders is the roles that each session holds, by the keys of their claims.
+func (h roleHolder) seen() *int64 {
+	if h.lastSeen == 0 {
+		return nil
+	}
+	return new(h.lastSeen)
+}
+
 func (f *Front) readHolders(ctx context.Context) (map[string][]string, error) {
 	for range roleListReads {
 		holders, whole, err := f.roles.allHolders(ctx)

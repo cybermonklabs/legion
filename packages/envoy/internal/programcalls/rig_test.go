@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const dispatchName = "system:serviceaccount:envoy:dispatch"
@@ -58,7 +57,6 @@ func agent(session string, projects ...string) Caller {
 
 type callerKey struct{}
 
-// hub is a NATS server with the stores that the calls read, and with none of the listener's old ones.
 type hub struct {
 	t           *testing.T
 	server      *testnats.Server
@@ -94,7 +92,6 @@ func newHub(t *testing.T) *hub {
 	return h
 }
 
-// heard says that the service which hears the sessions has been there since long before now.
 func (h *hub) heard() {
 	h.t.Helper()
 	h.heardFor(time.Hour)
@@ -111,31 +108,21 @@ func (h *hub) heardFor(span time.Duration) {
 
 func (h *hub) createPrivateProjects() {
 	h.t.Helper()
-	for _, row := range topology.Declared() {
-		if row.Name() == "KV_"+bus.PrivateProjectsBucket {
-			config := row.Config()
-			config.Replicas, config.Metadata = 1, map[string]string{bus.StreamIDMetadataKey: "private-projects"}
-			_, err := h.js.AddStream(&config)
-			require.NoError(h.t, err)
-		}
-	}
+	require.NoError(h.t, bustest.ProvisionPrivateProjects(h.js, 1))
 }
 
-// unfinishedPrivateProjects writes a project and not that the list is whole.
 func (h *hub) unfinishedPrivateProjects() {
 	h.t.Helper()
 	_, err := h.js.Publish("$KV."+bus.PrivateProjectsBucket+".VAULT", []byte("1"))
 	require.NoError(h.t, err)
 }
 
-// moves writes the login service's record of the moves of session.
 func (h *hub) moves(session string, record []byte) {
 	h.t.Helper()
 	_, err := h.js.Publish("$KV."+native.TransfersBucket+"."+session, record)
 	require.NoError(h.t, err)
 }
 
-// privateProjects writes the whole list as Dispatch does.
 func (h *hub) privateProjects(projects ...string) {
 	h.t.Helper()
 	writer, err := bus.ConnectPrivateProjects([]string{h.url}, bus.WithName("private-projects-writer"), bus.WithEnvironment(testnats.SeedOnly("")))
@@ -216,7 +203,6 @@ type answer struct {
 	body   string
 }
 
-// said is each field of an answer that a test reads, of whichever route it came from.
 type said struct {
 	Code             string                    `json:"code"`
 	Error            string                    `json:"error"`
@@ -275,7 +261,6 @@ func (h *hub) serve(request *http.Request) answer {
 	return answer{status: response.Code, header: response.Header(), body: response.Body.String()}
 }
 
-// requests gives the bodies of the requests on subject since the last call.
 func (h *hub) requests(subject string) func() []string {
 	h.t.Helper()
 	heard, err := h.admin.SubscribeSync(subject)

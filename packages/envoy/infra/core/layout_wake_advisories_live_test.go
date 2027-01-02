@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -266,7 +267,11 @@ func hearsAWakeReadersTerm(t *testing.T, store, conn *natsgo.Conn) {
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(rigContext(t)))
 	require.NoError(t, conn.LastError())
-	stream, err := rigJetStream(t, store).CreateStream(rigContext(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
+	js := rigJetStream(t, store)
+	stream, err := js.Stream(rigContext(t), bus.Stream)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		stream, err = js.CreateStream(rigContext(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
+	}
 	require.NoError(t, err)
 	seq := storeOn(t, store, subject, "a wake to terminate")
 	consumer, err := stream.CreateConsumer(rigContext(t), jetstream.ConsumerConfig{

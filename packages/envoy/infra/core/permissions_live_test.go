@@ -63,11 +63,13 @@ func TestAListenerWorksOnItsOwnUserWithNoRefusal(t *testing.T) {
 			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
 
 			conn, errs := connect(t, uri, seed)
-			heard, err := conn.SubscribeSync(liveTopic)
-			require.NoError(t, err)
-			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 			postListener(t, process, port, "/v1/messages/publish", liveMessage)
-			sent, _ := nextEnvelope(t, process, heard)
+			js, err := conn.JetStream(natsgo.MaxWait(testwait.UntilGiveUp(t)))
+			require.NoError(t, err)
+			stored, err := js.GetLastMsg(bus.Stream, liveTopic)
+			require.NoError(t, err, "the listener stored no message on %s:\n%s", liveTopic, process.Output.String())
+			var sent contracts.Envelope
+			require.NoError(t, json.Unmarshal(stored.Data, &sent))
 			require.Equal(t, liveTopic, sent.Topic)
 			require.Equal(t, "example message", sent.PayloadSummary)
 

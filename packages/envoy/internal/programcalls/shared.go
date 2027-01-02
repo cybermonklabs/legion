@@ -10,8 +10,6 @@ import (
 
 const sharedServes = 10 * time.Second
 
-// shared is a read whose answer serves every request for ten seconds. Requests that come while it is under
-// way wait for that one. Nobody may change what it gives.
 type shared[T any] struct {
 	clock clock.Clock
 	bound func() (context.Context, context.CancelFunc)
@@ -55,8 +53,16 @@ func (s *shared[T]) get(ctx context.Context) (T, error) {
 	}
 }
 
-// newest is the last value that was read, however old. It waits for no read, and starts one at most every
-// ten seconds.
+func (s *shared[T]) getOrKept(ctx context.Context) (T, error) {
+	value, err := s.get(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil && s.kept != nil {
+		return s.kept.value, nil
+	}
+	return value, err
+}
+
 func (s *shared[T]) newest() T {
 	s.mu.Lock()
 	defer s.mu.Unlock()
