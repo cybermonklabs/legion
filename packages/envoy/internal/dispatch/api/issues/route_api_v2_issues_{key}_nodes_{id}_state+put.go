@@ -52,6 +52,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeStateFixed, Code: apicode.NodeStateNotWritable},
 			{Condition: apicode.AskBlockState, Code: apicode.AskHoldsState},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
