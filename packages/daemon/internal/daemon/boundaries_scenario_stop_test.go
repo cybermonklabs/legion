@@ -175,9 +175,11 @@ func (s *boundariesRun) unparkChild(t *testing.T) int {
 	}
 	s.read(t, "/api/v1/issues/"+s.child, &issue)
 	from := len(r.rt.Calls())
-	for token, c := range r.claims {
-		if c.issue == s.child && c.role != claim.RoleArchitect {
-			r.ended[token] = true
+	for drained := false; !drained; {
+		select {
+		case <-s.worker.prompts:
+		default:
+			drained = true
 		}
 	}
 	if issue.Status != "todo" && issue.Status != "in_progress" {
@@ -188,9 +190,8 @@ func (s *boundariesRun) unparkChild(t *testing.T) int {
 	return from
 }
 
-func (s *boundariesRun) attachChildArchitect(from int) {
+func (s *boundariesRun) attachRelaunch(token claim.Token, from int) {
 	r := s.r
-	token := r.tokenOf(s.child, claim.RoleArchitect)
 	launches := launchesSince(r.rt, token, from)
 	if len(launches) == 0 {
 		return
@@ -207,24 +208,22 @@ func (s *boundariesRun) attachChildArchitect(from int) {
 func (s *boundariesRun) childTaskTurn(t *testing.T, from int) (*stepClaimant, reportTaskIdentity) {
 	t.Helper()
 	r := s.r
-	role := s.worker.role
-	var worker *stepClaimant
+	worker := s.worker
 	var brief shimwire.Prompt
 	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "the brief of the child's task after its todo", func() bool {
-		s.attachChildArchitect(from)
-		r.attach(role)
-		for token, c := range r.claims {
-			if c.issue != s.child || c.role != role || r.ended[token] {
-				continue
-			}
-			select {
-			case p := <-c.prompts:
-				worker, brief = c, p
-				return true
-			default:
-			}
+		s.attachRelaunch(r.tokenOf(s.child, claim.RoleArchitect), from)
+		s.attachRelaunch(worker.token, from)
+		c, known := r.claims[worker.token]
+		if !known || len(launchesSince(r.rt, worker.token, from)) == 0 {
+			return false
 		}
-		return false
+		select {
+		case brief = <-c.prompts:
+			worker = c
+			return true
+		default:
+			return false
+		}
 	})
 	var identity reportTaskIdentity
 	testwait.WithinPolling(t, boundariesStopWait, 100*time.Millisecond, "Dispatch's launch of the child's task on "+worker.session, func() bool {
