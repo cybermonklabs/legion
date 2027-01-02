@@ -404,6 +404,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 		afterClaim.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("a report answer that became visible during the key claim returned %d %s, want the original accepted answer", afterClaim.Code, afterClaim.Body)
 	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); count != 0 {
 		t.Fatalf("recovering the prior answer left %d transient keys, want none", count)
 	}
