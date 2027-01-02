@@ -181,7 +181,7 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
   const measured = await report(running);
   expect(measured.checked).toBe(0);
   expect(measured.offContract).toEqual([]);
-  expect(measured.unanswered).toHaveLength(5);
+  expect(measured.unanswered).toHaveLength(7);
   expect(measured.unanswered).toContain(diagnostic);
   for (const unsupportedPath of unsupportedPaths) {
     expect(measured.unanswered.some((entry) => entry.startsWith(`GET ${unsupportedPath}: `))).toBe(
