@@ -254,6 +254,9 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 		fixed, claims.Instance = "", uid
 	}
 	if claims.Session, err = exchange.FixedSessions(fixed).Resolve(session, account); err != nil {
+		if errors.Is(err, exchange.ErrSessionMismatch) {
+			return exchange.Claims{}, fmt.Errorf("%w: under the role front the session of %s is %q, which its principal fixes, and the request named %q", err, account, fixed, session)
+		}
 		return exchange.Claims{}, err
 	}
 	switch {
