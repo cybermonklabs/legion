@@ -83,7 +83,7 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 	}
 	database.waits = !makesTables
 	pathPool := database.Pool
-	if nats.Enabled() {
+	if nats.Enabled() || nats.SessionPaths.Install != "" {
 		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
 		if err != nil {
 			database.Close()

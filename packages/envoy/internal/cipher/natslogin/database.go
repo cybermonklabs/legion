@@ -56,7 +56,7 @@ func readOnly(pool *pgxpool.Config) {
 }
 
 func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics, pools ...store.Option) (*Database, error) {
-	if cfg.LoginDatabaseURL == "" || !cfg.Enabled() {
+	if cfg.LoginDatabaseURL == "" {
 		schema, err := MigratedSchema(ctx, broker)
 		if err != nil {
 			return nil, err
