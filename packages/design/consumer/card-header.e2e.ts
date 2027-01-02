@@ -346,7 +346,7 @@ for (const hasTouch of [false, true]) {
         .getByRole("button")
         .getByText("Un-snooze", { exact: true });
       for (const [width, whole] of [
-        [660, false],
+        [700, false],
         [740, false],
         [816, false],
         [863, false],
