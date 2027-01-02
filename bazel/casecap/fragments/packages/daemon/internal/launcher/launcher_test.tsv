@@ -41,6 +41,7 @@
 ["TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal"]	300
 ["TestAHeldReportWhoseResendPanicsLeavesTheSwitchedOffReportSent"]	300
 ["TestALaterAnswerAppliesToTheNextSweepAndNotOneInFlight"]	300
+["TestALauncherServesNoDockerdWhereTheImageHasNone"]	300
 ["TestALauncherServesNoWatchmanForAVirtualWorkspace"]	300
 ["TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace"]	300
 ["TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential"]	300
@@ -287,6 +288,7 @@
 ["TestEveryListOfAReportOneEntryPastItsCapIsCutToItAndOneAtItIsCarriedWhole"]	300
 ["TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn"]	300
 ["TestEveryReportTheTrimmerBoundsIsOneTheDaemonTakes"]	300
+["TestEveryRoleIsToldTheActorsDockerSocket"]	300
 ["TestEveryStringOfAReportIsKeptWholeAtItsBoundAndCutAtOneRuneMore"]	300
 ["TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume"]	300
 ["TestGuardReapsAHeldGroupsOrphanPIDOneHelper"]	300
@@ -414,6 +416,8 @@
 ["TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds"]	300
 ["TestStartsAreIdempotentAndRefusedBeforeWriting"]	300
 ["TestStartsOf86And91RaiseNothingAndAThirdOf92RaisesARise"]	300
+["TestTheActorsDockerdStartsAgainAfterAColdStartAndWhenItEnds"]	300
+["TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted"]	300
 ["TestTheAgeGuardReadsTheNewestTimeAnywhereInAnEntry"]	300
 ["TestTheAnchorOfAnEpisodeNoRiseRaisedIsTheLowestStartOfItsReportedSweeps"]	300
 ["TestTheCacheTrimmerRunsOnlyInTheContainersFirstProcess"]	300

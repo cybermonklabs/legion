@@ -76,6 +76,7 @@ type Config struct {
 	WatchmanDir                                       string
 	Pool                                              bool
 	Actor                                             bool
+	Docker                                            bool
 	ActorMetadata, ActorTokenURL, ActorTokenCAFile    string
 	Terms                                             <-chan os.Signal
 	actorTokens                                       *actorTokenSource
@@ -126,6 +127,8 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
+	dockerProgram                                        string
+	dockerRestartDelay                                   time.Duration
 }
 
 func (c Config) cover() RoleCover {
@@ -293,6 +296,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.TestPostgres {
 		testPG = serveTestPG(ctx, cfg, managers[0].log, pids)
 	}
+	var docker <-chan struct{}
+	if cfg.Docker {
+		docker = serveDocker(ctx, cfg, managers[0].log, pids)
+	}
 	trim := serveVolumeTrim(ctx, managers[0], pids)
 	homeLayers := serveHomeLayersClear(ctx, cfg, pids, managers[0].log.linef)
 	var running sync.WaitGroup
@@ -316,6 +323,9 @@ func Run(ctx context.Context, cfg Config) error {
 	roles.close()
 	if testPG != nil {
 		<-testPG
+	}
+	if docker != nil {
+		<-docker
 	}
 	if metadata != nil {
 		<-metadata
@@ -1314,6 +1324,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
+	env = dockerEnv(env, m.cfg.Docker, m.cfg.fixedRoot())
 	if command.GitHubCredential != nil {
 		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, mark); err != nil {
 			return abandon(err)

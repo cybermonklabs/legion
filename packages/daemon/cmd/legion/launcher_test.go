@@ -368,6 +368,47 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
+// --docker reaches the launcher only on an actor's command line, and a pod's command line that names
+// it is refused: only an issue actor runs the worker image's rootless dockerd. The control is the
+// same actor command line without --docker, which hands on no Docker.
+func TestTheLaunchersDockerFlagIsAnActorsAlone(t *testing.T) {
+	t.Parallel()
+	actor := []string{"--connect", "wss://stream.legion.example:443/stream", "--actor", "--actor-token-url", "https://launcher-token.legion.example", "--roles-dir", "/var/run/legion/roles"}
+	pod := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "legion-legion-legion-208", "--roles-dir", "/var/run/legion/roles", "--role", "tester"}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		code   int
+		docker bool
+	}{
+		{"an actor told --docker", append(slices.Clone(actor), "--docker"), 0, true},
+		{"an actor not told --docker", actor, 0, false},
+		{"a pod told --docker", append(slices.Clone(pod), "--docker"), 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var read *launcher.Config
+			var stdout, stderr bytes.Buffer
+			cmd := newLauncherCommandRunning(&stdout, &stderr, nil, func(_ context.Context, cfg launcher.Config) error {
+				read = &cfg
+				return nil
+			})
+			if code := clicmd.Execute(context.Background(), cmd, tc.args); code != tc.code {
+				t.Fatalf("legion launcher %q: exit %d, %q; want exit %d", tc.args, code, stderr.String(), tc.code)
+			}
+			if tc.code != 0 {
+				if read != nil || !strings.Contains(stderr.String(), "launcher: --docker is an actor's: it needs --actor") {
+					t.Errorf("legion launcher %q ran (%t) and said %q, want the refusal naming --docker and no run", tc.args, read != nil, stderr.String())
+				}
+				return
+			}
+			if read == nil || read.Docker != tc.docker {
+				t.Errorf("legion launcher %q hands the launcher %+v, want Docker %t", tc.args, read, tc.docker)
+			}
+		})
+	}
+}
+
 func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 	t.Parallel()
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")

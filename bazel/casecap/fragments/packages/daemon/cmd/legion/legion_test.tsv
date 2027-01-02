@@ -457,6 +457,7 @@
 ["TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads"]	300
 ["TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads"]	300
 ["TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads"]	300
+["TestTheLaunchersDockerFlagIsAnActorsAlone"]	300
 ["TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads"]	300
 ["TestTheLineOfADryRunTheStepCannotReadNamesJJsError"]	300
 ["TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads"]	300
