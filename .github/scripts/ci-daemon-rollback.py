@@ -364,7 +364,9 @@ def named_pattern(name, directory):
     element from there on against the names in one directory, as filepath.Match does (pattern_holds). None
     for a name that holds no pattern element, an absolute one, one outside the repository, or one that Glob
     matches nothing with: a malformed pattern, or an empty, . or .. element after a pattern element, which
-    no entry of a directory has."""
+    no entry of a directory has. Glob checks the whole pattern with Match(pattern, ""), and each directory
+    that it globs, whose last element is one of these, the same way; it splits the pattern at each slash,
+    also one in a class, so the regular expression "^[^/]+$" is whole but its element "^[^" is malformed."""
     if name.startswith("/") or "\0" in name or not GLOB_PATTERN.search(name):
         return None
     parts = name.split("/")
@@ -373,7 +375,8 @@ def named_pattern(name, directory):
     if any(part in ("", ".", "..") for part in patterns):
         return None
     try:
-        go_match(name, "")
+        for pattern in (name, *patterns):
+            go_match(pattern, "")
     except ValueError:
         return None
     path = posixpath.normpath(posixpath.join(directory, *(part for part in parts[:first] if part)))

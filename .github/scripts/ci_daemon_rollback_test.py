@@ -1459,6 +1459,10 @@ import (
 
 var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
+// A regular expression, not a path. Its class holds a slash, so as a pattern of Glob its first element is
+// malformed, and Glob matches nothing with it (the round-5 recount of Reviewer19718's R4-L2).
+var sessionName = "^[^/]+/[^/]+$"
+
 func TestReads(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"),
@@ -1680,6 +1684,19 @@ class GoTextTest(unittest.TestCase):
                              ("control: gofmt's form", 'x := filepath.Join("..", "contracts", "f.json")')):
             with self.subTest(form=form):
                 self.assertIn("../contracts/f.json", rollback.named_paths(source))
+
+    def test_a_class_that_holds_a_slash_names_no_pattern(self):
+        # The round-5 recount of Reviewer19718's R4-L2: Glob splits a pattern at each slash, also one in a class,
+        # and matches nothing where an element is then malformed, as "^[^" is in the regular expression
+        # "^[^/]+$". The script gave such a name as a pattern, and go_match raised ValueError for a changed
+        # path, which no caller catches.
+        for name in ("^[^/]+$", "../../../contracts/[^/]*.json", "../../../contracts/[/]", "[a/]b"):
+            with self.subTest(name=name):
+                self.assertIsNone(rollback.named_pattern(name, RECORD.rstrip("/")))
+        # Control: the same names with another character for the slash are patterns.
+        for name in ("^[^x]+$", "../../../contracts/[^x]*.json", "../../../contracts/[x]", "[ax]b"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(rollback.named_pattern(name, RECORD.rstrip("/")))
 
     def test_the_escapes_go_reads_in_a_string_literal_decode_as_go_decodes_them(self):
         # Control for the escapes plan refuses (ReplayClosureTest): the value of each escape the Go
@@ -2091,9 +2108,10 @@ class ReplayClosureTest(unittest.TestCase):
         patterns = ["../../../*.json", "../*.json", "../../../../*.md", "../../../contracts/*.json", "../[v1]/x.json",
                     "../[^v]/x.json", "../../../contracts/?.json", "../../../contracts/*/deep.json", "../../../contracts/\\[ab\\].json",
                     "../../../contracts/star\\*.json", "../../../contracts/[a-c].*", "../../../../docs/*.md*", "*.json", "../../*",
-                    # Malformed patterns, and elements that no entry of a directory has: Glob matches nothing.
+                    # Malformed patterns, elements that no entry of a directory has, and a class that holds a slash,
+                    # which Glob splits into two elements, the first malformed: Glob matches nothing.
                     "../../../contracts/[", "../[]]/x.json", "../[v-]/x.json", "../../../contracts/*.json\\",
-                    "../../../*/..", "../../../contracts/*/"]
+                    "../../../*/..", "../../../contracts/*/", "../../../contracts/[^/]*.json", "../../../contracts/[/]"]
         tree = Path(self.scratch, "globbed")
         for path in files:
             Path(tree, path).parent.mkdir(parents=True, exist_ok=True)
@@ -2107,7 +2125,7 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertEqual(0, ran.returncode, ran.stderr[-2000:])
         globbed = json.loads(ran.stdout)
         # Control: Glob matched something for each of the first 14 patterns, and nothing for the others.
-        self.assertEqual([True] * 14 + [False] * 6, [bool(matches) for matches in globbed])
+        self.assertEqual([True] * 14 + [False] * 8, [bool(matches) for matches in globbed])
         record = RECORD.rstrip("/")
         for pattern, matches in zip(patterns, globbed):
             matched = {posixpath.normpath(posixpath.join(record, match)) for match in matches}
