@@ -13,7 +13,7 @@ import { firstLineIn, type TreeRow } from "../assemble";
 import { type DecidedShape, useDecidedShape } from "../TreeDecided";
 import { Field } from "../TreeField";
 import { TREE_WORDS } from "../tree-words";
-import type { Analysis } from "./analysis-rows";
+import type { Analysis } from "./analysis-nodes";
 
 const WORDS = TREE_WORDS.analyses;
 

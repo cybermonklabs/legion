@@ -32,6 +32,7 @@ import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
+import { withAnalyses } from "./analyses/analysis-nodes";
 import {
   answerRowId,
   askedBy,
@@ -254,7 +255,8 @@ function ReadersTree({
     return keepStanding(answered, standing.current, needed);
   }, [answered, lines.lines]);
   standing.current = nodes;
-  const readTree = useMemo(() => assembleTree(nodes, read.issueLenses), [nodes, read.issueLenses]);
+  const treeNodes = useMemo(() => withAnalyses(nodes, read.issueLenses), [nodes, read.issueLenses]);
+  const readTree = useMemo(() => assembleTree(treeNodes), [treeNodes]);
   const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
   const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);
   treeNow.current = tree;

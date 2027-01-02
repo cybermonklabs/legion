@@ -55,10 +55,7 @@ function OutlineSheet({
   const reader = useQuery(whoAmIQuery()).data?.login;
   const asks = useQuery(issueAsksQuery(issue.key)).data;
   const maySettle = issue.closed_at === null && read.first?.may_settle === true;
-  const tree = useMemo(
-    () => assembleTree(read.nodes, read.issueLenses),
-    [read.issueLenses, read.nodes]
-  );
+  const tree = useMemo(() => assembleTree(read.nodes), [read.nodes]);
   const entries = useMemo(() => {
     const askedBack = new Set(asks?.filter(isAskedBack).map((ask) => ask.id));
     return treeMap(tree, maySettle, reader, askedBack);

@@ -13,7 +13,7 @@ import { type RowHands, TreeRowItem } from "../TreeRow";
 import { answered, IDS, KEY, treeNode } from "../tree-fixtures";
 import { TREE_WORDS } from "../tree-words";
 import { lensAddress, lensRead, PRE_MORTEM, readingOf, riskRead } from "./analysis-fixtures";
-import { analysisRowId } from "./analysis-rows";
+import { analysisRowId, withAnalyses } from "./analysis-nodes";
 
 const WORDS = TREE_WORDS.analyses;
 const POST_ADDRESS = `dispatch://${KEY}/comment/${IDS.post}`;
@@ -44,7 +44,7 @@ afterEach(() => {
 });
 
 function drawn(nodes: readonly ConversationNode[], id: string): HTMLElement {
-  const tree = assembleTree(nodes);
+  const tree = assembleTree(withAnalyses(nodes));
   const row = tree.rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

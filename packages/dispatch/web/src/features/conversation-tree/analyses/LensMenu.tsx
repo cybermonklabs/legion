@@ -11,7 +11,7 @@ import { conversationTreeKey, nodeAddress } from "../conversation-wire";
 import { ROW_ATTRIBUTE } from "../row-name";
 import { rowReference } from "../tree-reference";
 import { TREE_WORDS } from "../tree-words";
-import { analysisRowId } from "./analysis-rows";
+import { analysisRowId } from "./analysis-nodes";
 
 const WORDS = TREE_WORDS.analyses;
 

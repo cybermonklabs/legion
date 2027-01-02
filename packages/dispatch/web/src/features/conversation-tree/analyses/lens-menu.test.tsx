@@ -14,7 +14,7 @@ import type { ConversationNode, ConversationPage } from "../conversation-wire";
 import { conversationPage, IDS, KEY, READ_MARK_ANSWERS, treeNode } from "../tree-fixtures";
 import { TREE_WORDS } from "../tree-words";
 import { lensAddress, lensRead, PRE_MORTEM } from "./analysis-fixtures";
-import { analysisRowId } from "./analysis-rows";
+import { analysisRowId } from "./analysis-nodes";
 
 const WORDS = TREE_WORDS.analyses;
 const PERSON = { id: "alice@example.com", kind: "user" } as const;

@@ -31,15 +31,7 @@ export function useTreeAfterAsks(issueKey: string, visible: boolean): Conversati
     return () => window.clearTimeout(wait);
   }, [held]);
   if (!held) return read;
-  return {
-    ...read,
-    error: null,
-    first: undefined,
-    issueLenses: undefined,
-    loading: true,
-    nodes: NO_NODES,
-    readAt: 0,
-  };
+  return { ...read, error: null, first: undefined, loading: true, nodes: NO_NODES, readAt: 0 };
 }
 
 const READERS_CONTROL =
