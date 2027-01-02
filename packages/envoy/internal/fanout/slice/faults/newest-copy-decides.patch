@@ -10,12 +10,12 @@ diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/i
  		return
  	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
  		return
-@@ -95,7 +95,7 @@
+@@ -97,7 +97,7 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {
 -	case st.moved() && s.row.FromChange != entry.Change:
 +	case st.moved() && s.row.Change != entry.Change:
  		c.askMove(s, st)
- 	case st.moved() || s.servedIn(entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
+ 	case st.moved() || c.servedIn(s, entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
  		c.endStart(s)

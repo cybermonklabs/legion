@@ -14,22 +14,17 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// fakeMetadataCurl is a fake curl for the credential helper: it writes its arguments, one per
-// line, to FAKE_CURL_ARGS, and answers the metadata server's ID-token request with FAKE_ID_TOKEN.
 const fakeMetadataCurl = `#!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE_CURL_ARGS"
 [[ ${*: -1} == http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity ]] || exit 22
 printf '%s' "$FAKE_ID_TOKEN"
 `
 
-// requireRemoteExecution checks that the part's Bazel test invocation runs on the settings'
-// executor and instance with the settings' image, trusts the settings' certificate authority, and
-// names a credential helper for the executor's host that prints the ID token a fake metadata
-// server gives for the settings' audience.
 func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings) {
 	t.Helper()
 	for _, want := range []string{"--config=remote", "--remote_executor=" + settings.RemoteExecutor, "--remote_cache=" + settings.RemoteExecutor,
-		"--remote_instance_name=" + settings.RemoteInstanceName, "--remote_default_exec_properties=container-image=" + settings.RemoteExecImage} {
+		"--remote_instance_name=" + settings.RemoteInstanceName, "--remote_default_exec_properties=container-image=" + settings.RemoteExecImage,
+		"--remote_cache_compression"} {
 		if !slices.Contains(args, want) {
 			t.Errorf("the Bazel test invocation has no %q", want)
 		}
@@ -59,8 +54,6 @@ func requireRemoteExecution(t *testing.T, args []string, settings BuildSettings)
 	if err := testexec.WriteFile(filepath.Join(bin, "curl"), []byte(fakeMetadataCurl), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Each command that the helper starts beside curl records its arguments first: any process of
-	// the host can read another's command line, so none may hold the token.
 	argv := filepath.Join(t.TempDir(), "argv")
 	for _, name := range []string{"jq", "cat"} {
 		real, err := exec.LookPath(name)

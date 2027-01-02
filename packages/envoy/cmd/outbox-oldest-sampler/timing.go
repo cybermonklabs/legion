@@ -7,9 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type readDurations struct {
@@ -69,22 +67,22 @@ func (samplerSQLTiming) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 }
 
 type timedSamplerClaims struct {
-	roles.ClaimStore
+	roleresolution.ClaimStore
 	timing *readTiming
 }
 
-func (c timedSamplerClaims) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+func (c timedSamplerClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
 	began := time.Now()
 	defer c.timing.add("role_claim", began)
 	return c.ClaimStore.RoleClaim(ctx, role)
 }
 
 type timedSamplerSessions struct {
-	roles.SessionLookup
+	roleresolution.SessionLookup
 	timing *readTiming
 }
 
-func (s timedSamplerSessions) Holder(ctx context.Context, id string) (session.SessionEntry, error) {
+func (s timedSamplerSessions) Holder(ctx context.Context, id string) (roleresolution.SessionEntry, error) {
 	began := time.Now()
 	defer s.timing.add("session", began)
 	return s.SessionLookup.Holder(ctx, id)

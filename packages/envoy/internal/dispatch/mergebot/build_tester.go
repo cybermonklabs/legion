@@ -30,8 +30,6 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
-	// sending holds the count of running part Jobs and the creates that it allows together, so
-	// two runs read at once do not both take the last slot of MaxRunningParts.
 	sending sync.Mutex
 }
 
@@ -219,6 +217,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	for _, j := range jobs {
 		if !t.ended(seen, j) {
 			sent, hold, err := t.sendHeldParts(ctx, s, push, plan, jobs[1:], seen, now)
+			if errors.Is(err, errBuildSendBusy) {
+				return t.sendBusy(key, moved), nil
+			}
 			if err != nil {
 				return BuildRead{}, err
 			}
@@ -241,7 +242,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	resultsBy := t.resultReadLimit(jobs, seen)
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
-		if err == nil || ctx.Err() != nil || now.Before(resultsBy) {
+		by := resultsBy
+		if j.role == BuildRolePlan && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
+			if err == nil {
+				t.planReadAnswered(key)
+			} else if since := t.planReadRefused(key, now).Add(t.Settings.EndGrace); since.After(by) {
+				by = since
+			}
+		}
+		if err == nil || ctx.Err() != nil || now.Before(by) {
 			return result, why, err
 		}
 		events, journalErr := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -251,8 +260,8 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if _, decided := replayResult(events); decided || len(foldBuildEvents(events).parts()) != len(parts) {
 			return result, why, err
 		}
-		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
-			resultsBy.UTC().Format(time.RFC3339), err), nil
+		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the run's limit for refused reads: %v",
+			by.UTC().Format(time.RFC3339), err), nil
 	}
 	planRead, err := t.readPlan(s, plan, readResult)
 	if err != nil {
@@ -274,6 +283,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if len(parts) == 0 || t.Settings.MaxRunningParts > 0 && len(parts) < len(p.Parts) {
 		sent, hold, rejected, err := t.sendParts(ctx, s, push, plan.name, planRead, parts, now)
+		if errors.Is(err, errBuildSendBusy) {
+			return t.sendBusy(key, moved), nil
+		}
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -360,8 +372,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	return read, nil
 }
 
-// buildPlanRead is the plan Job's read result. lost says why the result is not the Job's, and
-// rejected says why the plan is refused.
 type buildPlanRead struct {
 	evidence  buildJobResult
 	plan      buildPlan
@@ -370,8 +380,6 @@ type buildPlanRead struct {
 	rejected  string
 }
 
-// readPlan reads the ended plan Job's result with read, with its plan and target inventory, and
-// checks the plan.
 func (t *BuildTester) readPlan(s Staging, plan *buildJobState, read func(*buildJobState, []string) (buildJobResult, string, error)) (buildPlanRead, error) {
 	var out buildPlanRead
 	var err error
@@ -403,6 +411,13 @@ type buildHold struct {
 	running, waiting int
 }
 
+func (t *BuildTester) sendBusy(key string, moved bool) BuildRead {
+	t.readAgain(key)
+	return BuildRead{Moved: moved}
+}
+
+var errBuildSendBusy = errors.New("another process sends part Jobs")
+
 // sendParts creates the Jobs of the plan's parts that the run's journal holds no Job of, in the
 // plan's order. It renders every part it has not sent before it sends any, and a part that cannot
 // be rendered sends nothing and gives the reason the plan is refused. Where MaxRunningParts is set,
@@ -431,23 +446,52 @@ func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush
 		}
 		prepared = append(prepared, job)
 	}
-	if limit := t.Settings.MaxRunningParts; limit > 0 && len(prepared) > 0 {
-		t.sending.Lock()
-		defer t.sending.Unlock()
-		var running int
-		if running, err = t.runningParts(ctx); err != nil {
-			return false, buildHold{}, "", err
+	if t.Settings.MaxRunningParts == 0 || len(prepared) == 0 {
+		for i := range prepared {
+			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
+				return false, buildHold{}, "", err
+			}
 		}
-		free := min(max(limit-running, 0), len(prepared))
-		hold = buildHold{running: running + free, waiting: len(prepared) - free}
-		prepared = prepared[:free]
+		return len(prepared) > 0, buildHold{}, "", nil
 	}
-	for i := range prepared {
-		if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
-			return false, hold, "", err
+	t.sending.Lock()
+	defer t.sending.Unlock()
+	took, err := t.Journal.TryBuildSend(ctx, func(ctx context.Context) error {
+		sent, hold, err = t.sendWithinCap(ctx, s, push, prepared, now)
+		return err
+	})
+	if err == nil && !took {
+		err = errBuildSendBusy
+	}
+	return sent, hold, "", err
+}
+
+func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push StagingPush, prepared []preparedBuildJob, now time.Time) (moved bool, hold buildHold, err error) {
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	if err != nil {
+		return false, buildHold{}, err
+	}
+	run := foldBuildEvents(events)
+	if _, decided := replayResult(events); decided || run.lost != "" {
+		return true, buildHold{}, nil
+	}
+	created := map[int]bool{}
+	for _, j := range run.parts() {
+		created[j.part] = true
+	}
+	unsent := slices.DeleteFunc(slices.Clone(prepared), func(job preparedBuildJob) bool { return created[job.req.Part] })
+	running, err := t.runningParts(ctx)
+	if err != nil {
+		return false, buildHold{}, err
+	}
+	free := min(max(t.Settings.MaxRunningParts-running, 0), len(unsent))
+	hold = buildHold{running: running + free, waiting: len(unsent) - free}
+	for i := range unsent[:free] {
+		if err := t.launch(ctx, s, push.N, &unsent[i], now); err != nil {
+			return false, hold, err
 		}
 	}
-	return len(prepared) > 0, hold, "", nil
+	return len(unsent) < len(prepared) || free > 0, hold, nil
 }
 
 // recordHold journals parts_held, and logs one line with the count, the cap and the parts left,
@@ -468,10 +512,6 @@ func (t *BuildTester) recordHold(ctx context.Context, s Staging, push int, run b
 	return nil
 }
 
-// runningParts counts the tester's part Jobs that run on the manager, of every run and staging:
-// each Job in the namespace that carries the run-token label, has not completed or failed, and is
-// not being deleted, less the plan Jobs of the runs that have no result. A Job of the label that
-// the journal does not place, such as one of a staging that ended, counts as a part until it ends.
 func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
 	if err != nil {
@@ -489,7 +529,7 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	}
 	running := 0
 	for _, o := range listed.Objects {
-		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && !j.Complete && !j.Failed && j.DeletionAt.IsZero() {
+		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && j.holdsSlot() {
 			running++
 		}
 	}
@@ -578,8 +618,9 @@ func (t *BuildTester) resultReadLimit(jobs []*buildJobState, seen map[string]Bui
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *preparedBuildJob, now time.Time) error {
 	req := &job.req
-	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, PlanParts: job.planParts, At: now}); err != nil {
-		if errors.Is(err, ErrBuildJobIntentExists) {
+	limits := t.Settings.WithDefaults().jobLimits()
+	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, PlanParts: job.planParts, At: now, Limits: &limits}); err != nil {
+		if errors.Is(err, ErrBuildJobIntentExists) || errors.Is(err, ErrBuildRunEnded) {
 			return nil
 		}
 		return err
@@ -588,7 +629,14 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
+		if errors.Is(err, ErrBuildRunEnded) {
+			if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
+				return fmt.Errorf("delete Job %s of a push whose run ended: %w", name, err)
+			}
+			return nil
+		}
+		return err
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {
@@ -771,6 +819,16 @@ func (t *BuildTester) deleteUnended(ctx context.Context, s Staging, push int, jo
 	return errors.Join(cleanupErrors...)
 }
 
+func (t *BuildTester) abandonUnended(ctx context.Context, s Staging, push int, run buildRunState) {
+	if _, err := t.abandon(ctx, s, push, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason); err != nil {
+		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
+			"repo", s.Repo, "staging", s.ID, "push", push, "error", err)
+	}
+	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
+}
+
+const unendedBuildReason = "the build had no result within its test limit"
+
 func (read BuildRead) forDecision() BuildRead {
 	if read.TargetReports == nil {
 		if read.Replayed && !read.reportsRecorded && (read.State == BuildPassed || read.State == BuildFailed) {
@@ -876,10 +934,21 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	return nil
 }
 
+// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build
+// (RecordBuildRead): well inside StagingStallAfter, so that a build some bot reads never reaches
+// its stall.
+const BuildReadStampEvery = time.Minute
+
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	t.forgetEarlierPushes(s)
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err
+	}
+	if dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
+		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
+			t.log().Warn("dispatch: merge bot: could not record a good read of the build", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		}
 	}
 	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {

@@ -92,15 +92,16 @@ Two things about staging must be true before a run, and the script cannot see th
 ## Controls
 
 Two controls must each make the run fail.
-`--control open-task` has the daemon forget the open tasks of the busy issue when it goes back, and the script prints that a task is lost.
+`--control open-task` has the daemon forget the open tasks of the busy issue when it goes back.
+The daemon then starts the same attempt once more, so the script prints that the attempt was started more than once.
 `--control every-role`, with `--roles implementer`, gives every role to the launcher, and the script prints the agents that started in the wrong way.
 The check `c-rollout` of INFRA-8609 counts as passed only after both controls have run and made the run fail.
 
 `--control every-role` belongs to stage 2, when the other roles of the staging project run Claude Code too.
 Until then the script prints UNKNOWN for it, with the roles that do not, and makes no issue.
 
-`agent-rollout-staging.ts` cannot make `--control open-task` yet, because that needs a write into the daemon's database.
-That run ends as UNKNOWN at its second move.
+`--control open-task` needs a login for the daemon's database, `AGENT_STAGING_DATABASE` of [`agent-staging.ts`](agent-staging.md).
+Without it that run ends as UNKNOWN at its second move.
 
 `agent-rollout.sh --self-test` needs no deployment.
 It gives the judge good runs and one run for each fault.
