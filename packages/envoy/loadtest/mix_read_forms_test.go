@@ -16,6 +16,10 @@ const (
 	formsTestDocuments = "GET /api/v2/issues/{key}/artifacts"
 	formsTestNodes     = "GET /api/v1/references"
 	formsTestNoCount   = "referenced_by_count=none"
+
+	formsTestReferences = "GET /api/v1/issues/{key}/references"
+	formsTestSuccessor  = "GET /api/v2/issues/{key}/references"
+	formsTestMove       = "move 1.0 " + formsTestReferences + " -> " + formsTestSuccessor + " without=counts,direction"
 )
 
 func linesInForm(t *testing.T, n int, name, form string, from time.Time, userAgent string) []loggingEntry {
@@ -355,5 +359,193 @@ func TestAMixWhoseFormsDoNotAddUpIsRefused(t *testing.T) {
 		if c.refuse == "" && err != nil || c.refuse != "" && (err == nil || !strings.Contains(err.Error(), c.refuse)) {
 			t.Errorf("a mix whose forms are of the %s with the shares 0.5 and %g: got %v, want %q", c.span, c.share, err, c.refuse)
 		}
+	}
+}
+
+func mixOfReferencesInForms(t *testing.T) string {
+	t.Helper()
+	return editedRoutes(t, mixFixtureFile, func(route map[string]any) {
+		if fmt.Sprintf("%v %v", route["method"], route["route"]) != formsTestReferences {
+			return
+		}
+		route["requests_per_day"] = 1000000
+		route["caller_kinds"] = map[string]any{"session": 600000, "user": 400000}
+		route["user_agents"] = []any{map[string]any{"product": userAgentBrowser, "requests": 200000}}
+		route["read_forms"] = map[string]any{"span": "hour", "lines": 1000, "forms": []any{
+			map[string]any{"form": "counts=only;versions=latest", "share": 0.4},
+			map[string]any{"form": "plain", "share": 0.3},
+			map[string]any{"form": "versions=latest", "share": 0.2},
+			map[string]any{"form": "direction=in;limit=50;offset=0", "share": 0.1},
+		}}
+	})
+}
+
+func setupOfReferences(t *testing.T, mix string, changes ...string) *mixSetup {
+	t.Helper()
+	s, err := newMixSetup(mixReplayOptions{mixPath: mix, copyPath: copyFixtureFile, rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 1, changes: changes}, dryMixPools(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A line that moves a route's requests by the fields of their query takes those that name none of the
+// fields, whoever sends them, and leaves the others and each browser's as they are. The moved ones keep
+// the callers and the issues of the route that they leave, and no other entry changes its rate.
+func TestAMoveByQueryFieldsTakesTheOldFormAlone(t *testing.T) {
+	t.Parallel()
+	const counts, pages = "?counts=only&versions=latest", "?direction=in&limit=50&offset=0"
+	mix := mixOfReferencesInForms(t)
+	type tally struct {
+		sent, callers, issues map[string]int
+		moved                 int
+	}
+	drawn := func(s *mixSetup) tally {
+		got := tally{sent: map[string]int{}, callers: map[string]int{}, issues: map[string]int{}}
+		d := newMixDrawer(s, s.sessionIDs(), 0, func() int64 { return 1 })
+		r := rand.New(rand.NewPCG(3, 9))
+		for range 40000 {
+			req, _ := d.draw(r)
+			mount := req.entry.Method + " " + req.entry.Route
+			if mount != formsTestReferences && mount != formsTestSuccessor {
+				continue
+			}
+			_, query, _ := strings.Cut(req.path, "?")
+			name := mount + "?" + query
+			if req.browser {
+				name += " in a browser"
+			}
+			got.sent[name]++
+			if !req.browser && !strings.Contains(query, "counts=") && !strings.Contains(query, "direction=") {
+				got.moved++
+				got.callers[req.caller]++
+				got.issues[req.sources[0]]++
+			}
+		}
+		return got
+	}
+	plain := setupOfReferences(t, mix)
+	before := drawn(plain)
+	if want := map[string]float64{
+		formsTestReferences + counts: 0.32, formsTestReferences + counts + " in a browser": 0.2, formsTestReferences + pages: 0.08,
+		formsTestReferences + "?": 0.24, formsTestReferences + "?versions=latest": 0.16,
+	}; !sentInShares(before.sent, want) {
+		t.Fatalf("with no line the replay sent %v, want the shares %v", before.sent, want)
+	}
+	for _, c := range []struct {
+		line string
+		want map[string]float64
+	}{
+		{formsTestMove, map[string]float64{
+			formsTestReferences + counts: 0.32, formsTestReferences + counts + " in a browser": 0.2, formsTestReferences + pages: 0.08,
+			formsTestSuccessor + "?": 0.4,
+		}},
+		{strings.Replace(formsTestMove, "1.0", "0.5", 1), map[string]float64{
+			formsTestReferences + counts: 0.32, formsTestReferences + counts + " in a browser": 0.2, formsTestReferences + pages: 0.08,
+			formsTestReferences + "?": 0.12, formsTestReferences + "?versions=latest": 0.08, formsTestSuccessor + "?": 0.2,
+		}},
+	} {
+		s := setupOfReferences(t, mix, c.line)
+		after := drawn(s)
+		if !sentInShares(after.sent, c.want) {
+			t.Errorf("%s: the replay sent %v, want the shares %v", c.line, after.sent, c.want)
+		}
+		for of, pair := range map[string][2]map[string]int{"callers": {before.callers, after.callers}, "issues": {before.issues, after.issues}} {
+			for _, name := range []string{"session", "user", "FIXT-1"} {
+				was, is := float64(pair[0][name])/float64(before.moved), float64(pair[1][name])/float64(max(1, after.moved))
+				if !within(is, was, 0.03) {
+					t.Errorf("%s: %s has %.3f of the moved requests' %s, and had %.3f of the old ones'", c.line, name, is, of, was)
+				}
+			}
+		}
+		rates := map[string]float64{}
+		for _, e := range s.entries {
+			name := e.Name
+			if e.Method+" "+e.Route == formsTestSuccessor {
+				name = formsTestReferences
+			}
+			rates[name] += e.total
+		}
+		for _, e := range plain.entries {
+			if !within(rates[e.Name], e.total, 1e-9) {
+				t.Errorf("%s: %s is planned at %g requests/s with what left it, want %g", c.line, e.Name, rates[e.Name], e.total)
+			}
+		}
+	}
+}
+
+// The report says how many requests a line moved, from which forms and to which route.
+func TestTheReportCountsTheRequestsThatAMoveByQueryFieldsSent(t *testing.T) {
+	t.Parallel()
+	s := setupOfReferences(t, mixOfReferencesInForms(t), formsTestMove)
+	mr := newMixRun(s, newLogger("test", io.Discard))
+	for _, e := range s.entries {
+		if e.Method+" "+e.Route == formsTestSuccessor {
+			mr.counts[e.Name].offered.Add(41)
+			mr.counts[e.Name].sent.Add(40)
+		}
+	}
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: mr.record(nil, nil, nil, mixSocketCounts{})})
+	readAssembledInput(t, dir)
+	report := reportOfStep(t, dir)
+	for _, want := range []string{
+		"40 requests sent to " + formsTestSuccessor + " in place of " + formsTestReferences + ", of 41 offered",
+		"none of counts, direction", "plain 60%, versions=latest 40%",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("REPORT.md does not say %q of the line %s", want, formsTestMove)
+		}
+	}
+}
+
+// The judge requires a moved request of the route that it goes to, not of the one that it left.
+//
+//nolint:paralleltest // it runs mix-fetch, whose client sends on http.DefaultTransport.
+func TestAMoveByQueryFieldsMovesWhatTheJudgeRequires(t *testing.T) {
+	doc := readTestJSON[mixDocument](t, agentsMixFile(t))
+	planned := func(changes ...string) map[string]mixPlannedRoute {
+		routes, err := doc.plannedRoutes(changes, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]mixPlannedRoute{}
+		for _, r := range routes {
+			out[r.Method+" "+r.Route] = r
+		}
+		return out
+	}
+	before, after := planned()[formsTestReferences], planned(formsTestMove)
+	if before.RequiredPerSecond <= 0 || before.PerSecond <= 0 {
+		t.Fatalf("UNKNOWN: with no line the route is planned as %+v, which requires nothing", before)
+	}
+	if left := after[formsTestReferences]; left.PerSecond != 0 || left.RequiredPerSecond != 0 {
+		t.Errorf("the route whose requests all moved is planned as %+v, want nothing of it", left)
+	}
+	if to := after[formsTestSuccessor]; !within(to.PerSecond, before.PerSecond, 1e-9) || !within(to.RequiredPerSecond, before.RequiredPerSecond, 1e-9) {
+		t.Errorf("the new route is planned as %+v, want the rates of %+v", to, before)
+	}
+}
+
+func TestAMoveByQueryFieldsIsRefusedWhereItCannotKeepTheRequest(t *testing.T) {
+	t.Parallel()
+	const from = "move 1.0 " + formsTestReferences + " -> "
+	for line, want := range map[string]string{
+		formsTestMove + " callers=session":                                                       "every caller kind",
+		from + formsTestSuccessor + " without=count":                                             `names the query field "count"`,
+		from + formsTestSuccessor + " without=":                                                  `names the query field ""`,
+		from + formsTestReferences + "?versions=latest without=counts,direction":                 "has the form that the line moves",
+		from + "GET /api/v2/references without=counts,direction":                                 "does not have the placeholders",
+		from + "POST /api/v1/issues/{key}/comments without=counts":                               "moves reads",
+		"add " + formsTestSuccessor + " like " + formsTestReferences + " share=1 without=counts": "is not callers=<kind>",
+	} {
+		if got, err := parseMixChange(line); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q gave %+v (%v), want a refusal that says %q", line, got, err, want)
+		}
+	}
+	_, err := newMixSetup(mixReplayOptions{mixPath: mixFixtureFile, copyPath: copyFixtureFile, rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 1,
+		changes: []string{formsTestMove, formsTestMove}}, dryMixPools(16))
+	if err == nil || !strings.Contains(err.Error(), "another line moves requests to "+formsTestSuccessor) {
+		t.Errorf("two lines to one route gave %v, want a refusal that names it", err)
 	}
 }

@@ -746,3 +746,25 @@ func TestTheReplayTellsRUMDisabledFromOtherFailures(t *testing.T) {
 		t.Errorf("the record holds %d failures under the codes %v, want each of the 6 answers 503 a failure under its own code", got.Failures, got.Codes)
 	}
 }
+
+// A build without the new route would answer each moved request 404, so the run asks the server for the
+// route before it makes its lists.
+func TestARunRefusesAServerWithoutTheRouteOfAMovedForm(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(newWholeTestServer(t, storetest.Open(t), func(*dispatchroutes.AppContextOptions) {}))
+	t.Cleanup(server.Close)
+	changes, err := parseMixChanges([]string{"move 1.0 GET /api/v1/issues/{key}/references -> GET /api/v2/issues/{key}/references without=counts,direction"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAPI(server.URL, "", 1)
+	if err := checkMovedRoutes(t.Context(), a, changes); err != nil {
+		t.Errorf("a server with the route was refused: %v", err)
+	}
+	for _, route := range []string{"/api/v1/issues/{key}/no-such-read", "/api/v2/issues/{key}/no-such-read"} {
+		changes[0].route = route
+		if err := checkMovedRoutes(t.Context(), a, changes); err == nil || !strings.Contains(err.Error(), "the server has no route GET "+route) {
+			t.Errorf("a server without GET %s gave %v, want a refusal that names the route", route, err)
+		}
+	}
+}

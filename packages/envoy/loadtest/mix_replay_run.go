@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	cryptorand "crypto/rand"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,6 +122,7 @@ type mixRun struct {
 	lg                     *log.Logger
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
+	failed                 failedRequests
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -444,6 +449,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		opts.userAgent = mr.windowAgent
 	}
 	var begin uint64
+	address := req.path
 	call := func(body any) callResult {
 		contentType, payload, err := requestPayload(body)
 		if err != nil {
@@ -455,6 +461,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		path := req.path
 		if edit, ok := req.body.(*mixEdit); ok {
 			path = strings.Replace(path, edit.drawn, edit.id, 1)
+			address = path
 		}
 		key := ""
 		switch req.entry.Method + " " + req.entry.Route {
@@ -559,7 +566,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	if req.closing != nil {
 		mr.closes.add(req.closing.sent(res))
 	}
-	load.recs.add(reqRec{
+	rec := reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
 		transport:    res.err != nil,
 		tolerated:    res.err == nil && res.status == http.StatusNotModified,
@@ -568,7 +575,81 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		connWait:     res.connWait,
 		answerBytes:  res.bytes,
 		decodedBytes: int64(len(res.body)),
-	})
+	}
+	load.recs.add(rec)
+	mr.failed.add(req.entry, address, res.process, res.arrival(), rec)
+}
+
+const (
+	failedRequestsFile      = "failed-requests.tsv"
+	failedRequestsMost      = 100_000
+	failedRequestsMostBytes = 32 << 20
+)
+
+var idQueryFields = []string{"after", "approver", "artifacts", "base", "comparisons", "counts", "from", "id", "ids", "issue", "keywords_only",
+	"kind", "limit", "node_kind", "offset", "order", "project", "read", "ref", "repo", "results", "state", "surface", "to", "version_from", "version_to", "versions"}
+
+func addressWithoutText(mount, address string) string {
+	path, query, asked := strings.Cut(address, "?")
+	if !asked {
+		return path
+	}
+	pairs := strings.Split(query, "&")
+	for i, pair := range pairs {
+		if name, _, _ := strings.Cut(pair, "="); !slices.Contains(idQueryFields, name) && !slices.Contains(mixFormFields[mount], name) {
+			pairs[i] = name + "="
+		}
+	}
+	return path + "?" + strings.Join(pairs, "&")
+}
+
+func requestFailed(e *mixEntry, rec reqRec) bool {
+	if (mountedRoute{Method: e.Method, Pattern: e.Route}) == rumForward && strconv.Itoa(rec.status)+" "+rec.code == rumDisabled {
+		return false
+	}
+	return rec.status == 0 || rec.status/100 == 5
+}
+
+type failedRequests struct {
+	mu          sync.Mutex
+	rows        bytes.Buffer
+	kept, count int
+}
+
+func (f *failedRequests) add(e *mixEntry, address, pod string, sent int64, rec reqRec) {
+	if !requestFailed(e, rec) {
+		return
+	}
+	failure := cmp.Or(rec.code, rec.connFailure)
+	if failure == "" && rec.status == 0 {
+		failure = "not_sent"
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count++
+	if f.kept == failedRequestsMost || f.rows.Len() >= failedRequestsMostBytes {
+		return
+	}
+	f.kept++
+	w := csv.NewWriter(&f.rows)
+	w.Comma = '\t'
+	_ = w.Write([]string{time.Unix(0, sent).UTC().Format(time.RFC3339Nano), e.Method, e.Route, addressWithoutText(e.Method+" "+e.Route, address),
+		strconv.Itoa(rec.status), failure, strconv.FormatFloat(float64(rec.latency)/1e6, 'f', 3, 64), pod})
+	w.Flush()
+}
+
+func (f *failedRequests) write(dir string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	head := fmt.Sprintf("# requests of the window that failed: %d, lines kept: %d, dropped: %d; the file keeps the first %d that ended, and no more past %d bytes\n"+
+		"sent_at\tmethod\troute\taddress\tstatus\terror\ttook_ms\tpod\n", f.count, f.kept, f.count-f.kept, failedRequestsMost, failedRequestsMostBytes)
+	file, err := os.Create(filepath.Join(dir, failedRequestsFile))
+	if err != nil {
+		return err
+	}
+	_, headErr := file.WriteString(head)
+	_, rowsErr := file.Write(f.rows.Bytes())
+	return errors.Join(headErr, rowsErr, file.Close())
 }
 
 func (mr *mixRun) recordSend(entry *mixEntry, minute *mixMinuteCounts, in, trees bool, wrote int64, load *requestLoad) bool {
@@ -866,6 +947,7 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestL
 					rec.connFailure = connFailureOf(err, nil, false)
 				}
 				load.recs.add(rec)
+				mr.failed.add(e, e.Route, "", start, rec)
 			}, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
@@ -1282,6 +1364,12 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 			out.CommitTimes++
 		}
 	}
+	out.Changes = movedCounts(s.changes, func(name string) (offered, sent int64) {
+		if c := mr.counts[name]; c != nil {
+			return c.offered.Load(), c.sent.Load()
+		}
+		return 0, 0
+	})
 	for _, w := range mr.writes.snapshot() {
 		if !w.inWindow {
 			continue

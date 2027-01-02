@@ -223,6 +223,7 @@ type mixEntry struct {
 	searchKeys    []string
 	correlation   mixCorrelation
 	forms         []mixFormDraw
+	part          *mixPart
 	toppedUp      bool
 	oneProject    bool
 	closes        bool
@@ -246,7 +247,7 @@ func (e *mixEntry) finish() {
 		e.credentials = append(e.credentials, credential)
 		e.credentialCum = append(e.credentialCum, acc)
 	}
-	e.browserDraw = e.source.browserPeopleShare()
+	e.browserDraw = e.browsersOfPeople()
 }
 
 func (e *mixEntry) callerKind(u float64) string {
@@ -481,6 +482,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	if err := s.applyTopUp(); err != nil {
 		return nil, err
 	}
+	s.moveTopUp(changes)
 	if o.rosterSessionsPath != "" {
 		rec, err := readRosterSessions(o.rosterSessionsPath)
 		if err != nil {
@@ -588,8 +590,8 @@ func (s *mixSetup) planLoad(changes []mixChange) error {
 	s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
 	s.planPopulations()
 	s.planEntries()
-	for _, c := range changes {
-		if err := s.apply(c); err != nil {
+	for i := range changes {
+		if err := s.apply(&changes[i]); err != nil {
 			return err
 		}
 	}

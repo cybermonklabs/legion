@@ -730,6 +730,8 @@
 #       sent. Where loadgen run ends during its lists, no arm fires;
 #       --mix-change is loadgen run's repeatable -mix-change: each change of the saved mix is applied
 #       in order; 'redraw <METHOD> <route> max-bytes=N|max-issues=N' bounds the projects a list route draws.
+#       'move F GET <route> -> GET <route>[?query] without=<field>[,<field>]' moves only the requests
+#       whose query names none of the fields, and no load starts where the server lacks the new route.
 #       'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>]
 #       one-project[=KEY] per-hour=N|share=F' adds issue creates or board moves in one project, KEY or
 #       the one with the most creates; a run with such a line passes no load at ten times.
@@ -9973,9 +9975,10 @@ replay_mix_check_opts() {
   fi
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do
     [[ $change =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
+      [[ $change =~ ^move\ (0|1)(\.[0-9]+)?\ GET\ /[A-Za-z0-9_{}/.-]+\ -\>\ GET\ /[A-Za-z0-9_{}/.=\&?-]+\ without=[a-z_]+(,[a-z_]+)*$ ]] ||
       [[ $change =~ ^redraw\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ max-(bytes|issues)=[1-9][0-9]*$ ]] ||
       mix_change_one_project "$change" ||
-      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+      die "$cmd: --mix-change '$change' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]', 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'add POST /api/v1/issues|PATCH /api/v1/issues/{key} like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
   done
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     positive_number "${OPT[merges-per-day]}" || die "$cmd: --merges-per-day '${OPT[merges-per-day]}' is not a number above 0"
