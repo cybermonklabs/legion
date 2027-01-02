@@ -131,6 +131,32 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 }
 
+// egress.envoy_native_wss names the native path's NATS door: the block reads it, 443 where it names
+// no port, also where it is the relay's own door (egress.envoy_wss), as when one set of servers
+// carries both paths. A block without it names none, so its roles are told no native servers.
+func TestTheActorsBlockReadsTheNativeNATSDoor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, line string
+		want       ActorEndpoint
+	}{
+		{"named", "      envoy_native_wss: native-nats.internal\n", ActorEndpoint{"native-nats.internal", 443}},
+		{"named with its port", "      envoy_native_wss: native-nats.internal:8443\n", ActorEndpoint{"native-nats.internal", 8443}},
+		{"the relay's door", "      envoy_native_wss: envoy.internal\n", ActorEndpoint{"envoy.internal", 443}},
+		{"not named", "", ActorEndpoint{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n"+tc.line)), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if got := cfg.Runtime.Actors.Egress.EnvoyNativeWSS; got != tc.want {
+				t.Fatalf("EnvoyNativeWSS = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Runtime actors refuses provider_keys: an actor's model calls go to the model gateway with its actor
 // token, and no provider key reaches an actor, so a key the file names would be dropped unread. The
 // control is the same actors file with no provider_keys, which loads.
@@ -233,7 +259,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"no routes", "    token_routes:\n      launcher: https://launcher-token.internal\n      model_gateway: https://model-token.internal\n      cipher: https://cipher-token.internal:8443\n", "", "runtime.actors.token_routes is required"},
 		{"no envoy host", "      envoy_wss: envoy.internal\n", "", "egress.envoy_wss is required"},
 		{"no session store", "      session_store: pooler.internal:6432\n", "", "egress.session_store is required"},
-		{"an egress host with a scheme", "dispatch: dispatch.internal", "dispatch: https://dispatch.internal", "egress.dispatch is \"https://dispatch.internal\""},
+		{"an egress host with a scheme", "dispatch: dispatch.internal", "dispatch: https://dispatch.internal", "egress.dispatch is \"https://dispatch.internal\", which names a scheme"},
 		{"an egress port out of range", "airlock.internal:9443", "airlock.internal:70000", "whose port is not a number from 1 to 65535"},
 		{"an egress host that is an address", "envoy-http.internal:8080", "10.1.2.3:8080", "whose host is not a DNS name"},
 		{"a Google host outside googleapis.com", "storage.googleapis.com", "storage.example.com", "google_apis[0] is \"storage.example.com\", which is no host under googleapis.com"},
@@ -241,6 +267,15 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an inspected endpoint a token route names", "build.cluster.internal", "launcher-token.internal", "runtime.actors.egress names launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},
 		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
 		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
+		{"a native NATS door that is an address", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: 10.1.2.4:443\n", "egress.envoy_native_wss is \"10.1.2.4:443\", whose host is not a DNS name"},
+		{"a native NATS door named as a wss URL", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: wss://native-nats.internal\n", "egress.envoy_native_wss is \"wss://native-nats.internal\", which names a scheme"},
+		{"a native NATS door whose port is out of range", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: native-nats.internal:70000\n", "egress.envoy_native_wss is \"native-nats.internal:70000\", whose port is not a number from 1 to 65535"},
+		{"a native NATS door whose host ends in a number", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: test.42:443\n", "egress.envoy_native_wss is \"test.42:443\", whose host is not a DNS name in lowercase whose last label is no number"},
+		{"a native NATS door whose host ends in a hex number", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: native-nats.0xbeef\n", "egress.envoy_native_wss is \"native-nats.0xbeef\", whose host is not a DNS name"},
+		{"a worker stream host that ends in a number", "stream.demo.legion.internal", "stream.demo.legion.4", "which is not a DNS name"},
+		{"a token route whose host ends in a number", "https://model-token.internal", "https://model-token.7", "token_routes.model_gateway is \"https://model-token.7\", which is not an HTTPS origin"},
+		{"a native NATS door on an inspected host", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: build.cluster.internal\n", "runtime.actors.egress names build.cluster.internal, which the egress gateway also passes through"},
+		{"a native NATS door on a token route's host", "      envoy_wss: envoy.internal\n", "      envoy_wss: envoy.internal\n      envoy_native_wss: model-token.internal\n", "token_routes.model_gateway names model-token.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

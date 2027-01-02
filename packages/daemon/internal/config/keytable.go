@@ -247,7 +247,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "native_nats_urls", Default: "none: an agent has servers for the native path only where its own `envoy.json` names them", RequiredBy: "no",
-			Description: "The NATS URLs every agent's Envoy client connects to when the Envoy listener puts its session on the native path, in order and each once; each agent receives them as `ENVOY_NATIVE_NATS_URL`, and the daemon itself connects to none of them. Where one set of servers carries both paths, name it here and in `nats_urls`.",
+			Description: "The NATS URLs every agent's Envoy client connects to when the Envoy listener puts its session on the native path, in order and each once; each agent in a pane or a pod receives them as `ENVOY_NATIVE_NATS_URL`, and the daemon itself connects to none of them. An actor's roles are told `runtime.actors.egress.envoy_native_wss` instead, which the actor's egress gateway passes. Where one set of servers carries both paths, name it here and in `nats_urls`.",
 			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NativeNatsURLs = v }),
 		},
 		{
@@ -690,7 +690,7 @@ var nestedKeys = []memberGroup{
 		{Name: "daemon_session_dsn_file", Default: "none: a block that names no file is refused", RequiredBy: "yes",
 			Description: "The clean absolute path, in the daemon's own pod, of the file that holds the project's actor database login for its own session database, one line `postgres://` URL: the daemon reads it at each role start, so a rotation reaches the next start, and sends it with the start to the role's launcher, which writes it at `session_dsn_file`. A start whose file is missing, empty or more than one line is refused, and no log or error holds the URL."},
 		{Name: "env", Default: "an actor's roles are told only what the runtime tells them", RequiredBy: "no",
-			Description: "Plain variables every role of an actor is told, as `runtime.kubernetes.pod.env` is for a pod: the model route's `PI_CONFIG_FILES` and endpoint settings among them. A credential-shaped name is refused: an actor's roles sign in with its actor token."},
+			Description: "Plain variables every role of an actor is told, as `runtime.kubernetes.pod.env` is for a pod: the model route's `PI_CONFIG_FILES` and endpoint settings among them. A credential-shaped name is refused: an actor's roles sign in with its actor token. A name that every role's start in an actor sets itself is refused too, such as `ENVOY_NATIVE_NATS_URL`, which comes from `egress.envoy_native_wss`."},
 		{Name: "actor_token_issuers", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
 			Description: "The actor-token issuers the daemon trusts, one for each Agent Substrate stack, each with its `url` and an optional `ca_file`, each named once: the daemon reads each issuer's keys by OIDC discovery and refuses a token that another issuer signed."},
 		{Name: "token_routes", Default: "none: a block that names no routes is refused", RequiredBy: "yes",
@@ -749,6 +749,8 @@ var nestedKeys = []memberGroup{
 	{Path: actorsEgressKey, Members: []member{
 		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",
 			Description: "Envoy's WebSocket listener, which NATS reaches: passed through."},
+		{Name: "envoy_native_wss", Default: "none: the roles are told no native NATS servers", RequiredBy: "no",
+			Description: "The WebSocket door of Envoy's native NATS servers, as `host` or `host:port` (443 where it names none): passed through, and told to each role as `ENVOY_NATIVE_NATS_URL`, `wss://host:port`, the servers its Envoy client connects to when the Envoy listener puts its session on the native path. Unset, Legion tells the roles no such servers."},
 		{Name: "envoy_listener", Default: "none: refused unset", RequiredBy: "yes",
 			Description: "Envoy's HTTP listener: passed through."},
 		{Name: "dispatch", Default: "none: refused unset", RequiredBy: "yes",

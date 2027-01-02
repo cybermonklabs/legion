@@ -201,10 +201,10 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		}
 		owner = recorded
 	}
-	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
-		return nil, owner, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
+	if err := r.writePolicy(ctx, owner); err != nil {
+		return nil, owner, err
 	}
+	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	var answered substrate.Actor
 	resumeErr := r.resend(ctx, owner, "ResumeActor", func(ctx context.Context) error {
 		actor, err := r.substrate.ResumeActor(ctx, ref)

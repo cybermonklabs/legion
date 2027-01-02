@@ -456,6 +456,59 @@ func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	}
 }
 
+// A role in an actor is told the native path's NATS servers that its input names as
+// ENVOY_NATIVE_NATS_URL, joined with commas as ENVOY_NATS_URL is, for every backend, the controller
+// and an agent program, and the relay's servers stay as they were. A start whose input names none
+// sets no such variable.
+func TestAnActorsRoleIsToldTheNativeNATSServersItsInputNames(t *testing.T) {
+	t.Parallel()
+	const native = "ENVOY_NATIVE_NATS_URL"
+	program := issueSpec(t, claim.RoleImplementer, runtime.BackendClaude)
+	program.AgentProgram = shimwire.AgentProgramClaudeCode
+	for name, spec := range map[string]runtime.SpawnSpec{
+		"an Oh My Pi tester": issueSpec(t, claim.RoleTester, runtime.BackendOmp), "a Claude Code tester": issueSpec(t, claim.RoleTester, runtime.BackendClaude),
+		"a Codex implementer": issueSpec(t, claim.RoleImplementer, runtime.BackendCodex), "the controller": controllerSpec(t),
+		"an agent program": program,
+	} {
+		in := input(t, spec)
+		if env := frameOf(t, in).Env; hasVariable(env, native) {
+			t.Errorf("%s: a start whose input names no native NATS servers sets %s=%q, want no such variable", name, native, shimwire.EnvValue(env, native))
+		}
+		in.NativeNATSURLs = []string{"wss://native-nats.legion.example:443", "wss://native-nats-2.legion.example:8443"}
+		env := frameOf(t, in).Env
+		if got, want := shimwire.EnvValue(env, native), "wss://native-nats.legion.example:443,wss://native-nats-2.legion.example:8443"; got != want {
+			t.Errorf("%s: %s=%q, want the input's native NATS servers %q", name, native, got, want)
+		}
+		if got := shimwire.EnvValue(env, "ENVOY_NATS_URL"); got != "wss://nats.legion.example:443" {
+			t.Errorf("%s: ENVOY_NATS_URL=%q, want the relay's servers the input names, wss://nats.legion.example:443", name, got)
+		}
+	}
+}
+
+// The operator's variables may set no variable that the start sets itself, the native path's
+// servers among them: the start lists the operator's after its own, and the launcher keeps a name's
+// last value. The names an actor's start adds to a role start's own (the worker stream's CA file,
+// the CodeGraph warm-up, CODEX_HOME) are the start's too. The controls: PI_CONFIG_FILES and
+// OTEL_RESOURCE_ATTRIBUTES, which the start composes from the operator's value, and a variable of
+// the operator's own.
+func TestTheOperatorMaySetNoVariableTheStartSetsItself(t *testing.T) {
+	t.Parallel()
+	owned := slices.Sorted(maps.Keys(rolestart.RuntimeOwned()))
+	for _, name := range append(owned, transport.CAFileEnv, shimwire.WarmCodegraphEnv, runtime.CodexHomeVariable) {
+		if actorstart.OperatorMaySet(name) {
+			t.Errorf("OperatorMaySet(%s) = true, want false: the start sets it itself", name)
+		}
+	}
+	if !slices.Contains(owned, "ENVOY_NATIVE_NATS_URL") {
+		t.Errorf("the start's own variables %q hold no ENVOY_NATIVE_NATS_URL", owned)
+	}
+	for _, name := range []string{rolestart.SettingsOverlaysVariable, runtime.SpendAttributesVariable, "LEGION_MODEL_ROUTE"} {
+		if !actorstart.OperatorMaySet(name) {
+			t.Errorf("OperatorMaySet(%s) = false, want true", name)
+		}
+	}
+}
+
 // Each start of an actor's role that runs the worker shim hands it a --connect that the shim's own
 // parser takes as a WSS stream, the one the launcher dials, and the CA file the shim trusts for it in
 // LEGION_WORKER_STREAM_CA_FILE. Only an agent program runs no shim, and it is told no such file.

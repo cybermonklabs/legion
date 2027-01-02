@@ -152,7 +152,12 @@ func (e ActorEndpoint) Origin() string {
 
 // ActorEgress names the hosts an actor reaches.
 type ActorEgress struct {
-	EnvoyWSS       ActorEndpoint
+	EnvoyWSS ActorEndpoint
+	// EnvoyNativeWSS is the WebSocket door of Envoy's native NATS servers, or the zero endpoint where
+	// the block names none. Each role is told it as ENVOY_NATIVE_NATS_URL: the servers its Envoy client
+	// connects to when the Envoy listener puts its session on the native path. A block without it
+	// tells the roles no such servers.
+	EnvoyNativeWSS ActorEndpoint
 	EnvoyListener  ActorEndpoint
 	Dispatch       ActorEndpoint
 	CipherAPI      ActorEndpoint
@@ -167,7 +172,11 @@ type ActorEgress struct {
 
 // Passthrough is every endpoint the egress gateway passes through without reading it.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	hosts := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	if e.EnvoyNativeWSS.Host != "" {
+		hosts = append(hosts, e.EnvoyNativeWSS)
+	}
+	return hosts
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -214,7 +223,7 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		return nil, err
 	}
 	if !dnsName(block.WorkerStreamHost) {
-		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase with no scheme, port or path: the launcher's audience is https:// and this name", key, block.WorkerStreamHost)
+		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase, whose last label is no number, with no scheme, port or path: the launcher's audience is https:// and this name", key, block.WorkerStreamHost)
 	}
 	for _, file := range []struct {
 		name, why, place string
@@ -537,6 +546,17 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 			return egress, err
 		}
 	}
+	// The native path's door is optional: a block without it tells its roles no native servers.
+	nativeKey := actorsEgressKey + ".envoy_native_wss"
+	native, err := optionalString(fields["envoy_native_wss"], nativeKey)
+	if err != nil {
+		return egress, err
+	}
+	if native != "" {
+		if egress.EnvoyNativeWSS, err = parseActorEndpoint(native, nativeKey); err != nil {
+			return egress, err
+		}
+	}
 	for _, list := range []struct {
 		name   string
 		target *[]ActorEndpoint
@@ -603,7 +623,7 @@ func requiredHTTPSOrigin(value *yaml.Node, key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	refused := fmt.Errorf("%s is %q, which is not an HTTPS origin: https://<host>[:port], with a lowercase DNS name and no user, path, query or fragment", key, raw)
+	refused := fmt.Errorf("%s is %q, which is not an HTTPS origin: https://<host>[:port], with a lowercase DNS name whose last label is no number and no user, path, query or fragment", key, raw)
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || u.RawPath != "" || u.Opaque != "" ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.String() != raw || !dnsName(u.Hostname()) {
@@ -630,6 +650,9 @@ func originEndpoint(origin string) string {
 
 func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 	host, port := raw, actorTLSPort
+	if strings.Contains(raw, "://") {
+		return ActorEndpoint{}, fmt.Errorf("%s is %q, which names a scheme: an egress entry is host or host:port alone", key, raw)
+	}
 	if strings.Contains(raw, ":") {
 		named, text, err := net.SplitHostPort(raw)
 		if err != nil {
@@ -642,11 +665,22 @@ func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {
 		host, port = named, n
 	}
 	if !dnsName(host) {
-		return ActorEndpoint{}, fmt.Errorf("%s is %q, whose host is not a DNS name in lowercase: an egress rule names an exact host, which the gateway resolves itself", key, raw)
+		return ActorEndpoint{}, fmt.Errorf("%s is %q, whose host is not a DNS name in lowercase whose last label is no number: an egress rule names an exact host, which the gateway resolves itself, and a URL reads a host that ends in a number as an IPv4 address", key, raw)
 	}
 	return ActorEndpoint{Host: host, Port: port}, nil
 }
 
+// dnsName reports whether host is a DNS name in lowercase that a URL takes as one: no IP address,
+// and no last label that is a number, in decimal or 0x hex, since the URL standard's host parser
+// reads such a host as an IPv4 address and refuses it where the rest is not one (`test.42`), as the
+// Envoy client's URL parse does for a WSS server. No real DNS name ends in a number.
 func dnsName(host string) bool {
-	return host != "" && net.ParseIP(host) == nil && len(validation.IsDNS1123Subdomain(host)) == 0
+	if host == "" || net.ParseIP(host) != nil || len(validation.IsDNS1123Subdomain(host)) != 0 {
+		return false
+	}
+	last := host[strings.LastIndex(host, ".")+1:]
+	if hex, found := strings.CutPrefix(last, "0x"); found {
+		return strings.Trim(hex, "0123456789abcdef") != ""
+	}
+	return strings.Trim(last, "0123456789") != ""
 }

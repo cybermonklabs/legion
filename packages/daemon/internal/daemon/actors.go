@@ -40,11 +40,24 @@ type actorReads struct {
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 }
 
-// readActors reads the `runtime: actors:` block into what the runtime needs at its build.
+// readActors reads the `runtime: actors:` block into what the runtime needs at its build. It
+// refuses a variable of the block's env that every role's start in an actor sets itself
+// (actorstart.OperatorMaySet): the operator's value would replace the start's, and an address
+// a role is told comes from the block's egress, whose hosts the actor's egress policy passes.
 func readActors(cfg config.Config) (actorReads, error) {
 	block := cfg.Runtime.Actors
 	if block == nil {
 		return actorReads{}, errors.New("runtime actors names no runtime.actors block")
+	}
+	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
+		if actorstart.OperatorMaySet(name) {
+			continue
+		}
+		from := ""
+		if key, derived := actorAddressKeys[name]; derived {
+			from = ", from runtime.actors." + key
+		}
+		return actorReads{}, fmt.Errorf("runtime.actors.env sets %s, which every role's start in an actor sets itself%s", name, from)
 	}
 	issuers := make([]actortoken.Issuer, len(block.ActorTokenIssuers))
 	for i, issuer := range block.ActorTokenIssuers {
@@ -73,7 +86,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
 		operator = append(operator, name+"="+block.Env[name])
 	}
-	return actorstart.Input{
+	in := actorstart.Input{
 		Connect:               actorWorkerStream(block),
 		Legion:                workerImageTools.Legion,
 		GH:                    workerImageTools.GH,
@@ -94,6 +107,20 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		RoleConfigFiles:       cfg.RoleConfigFiles,
 		Codex:                 actorstart.Codex{BaseURL: block.Env[runtime.CodexURLVariable], Model: block.Env[runtime.CodexModelVariable]},
 	}
+	// The native path's servers, where the block names them (egress.envoy_native_wss), as
+	// ENVOY_NATIVE_NATS_URL: each role's Envoy client connects to them when the Envoy listener puts
+	// its session on the native path.
+	if native := block.Egress.EnvoyNativeWSS; native.Host != "" {
+		in.NativeNATSURLs = []string{"wss://" + native.String()}
+	}
+	return in
+}
+
+// actorAddressKeys are the keys of the actors block that the addresses a role in an actor is told
+// come from, by the variable each is told as (actorStartInput).
+var actorAddressKeys = map[string]string{
+	"LEGION_DAEMON_URL": "worker_stream_host", "ENVOY_URL": "egress.envoy_listener", "ENVOY_NATS_URL": "egress.envoy_wss",
+	"ENVOY_NATIVE_NATS_URL": "egress.envoy_native_wss", "DISPATCH_URL": "egress.dispatch", "AGENT_SECRETS_URL": "egress.cipher_api",
 }
 
 // actorDaemonURL is the daemon's API as a role in an actor calls it: HTTPS to the worker stream's

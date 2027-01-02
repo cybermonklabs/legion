@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `runtime.actors.egress` takes an optional `envoy_native_wss`, the WebSocket door of Envoy's native
+  NATS servers, as `host` or `host:port` (443 where it names none), in the form of `envoy_wss`. The
+  egress policy of each actor passes that door through, and each role in an actor receives it as
+  `ENVOY_NATIVE_NATS_URL`, `wss://host:port`: the servers its Envoy client connects to when the Envoy
+  listener puts its session on the native path. Without the key Legion does not set the variable.
+  `runtime.actors.env` may no longer set a variable that every role's start in an actor sets itself,
+  such as `ENVOY_NATIVE_NATS_URL`: the operator's value replaced the start's. A daemon that restarts
+  writes its egress policy for each running actor at that actor's next role start, so a config
+  change reaches an actor that resumed under the earlier config. An egress entry that names a
+  scheme, such as `wss://host`, is now refused with a message that says so, and so is an actor host
+  whose last label is a number, such as `test.42`, which a URL reads as an IPv4 address.
+time: 2027-01-02T08:04:31Z
+custom:
+  Issue: INFRA-9380

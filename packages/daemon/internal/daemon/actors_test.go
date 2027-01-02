@@ -120,6 +120,16 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	if got := actorStartInput(cfg, &codex).Codex; got.BaseURL != "https://models.legion.example/v1" || got.Model != "codex-example" {
 		t.Errorf("a block whose env names the Responses gateway gives the start Codex %+v, want its base URL and model", got)
 	}
+	// The block's native NATS door is each role's ENVOY_NATIVE_NATS_URL (actorstart), as wss at its
+	// port; a block that names none tells the roles none.
+	if start.NativeNATSURLs != nil {
+		t.Errorf("a block with no native NATS door gives the start NativeNATSURLs %q, want none", start.NativeNATSURLs)
+	}
+	native := *cfg.Runtime.Actors
+	native.Egress.EnvoyNativeWSS = config.ActorEndpoint{Host: "native-nats.legion.example", Port: 443}
+	if got := actorStartInput(cfg, &native).NativeNATSURLs; !slices.Equal(got, []string{"wss://native-nats.legion.example:443"}) {
+		t.Errorf("a block with a native NATS door gives the start NativeNATSURLs %q, want wss://native-nats.legion.example:443", got)
+	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)
 	if p.newRuntime == nil || p.setAgentRuns == nil || p.stream != "tcp://127.0.0.1:13371" || p.probe != nil {
@@ -177,18 +187,23 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 
 // A role in an actor is told the addresses an actor reaches through the egress gateway, from the
 // actors block: the daemon's API at the worker stream's DNS name, which the gateway passes through
-// to the daemon's API server, Envoy's listener, Envoy's WSS and Dispatch. The daemon's own addresses
-// in its config are cluster-local, which no actor reaches, and none of them reaches the start frame.
+// to the daemon's API server, Envoy's listener, Envoy's WSS and Dispatch, and the native path's NATS
+// door (egress.envoy_native_wss) where the block names one, once; a block that names none tells no
+// ENVOY_NATIVE_NATS_URL. The daemon's own addresses in its config, native_nats_urls included, are
+// cluster-local, which no actor reaches, and none of them reaches the start frame.
 func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
 		Project: "LEGION", DaemonURL: "http://legion-daemon.legion.svc.cluster.local:8080",
 		EnvoyURL: "http://envoy-listener.envoy.svc.cluster.local:9020", NatsURLs: []string{"nats://envoy-hub.envoy.svc.cluster.local:4222"},
-		DispatchURL: "http://dispatch-stg.dispatch.svc.cluster.local:8766",
-		Runtime:     config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		NativeNatsURLs: []string{"wss://envoy-native.envoy.svc.cluster.local:443"},
+		DispatchURL:    "http://dispatch-stg.dispatch.svc.cluster.local:8766",
+		Runtime:        config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
 	}
 	block := *cfg.Runtime.Actors
 	block.Egress.Dispatch.Port = 8766
+	native := *cfg.Runtime.Actors
+	native.Egress.EnvoyNativeWSS = config.ActorEndpoint{Host: "native-nats.legion.example", Port: 443}
 	rolePrompt := filepath.Join(t.TempDir(), "role.md")
 	if err := os.WriteFile(rolePrompt, []byte("You are the controller.\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -197,9 +212,11 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 		name     string
 		block    *config.Actors
 		dispatch string
+		native   string
 	}{
-		{"the block's Dispatch at 443", cfg.Runtime.Actors, "https://dispatch.legion.example"},
-		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766"},
+		{"the block's Dispatch at 443", cfg.Runtime.Actors, "https://dispatch.legion.example", ""},
+		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766", ""},
+		{"the block's native NATS door", &native, "https://dispatch.legion.example", "wss://native-nats.legion.example:443"},
 	} {
 		in := actorStartInput(cfg, c.block)
 		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
@@ -220,12 +237,53 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 				t.Errorf("%s: the start frame's env does not hold %s=%s", c.name, name, want)
 			}
 		}
+		var told []string
+		for _, pair := range frame.Env {
+			if value, found := strings.CutPrefix(pair, "ENVOY_NATIVE_NATS_URL="); found {
+				told = append(told, value)
+			}
+		}
+		if want := []string{c.native}; c.native == "" && len(told) != 0 || c.native != "" && !slices.Equal(told, want) {
+			t.Errorf("%s: the start frame's env tells ENVOY_NATIVE_NATS_URL %q, want the block's native NATS door %q alone", c.name, told, c.native)
+		}
 		encoded, err := json.Marshal(frame)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(string(encoded), "svc.cluster.local") {
 			t.Errorf("%s: the start frame names a cluster-local address of the daemon's config, which no actor reaches: %s", c.name, encoded)
+		}
+	}
+}
+
+// The daemon refuses an actors block whose env sets a variable that every role's start in an actor
+// sets itself: the start lists the operator's variables after its own, and the launcher keeps a
+// name's last value, so a native NATS server in runtime.actors.env would reach each role with no
+// egress rule that passes it. An address's refusal names the block's key it comes from. The
+// controls: the variables the start composes from the operator's value, and the Responses
+// gateway's, which a Codex start reads from the env, are taken.
+func TestTheDaemonRefusesAnActorsEnvThatSetsAVariableTheStartSets(t *testing.T) {
+	t.Parallel()
+	const sets = "runtime.actors.env sets "
+	const itself = ", which every role's start in an actor sets itself"
+	for _, c := range []struct{ name, want string }{
+		{"ENVOY_NATIVE_NATS_URL", sets + "ENVOY_NATIVE_NATS_URL" + itself + ", from runtime.actors.egress.envoy_native_wss"},
+		{"ENVOY_NATS_URL", sets + "ENVOY_NATS_URL" + itself + ", from runtime.actors.egress.envoy_wss"},
+		{"LEGION_DAEMON_URL", sets + "LEGION_DAEMON_URL" + itself + ", from runtime.actors.worker_stream_host"},
+		{"PATH", sets + "PATH" + itself},
+		{runtime.CodexHomeVariable, sets + runtime.CodexHomeVariable + itself},
+		{"PI_CONFIG_FILES", ""},
+		{runtime.SpendAttributesVariable, ""},
+		{runtime.CodexURLVariable, ""},
+	} {
+		block := testActorsBlock()
+		block.Env[c.name] = "wss://elsewhere.legion.example:443"
+		_, err := readActors(config.Config{Project: "LEGION", Runtime: config.Runtime{Name: config.RuntimeActors, Actors: block}})
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("readActors of a block whose env sets %s = %v, want it taken", c.name, err)
+		case c.want != "" && (err == nil || err.Error() != c.want):
+			t.Errorf("readActors of a block whose env sets %s = %v, want %q", c.name, err, c.want)
 		}
 	}
 }
