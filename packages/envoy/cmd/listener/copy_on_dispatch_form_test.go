@@ -113,8 +113,7 @@ func keyedPublish(t *testing.T, role, message string) (body string, item contrac
 	if err := json.Unmarshal([]byte(body), &asked); err != nil {
 		t.Fatal(err)
 	}
-	item = listenerCopy(role, crashSender, message)
-	item.DedupeKey = bus.PublishDedupePrefix + asked.Key
+	item = contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: crashSender, Text: message}, contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+asked.Key)
 	return body, item
 }
 
