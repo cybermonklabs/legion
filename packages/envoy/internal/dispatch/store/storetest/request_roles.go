@@ -63,6 +63,16 @@ func (roles *RequestRoles) Require(t testing.TB, when, role string) {
 	}
 }
 
+// RequireNone fails t if a watched request ran a transaction on a request pool.
+func (roles *RequestRoles) RequireNone(t testing.TB, when string) {
+	t.Helper()
+	roles.mu.Lock()
+	defer roles.mu.Unlock()
+	for run, sql := range roles.runs {
+		t.Errorf("%s, no request may ask the request pool, but %s ran as %s: %.160s", when, run.request, run.role, strings.Join(strings.Fields(sql), " "))
+	}
+}
+
 func (roles *RequestRoles) faults(role string) []string {
 	roles.mu.Lock()
 	defer roles.mu.Unlock()
