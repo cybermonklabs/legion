@@ -600,7 +600,7 @@ func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string, includeClaimPlan bool) (model.IssueSteps, error) {
 	facts, err := issueStepFacts(ctx, q, key, false)
-	if err != nil || !includeClaimPlan {
+	if err != nil || !includeClaimPlan || len(facts.versions) != 0 {
 		return facts.steps, err
 	}
 	facts.steps.ClaimTasks, err = readClaimPlanStepTasks(ctx, q, key)
