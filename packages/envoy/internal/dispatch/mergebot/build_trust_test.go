@@ -386,7 +386,7 @@ func TestBuildCoverageRefusesEachPlantedGap(t *testing.T) {
 				!slices.Equal(p.Parts[len(p.Parts)-1].Targets, []string{"//r:arm_only_test"}) {
 				t.Fatalf("the whole run's parts %+v, want the native parts and an Arm part with //r:arm_only_test alone", p.Parts)
 			}
-			read := r.atReadAgain(tc.plant(r))
+			read := tc.plant(r)
 			if tc.want == "" {
 				if read.State != BuildPassed {
 					t.Fatalf("state %v, reason %q; want passed", read.State, read.Reason)
