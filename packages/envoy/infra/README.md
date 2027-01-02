@@ -10,6 +10,9 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsreadservice"></a>`aws:ReadService` | Envoy's [read service](../cmd/catchup/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-the-read-service-on-aws). |
+| <a name="awsfanout"></a>`aws:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-fan-out-on-aws). |
+| <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -122,6 +125,11 @@ Register `dispatch-listener/<component name of aws:Dispatch>/*` with that listen
 Then give Dispatch that listener's `internalUrl` and `apiTokenSecretArn`, as `envoyUrl` and `envoyApiTokenSecretArn`.
 Once the role service is ready, set `roleDelivery: service` on `aws:Dispatch`, and Dispatch sends to a role through it.
 For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
+Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+The service is not ready without its nine stores, and the hub's `topology` input does not make them in this release.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
@@ -333,6 +341,55 @@ Do these steps in this order:
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## Deploy the read service on AWS
+
+`aws:ReadService` runs [`envoy-catchup`](../cmd/catchup/README.md) as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It signs in to the hub as a task role of its own, which ECS alone can take on and no other task uses.
+
+Do these steps in this order, and deploy fan-out after them:
+
+1. Keep [the order of the first start](../cmd/catchup/README.md#the-first-start-on-a-stack) for the hub's login level and the stores.
+   Make the stores with the hub's `topology` input.
+   That input needs a hub of three servers, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+2. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `catchup-store/-/*=<role>` and `catchup-answer/-/*=<role>`.
+   The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+3. Update the auth service.
+4. Deploy the component.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `githubRepositoryRenames` | None | The former names of GitHub's repositories, the same as on `aws:WebhookListener` |
+| `sourceCheck` | `false` | Whether a page of stored messages leaves out those whose stated source may not stand on their subject |
+| `replicas` | 2 | How many replicas run |
+| `oldMailGib` | None | From 2 to 6: how many GiB of [old mail](../cmd/catchup/README.md#old-mail) the replica that reads it may hold. Keep [its rollout order](../cmd/catchup/README.md#order-of-the-rollout), and set it before real agents use the hub |
+
+A replica has one CPU and 2 GiB of memory, and with `oldMailGib` 2 GiB more than that input.
+Without `oldMailGib`, a session that lacks more than 256 messages gets none of them.
+An update counts a new replica once it has been ready for 45 seconds, and stops an old one only then.
+Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
+
+## Deploy fan-out on AWS
+
+`aws:Fanout` runs `envoy-fanout` as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It signs in to the hub as a task role of its own, which ECS alone can take on and no other task uses.
+
+Do these steps in this order:
+
+1. Make the stores with the hub's `topology` input: `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects`.
+   That input needs a hub of three servers, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+2. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
+   The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+3. Update the auth service, and then [the read service](#deploy-the-read-service-on-aws).
+4. Deploy the component.
+
+The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
+One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
+`cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
+An update counts a new replica once it has been ready for 30 seconds, and stops an old one only then.
+Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
 
 ## A lost message stops fan-out
 

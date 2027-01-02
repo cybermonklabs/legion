@@ -111,7 +111,10 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
+		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:ReadService",
+		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
 		"envoy-infra:aws:WebhookIntake",
 		"envoy-infra:aws:WebhookListener",
