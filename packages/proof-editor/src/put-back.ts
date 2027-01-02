@@ -10,7 +10,7 @@ export function putBackWords(
 ): PutBack | undefined {
   const { doc, schema, tr } = view.state;
   const paragraph = schema.nodes.paragraph;
-  if (view.isDestroyed || !view.editable || view.composing || paragraph === undefined) {
+  if (view.isDestroyed || !view.editable || paragraph === undefined) {
     return undefined;
   }
   const standing = new Map<string, { from: number; to: number }>();

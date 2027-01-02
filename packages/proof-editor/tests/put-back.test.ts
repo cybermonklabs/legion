@@ -57,14 +57,15 @@ for (const { place, shown, where } of [
   });
 }
 
-test("each line of removed words goes back as a paragraph of its own, in one step", async () => {
+test("each line goes back as a paragraph of its own, and Undo leaves what was typed just before", async () => {
   await withTwoEditors(
     DOCUMENT,
     (room) => {
+      room.alice.dispatch(room.alice.state.tr.insertText("!", 1 + "Alpha".length));
       room.aliceHandle.putBackWords({ place: { after: "a" }, text: "one\ntwo" });
-      expect(textOf(room)).toEqual(["Alpha", "one", "two", "Bravo", "Charlie"]);
+      expect(textOf(room)).toEqual(["Alpha!", "one", "two", "Bravo", "Charlie"]);
       pressKey(room.alice, "Mod-z");
-      expect(textOf(room)).toEqual(["Alpha", "Bravo", "Charlie"]);
+      expect(textOf(room)).toEqual(["Alpha!", "Bravo", "Charlie"]);
     },
     { ...SHARED_UNDO, store: named }
   );
