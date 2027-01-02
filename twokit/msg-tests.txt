@@ -1,0 +1,21 @@
+test(envoy): envoy-follow's live tests need no time to pass (INFRA-9590)
+
+Two live tests of the command waited longer than they had to, and on a
+slow node they ran past the time that their Bazel target has.
+
+- The test of a refused gap first stops the newer copy, so the older one
+  goes on at once, and only then kills one. Envoy counts a killed copy as
+  running for minutes, and the test moved the read service's clock to get
+  past that, with a start of the service each time.
+- The test of a topic that Envoy puts off sends its message right after the
+  newer copy's goodbye. The older copy learns of the newer one's list from
+  that message. Before, it learned of it with the next list call, for which
+  Envoy names a wait of 5 to 30 seconds at random.
+
+New cases in the command's own tests: a word of Envoy ends the time in
+which the command goes on without one, a missing word that nothing needs is
+not counted, and a word can come later than the list. The case of another
+copy's sign-in in nativeclient uses a list id that the contract accepts.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92

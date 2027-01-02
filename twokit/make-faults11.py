@@ -28,6 +28,7 @@ gone = {
     "ours-beside-the-gap-of-a-whole-list",
     "the-word-before-the-list-is-forgotten",
     "changes-the-list-without-asking",
+    "own-message-though-a-newer-one-runs",
 }
 names = {name_of(line) for line in lines}
 assert gone <= names, gone - names
@@ -84,7 +85,13 @@ new = r'''
     ("without-a-word-the-list-is-changed", F + "host.go", "			if isAbsent {\n				h.changesTheList()\n			}\n", "			h.changesTheList()\n", F),
     ("changes-the-list-without-asking", F + "host.go", "			if isAbsent {\n				h.changesTheList()\n			}\n", "			h.changesTheList()\n", F),
     ("without-a-word-another-copys-topic-holds-all", F + "topics.go", "case !goesWithoutWord && slices", "case slices", F),
+    ("own-message-though-a-newer-one-runs", F + "newer.go", "		return !isNewer\n	}\n", "		return !isNewer || true\n	}\n", F),
+    ("without-a-word-envoys-gap-and-other-topics-stand-still", F + "newer.go", "!isNewer && (isFresh || n.isWithout.Load())", "!isNewer && isFresh", F),
+    ("envoys-gap-and-other-topics-need-no-word", F + "newer.go", "!isNewer && (isFresh || n.isWithout.Load())", "!isNewer", F),
+    ("envoys-gap-and-other-topics-go-beside-a-newer-copy", F + "newer.go", "!isNewer && (isFresh || n.isWithout.Load())", "isFresh || n.isWithout.Load()", F),
     ("without-a-word-the-command-never-goes-on", F + "newer.go", "		n.isWithout.Store(true)\n", "", F),
+    ("a-word-that-nothing-needs-is-missed", F + "newer.go", "	case !isNeeded:\n", "", F),
+    ("the-word-on-the-last-message-does-not-put-the-gap-off", F + "host.go", "		h.waitsWithTheGap(didOwe)\n		h.mu.Unlock()\n	case nativeclient.WordRightsWanted", "		_ = didOwe\n		h.mu.Unlock()\n	case nativeclient.WordRightsWanted", F),
     ("with-a-word-again-the-command-goes-without", F + "newer.go", "		n.isWithout.Store(false)\n", "", F),
     ("the-command-goes-on-at-once-without-a-word", F + "newer.go", "goesOnAfter   = 30 * time.Second", "goesOnAfter   = 5 * time.Second", F),
     ("the-commands-own-gap-needs-a-fresh-word", F + "host.go", "missing == nativeclient.MissingMail{}})", "false})", F),

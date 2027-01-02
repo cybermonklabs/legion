@@ -1,0 +1,13 @@
+fix(envoy): without a word on newer copies envoy-follow hands on all that comes
+
+After 30 seconds without a word of the read service the command went on with
+its own topics alone. A new version that leaves out a topic cannot take it
+off the list then, so the first message of that topic stopped a program that
+runs alone for good, and so did a gap that Envoy brings. Both now go out too.
+
+The guide says what an older read service costs: messages can be missing
+without a gap, those of a topic that the new version leaves out still come,
+and a new program gets none.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
