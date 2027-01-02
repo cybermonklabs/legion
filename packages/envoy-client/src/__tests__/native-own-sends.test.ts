@@ -172,7 +172,10 @@ test("a refused message says that it may be stored only where an earlier try had
     await b.run(20_000);
     return word.end;
   };
-  expect(await refusedAfter("is silent")).toMatchObject({ outcome: "refused", may_be_stored: true });
+  expect(await refusedAfter("is silent")).toMatchObject({
+    outcome: "refused",
+    may_be_stored: true,
+  });
   b.turns.push({ fails: 403 });
   expect(await b.sent(toReviewer())).not.toHaveProperty("may_be_stored");
   b.connection?.break();
