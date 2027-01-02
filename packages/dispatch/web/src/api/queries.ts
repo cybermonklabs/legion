@@ -279,6 +279,13 @@ export const issueQuery = (key: string | undefined, full = false) =>
     retryOnMount: (query) => !refusedJustNow(query),
   });
 
+export const issueMilestonesQuery = (key: string | undefined) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: key === undefined ? skipToken : () => api.getIssueMilestones(key),
+    staleTime: Infinity,
+  });
+
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   if (key === undefined) return issueQuery(key);
   const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);

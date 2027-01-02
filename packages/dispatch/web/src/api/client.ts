@@ -1949,6 +1949,16 @@ export class DispatchApiClient {
     return checkInPart(answer);
   }
 
+  async getIssueMilestones(key: string) {
+    const answer = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { include: ["milestones"], exclude: ["artifacts"] }
+    );
+    if (answer.milestones === undefined) throw notOfferedYetError();
+    return answer.milestones;
+  }
+
   async getIssueCheckInReminders(key: string) {
     const answer = await this.read(
       "/api/v2/issues/{key}",

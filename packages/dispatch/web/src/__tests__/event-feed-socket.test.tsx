@@ -23,13 +23,19 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
-import { api } from "../api/client";
+import { api, createApiClient } from "../api/client";
 import { credentialPendingQuery } from "../api/credential-pending";
 import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
+import {
+  GITHUB,
+  inboxQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  issueMilestonesQuery,
+} from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
@@ -698,6 +704,140 @@ test("a milestone record refreshes its issue without changing the issue log or o
     refreshed: [["issue", "CORE-1"]],
     reload: false,
   });
+});
+
+function milestoneRecorded(
+  sub: string,
+  id: number,
+  issue: string,
+  milestone: string
+): LiveServerFrame {
+  return eventFrame(sub, {
+    ...quietEvent(id),
+    payload: { issue, id: milestone, removed: false },
+    type: "milestone.recorded",
+  } as DispatchEvent);
+}
+
+function milestoneAnswer(refs: string[], omitted = 0, waitsUntil: string | null = null) {
+  return [
+    {
+      id: "publish",
+      name: "Publish",
+      waits_for: { milestones: refs, omitted_milestones: omitted },
+      waits_until: waitsUntil,
+    },
+  ];
+}
+
+test("a milestone frame rereads only the open issues that visibly wait for that milestone", async () => {
+  jest.useFakeTimers();
+  const client = newClient({ staleTime: Infinity });
+  const visibleKey = issueMilestonesQuery("CORE-1").queryKey;
+  const hiddenKey = issueMilestonesQuery("CORE-2").queryKey;
+  const waits = ["OTHER-4/review", "local"];
+  const visible = milestoneAnswer(waits, 0, "2030-04-05T10:00:00Z");
+  const updated = milestoneAnswer(waits);
+  const hidden = milestoneAnswer([], 1);
+  client.setQueryData(visibleKey, visible);
+  client.setQueryData(hiddenKey, hidden);
+  const readVisible = jest.fn(async () => updated);
+  const readHidden = jest.fn(async () => hidden);
+  const stopVisible = new QueryObserver(client, {
+    queryKey: visibleKey,
+    queryFn: readVisible,
+  }).subscribe(() => {});
+  const stopHidden = new QueryObserver(client, {
+    queryKey: hiddenKey,
+    queryFn: readHidden,
+  }).subscribe(() => {});
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+  try {
+    const { socket, sub } = openFeed("5", true);
+    receive(
+      socket,
+      milestoneRecorded(sub, 6, "OTHER-4", "local"),
+      milestoneRecorded(sub, 7, "THIRD-4", "review")
+    );
+    await advance(200);
+    expect(readVisible).toHaveBeenCalledTimes(0);
+    expect(readHidden).toHaveBeenCalledTimes(0);
+
+    receive(socket, milestoneRecorded(sub, 8, "OTHER-4", "review"));
+    await advance(200);
+    expect(readVisible).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData(visibleKey)).toEqual(updated);
+    expect(readHidden).toHaveBeenCalledTimes(0);
+    expect(client.getQueryData(hiddenKey)).toEqual(hidden);
+  } finally {
+    hook.unmount();
+    stopVisible();
+    stopHidden();
+    realClock();
+  }
+});
+
+test.each(["access change", "ended subscription"])(
+  "a milestone wait loses its cached and pending data on %s",
+  async (boundary) => {
+    jest.useFakeTimers();
+    const client = newClient({ staleTime: Infinity });
+    const key = issueMilestonesQuery("CORE-1").queryKey;
+    const visible = milestoneAnswer(["OTHER-4/review"]);
+    const hidden = milestoneAnswer([], 1);
+    const old = Promise.withResolvers<typeof visible>();
+    const fresh = Promise.withResolvers<typeof hidden>();
+    client.setQueryData(key, visible);
+    const read = jest.fn(() => fresh.promise).mockReturnValueOnce(old.promise);
+    const observer = new QueryObserver(client, { queryKey: key, queryFn: read });
+    const stop = observer.subscribe(() => {});
+    const pending = observer.refetch();
+    const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+    try {
+      const { socket, sub } = openFeed("5", true);
+      receive(socket, milestoneRecorded(sub, 6, "OTHER-4", "review"));
+      receive(
+        socket,
+        boundary === "access change"
+          ? eventFrame(sub, {
+              ...quietEvent(7),
+              payload: { change: "person_removed", project: "OTHER" },
+              project: "OTHER",
+              type: "project.access_changed",
+            } as DispatchEvent)
+          : { type: "ended", sub, reason: "behind" }
+      );
+      expect(client.getQueryData(key)).toBeUndefined();
+      old.resolve(visible);
+      await advance(MIN_REFETCH_INTERVAL_MS + 300);
+      expect(client.getQueryData(key)).toBeUndefined();
+      fresh.resolve(hidden);
+      await advance(10);
+      expect(client.getQueryData(key)).toEqual(hidden);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      hook.unmount();
+      stop();
+      old.resolve(visible);
+      fresh.resolve(hidden);
+      await pending;
+      realClock();
+    }
+  }
+);
+
+test("a milestone projection requests the opt-in issue member without artifacts", async () => {
+  const milestones = milestoneAnswer(["OTHER-4/review"]);
+  const client = createApiClient(async (input) => {
+    const url = new URL(String(input), "https://dispatch.example");
+    expect(url.pathname).toBe("/api/v2/issues/CORE-1");
+    expect([...url.searchParams.entries()]).toEqual([
+      ["include", "milestones"],
+      ["exclude", "artifacts"],
+    ]);
+    return Response.json({ key: "CORE-1", milestones });
+  });
+  expect(await client.getIssueMilestones("CORE-1")).toEqual(milestones);
 });
 
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {

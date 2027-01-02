@@ -257,14 +257,21 @@ const issueRead: Endpoint = {
   queries: issueReadOptions.map(([name]) => name),
 };
 
-const issueCheckIn: Endpoint = getEndpoint(
+const issuePart: Endpoint = getEndpoint(
   "/api/v2/issues/{key}",
   (world, ask) => {
-    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
-      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    const include = singleQuery(ask, "include");
+    if (
+      (include !== "check_in" && include !== "milestones") ||
+      singleQuery(ask, "exclude") !== "artifacts"
+    ) {
+      throw new UnmodelledQuery("expected include=check_in or milestones, and exclude=artifacts");
     }
-    const issue = heldIssue(world, named(issueCheckIn, ask).key);
-    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+    const issue = heldIssue(world, named(issuePart, ask).key);
+    return {
+      ...patchAnswer(world, issue, stateOf(world, issue)),
+      ...(include === "check_in" ? { check_in: null } : { milestones: [] }),
+    };
   },
   ["include", "exclude"]
 );
@@ -567,7 +574,7 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
-  issueCheckIn,
+  issuePart,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,

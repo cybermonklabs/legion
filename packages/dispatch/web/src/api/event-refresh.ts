@@ -22,6 +22,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
+  MilestoneRead,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -43,6 +44,7 @@ import {
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
+  issueMilestonesQuery,
   myAsksKey,
   myInboxKey,
   myRepliesKey,
@@ -883,6 +885,19 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+const milestoneReads: RefreshTarget = {
+  queryKey: ["issue"],
+  matchesKey: (key) => key.length === 3 && key[2] === "milestones",
+};
+
+function milestoneWaiters(matches: (ref: string) => boolean): RefreshTarget {
+  return {
+    ...milestoneReads,
+    when: (data) =>
+      rowsOf<MilestoneRead>(data).some((row) => row.waits_for?.milestones?.some(matches)),
+  };
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -924,6 +939,9 @@ function issueWriteTargets(
   const titleOrStatus = moved("title") || moved("status");
   if (titleOrStatus) {
     targets.push(issueSummaryOf(key, event));
+  }
+  if (!created && (closed || titleOrStatus || moved("closed_at"))) {
+    targets.push(milestoneWaiters((ref) => ref.startsWith(`${key}/`)));
   }
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
@@ -1361,6 +1379,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
+  { ...milestoneReads, discardData: true },
   { queryKey: issueQueryListKey, discardData: true },
   {
     queryKey: ["issues", "project"],
@@ -1509,6 +1528,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return [
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
+      { exact: true, queryKey: issueMilestonesQuery(key).queryKey },
+      milestoneWaiters((ref) => ref === `${key}/${event.payload.id}`),
     ];
   }
   if (event.type === "priority.updated") {

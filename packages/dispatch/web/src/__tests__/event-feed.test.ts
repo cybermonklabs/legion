@@ -2463,13 +2463,33 @@ test("an issue status event refreshes its schedule and leaves reminder history a
   client.clear();
 });
 
-test("a milestone record refreshes only its issue reads and requests no reload", () => {
+test("a milestone record refreshes its issue reads without requesting reload", () => {
   const incoming = eventsByType["milestone.recorded"];
+  const client = new QueryClient();
+  const keys = [["issue", "CORE-1"], ["issue", "CORE-1", "full"], ["issue", "CORE-1", "milestones"]];
+  for (const key of keys) client.setQueryData(key, []);
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(keys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true, true]);
   expect(reloadsOnLive(incoming)).toEqual([]);
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([
-    { exact: true, queryKey: ["issue", "CORE-1"] },
-    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
-  ]);
+});
+
+test.each([
+  ["issue.updated", ["title"]],
+  ["issue.closed", ["status", "closed_at"]],
+  ["issue.updated", ["status", "closed_at"]],
+] as const)("a milestone wait rereads on %s of its target with changed fields %j", (type, changed) => {
+  const client = new QueryClient();
+  const waiting = ["issue", "CORE-1", "milestones"];
+  const unrelated = ["issue", "CORE-2", "milestones"];
+  client.setQueryData(waiting, [{ waits_for: { milestones: ["OTHER-4/review"] } }]);
+  client.setQueryData(unrelated, [{ waits_for: { milestones: ["OTHER-40/review"] } }]);
+  const incoming = event(type, issue({ ancestors: [], changed, key: "OTHER-4" }), {
+    issue_key: "OTHER-4",
+    project: "OTHER",
+  });
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(client.getQueryState(waiting)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
 });
 
 test.each(["check_in.changed", "check_in.reminded"] as const)(
