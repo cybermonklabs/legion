@@ -177,6 +177,16 @@ func IntentBoundSQL(row string) string {
 		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end) end`
 }
 
+// SendBoundSQL is RetryDeadline over the attempt in row, as the database holds it. An attempt that was never tried has
+// its window bound, the moment when its relay gives it up, since least passes over a null.
+func SendBoundSQL(row string) string {
+	day, window := secondsInterval(IntentMaxRetryAge), secondsInterval(IntentSendWindow)
+	return `case when ` + row + `.target like 'role:%' and ` + row + `.send_first_tried_at is not null
+		then ` + row + `.send_first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
+		else least(` + row + `.send_queued_at + ` + window + `, ` + row + `.created_at + ` + window + `,
+		case when ` + row + `.send_first_tried_at < ` + row + `.send_queued_at + ` + day + ` then ` + row + `.send_queued_at + ` + day + ` end) end`
+}
+
 // IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the
 // delivery_intents row named intent settles, whatever the intent's post kind: a message's attempt
 // is its comment's at the message's target, under the same number. It names each kind, the first

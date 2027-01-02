@@ -1,0 +1,52 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "attempts",
+    srcs = [
+        "answer.go",
+        "attempts.go",
+        "due.go",
+        "kept.go",
+        "open.go",
+        "send.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/attempts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "attempts_test",
+    size = "small",
+    srcs = [
+        "attempts_test.go",
+        "tables_test.go",
+    ],
+    data = [":envoy_go_files"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres_dispatch"],
+    deps = [
+        ":attempts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = ["//packages/envoy:go_tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+)
