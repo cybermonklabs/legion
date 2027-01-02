@@ -14,7 +14,7 @@ import (
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
-func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
+func TestPhaseWorkDoesNotWaitForAFirstMessageLive(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-phase.sh", "First-message phase proof", nil)
 	issue := firstMessageIssue(t, r, "First-message phase proof", true)
 	client := firstMessageTaskClient(t, r, r.scratch.base)
@@ -42,22 +42,17 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		}
 		return false
 	})
-	r.front.unblockRole(tester)
-	firstMessageAwaitInput(t, r, tester, text)
 	attempt, launch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
-	r.await("the authorized testing work to reach the same tester session", 3*time.Minute, func() bool {
-		held, found := r.heldClaim(tester)
-		if !found || held.SessionFile == "" {
-			return false
-		}
-		body, err := os.ReadFile(held.SessionFile)
-		return err == nil && strings.Contains(string(body), attempt.ID) && strings.Contains(string(body), " as tester.")
-	})
+	firstMessageAwaitTaskText(t, r, tester, attempt, claim.RoleTester)
+	if got := firstMessageInputCount(t, r, tester, text); got != 0 {
+		t.Fatalf("control: the first message reached %s %d times while its role registration was held, want it still pending", tester, got)
+	}
+	r.front.unblockRole(tester)
+	firstMessageAwaitKeptTaskInput(t, r, tester, text)
 	after := r.claim(tester)
 	if current := r.rt.current(tester); current == nil || current.pid != pid || after.Session != launch.Session {
 		t.Fatalf("the tester receiving both inputs is not Dispatch's session %s in process %d: %+v", launch.Session, pid, after)
 	}
-	firstMessageAwaitKeptTaskInput(t, r, tester, text)
 }
 
 func pointFirstMessageModel(t *testing.T, r *rig, base string) {

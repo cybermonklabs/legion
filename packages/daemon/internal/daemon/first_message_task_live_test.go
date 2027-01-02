@@ -125,16 +125,27 @@ func firstMessageBootTasks(t *testing.T, r *rig, issues ...string) {
 func firstMessageTaskTakesFirstMessage(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, role claim.Role, text string) {
 	t.Helper()
 	token := r.token(issue, role)
-	_, launch := firstMessageTaskAttempt(t, r, client, issue, role)
-	firstMessageAwaitInput(t, r, token, text)
+	attempt, launch := firstMessageTaskAttempt(t, r, client, issue, role)
+	firstMessageAwaitTaskText(t, r, token, attempt, role)
+	firstMessageAwaitKeptTaskInput(t, r, token, text)
 	if held := r.claim(token); held.Session != launch.Session {
 		t.Fatalf("%s took the first message in session %s, want session %s, the launch Dispatch confirmed for its task", token, held.Session, launch.Session)
 	}
 	waitFirstMessageStartSettled(t, r, issue, token)
-	if got := firstMessageInputCount(t, r, token, text); got != 1 {
-		t.Fatalf("%s received the first message %d times, want once", token, got)
-	}
-	assertOneFirstMessageProcess(t, r, token)
+}
+
+func firstMessageAwaitTaskText(t *testing.T, r *rig, token claim.Token, attempt dispatch.WorkflowAttempt, role claim.Role) {
+	t.Helper()
+	r.await("the "+string(role)+" task of attempt "+attempt.ID+" to reach "+string(token), 3*time.Minute, func() bool {
+		held, found := r.heldClaim(token)
+		if !found || held.SessionFile == "" {
+			return false
+		}
+		body, err := os.ReadFile(held.SessionFile)
+		return err == nil && slices.ContainsFunc(sessionsReadTranscript(body).inputs, func(input string) bool {
+			return strings.Contains(input, attempt.ID) && strings.Contains(input, " as "+string(role)+".")
+		})
+	})
 }
 
 func firstMessageAssertNoRoleLaunch(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, role claim.Role) {

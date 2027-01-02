@@ -554,12 +554,13 @@ func (r *lateCompletionLive) testing() map[string]any {
 const handoffReportMarker = "Task report identity: "
 
 type handoffReportIdentity struct {
-	Run          string `json:"run"`
-	Launch       int    `json:"launch"`
-	BindingID    string `json:"binding_id"`
-	AfterReceipt string `json:"after_receipt,omitempty"`
-	Phase        string `json:"phase"`
-	Branch       string `json:"branch,omitempty"`
+	Run              string `json:"run"`
+	Launch           int    `json:"launch"`
+	BindingID        string `json:"binding_id"`
+	AfterReceipt     string `json:"after_receipt,omitempty"`
+	Phase            string `json:"phase"`
+	Branch           string `json:"branch,omitempty"`
+	ReportWriteRoute string `json:"report_write_route,omitempty"`
 }
 
 func taskReportIdentity(t *testing.T, task string) (*handoffReportIdentity, string) {
