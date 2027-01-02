@@ -61,9 +61,14 @@ processRow(
     try {
       // The Experiment surface alone, whose warm process this row watches, so each child process
       // loads one surface's modules; and the warm process starts again at once, not after the
-      // production wait of one second.
+      // production wait of one second. The row keeps each count of stops in a row that the service
+      // gives that wait.
+      const stopsInRow: number[] = [];
       const service = await start(await serviceSettings(directory, store.url), experimentEntry, {
-        backgroundRestartMs: () => 0,
+        backgroundRestartMs: (failures) => {
+          stopsInRow.push(failures);
+          return 0;
+        },
       });
       try {
         await settled("the service to start serving", service.ready);
@@ -80,6 +85,8 @@ processRow(
         });
         process.kill(first, "SIGKILL");
         await until("the warm process to start again", () => (warmProcess() ?? first) !== first);
+        // One stop in a row, so production waits its shortest time, one second, before this start.
+        expect(stopsInRow).toEqual([1]);
       } finally {
         await service.stop();
       }
