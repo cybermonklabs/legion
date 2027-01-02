@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { Node as ListedNode, NodeList as NodePage } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
 import { displayTree } from "../__tests__/display-trees";
 import { listedNode, pageOfNodes } from "../__tests__/listed-nodes";
 import { answerRequests } from "../__tests__/network";
 import { api } from "./client";
-import { issueDecisionsOf, type ListedNode, type NodePage, referenceTargetOf } from "./node-list";
+import { issueDecisionsOf, referenceTargetOf } from "./node-list";
 
 const SPEC = "dispatch://CORE-1/spec";
 const SESSION = { id: "s-1", kind: "session", session_proven: true } as const;

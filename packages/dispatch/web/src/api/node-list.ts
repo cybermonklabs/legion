@@ -7,8 +7,6 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 import { compareTimestamps } from "../lib/timestamps";
 
-export type { ListedNode, NodePage };
-
 export type DecisionEntry = NodeDecision & {
   readonly document: { readonly artifact_id: string; readonly block_id: string } | null;
   readonly node: { readonly id: string; readonly kind: string };

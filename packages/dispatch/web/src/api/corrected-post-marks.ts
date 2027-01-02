@@ -28,6 +28,8 @@ import type {
   Version,
 } from "@legion/contracts";
 import type {
+  Node as ListedNode,
+  NodeList as NodePage,
   ReferencedByRowsV2,
   SearchResult,
   SearchResultsV2,
@@ -37,7 +39,7 @@ import type { PostDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import { ApiError, ambiguousItems } from "./client";
 import { isBlockOfPost, rowsOf } from "./event-refresh";
-import type { ListedNode, NodePage, ReferenceTargetsAnswer } from "./node-list";
+import type { ReferenceTargetsAnswer } from "./node-list";
 import type { AgentCommentRow } from "./read-shapes";
 
 export type PostMark =

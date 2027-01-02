@@ -80,6 +80,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  NodeList as NodePage,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -99,7 +100,6 @@ import {
   decisionsOf,
   type IssueDecisions,
   issueDecisionsOf,
-  type NodePage,
   type ReferenceTargetsAnswer,
   referenceTargetOf,
 } from "./node-list";

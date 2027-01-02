@@ -1,5 +1,5 @@
+import type { Node as ListedNode, NodeList as NodePage } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
-import type { ListedNode, NodePage } from "../api/node-list";
 
 export function listedNode(fields: Partial<ListedNode> & Pick<ListedNode, "address">): ListedNode {
   return {
