@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -134,6 +135,8 @@ type Claim struct {
 	LastDeathAt                  time.Time
 	LastStartFailure             string
 	LastStartFailureAt           time.Time
+	InfrastructureFailure        *InfrastructureFailure `json:"-"`
+	InfrastructureChanged        bool                   `json:"-"`
 	LastReady                    time.Time
 	BootTokenHash                []byte
 	CapabilityHash               []byte
@@ -866,6 +869,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.restoredTurn = true
 	}
+	m.armInfrastructureStop()
 	m.publish()
 }
 
@@ -1311,6 +1315,7 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation 
 	before := m.claim
 	if generation == 0 || before.Generation != generation || before.State != StateFailed ||
 		before.Over || before.Locator != nil || before.Session == "" || before.StopHolds() ||
+		before.InfrastructureChanged || before.PermanentInfrastructureFailure() != nil ||
 		!slices.Contains(ImportedFailedLaunchCauses(), string(before.FailureCause)) {
 		return false, nil
 	}
@@ -1373,6 +1378,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
+	}
+	if f := m.claim.InfrastructureFailure; f != nil && f.PendingStop != nil {
+		m.armInfrastructureStop()
+		return ErrLaunchWaits
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1487,10 +1496,14 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		starting = context.WithoutCancel(starting)
 	}
 	podFailed := errors.Is(err, runtime.ErrPodFailed)
-	if podFailed || launchWaitsForHeldPod(err) {
+	infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+	if infrastructure == nil && (podFailed || launchWaitsForHeldPod(err)) {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
-	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	if infrastructure != nil && infrastructure.Class == fault.Permanent {
+		return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+	}
+	held := infrastructure != nil || podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
@@ -1632,7 +1645,7 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := m.makeStop(ctx, processStop{loc: &loc}); err != nil {
-		return runtime.Observation{}, err
+		return runtime.Observation{}, m.stopInfrastructureFailure(ctx, err)
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
 	if err == nil && confirmsTaskProcessEnd(loc, observed) {
@@ -2385,6 +2398,8 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		held := ""
 		if m.claim.Locator != nil {
 			held = m.claim.Locator.Incarnation
+		} else if stop := m.claim.UnconfirmedInfrastructureStop(); stop != nil {
+			held = stop.Incarnation
 		}
 		if got := ev.Observation.Locator.Incarnation; held == "" || got != held {
 			m.dropStale("RuntimeObservation", "incarnation", got, held)
@@ -2920,11 +2935,16 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if hold, parked = m.askPod(starting, l, token); parked {
 				return nil
 			}
-			if l.stopFirst {
-				l.stopFirst, stopAsked = false, true
-				if err := m.stopPrevious(starting); err != nil {
-					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
-						"generation", m.claim.Generation, "error", err)
+		}
+		if l.stopFirst || m.stopUnconfirmed && m.previous != nil && m.claim.hasStopFault() ||
+			m.claim.InfrastructureFailure != nil && m.claim.InfrastructureFailure.PendingStop != nil {
+			l.stopFirst, stopAsked = false, true
+			if err := m.stopPrevious(starting); err != nil {
+				m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
+					"generation", m.claim.Generation, "error", err)
+				if m.claim.hasStopFault() {
+					m.podStartFailed(hold, err)
+					return m.retryAfterPreviousStop(starting, l, err)
 				}
 			}
 		}
@@ -2977,7 +2997,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.tryUnwritten(starting, l, err)
 		}
 		if errors.Is(err, errHoldUnanswered) {
-			err = errors.Join(err, m.stopPrevious(starting))
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			m.log.Warn("supervise: the store did not answer the session's hold; trying the launch again at the probe interval, charging nothing",
 				"generation", m.claim.Generation, "error", err)
 			m.relaunchAtProbe(l)
@@ -3002,7 +3027,13 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, ErrLaunchWaits) {
-			err = errors.Join(err, m.stopPrevious(starting))
+			m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+			if stopped := m.stopPrevious(starting); stopped != nil {
+				err = errors.Join(err, stopped)
+				if m.claim.hasStopFault() {
+					return m.retryAfterPreviousStop(starting, l, err)
+				}
+			}
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
 				delay = min(delay, reviewPullRequestRetry)
@@ -3024,6 +3055,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
+		infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+		if infrastructure != nil && infrastructure.Class == fault.Permanent {
+			return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+		}
 		if errors.Is(err, runtime.ErrPodFailed) {
 			m.recordStartFailure(starting, err)
 			m.stopLetGo(starting, "the next try of its issue's pod")
@@ -3033,10 +3068,20 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
 		}
+		if infrastructure != nil {
+			m.credentialSince = time.Time{}
+			m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+			return errors.Join(err, m.persist(starting))
+		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
 		}
-		err = errors.Join(err, m.stopPrevious(starting))
+		if stopped := m.stopPrevious(starting); stopped != nil {
+			err = errors.Join(err, stopped)
+			if m.claim.hasStopFault() {
+				return m.retryAfterPreviousStop(starting, l, err)
+			}
+		}
 		m.endCauseFailedStart(m.claim.LastStartFailure)
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
 		m.credentialSince = time.Time{}
@@ -3051,6 +3096,14 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		l.charged = true
 		l.waiting = false
 	}
+}
+
+func (m *Machine) retryAfterPreviousStop(ctx context.Context, l launchTry, err error) error {
+	if m.claim.State == StateFailed || ctx.Err() != nil {
+		return err
+	}
+	m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+	return err
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
@@ -3789,15 +3842,29 @@ func (m *Machine) checkProcessStart(ctx context.Context) error {
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {
-	if m.previous == nil {
+	previous := m.previous
+	f := m.claim.InfrastructureFailure
+	var owed *infrastructureStop
+	if f != nil && f.PendingStop != nil {
+		owed = f.PendingStop
+		previous = &owed.Locator
+	}
+	if previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
+	action := processStop{loc: previous}
+	if owed != nil {
+		action.release, action.session, action.sessionFile = owed.Release, owed.Session, owed.SessionFile
+	}
+	if err := m.makeStop(ctx, action); err != nil {
 		m.stopUnconfirmed = true
-		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
+		if owed == nil {
+			owed = &infrastructureStop{Locator: *previous}
+		}
+		return fmt.Errorf("stop the process %s let go before its relaunch: %w", previous.Incarnation, m.recordStopFailure(ctx, err, owed, false))
 	}
 	m.stopUnconfirmed = false
-	return nil
+	return m.settleInfrastructureStop(ctx, *previous)
 }
 
 func (m *Machine) endsWhileChildrenWait(ctx context.Context) bool {
@@ -4101,6 +4168,9 @@ func (m *Machine) persistEndedClaim(ctx context.Context, state ClaimState, cause
 	m.claim.BootRelaunchOwed = false
 	m.claim.ArchitectExitStep = ""
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
+	if f := m.claim.InfrastructureFailure; m.claim.InfrastructureChanged && f != nil && f.Class == fault.Permanent.String() {
+		m.claim.FailedAt = m.claim.InfrastructureFailure.At
+	}
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()
 	m.log.Error("supervise: claim "+string(state), "cause", string(cause), "why", why,
@@ -4124,14 +4194,14 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
-		return fmt.Errorf("release %s: %w", m.claim.Token, err)
+		return fmt.Errorf("release %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
-		return err
+		return m.stopInfrastructureFailure(ctx, err)
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
@@ -4586,6 +4656,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return err
 	}
 	if err == nil {
+		m.claim.InfrastructureChanged = false
 		m.confirmWork(c.WorkAdvance)
 		m.rowWritten(c.State)
 	}
@@ -4653,6 +4724,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 	}); err != nil {
 		return err
 	}
+	m.claim.InfrastructureChanged = false
 	m.confirmWork(c.WorkAdvance)
 	m.rowWritten(c.State)
 	return nil

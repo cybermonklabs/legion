@@ -404,13 +404,14 @@ type roundHolds struct {
 	deciding   []string
 	working    []string
 	unread     []string
+	stops      []string
 	reports    []string
 	background backgroundHold
 }
 
 func (h roundHolds) hold() bool {
 	return len(h.tasks) > 0 || len(h.deciding) > 0 || len(h.working) > 0 || len(h.unread) > 0 ||
-		len(h.reports) > 0 || h.background.holds()
+		len(h.reports) > 0 || len(h.stops) > 0 || h.background.holds()
 }
 
 func (h roundHolds) attributes() []any {
@@ -418,7 +419,7 @@ func (h roundHolds) attributes() []any {
 	for _, named := range []struct {
 		key    string
 		claims []string
-	}{{"unfinishedTask", h.tasks}, {"deciding", h.deciding}, {"working", h.working}, {"turnUnread", h.unread}, {"reportOwed", h.reports}} {
+	}{{"unfinishedTask", h.tasks}, {"deciding", h.deciding}, {"working", h.working}, {"turnUnread", h.unread}, {"unconfirmedStop", h.stops}, {"reportOwed", h.reports}} {
 		if len(named.claims) > 0 {
 			attributes = append(attributes, named.key, named.claims)
 		}
@@ -440,6 +441,9 @@ func (h roundHolds) refusal() string {
 	if len(h.unread) > 0 {
 		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn runs")
 	}
+	if len(h.stops) > 0 {
+		named = append(named, "the runtime has not confirmed the stop of "+strings.Join(h.stops, ", "))
+	}
 	if len(h.reports) > 0 {
 		named = append(named, "the launcher of "+strings.Join(h.reports, ", ")+" holds the end of a turn that this daemon has not saved, "+
 			"which waits for Dispatch's answer to a report that the turn saved")
@@ -456,6 +460,9 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		name := roundClaimName(c.Role, c.Token)
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
 			holds.deciding = append(holds.deciding, name)
+		}
+		if unconfirmedStopInRound(c, round) {
+			holds.stops = append(holds.stops, name)
 		}
 		if !inRoundPod(c, round) {
 			continue
@@ -1076,6 +1083,8 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 		switch {
 		case c.Token == token:
 			launching = append(launching, c)
+		case unconfirmedStopInRound(c, round):
+			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the runtime has not confirmed the stop of %s", roundClaimName(c.Role, c.Token)))
 		case inRoundPod(c, round):
 			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the claim %s records a process in the pod", roundClaimName(c.Role, c.Token)))
 		case held && m.Deciding() != nil && s.launchKept(issue, round, c.Token):
@@ -2128,6 +2137,9 @@ func podLocator(c supervise.Claim) *runtime.Locator {
 	if c.Locator != nil {
 		return c.Locator
 	}
+	if stop := c.UnconfirmedInfrastructureStop(); stop != nil {
+		return stop
+	}
 	return c.AwaitsPod
 }
 
@@ -2315,7 +2327,7 @@ func (h *backgroundHold) weigh(c supervise.Claim) {
 
 func podProcess(group []supervise.Claim, round string) (supervise.Claim, bool) {
 	for _, c := range group {
-		if inRoundPod(c, round) {
+		if inRoundPod(c, round) || unconfirmedStopInRound(c, round) {
 			return c, true
 		}
 	}
@@ -2325,6 +2337,11 @@ func podProcess(group []supervise.Claim, round string) (supervise.Claim, bool) {
 		}
 	}
 	return supervise.Claim{}, false
+}
+
+func unconfirmedStopInRound(c supervise.Claim, round string) bool {
+	pod := podOf(c.UnconfirmedInfrastructureStop())
+	return pod != "" && pod == supervise.PodOfRound(round)
 }
 
 func podKnown(c supervise.Claim) runtime.Known {

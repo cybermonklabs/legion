@@ -546,6 +546,11 @@
       "effect": "adds"
     },
     {
+      "name": "project_infrastructure_failures",
+      "sha256": "d03d05e50fa36046ac20d7d7b23f51b48ddf2cdf4a24b198df52978dd5781091",
+      "effect": "adds"
+    },
+    {
       "name": "execution_scopes",
       "sha256": "316efca4376f93b90b842505fa6352e1616a4191ca91e92e733b2eccdab08e0d",
       "effect": "adds"

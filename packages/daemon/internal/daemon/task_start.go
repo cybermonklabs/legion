@@ -860,6 +860,13 @@ func (s *taskStart) started(ctx context.Context, spec taskLaunchSpec, err error)
 	if err == nil {
 		return true, nil
 	}
+	c := s.m.View().Claim
+	if c.State == supervise.StateFailed && c.InfrastructureChanged {
+		return true, err
+	}
+	if c.PermanentInfrastructureFailure() != nil {
+		return true, errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, c, s.launch))
+	}
 	if s.outside && errors.Is(err, supervise.ErrLaunchesRanOut) {
 		err = errors.Join(err, s.w.noticeTaskLaunchFailure(ctx, s.m.View().Claim, s.launch))
 	}

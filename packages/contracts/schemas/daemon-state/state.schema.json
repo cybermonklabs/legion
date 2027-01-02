@@ -492,6 +492,9 @@
         "inTurn": {
           "type": "boolean"
         },
+        "infrastructureFailure": {
+          "$ref": "#/definitions/ApiInfrastructureFailureView"
+        },
         "lastDeathAt": {
           "type": "string",
           "format": "date-time"
@@ -1365,6 +1368,43 @@
             "array",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiInfrastructureFailureView": {
+      "required": [
+        "stage",
+        "boundary",
+        "class",
+        "code",
+        "cause",
+        "detail",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "boundary": {
+          "type": "string"
+        },
+        "cause": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
         }
       },
       "type": "object"

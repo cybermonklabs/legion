@@ -4689,12 +4689,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable && held.State != supervise.StateQueued {
-			return nil
-		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
+			return nil
+		}
+		if held.UnconfirmedInfrastructureStop() != nil || !stoppable && !stopSettled(held) {
+			return wait.Routine(fmt.Errorf("end claim %s: the runtime has not confirmed that its process stopped", token))
+		}
+		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
 		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
