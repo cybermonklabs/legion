@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Loading the extension no longer changes the process. Each start puts the plugin's `bin` on `PATH` if no name of it is there, sets `DISPATCH_HOST`, and reads the config file and hands it on as `ENVOY_CONFIG_FILE`, so a later start in the same process reads the environment as it is then and adds nothing twice; the first start names the process in `OMP_SERVICE_REQUESTER`.
+time: 2027-01-02T07:15:23Z
+custom:
+  Issue: INFRA-9656
