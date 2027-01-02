@@ -42,7 +42,7 @@ const (
 type IssueRow struct {
 	Key      string       `json:"key"`
 	Title    string       `json:"title"`
-	State    string       `json:"state"`
+	State    string       `json:"state" closedset:"issue_status"`
 	Parent   *string      `json:"parent"`
 	Stuck    *StuckRow    `json:"stuck,omitempty"`
 	Timeline *TimelineRow `json:"timeline,omitempty"`
