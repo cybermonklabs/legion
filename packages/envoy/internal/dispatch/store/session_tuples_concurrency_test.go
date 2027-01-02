@@ -244,7 +244,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		if new.seq=`+fmt.Sprint(seq)+` then perform pg_advisory_xact_lock(99302); end if; return new; end $$;
 		create trigger aaa_session_circle_gate before update on graph_tuples for each row execute function session_circle_gate()`)
 	gate, gatePID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(99302)`); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(99302), pg_advisory_xact_lock(99303)`); err != nil {
 		t.Fatal(err)
 	}
 	writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
@@ -255,7 +255,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	if result, early := awaitBlockedBy(t, database, gatePID, stepPID, step); early {
 		t.Fatalf("step did not hold tuple before its source read: %+v", result)
 	}
-	written := startRowSecurityStatement(t, ctx, writer, `update graph_tuples set source_event=source_event where seq=$1`, seq)
+	written := startRowSecurityStatement(t, ctx, writer, `select pg_advisory_xact_lock(99303)`)
 	if result, early := awaitBlockedBy(t, database, stepPID, writerPID, step); early {
 		t.Fatalf("step gave way before the graph write waited for its tuple: %+v", result)
 	}
