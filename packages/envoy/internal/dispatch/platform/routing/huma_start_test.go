@@ -55,6 +55,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"an address of /api/v2 alone", startsWith[struct{}](Policy{}, BodyForm{}, nil), "", ""},
 		{"an address of /api/internal alone", startsWith(Policy{}, BodyForm{}, func(op *Operation[struct{}, struct{}]) { op.Policy.Versions = OnlyInternal }), "", ""},
 		{"a union", startsWith[struct{ Body any }](Policy{}, union, nil), "", ""},
+		{"a union that can hold a secret", startsWith[struct{ Body any }](Policy{}, BodyForm{Kind: union.Kind, Arms: union.Arms, Sensitive: true}, nil), "can quote it", "can quote it"},
 		{"an upload", startsWith[struct {
 			Body boundBody
 			File UploadFile

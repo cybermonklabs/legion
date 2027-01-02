@@ -103,7 +103,7 @@ func (picked *pickedBody) read(body reflect.Value, request *Request) error {
 	place.Push("body")
 	huma.Validate(picked.schemas, picked.arms[arm], place, huma.ModeWriteToServer, given, result)
 	if len(result.Errors) > 0 {
-		return readFault(errors.Join(result.Errors...), result.Errors)
+		return readFault(errors.Join(result.Errors...), result.Errors, request.sensitive)
 	}
 	value := reflect.New(arm)
 	if err := ReadJSON(request.Raw, value.Interface()); err != nil {
