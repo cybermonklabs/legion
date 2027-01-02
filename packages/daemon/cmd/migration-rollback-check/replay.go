@@ -35,7 +35,13 @@ const replayClone = "rollback replay used a candidate-migrated clone"
 const replayDatabases = "LEGION_ROLLBACK_DATABASES"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
-const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
+
+// changeBaseTest compares a tree's migrations with its change base, which migrationtest.LoadBase reads
+// from DAEMON_MIGRATION_BASE_STATE, on an empty database of its own. The replay has no change base to
+// give it, and no candidate-migrated database reaches it, so on GitHub Actions it would fail on both
+// schemas and elsewhere skip.
+const changeBaseTest = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + "|" + changeBaseTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
 const replayWaysBack = ".rollback-ways-back.json"
 
@@ -439,7 +445,7 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	// go test splits a -test.skip pattern at each | and / outside parentheses and tries the alternatives in
 	// order: it skips a test when the first alternative that matches its name matches all of it. An
 	// alternative that starts with / matches each top-level test in part, so it must come after
-	// replayTestSkip, or the two old catalog assertions would run; it matches all of a name only for a
+	// replayTestSkip, or the tests that replayTestSkip names would run; it matches all of a name only for a
 	// subtest one level down whose own name its second element matches.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
@@ -1195,6 +1201,7 @@ func (suite replaySuite) drawn(schema string) string {
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
 	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
+	fmt.Fprintf(out, "%s not covered: reads the change base, which the replay does not have, and migrates an empty database of its own\n", changeBaseTest)
 	fmt.Fprintf(out, "The %s\nThe %s\n", baseline.drawn("untouched"), migrated.drawn("candidate-migrated"))
 	var problems []error
 	if err := errors.Join(baseline.validate("untouched"), migrated.validate("candidate-migrated")); err != nil {
