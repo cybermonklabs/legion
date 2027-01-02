@@ -55,6 +55,10 @@ It stands before the agent starts, and the script says UNKNOWN when no call of t
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
 
+The case has two controls, each a patch under [`controls/hung-call/`](../controls/hung-call/) for a build of the launcher.
+With `one-limit.patch` a call that waits gets the limit of a tool call: the wait for the subagent in `slow-subagent` is cancelled after 2 minutes, and the run fails.
+With `no-new-turn.patch` no new turn tells the agent of a cancelled call: the agent of `tool-call-hangs` stays idle, and the run fails.
+
 The case `daemon-restart` has four runs, each with an issue of its own, in which a part of Legion ends while a command of the agent runs.
 Each command of Claude Code takes 4 minutes and has a time limit of its own, which the launcher reads.
 Each command of Oh My Pi takes 100 seconds, which is below the limit for a tool call.
@@ -70,7 +74,7 @@ The case does not show the other groups of the check `c-daemon-restart`; [`agent
 `frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
 `AGENT_STAGING` is the absolute path of the staging side of these three cases, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those four.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
