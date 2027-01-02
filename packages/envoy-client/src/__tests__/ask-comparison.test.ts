@@ -1,12 +1,7 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
-import {
-  ASK_COMPARISON_WAIT_MS,
-  IDEMPOTENCY_KEY_HEADER,
-  NO_ROUTE_MESSAGE_PREFIX,
-  type Sleep,
-} from "@legion/contracts";
+import { ASK_COMPARISON_WAIT_MS, IDEMPOTENCY_KEY_HEADER, type Sleep } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { hang, keyedLayer } from "../../test/keyed-layer";
@@ -19,7 +14,7 @@ import { ISSUE, SESSION, askBody as storedAsk } from "./dispatch-command-surface
 const directory = temporaryDirectory("ask-comparison");
 
 const QUESTION = "The branch is rebased and its tests pass. May I push it?";
-const CREATE = `/api/v2/issues/${ISSUE}/asks`;
+const CREATE = "/api/v2/asks";
 const DRY_RUN = "?dry_run=true";
 const DOCUMENT_ID = "00000000-0000-4000-8000-00000000000d";
 const EARLIER_ASK = "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11";
@@ -418,6 +413,7 @@ describe("a question that no earlier answer settles", () => {
     ]);
     expect(tried?.body).toEqual(create?.body ?? {});
     expect(tried?.body).toMatchObject({
+      issue: ISSUE,
       question: `${QUESTION}\n\nRef: ${ref}`,
       options,
       multiple: true,
@@ -444,15 +440,15 @@ describe("a question that no earlier answer settles", () => {
     expect(asked.creates.map(({ body }) => body)).toMatchObject([place]);
   });
 
-  test("on a project document is compared on the document's route", async () => {
+  test("on a project document names the document, and no issue", async () => {
     const asked = await asking(
       { compare: passed },
       { project: "DEMO", artifact: "guide", question: QUESTION }
     );
     for (const calls of [asked.tries, asked.creates]) {
-      expect(calls.map(({ path: target }) => target)).toEqual([
-        `/api/v2/artifacts/${DOCUMENT_ID}/asks`,
-      ]);
+      expect(calls.map(({ path: target }) => target)).toEqual([CREATE]);
+      expect(calls[0]?.body).toMatchObject({ artifact: DOCUMENT_ID });
+      expect(calls[0]?.body).not.toHaveProperty("issue");
     }
   });
 });
@@ -689,25 +685,6 @@ describe("a comparison whose verdict the command did not hear", () => {
     expect(String(asked.error)).toContain("DSP-1 is closed");
     expect(String(asked.error)).not.toContain("the dry run's words");
   });
-
-  test.each([
-    [
-      "the key dry_run",
-      refused(400, "QUERY_KEY_UNKNOWN", "unknown query key dry_run", { key: "dry_run" }),
-    ],
-    ["the route", refused(404, "NOT_FOUND", `${NO_ROUTE_MESSAGE_PREFIX}POST ${CREATE}`)],
-  ])(
-    "on a server that does not know %s is said, and the create is the one of an older command",
-    async (_what, compare) => {
-      const asked = await asking({ compare });
-      expect(asked.tries).toHaveLength(1);
-      expect(asked.creates.map(({ at }) => at)).toEqual([0]);
-      expect(newFields(asked.creates[0]?.body)).toEqual({});
-      expect(notCompared(asked.text)).toEqual([
-        `${NOT_COMPARED}this Dispatch server does not compare questions yet.`,
-      ]);
-    }
-  );
 });
 
 describe("--force", () => {

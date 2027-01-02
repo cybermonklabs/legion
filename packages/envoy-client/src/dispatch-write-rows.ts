@@ -361,7 +361,6 @@ export const WRITE_ROWS = {
     /* @__PURE__ */ lazySchema("WRITE_ROWS.dryRunStatusChange", () => z.looseObject({}))
   ),
   ask: askWrite,
-  artifactAsk: askWrite,
   editAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.editAsk", () =>
     writeObject({ ...ask, question: askFields.question })
   ),

@@ -218,7 +218,7 @@ describe("sending pictures", () => {
   test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
     const over = `question and options is 1 characters over the ${DISPATCH_EVENT_BODY_MAX}-character limit (${DISPATCH_EVENT_BODY_MAX + 1}/${DISPATCH_EVENT_BODY_MAX})`;
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v2/issues/DSP-41/asks" && init.method === "POST"
+      pathname === "/api/v2/asks" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined
     );

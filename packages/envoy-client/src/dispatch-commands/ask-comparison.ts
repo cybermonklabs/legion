@@ -8,12 +8,7 @@ import {
   type CreateAskInput,
   type Sleep,
 } from "@legion/contracts";
-import {
-  type AskOwner,
-  answeredByOlderBuild,
-  type DispatchClient,
-  queryKeyUnknown,
-} from "../dispatch-http";
+import type { AskOwner, DispatchClient } from "../dispatch-http";
 import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
 
@@ -57,11 +52,8 @@ export async function compareAsk(
     }
     const { id, would_go_to: wouldGoTo, matches } = verdict;
     return { kind: "repeat", id, wouldGoTo, matches };
-  } catch (error) {
-    const older = answeredByOlderBuild(error) || queryKeyUnknown(error, "dry_run");
-    return older
-      ? { kind: "ask", input: {} }
-      : { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };
+  } catch {
+    return { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };
   } finally {
     ended.abort();
   }
@@ -128,16 +120,9 @@ const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   unrecorded: "the server could not keep a record of the comparison",
 } satisfies Record<AskComparisonReason, string>;
 
-export function notComparedLines(
-  { comparison }: ComparedAsk,
-  said: SaidOfComparison,
-  heard: string | undefined
-): string[] {
-  const olderServer = said.comparison === undefined && said.force !== true;
+export function notComparedLines({ comparison }: ComparedAsk, heard: string | undefined): string[] {
   const created = comparison?.outcome === "not_made" ? comparison.reason : undefined;
   const reason = comparison === undefined ? heard : created;
-  const words = olderServer
-    ? "this Dispatch server does not compare questions yet"
-    : ((reason && NOT_MADE_WORDS[reason]) ?? reason);
+  const words = (reason && NOT_MADE_WORDS[reason]) ?? reason;
   return words === undefined ? [] : [`Not compared with earlier answers: ${words}.`];
 }

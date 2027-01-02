@@ -445,10 +445,10 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-5/comments") {
       return Response.json([]);
     }
-    if (pathname === "/api/v2/issues/DSP-1/asks" && request.method === "POST") {
+    if (pathname === "/api/v2/asks" && request.method === "POST") {
       return Response.json({
         id: "ask-a",
-        issue_key: "DSP-1",
+        issue_key: body.issue,
         question: body.question,
         urgency: "med",
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
@@ -3484,7 +3484,7 @@ describe("the dispatch CLI", () => {
     expect(stdout).toMatch(
       /\n\(the full result, \d+ characters: .+\)\nIf an answer above settles your question, [\s\S]*\ncommand with --force --refusal [0-9a-f]{8}\n$/
     );
-    expect(requests.map(({ path }) => path)).not.toContain("/api/v2/issues/DSP-1/asks");
+    expect(requests.map(({ path }) => path)).not.toContain("/api/v2/asks");
   });
 
   test("a state write that fails after a cut result still leaves Claude Code's output under the limit", async () => {

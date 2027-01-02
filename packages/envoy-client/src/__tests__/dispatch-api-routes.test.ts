@@ -44,6 +44,8 @@ const UNSENT_V1_PROJECT_WRITES = [
 
 const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/asks",
+  "POST /api/v2/issues/{key}/asks",
+  "POST /api/v2/artifacts/{id}/asks",
   "POST /api/v1/artifacts/{id}/comments",
   "POST /api/v1/agents/{session}/artifacts",
   "PATCH /api/v1/artifacts/{id}",
@@ -65,7 +67,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/issues/{key}/status-change": "PATCH /api/v2/issues/{key}",
   "POST /api/v1/issues/{key}/claim": "PUT /api/v2/issues/{key}/claim",
   "DELETE /api/v1/issues/{key}/claim": "DELETE /api/v2/issues/{key}/claim",
-  "POST /api/v1/issues/{key}/asks": "POST /api/v2/issues/{key}/asks",
+  "POST /api/v1/issues/{key}/asks": "POST /api/v2/asks",
   "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
   "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",

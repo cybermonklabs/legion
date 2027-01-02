@@ -425,8 +425,9 @@ describe("executeDispatchTool", () => {
 
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v2/issues?ref=owner%2Frepo%2341", "/api/v2/issues/DSP-41/asks"]);
+    ).toEqual(["/api/v2/issues?ref=owner%2Frepo%2341", "/api/v2/asks"]);
     expect(JSON.parse(requests[1]?.init.body as string)).toMatchObject({
+      issue: "DSP-41",
       question: releaseQuestion,
       actor: {
         kind: "session",
@@ -453,7 +454,7 @@ describe("executeDispatchTool", () => {
     const requests: unknown[] = [];
     const ref = "dispatch://DSP-41/message/message-1";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      expect(new URL(String(url)).pathname).toBe("/api/v2/issues/DSP-41/asks");
+      expect(new URL(String(url)).pathname).toBe("/api/v2/asks");
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response({
@@ -758,7 +759,7 @@ describe("executeDispatchTool", () => {
       requests.push(body);
       return response(
         routeAnswer(
-          "POST /api/v2/issues/{key}/asks",
+          "POST /api/v2/asks",
           {
             id: "ask-1",
             issue_key: "DSP-41",
@@ -1162,21 +1163,21 @@ describe("executeDispatchTool", () => {
     type Field = (typeof fields)[number];
     interface ArgumentCase {
       readonly args: Record<string, unknown>;
-      readonly assert: (request: { body: Record<string, unknown>; path: string }) => void;
+      readonly assert: (request: { body: Record<string, unknown> }) => void;
     }
     const cases: Record<Field, ArgumentCase> = {
       issue: {
         args: { issue: "DSP-41", question: "Question" },
-        assert: ({ path }) => expect(path).toBe("/api/v2/issues/DSP-41/asks"),
+        assert: ({ body }) => expect(body).toMatchObject({ issue: "DSP-41" }),
       },
       project: {
         args: { project: "CORE", artifact: "notes", question: "Question" },
-        assert: ({ path }) => expect(path).toBe("/api/v2/artifacts/artifact-CORE-notes/asks"),
+        assert: ({ body }) => expect(body).toMatchObject({ artifact: "artifact-CORE-notes" }),
       },
       artifact: {
         args: { project: "CORE", artifact: "architecture", question: "Question" },
-        assert: ({ path }) =>
-          expect(path).toBe("/api/v2/artifacts/artifact-CORE-architecture/asks"),
+        assert: ({ body }) =>
+          expect(body).toMatchObject({ artifact: "artifact-CORE-architecture" }),
       },
       ref: {
         args: {
@@ -1266,23 +1267,16 @@ describe("executeDispatchTool", () => {
             })
           );
         }
-        if (target.pathname.endsWith("/asks")) {
+        if (target.pathname === "/api/v2/asks") {
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-          request = { body, path: target.pathname };
-          const [route, owner] = target.pathname.startsWith("/api/v2/artifacts/")
-            ? ([
-                "POST /api/v2/artifacts/{id}/asks",
-                { artifact_id: "artifact-1", issue_key: null },
-              ] as const)
-            : ([
-                "POST /api/v2/issues/{key}/asks",
-                { artifact_id: null, issue_key: "DSP-41" },
-              ] as const);
+          request = { body };
           return response(
             routeAnswer(
-              route,
+              "POST /api/v2/asks",
               {
-                ...owner,
+                ...(body["artifact"] === undefined
+                  ? { artifact_id: null, issue_key: "DSP-41" }
+                  : { artifact_id: "artifact-1", issue_key: null }),
                 id: "ask-1",
                 question: body["question"],
                 urgency: body["urgency"] ?? "med",
@@ -8790,7 +8784,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("an ask on one owner cites another issue's comment or an issue, as a citation only", async () => {
-    const asked: Array<{ path: string; question: unknown }> = [];
+    const asked: Record<string, unknown>[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook-md") {
@@ -8798,15 +8792,17 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === "/api/v1/projects/CORE/artifacts") return response([]);
       if (target.pathname.endsWith("/asks") && init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { question: string };
-        asked.push({ path: target.pathname, question: body.question });
-        const onProject = target.pathname.startsWith("/api/v2/artifacts/");
+        const { issue, artifact, question } = JSON.parse(String(init.body)) as Record<
+          string,
+          string | undefined
+        >;
+        asked.push({ path: target.pathname, issue, artifact, question });
         return response({
           id: "ask-1",
-          issue_key: onProject ? null : "DSP-41",
-          artifact_id: onProject ? "artifact-runbook" : null,
+          issue_key: issue ?? null,
+          artifact_id: artifact ?? null,
           urgency: "med",
-          question: body.question,
+          question,
         });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -8829,11 +8825,13 @@ describe("executeDispatchTool", () => {
 
     expect(asked).toEqual([
       {
-        path: "/api/v2/issues/DSP-41/asks",
+        path: "/api/v2/asks",
+        issue: "DSP-41",
         question: `${changedReleaseQuestion}\n\nRef: ${otherComment}`,
       },
       {
-        path: "/api/v2/artifacts/artifact-runbook/asks",
+        path: "/api/v2/asks",
+        artifact: "artifact-runbook",
         question: `${changedReleaseQuestion}\n\nRef: dispatch://DSP-42`,
       },
     ]);
@@ -8968,7 +8966,7 @@ describe("executeDispatchTool", () => {
   test("an ask cites a document ref without taking it as the document it asks about", async () => {
     const requests: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      expect(new URL(String(url)).pathname).toBe("/api/v2/issues/DSP-41/asks");
+      expect(new URL(String(url)).pathname).toBe("/api/v2/asks");
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response({
@@ -16233,7 +16231,7 @@ describe("executeDispatchTool", () => {
       "dispatch_ask",
       "project",
       { project: "CORE", artifact: "runbook-md", question: runbookQuestion },
-      "/api/v2/artifacts/artifact-42/asks",
+      "/api/v2/asks",
       true,
     ],
     [
@@ -16284,7 +16282,7 @@ describe("executeDispatchTool", () => {
       "dispatch_ask",
       "reference",
       { ref: "dispatch://CORE/artifact/runbook-md", question: runbookQuestion },
-      "/api/v2/artifacts/artifact-42/asks",
+      "/api/v2/asks",
       true,
     ],
     [
@@ -16356,10 +16354,13 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/references"))
         return response({ outgoing: [], referenced_by: [] });
       if (request.pathname.endsWith("/asks")) {
+        if (init?.method === "POST") {
+          expect(JSON.parse(String(init.body))).toMatchObject({ artifact: artifact.id });
+        }
         return init?.method === "POST"
           ? response(
               routeAnswer(
-                "POST /api/v2/artifacts/{id}/asks",
+                "POST /api/v2/asks",
                 {
                   id: "ask-42",
                   issue_key: null,
@@ -16457,7 +16458,7 @@ describe("executeDispatchTool", () => {
           return init?.method === "POST"
             ? response(
                 routeAnswer(
-                  "POST /api/v2/artifacts/{id}/asks",
+                  "POST /api/v2/asks",
                   {
                     id: "ask-42",
                     issue_key: null,
