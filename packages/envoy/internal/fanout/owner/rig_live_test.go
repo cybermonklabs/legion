@@ -196,9 +196,10 @@ func (r rig) start(t *testing.T, h hooks) *process {
 
 type livenessReads struct {
 	nats.KeyValue
-	real   bus.KeyValue
-	list   func(listed []string) []string
-	newest func(key string) error
+	real     bus.KeyValue
+	list     func(listed []string) []string
+	newest   func(key string) error
+	wordless bool
 }
 
 func (l *livenessReads) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
@@ -215,8 +216,16 @@ func (l *livenessReads) NewestFromLeader(ctx context.Context, key string) (nats.
 			return nil, err
 		}
 	}
-	return l.real.NewestFromLeader(ctx, key)
+	entry, err := l.real.NewestFromLeader(ctx, key)
+	if err == nil && l.wordless {
+		entry = wordless{entry}
+	}
+	return entry, err
 }
+
+type wordless struct{ nats.KeyValueEntry }
+
+func (wordless) Value() []byte { return nil }
 
 func (l *livenessReads) over(live bus.KeyValue) bus.KeyValue {
 	l.KeyValue, l.real = live.Legacy(), live

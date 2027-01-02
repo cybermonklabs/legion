@@ -7,6 +7,6 @@ diff --git a/packages/envoy/internal/fanout/owner/look.go b/packages/envoy/inter
  		entry, err := p.liveness.ReadFromLeader(ctx, listed[i])
 -		gone[i] = err == nil && entry.Kind == bus.LeaderMarker
 +		gone[i] = err != nil || entry.Kind == bus.LeaderMarker
+ 		left[i] = err == nil && leaves(entry.Value)
  	})
- 	var live []string
  	for i, process := range listed {

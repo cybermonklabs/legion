@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -142,7 +142,7 @@
+ 		p.turn, p.waited = over, 0
+ 	}
+ 	holds := slices.ContainsFunc(slots[:], func(s slot) bool { return s.process == p.id })
+-	return !othersStay || !holds || p.waited == turnLooks
++	return !holds || p.waited == turnLooks
+ }
+ 
+ func (p *Process) view() view {

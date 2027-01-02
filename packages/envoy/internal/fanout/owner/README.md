@@ -14,6 +14,7 @@ The package reads and writes ownership alone: places, rows and marks are the cal
 `Work.Lost` comes once for each lost claim with its reason, and never for a slice that the caller stored and released.
 `Work.Untaken` raises and ends the alarm on a slice that no process can take, and `Work.Idle` says that the program must end: see [below](#a-slice-that-stays-free).
 `Release` is the clean stop, and it needs `Run` to be running; the end of `Run` alone releases nothing.
+The slices that wait for their turn in it run on, so the caller keeps its connections until `Release` returns.
 
 ## Liveness, and when a process stops by itself
 
@@ -27,6 +28,10 @@ An ended claim never comes back: the process beats again, and then claims a slic
 For the same reason no claim begins on a write that a look sent before all claims ended, however late its answer comes: the next look writes the key again.
 This age keeps two processes from working on a slice at once; a write that lands late is refused by the owner key's revision, not by this age.
 
+The key's value names the process, and from the start of a clean stop also says `leaves`, at once and with each later beat.
+A process never takes that word back, so it counts from the first look that reads it for as long as the process lives.
+A value that does not decode is that of a process that stays.
+
 ## Looks
 
 Each second a look reads the eight owner keys, then lists the liveness keys and reads each last value, all at the stream leaders.
@@ -35,10 +40,15 @@ A key that the list lacks and a delete marker mean that the process is gone.
 A read that fails, or finds nothing under a listed key, says nothing: the process counts as live until a later look answers.
 A look without an answered list moves no slice, and an owner key without an answer is neither free nor taken.
 
+A process looks each quarter of a second while another one leaves, or while it holds less than its share, so a slice that was given back soon has its next owner.
+Only the first slice of a stop can wait a whole second, until another process has read the word `leaves`.
+A process that leaves keeps to one look a second, so that the next owner has mostly begun one slice before it gets another.
+
 ## Shares
 
 `plan` is a pure function of one look, and every process computes it alone.
-Of n live processes, those that hold the most have the larger shares, so a joining process moves the fewest slices.
+Of n processes that stay, those that hold the most have the larger shares, so a joining process moves the fewest slices.
+A process that leaves has the share 0 and takes nothing, and while it holds a slice no process that stays gives one up.
 Free slices are dealt out in one order, so two processes with the same look write different keys; where they looked at different moments, the owner key's revision lets one of them through.
 A process above its share releases one slice, and the next only once no slice is without an owner.
 A look that gives up keys without a claim gives up no claimed slice.
@@ -59,6 +69,15 @@ It comes again without a cause once the slice has an owner.
 ## Release
 
 A balancing release and a clean stop both store the slice's place before they delete its owner key, each on its revision.
-A clean stop stores all places first, so no slice waits without an owner while another one's open writes end, and deletes the liveness key last.
+A clean stop is the balancing release of a process whose share is 0: once the word `leaves` is stored, it gives back one slice after another, and the others run on until their turn.
+It gives back at once all that it still holds in each of these cases:
+
+- The word was not stored within one beat.
+- No other process stays.
+- A slice has no next owner three looks after its turn began. Its place was not stored, or nobody takes it: a process of a release that does not know the word leaves it free for the one that stops.
+- Half of the time up to the deadline of `Release` is over.
+
+It then stores all places first, so no slice waits without an owner while another one's open writes end, and deletes the liveness key last.
+A place that is not stored half a look before the deadline is given up, which leaves the time to delete the keys.
 A slice whose place was not stored keeps its owner key; without a liveness key that is a dead owner's, which the next look of another process takes.
 A clean stop that ends early leaves its liveness key, and the others wait for its age.
