@@ -4,6 +4,7 @@ go_library(
     name = "posts",
     srcs = [
         "comment_reads.go",
+        "comment_state.go",
         "comment_writes.go",
         "post_queries.go",
         "posts.go",
