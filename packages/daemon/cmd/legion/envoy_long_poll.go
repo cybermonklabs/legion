@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,11 +11,25 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const ghWaitReplyGrace = 2 * time.Second
+const (
+	ghWaitReplyGrace     = 2 * time.Second
+	ghWaitMostRetryAfter = 24 * 60 * 60
+	ghWaitRefusalRead    = 5 * time.Second
+)
+
+// envoyWaitFull are the listener's refusals of a wait while the caller, or the listener, already holds the most open
+// waits it serves, by status: a wait's command waits out their Retry-After and asks again.
+var envoyWaitFull = map[int]string{
+	http.StatusTooManyRequests:    listenerwire.CodeCheckWaitsCallerFull,
+	http.StatusServiceUnavailable: listenerwire.CodeCheckWaitsFull,
+}
 
 // envoyLongPoll is one command's wait on the Envoy listener: a GET that the listener answers when the wait ends. The
 // command gives the route, its messages and how each ending maps to an exit code; run does the exchange.
@@ -24,6 +40,11 @@ type envoyLongPoll struct {
 	maxPayload int64
 	// query renders the request parameters for a wait of timeout that ends at deadline.
 	query func(timeout time.Duration, deadline time.Time) url.Values
+	// full maps the status of each refusal with which the listener says it already holds the most open waits it serves to
+	// that refusal's code. run waits out such a refusal's Retry-After and asks again, with a new credential, until the
+	// wait's deadline, and sends GitHub nothing meanwhile; about names the wait in the lines it prints while it waits.
+	full  map[int]string
+	about string
 	// end prints why the wait ended and returns the exit code. err is the context error that sets the code, if any.
 	end func(err error, message string) int
 	// connectionFailed and closedEarly are what end prints when the connection fails, or the reply ends before its body;
@@ -51,29 +72,49 @@ func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
 	defer cancel()
 	waitUntil, _ := waitCtx.Deadline()
 	endpoint.RawQuery = poll.query(poll.timeout, waitUntil).Encode()
-	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: invalid Envoy request\n", poll.command)
-		return 1
-	}
-	if err := authorizeGhWait(req); err != nil {
-		return poll.end(waitCtx.Err(), err.Error())
-	}
-	if err := waitCtx.Err(); err != nil {
-		return poll.end(err, poll.connectionFailed)
-	}
-	left := time.Until(waitUntil)
-	if left <= 0 {
-		return poll.end(context.DeadlineExceeded, "")
-	}
-	req.URL.RawQuery = poll.query(left, waitUntil).Encode()
 	replyCtx, stopReply := context.WithDeadline(ctx, waitUntil.Add(ghWaitReplyGrace))
 	defer stopReply()
-	req = req.WithContext(replyCtx)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(req)
-	if err != nil {
-		return poll.end(waitCtx.Err(), poll.connectionFailed)
+	var response *http.Response
+	for {
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s: invalid Envoy request\n", poll.command)
+			return 1
+		}
+		if err := authorizeGhWait(req); err != nil {
+			return poll.end(waitCtx.Err(), err.Error())
+		}
+		if err := waitCtx.Err(); err != nil {
+			return poll.end(err, poll.connectionFailed)
+		}
+		left := time.Until(waitUntil)
+		if left <= 0 {
+			return poll.end(context.DeadlineExceeded, "")
+		}
+		req.URL.RawQuery = poll.query(left, waitUntil).Encode()
+		response, err = client.Do(req.WithContext(replyCtx))
+		if err != nil {
+			return poll.end(waitCtx.Err(), poll.connectionFailed)
+		}
+		pause, refusal, full := ghWaitFull(response, poll.full)
+		if !full {
+			break
+		}
+		response.Body.Close()
+		if pause >= time.Until(waitUntil) {
+			fmt.Fprintf(stderr, "%s: %s; the wait ends before Envoy's Retry-After of %s for %s\n", poll.command, refusal, pause, poll.about)
+			<-waitCtx.Done()
+			return poll.end(waitCtx.Err(), "")
+		}
+		fmt.Fprintf(stderr, "%s: %s; asking Envoy again in %s for %s\n", poll.command, refusal, pause, poll.about)
+		again := time.NewTimer(pause)
+		select {
+		case <-again.C:
+		case <-waitCtx.Done():
+			again.Stop()
+			return poll.end(waitCtx.Err(), "")
+		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -103,6 +144,31 @@ func (poll envoyLongPoll) run(ctx context.Context, stderr io.Writer) int {
 		return poll.end(ctx.Err(), poll.noMatch)
 	}
 	return accept()
+}
+
+// ghWaitFull reads whether response is a refusal that full names, and returns its Retry-After, at least 1 s, and its
+// text. It reads at most 4 KiB of the body, and gives any other reply its body back unchanged.
+func ghWaitFull(response *http.Response, full map[int]string) (time.Duration, string, bool) {
+	want := full[response.StatusCode]
+	if want == "" {
+		return 0, "", false
+	}
+	stalled := time.AfterFunc(ghWaitRefusalRead, func() { response.Body.Close() })
+	head, err := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+	stalled.Stop()
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	var problem listenerwire.APIError
+	if err != nil || json.NewDecoder(bytes.NewReader(head)).Decode(&problem) != nil || problem.Code != want {
+		return 0, "", false
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After")))
+	if err != nil || seconds < 1 {
+		seconds = 1
+	}
+	return time.Duration(min(seconds, ghWaitMostRetryAfter)) * time.Second, problem.Error, true
 }
 
 func authorizeGhWait(req *http.Request) error {

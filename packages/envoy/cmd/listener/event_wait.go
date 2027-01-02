@@ -54,7 +54,7 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		}
 		projects, edge := heldProjects(r)
 		access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
-		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
+		eventWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, nil, func(ctx context.Context) ([]byte, func(), error) {
 			if err := access.checkSubject(ctx, wait.Subject); err != nil {
 				return nil, nil, err
 			}
@@ -88,7 +88,7 @@ func waitForEvent(ctx context.Context, client *bus.Client, wait listenerwire.Eve
 		MemoryStorage:     true,
 		InactiveThreshold: checkWaitInactive,
 	}
-	pull, frame := notificationWaitPull(client, "event-wait-", config), notificationFrame(wait.Subject)
+	pull, frame := notificationWaitPull(client, "event-wait-", nil, config), notificationFrame(wait.Subject)
 	if filter, ok := ciCopyFilter(wait.Subject); ok {
 		if ctx.Err() != nil {
 			return nil, nil, context.Cause(ctx)

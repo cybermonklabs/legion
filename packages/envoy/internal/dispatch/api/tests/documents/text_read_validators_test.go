@@ -82,7 +82,7 @@ type scopeDependency struct {
 const (
 	scopeOwnerFirst = "a project document's comment is owned by that document, and refs.ScopeOf takes the owner before an " +
 		"anchor-less comment's answered ask, its parent and its issue's spec (ScopeOf: anchored, else owner, else ...)"
-	scopeCommentsOnly = "a comment list answers comments alone (displaymodel.ShapedComment); an ask's or a message's text reaches no comment list"
+	scopeCommentsOnly = "a comment list answers comments alone (displaymodel.ShapedComment); an ask's text reaches no comment list"
 	scopeAskEntry     = "a comment with an ask_id is an entry of its ask's thread and of no comment thread (commentThreadsWith), so " +
 		"a page of comment threads answers no reply to an ask"
 )
@@ -108,8 +108,9 @@ var scopeDependencies = []scopeDependency{
 			"flatten reply_to to the root), so no thread holds it"},
 	{name: "the document of an ask", nodeKind: graphstore.KindArtifact, issueNode: "ask", issueText: "tAsk", listReason: scopeCommentsOnly},
 	{name: "the ask itself", nodeKind: graphstore.KindAsk, issueNode: "tAsk2", issueText: "tAsk2", listReason: scopeCommentsOnly, itself: true},
-	{name: "the spec of a message", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tM", listReason: scopeCommentsOnly},
-	{name: "the message itself", nodeKind: graphstore.KindMessage, issueNode: "tM2", issueText: "tM2", listReason: scopeCommentsOnly, itself: true},
+	{name: "the spec of a message route's post", nodeKind: graphstore.KindArtifact, issueNode: "spec", issueText: "tM", artifactReason: scopeOwnerFirst},
+	{name: "a message route's post itself", nodeKind: graphstore.KindComment, issueNode: "tM2", issueText: "tM2", itself: true,
+		artifactReason: "a message route writes a post on an issue, never on a project document"},
 	{name: "the ask whose block a reply quotes", nodeKind: graphstore.KindAsk, issueNode: "tQ2", issueText: "tQ2", issuePrimary: "tQ2b",
 		artifactNode: "tPA", artifactText: "tPA", artifactPrimary: "tPAb", itself: true, threadsReason: scopeAskEntry,
 		eventsReason: "an event's quoted block (payload.reply_block, reply_body) is drawn by no page, so no event names its holder's document"},
@@ -358,6 +359,8 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 		t.Helper()
 		texts.Add(name, "comment", apitest.CreateThreadComment(t, handler, f.issue, input, login).ID)
 	}
+	texts.Add("tM", "comment", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
+	texts.Add("tM2", "comment", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "The message itself."}, "alice").ID)
 	anchor := func(document, quote string) map[string]any {
 		return map[string]any{"artifact": slugs[document], "quote": quote}
 	}
@@ -409,8 +412,6 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 		"reply_to_block": apitest.AskPartID(t, database, texts.id("tQ2"), 0)})
 	ask("tAsk", map[string]any{"question": "Does the ask passage hold?", "anchor": anchor("ask", "The ask passage.")})
 	ask("tAsk2", map[string]any{"question": "Does this ask stand?"})
-	texts.Add("tM", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "A message on the spec."}, "alice").ID)
-	texts.Add("tM2", "message", apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{"body": "The message itself."}, "alice").ID)
 	for _, name := range []string{"tP", "tP2"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/comments",
 			map[string]any{"body": "On the project notes: " + name + "."}, "alice")

@@ -37,6 +37,10 @@ var (
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
 func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
+	limits := d.checkWaitLimits
+	if limits == nil {
+		limits = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
@@ -45,7 +49,8 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		}
 		owner, repo, _ := strings.Cut(wait.Repo, "/")
 		subject := contracts.GithubSubject(owner, repo, "pr."+wait.PR+".checks")
-		checkWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, func(ctx context.Context) ([]byte, func(), error) {
+		slot := &openWait{client: d.client, limits: limits, body: "a check wait takes no request body", gone: checkWaitConsumerGone}
+		checkWaitRoute.serve(w, r, d, logger, wait.Timeout, wait.Deadline, slot, func(ctx context.Context) ([]byte, func(), error) {
 			projects, edge := heldProjects(r)
 			access := waitAccess{projects: projects, edge: edge, repositories: d.repositories}
 			authorized := func() error { return access.requireNamed(ctx, owner, repo) }
@@ -57,7 +62,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			})
+			}, slot.keep)
 			return []byte(payload), cleanup, err
 		}, func(err error) int {
 			if errors.Is(err, errCheckWaitRepository) {
@@ -104,9 +109,9 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (string, func(), error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, kept func(string, time.Time)) (string, func(), error) {
 	var latest checkWaitResult
-	body, cleanup, err := notificationWaitPull(client, "ci-wait-", jetstream.ConsumerConfig{
+	body, cleanup, err := notificationWaitPull(client, "ci-wait-", kept, jetstream.ConsumerConfig{
 		FilterSubject:     subject,
 		DeliverPolicy:     jetstream.DeliverAllPolicy,
 		AckPolicy:         jetstream.AckNonePolicy,

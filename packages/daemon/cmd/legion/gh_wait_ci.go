@@ -23,6 +23,7 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "Usage: legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha SHA [--timeout DURATION]")
 		fmt.Fprintln(stderr, "Wait for an Envoy check settlement and print its JSON. Use the full head SHA and the repository spelling from GitHub.")
 		fmt.Fprintln(stderr, "The timeout defaults to 10m and accepts up to 24h. Envoy credential expiry can end the wait sooner.")
+		fmt.Fprintln(stderr, "When Envoy already holds the most open waits it serves, the command waits the Retry-After it answers and asks Envoy again, until the timeout; it asks GitHub nothing.")
 		fmt.Fprintln(stderr, "Exit 0: settled. Exit 1: Envoy or delivery error. Exit 2: invalid arguments. Exit 3: checks cancelled. Exit 4: deadline. Exit 130: interrupted.")
 	}
 	repo := flags.String("repo", "", "GitHub repository")
@@ -49,6 +50,8 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			wait.Timeout, wait.Deadline = left, deadline
 			return wait.Query()
 		},
+		full:             envoyWaitFull,
+		about:            fmt.Sprintf("%s #%s at %s", wait.Repo, wait.PR, wait.SHA),
 		end:              func(err error, message string) int { return ghWaitEnd(err, wait, stderr, message) },
 		connectionFailed: "Envoy subscription connection failed",
 		closedEarly:      "Envoy subscription closed before sending the result",

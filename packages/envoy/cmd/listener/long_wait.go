@@ -42,10 +42,11 @@ var (
 )
 
 // serve runs wait for the request and writes its answer. The wait ends at timeout, at the caller's deadline where that is
-// sooner, when the listener stops, and when the caller's credential expires. refusal gives the HTTP status of an error with
+// sooner, when the listener stops, and when the caller's credential expires. Where slot is set, the wait first takes its
+// place among the listener's open waits, or the route answers its refusal. refusal gives the HTTP status of an error with
 // which the route refuses the wait, and 0 for any other error; attrs go with the log line of a failed read.
 func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, timeout time.Duration, callerDeadline time.Time,
-	wait func(context.Context) ([]byte, func(), error), refusal func(error) int, attrs ...slog.Attr) {
+	slot *openWait, wait func(context.Context) ([]byte, func(), error), refusal func(error) int, attrs ...slog.Attr) {
 	now := time.Now()
 	waitUntil := now.Add(timeout)
 	if !callerDeadline.IsZero() && callerDeadline.Before(waitUntil) {
@@ -54,6 +55,13 @@ func (route longWaitRoute) serve(w http.ResponseWriter, r *http.Request, d *list
 	if !waitUntil.After(now) {
 		writeJSONError(w, http.StatusRequestTimeout, route.deadline)
 		return
+	}
+	if slot != nil {
+		release := slot.admit(w, r)
+		if release == nil {
+			return
+		}
+		defer release()
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 	defer cancel()
@@ -144,16 +152,19 @@ func (a waitAccess) requireRepository(ctx context.Context, wanted func([]string)
 }
 
 // waitPull is the temporary pull consumer of one wait: the prefix of its name, its configuration, and the calls that make
-// and remove it on its stream.
+// and remove it on its stream. kept, where set, hears of a consumer that cleanup could not show removed: one whose delete
+// failed after it was made, with no time, and one whose create got no answer, with the time after which a read that finds
+// no such consumer shows the create lost (bus.UnansweredCreateSettles).
 type waitPull struct {
 	prefix string
 	config jetstream.ConsumerConfig
 	create func(context.Context, jetstream.ConsumerConfig) (*bus.NotificationPull, error)
 	remove func(context.Context, string) error
+	kept   func(name string, settles time.Time)
 }
 
-func notificationWaitPull(client *bus.Client, prefix string, config jetstream.ConsumerConfig) waitPull {
-	return waitPull{prefix: prefix, config: config, create: client.CreateNotificationPull, remove: client.DeleteNotificationConsumer}
+func notificationWaitPull(client *bus.Client, prefix string, kept func(string, time.Time), config jetstream.ConsumerConfig) waitPull {
+	return waitPull{prefix: prefix, config: config, create: client.CreateNotificationPull, remove: client.DeleteNotificationConsumer, kept: kept}
 }
 
 // waitRefusal is an error with which a wait's reader refuses the wait. The route answers it as it is; it is no lost
@@ -176,10 +187,18 @@ func (p waitPull) read(ctx context.Context, client *bus.Client, take func(*nats.
 	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer stopSetup()
 	name := p.prefix + id.New()
+	made, unanswered := false, time.Time{}
 	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
-		_ = p.remove(cleanup, name)
+		deleted := p.remove(cleanup, name) == nil
+		switch {
+		case p.kept == nil:
+		case !unanswered.IsZero():
+			p.kept(name, unanswered.Add(bus.UnansweredCreateSettles))
+		case made && !deleted:
+			p.kept(name, time.Time{})
+		}
 	}
 	defer func() {
 		var refusal waitRefusal
@@ -195,10 +214,18 @@ func (p waitPull) read(ctx context.Context, client *bus.Client, take func(*nats.
 	}()
 	config := p.config
 	config.Name = name
+	sent := time.Now()
 	pull, err := p.create(setup, config)
 	if err != nil {
+		switch {
+		case checkWaitCreateUnanswered(err):
+			unanswered = sent
+		case !checkWaitCreateMadeNothing(err):
+			made = true
+		}
 		return nil, cleanup, err
 	}
+	made = true
 	err = pull.CheckInfo(setup)
 	stopSetup()
 	if err != nil {
