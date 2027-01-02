@@ -9705,7 +9705,9 @@ function installSessionWays(
         save: async (follows, followed) => {
           await later.followedByItself(records, followed);
           await records.save("follow-change", follows);
+          return true;
         },
+        read: records.view,
         log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
       });
       const view = isListNew ? await records.view() : opened.value;
