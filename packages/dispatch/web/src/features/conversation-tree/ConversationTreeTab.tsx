@@ -107,6 +107,7 @@ import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { roomToScroll } from "./tree-room";
+import { useTreeRowFacts } from "./tree-row-facts";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
@@ -276,6 +277,7 @@ function ReadersTree({
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
   const [list, setList] = useState<HTMLDivElement | null>(null);
+  useTreeRowFacts(list, tree, issueKey);
   const near = useNearCards(list, { attribute: ROW_ATTRIBUTE, root: null });
   const [tab, setTab] = useState<HTMLDivElement | null>(null);
   useKeepTreePlace(tab);
