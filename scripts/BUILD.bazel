@@ -398,6 +398,32 @@ test_suite(
 )
 
 # keep
+with_tools_test(
+    name = "typed_block_parity_test",
+    size = "small",
+    args = ["scripts/e2e/typed-block-parity.sh"],
+    data = [
+        "e2e/typed-block-parity.sh",
+        "e2e/typed-block-parity.ts",
+        "//:bazel_pins",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_typed_block_parity",
+        "//scripts/e2e/lib:reads_typed_block_parity",
+    ],
+    deadline = 60,
+    env = {"TYPED_BLOCK_PARITY_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)"},
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "loopback_libpq",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+# keep
 bun_build(
     name = "dispatch_broker_clients_bundle",
     srcs = [

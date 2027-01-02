@@ -1002,6 +1002,23 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "reads_typed_block_parity",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/proof-editor:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     [
         "dispatch-request-line.ts",
