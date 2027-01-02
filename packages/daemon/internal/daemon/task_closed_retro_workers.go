@@ -23,8 +23,9 @@ import (
 // task the claim's launches hold (wakeTaskClaimSlot), when the claim holds task custody, as the end of a task
 // claim's process does (taskClaimObservation). The outbox calls it once an issue close ended the claim. The end of
 // the last open retro after the close of a done issue ends the retro's agent so (workflow's stopIssueAfterRetro
-// queues that issue_close), and nothing else then reads the done issue to release the task the agent holds: the
-// roster reads no done issue, and the close's end of the claim raises no task observation.
+// queues that issue_close), and the close's end of the claim raises no task observation, so without this wake the
+// task the agent holds waits for the roster's next pass to be released: the roster reads each issue with a task
+// launch on record (HeldTaskIssues), a done one too, and the next controller tick asks for that pass at the latest.
 func (w *workflowRuntime) wakeTaskSlotSoon(c supervise.Claim) {
 	if c.Issue == "" || w.bootStore == nil || w.life == nil || w.taskIssues == nil {
 		return

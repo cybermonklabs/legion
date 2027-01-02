@@ -84,7 +84,8 @@ type outbox struct {
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	// wakeTaskSlot wakes the task reconcile of each issue whose task the claim holds. An issue close ends the
-	// claim's process with no task observation, and a done issue is read by no roster pass.
+	// claim's process with no task observation, and the roster reads the done issue, which has a task launch on
+	// record (HeldTaskIssues), only at its next pass, which the next controller tick asks for at the latest.
 	wakeTaskSlot          func(supervise.Claim)
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
