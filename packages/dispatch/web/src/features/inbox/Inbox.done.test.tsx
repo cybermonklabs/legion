@@ -13,6 +13,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import { MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -3186,3 +3187,65 @@ test.each([
     }
   }
 );
+
+function labeledAnswer(askId: string, labels: readonly string[], at: string): MyAnswerRow {
+  return Object.assign(
+    answerEntry({
+      ask_id: askId,
+      at,
+      question: `Ship ${askId}?`,
+      ref: `/issues/CORE-1/asks/${askId}`,
+    }),
+    { labels: [...labels] }
+  );
+}
+
+function labeledDoneReads(rows: readonly MyAnswerRow[]) {
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
+  const threads = spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(dismissedPage([])));
+  const answers = spyOn(api, "listMyAnswersV2").mockImplementation(
+    answeringV2(async () => answersPage([...rows]))
+  );
+  restores.push(threads, answers);
+  return { answers, threads };
+}
+
+test("in Done, an answer that the read under a label returned stays listed where the page's own letter rule would not match its label", async () => {
+  const { answers } = labeledDoneReads([
+    labeledAnswer("ask-far", ["release"], "2026-10-08T02:00:00Z"),
+  ]);
+  const { unmount } = renderInbox("/?show=done&label=ops");
+  try {
+    await waitFor(() =>
+      expect(answers.mock.calls.map(([page]) => page?.label ?? [])).toContainEqual(["ops"])
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-far"]));
+  } finally {
+    unmount();
+  }
+});
+
+test("in Done, picks past the reads' limit of labels stay off both reads and narrow the rows on the page", async () => {
+  const picks = Array.from({ length: MAX_ISSUE_LABELS + 1 }, (_, at) => `label-${at + 1}`);
+  const { answers, threads } = labeledDoneReads([
+    labeledAnswer("ask-every", picks, "2026-10-08T02:00:00Z"),
+    labeledAnswer("ask-short", picks.slice(0, MAX_ISSUE_LABELS), "2026-10-08T01:00:00Z"),
+  ]);
+  const { unmount } = renderInbox(
+    `/?show=done&${picks.map((label) => `label=${label}`).join("&")}`
+  );
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-every"]));
+    const sent = [...answers.mock.calls, ...threads.mock.calls].map(([page]) => page?.label ?? []);
+    expect(sent, "a read under the first picks").toContainEqual(picks.slice(0, MAX_ISSUE_LABELS));
+    expect(
+      sent.filter((labels) => labels.length > MAX_ISSUE_LABELS),
+      "a read under more labels than the server takes"
+    ).toEqual([]);
+  } finally {
+    unmount();
+  }
+});

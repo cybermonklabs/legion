@@ -1,4 +1,5 @@
 import type { MyAgreementRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
+import { MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorWorthRetry } from "../../api/client";
@@ -21,6 +22,18 @@ import { useMotionHold } from "./motion-hold";
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
 const NO_LABELS: readonly string[] = [];
+
+function useSameLabels(labels: readonly string[]): readonly string[] {
+  const held = useRef(labels);
+  if (
+    held.current !== labels &&
+    (held.current.length !== labels.length ||
+      held.current.some((label, at) => labels[at] !== label))
+  ) {
+    held.current = labels;
+  }
+  return held.current;
+}
 
 export function withCheckInRows(
   rows: readonly MyReplyRow[],
@@ -119,9 +132,11 @@ export interface InboxThreadRows {
   readonly dismissedRetry: ReadRetry;
   readonly marks: DoneMarks;
   readonly marksRetry: ReadRetry;
+  readonly labelsSent: readonly string[];
 }
 
 interface ThreadOutcome {
+  readonly labels: readonly string[];
   readonly more: boolean;
   readonly rows: readonly InboxListRow[] | undefined;
   readonly ready: boolean;
@@ -144,7 +159,9 @@ export function useInboxThreadRows({
   show: InboxShow;
 }): InboxThreadRows {
   const [labelsServed, setLabelsServed] = useState(false);
-  const doneLabels = labelsServed ? labels : NO_LABELS;
+  const doneLabels = useSameLabels(
+    labelsServed ? (labels ?? NO_LABELS).slice(0, MAX_ISSUE_LABELS) : NO_LABELS
+  );
   const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
   const dismissedError = useFailedRead(dismissedThreadsQuery(doneLabels).queryKey)?.error;
   const answersError = useFailedRead(myAnswersQuery(doneLabels).queryKey)?.error;
@@ -227,8 +244,14 @@ export function useInboxThreadRows({
     () =>
       read === undefined && !fetched && !readRefused
         ? undefined
-        : { more: unread, ready: fetched, refused: readRefused, rows: read },
-    [read, fetched, readRefused, unread]
+        : {
+            labels: done ? doneLabels : NO_LABELS,
+            more: unread,
+            ready: fetched,
+            refused: readRefused,
+            rows: read,
+          },
+    [done, doneLabels, read, fetched, readRefused, unread]
   );
   const committedOutcome = useRef<ThreadOutcome | undefined>(undefined);
   const shownOutcome = useMotionHold(
@@ -254,6 +277,7 @@ export function useInboxThreadRows({
     answersRetry: retryOf([answers], answersError),
     dismissedError: readsDone ? dismissedError : undefined,
     dismissedRetry: retryOf([dismissed], dismissedError),
+    labelsSent: shownOutcome?.labels ?? NO_LABELS,
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,

@@ -96,6 +96,7 @@ export interface InboxFilterInputs {
   readonly done: boolean;
   readonly filters: InboxFilters;
   readonly labels: boolean;
+  readonly narrowing?: InboxFilters;
   readonly rowsRead: RowsRead;
   readonly selection: readonly string[];
   readonly viewer: string;
@@ -110,6 +111,13 @@ export function appliedFilters(filters: InboxFilters, labels: boolean): InboxFil
   if (labels || filters.label === undefined) return filters;
   const { label: _notRead, ...applied } = filters;
   return applied;
+}
+
+export function withoutSentLabels(filters: InboxFilters, sent: readonly string[]): InboxFilters {
+  if (sent.length === 0 || filters.label === undefined) return filters;
+  const { label, ...rest } = filters;
+  const left = label.filter((picked) => !sent.includes(picked));
+  return left.length === 0 ? rest : { ...rest, label: left };
 }
 
 export function inboxFilterCount({
@@ -140,6 +148,7 @@ export function inboxFilterFields({
   done,
   filters,
   labels,
+  narrowing = filters,
   rowsRead,
   selection,
   viewer,
@@ -147,7 +156,7 @@ export function inboxFilterFields({
 }: InboxFilterInputs): MenuField[] {
   const matchesOtherFields = (row: InboxListRow, field: Narrowing): boolean =>
     INBOX_FILTER_FIELDS.every(
-      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
+      (other) => other === field || inFieldFilter(row, other, narrowing[other], viewer)
     ) &&
     (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
     (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));

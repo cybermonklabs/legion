@@ -154,6 +154,7 @@ import {
   inboxFilterCount,
   inboxFilterFields,
   labelsKnown,
+  withoutSentLabels,
 } from "./inbox-filter-fields";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
@@ -949,6 +950,7 @@ function InboxBody({
   const candidates = [...askRows, ...threads.rows];
   const labels = labelsKnown(candidates);
   const filters = appliedFilters(chosenFilters, labels);
+  const narrowing = done ? withoutSentLabels(filters, threads.labelsSent) : filters;
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -966,7 +968,7 @@ function InboxBody({
       inAssigneeFilter(row, selection, viewer ?? "") &&
       matchesInboxSearch(row, words) &&
       INBOX_FILTER_FIELDS.every((field) =>
-        inFieldFilter(row, field, filters[field], viewer ?? "")
+        inFieldFilter(row, field, narrowing[field], viewer ?? "")
       ) &&
       inAnsweredByFilter(row, answeredByChosen)
   );
@@ -2026,6 +2028,7 @@ function InboxBody({
       done,
       filters,
       labels,
+      narrowing,
       rowsRead: threads.rowsRead,
       selection,
       viewer,
