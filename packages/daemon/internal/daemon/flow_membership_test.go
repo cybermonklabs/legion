@@ -1,14 +1,23 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -91,15 +100,39 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 			t.Fatalf("FP-11 %s holds its slot and the state lists it blocked by %v\nstate %s", when, waits, body)
 		}
 	}
+	task := p.planTask("FP-11")
+	started := p.workerStarts("FP-11")
+	p.tasks.hold("FP-11", task)
 	p.board.place("FP-99", "in_progress", "", false)
 	linked := p.move(11, "in_progress", "FP-99")
 	p.waitAcknowledged("the event that links FP-11 to FP-99", linked)
-	p.waitState("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", func(api.State) bool {
-		return slices.Equal(keptBlockers(t, p.st.Pool(), p.cfg.Project)["FP-11"].Keys, []string{"FP-99"})
+	shown := p.waitKeptBlockers("the daemon to keep Dispatch's answer that FP-11 waits on FP-99", "FP-11", func(kept record.VisibleBlockers) bool {
+		return slices.Equal(kept.Keys, []string{"FP-99"})
 	})
 	keepsSlot("while it waits on FP-99")
+	p.tasks.takesNothing("while FP-11 waits on FP-99")
+	p.startsOnly("FP-11", started, "while it waits on FP-99")
 	p.wantInFlight("slot kept through a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot kept through a wait", initial...)
+	p.tasks.closedWithoutDelivery("FP-99")
+	p.board.place("FP-99", record.DoneStatus, "", false)
+	p.waitAcknowledged("the event after FP-99 closed without delivery evidence", p.move(11, "in_progress", "FP-99"))
+	p.waitKeptBlockers("the daemon to keep Dispatch's newer answer that FP-11 still waits on FP-99, closed without delivery evidence", "FP-11",
+		func(kept record.VisibleBlockers) bool {
+			return kept.Revision > shown.Revision && slices.Equal(kept.Keys, []string{"FP-99"})
+		})
+	keepsSlot("after FP-99 closed without delivery evidence")
+	p.tasks.takesNothing("after FP-99 closed without delivery evidence")
+	p.startsOnly("FP-11", started, "after FP-99 closed without delivery evidence")
+	p.tasks.deliver()
+	p.waitAcknowledged("the event after FP-99's outcome qualified", p.move(11, "in_progress", "FP-99"))
+	p.tasks.waitTaken("once FP-99's outcome qualified")
+	resumed := append(slices.Clone(started), claim.Role(task.Role))
+	p.waitStarts("FP-11", resumed, "once FP-99's outcome qualified")
+	keepsSlot("after its " + task.Role + " started in the slot it kept")
+	p.startsOnly("FP-11", resumed, "after its "+task.Role+" started")
+	p.tasks.drop()
+	p.tasks.tookOnce("after its " + task.Role + " started")
 	unlinked := p.move(11, "in_progress")
 	p.waitAcknowledged("the event that takes FP-11's link to FP-99 off", unlinked)
 	keepsSlot("once its link is gone")
@@ -111,12 +144,8 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 	p.d.stop()
 	rebindHeldPorts(t, &p.cfg)
-	// While the daemon is down, Dispatch answers again that FP-11 waits on nothing, at a revision that only the
-	// rebooted daemon can read. The boot's admission pass reads FP-11, which holds a slot in implementing, only if
-	// Dispatch lists it (reconcileTaskAdmission), so the board lists its issues for the boot.
 	p.move(11, "in_progress")
 	fresh, _ := p.board.issueFacts("FP-11")
-	p.board.listing()
 	type bootRead struct {
 		kept   record.VisibleBlockers
 		writer string
@@ -187,6 +216,31 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	// consumer, its pull request facts and the engine handlers that judged them (4e533335), and
 	// nothing else records a pull request, so no step of this run is left to refuse them.
 
+	p.board.place("FP-98", "in_progress", "", false)
+	p.move(15, "todo", "FP-98")
+	var named api.State
+	p.waitState("Legion names FP-98 as the blocker of FP-15, which waits in line", func(state api.State) bool {
+		named = state
+		waits, blocked := blockedOn(state, "FP-15")
+		return slices.Contains(state.Admission.Active, "FP-15") ||
+			slices.Contains(state.Admission.Waiting, "FP-15") && blocked && slices.Equal(waits, []string{"FP-98"})
+	})
+	if slices.Contains(named.Admission.Active, "FP-15") || named.Issues["FP-15"].Slot != nil {
+		t.Fatalf("Legion granted FP-15 a slot while Dispatch shows it blocked by FP-98 before its admission: active = %v, slot %+v; "+
+			"an issue blocked before its admission holds no slot", named.Admission.Active, named.Issues["FP-15"].Slot)
+	}
+	p.holdsNoSlot("FP-15", "while Dispatch shows it blocked by FP-98 before its admission")
+	p.board.place("FP-98", record.DoneStatus, "", false)
+	p.move(15, "todo", "FP-98")
+	p.waitSlot("FP-15")
+	r15 := p.runID("FP-15")
+	p.wantInFlight("admission once the blocker closed", r12, r14, r15)
+	p.wantDelivered("admission once the blocker closed", withEleven...)
+	p.move(15, "backlog")
+	p.waitStatus("FP-15", "backlog")
+	p.wantInFlight("backlog of the issue admitted once its blocker closed", r12, r14)
+	p.wantDelivered("backlog of the issue admitted once its blocker closed", withEleven...)
+
 	clock.advance(time.Minute)
 	p.seedPhase("FP-12", phase.Implementing)
 	p.merge(12, 112)
@@ -213,6 +267,8 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 type flowLive struct {
 	liveProof
 	clock *waveClock
+	tasks *flowTaskFront
+	rt    *fake.Runtime
 }
 
 // pull records pull request number of issue n in state where the all-tree reads a pull request: its
@@ -286,6 +342,9 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	if project == "FQ" {
 		r.board.numbered = liveEventIDs + 1000
 	}
+	r.board.listing()
+	r.tasks = newFlowTaskFront(t, r.board)
+	r.cfg.DispatchURL = r.tasks.url
 	r.boot()
 	return r
 }
@@ -294,6 +353,7 @@ func (r *flowLive) boot(edits ...func(*overrides)) {
 	r.t.Helper()
 	rt := fake.NewRuntime()
 	rt.InPod = true
+	r.rt = rt
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
@@ -415,6 +475,306 @@ func (r *flowLive) waitSlot(key string) {
 	r.t.Helper()
 	r.waitState(key+" holds an admission slot", func(state api.State) bool {
 		return holdsSlot(state, key)
+	})
+}
+
+func (r *flowLive) slotWriter(key string) string {
+	r.t.Helper()
+	var writer string
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select xmin::text from slots where issue = $1`, key).Scan(&writer); err != nil &&
+		!errors.Is(err, pgx.ErrNoRows) {
+		r.t.Fatalf("read the slots row of %s: %v", key, err)
+	}
+	return writer
+}
+
+func (r *flowLive) holdsNoSlot(key, when string) {
+	r.t.Helper()
+	var state api.State
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+		state = r.d.state()
+		return slices.Contains(state.Admission.Active, key) || state.Issues[key].Slot != nil || r.slotWriter(key) != ""
+	}) {
+		r.t.Fatalf("Legion granted %s a slot %s: active = %v, slot %+v; an issue Dispatch shows blocked before its admission "+
+			"holds no slot", key, when, state.Admission.Active, state.Issues[key].Slot)
+	}
+	if len(state.Admission.Active) >= state.Admission.Cap {
+		r.t.Fatalf("Legion holds %v in its %d slots %s, so no slot stood free and %s's holding none shows nothing",
+			state.Admission.Active, state.Admission.Cap, when, key)
+	}
+}
+
+func (r *flowLive) planTask(key string) dispatch.WorkflowTask {
+	r.t.Helper()
+	plan, kept := r.board.selectedPlanOf(key)
+	at := slices.IndexFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
+		return task.ID != "" && task.Role != "" && task.Role != string(claim.RoleArchitect)
+	})
+	if !kept || at < 0 {
+		r.t.Fatalf("the board holds plan %+v for %s (selected %t), with no task of a role other than the architect's", plan, key, kept)
+	}
+	return plan.Tasks[at]
+}
+
+func (r *flowLive) workerStarts(key string) []claim.Role {
+	var roles []claim.Role
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key && call.Spec.Role != claim.RoleArchitect {
+			roles = append(roles, call.Spec.Role)
+		}
+	}
+	return roles
+}
+
+func (r *flowLive) startsOnly(key string, want []claim.Role, when string) {
+	r.t.Helper()
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool { return !slices.Equal(r.workerStarts(key), want) }) {
+		r.t.Fatalf("Legion started the workers %v on %s %s; want %v", r.workerStarts(key), key, when, want)
+	}
+	r.t.Logf("Legion started the workers %v on %s %s", want, key, when)
+}
+
+func (r *flowLive) waitStarts(key string, want []claim.Role, when string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, fmt.Sprintf("Legion to start the workers %v on %s %s", want, key, when), func() bool {
+		return len(r.workerStarts(key)) >= len(want)
+	})
+	if got := r.workerStarts(key); !slices.Equal(got, want) {
+		r.t.Fatalf("Legion started the workers %v on %s %s; want %v", got, key, when, want)
+	}
+}
+
+type flowTaskFront struct {
+	t         *testing.T
+	board     *liveDispatch
+	url       string
+	mu        sync.Mutex
+	issue     string
+	task      dispatch.WorkflowTask
+	slot      *dispatch.WorkflowTaskSlot
+	attempt   *dispatch.WorkflowAttempt
+	blockedBy []string
+	shown     int
+	takes     []dispatch.TaskTake
+	dropped   *dispatch.WorkflowTaskSlot
+	taking    sync.WaitGroup
+}
+
+func newFlowTaskFront(t *testing.T, board *liveDispatch) *flowTaskFront {
+	t.Helper()
+	f := &flowTaskFront{t: t, board: board}
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	f.url = server.URL
+	return f
+}
+
+func (f *flowTaskFront) hold(issue string, task dispatch.WorkflowTask) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issue, f.task, f.attempt, f.blockedBy, f.shown, f.takes = issue, task, nil, nil, 0, nil
+	f.slot = &dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, ReadinessRevision: 1}
+}
+
+func (f *flowTaskFront) closedWithoutDelivery(blocker string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockedBy, f.shown = []string{blocker}, 0
+}
+
+func (f *flowTaskFront) deliver() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockedBy, f.shown = nil, 0
+	f.slot.Ready, f.slot.ReadinessRevision = true, 2
+}
+
+func (f *flowTaskFront) drop() {
+	f.mu.Lock()
+	f.slot, f.dropped = nil, f.slot
+	f.mu.Unlock()
+	f.taking.Wait()
+}
+
+func (f *flowTaskFront) seen() (dispatch.WorkflowTaskSlot, int, []dispatch.TaskTake) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return *cmp.Or(f.slot, f.dropped), f.shown, slices.Clone(f.takes)
+}
+
+func (f *flowTaskFront) takesNothing(when string) {
+	f.t.Helper()
+	testwait.Eventually(f.t, "the daemon to read "+f.issue+"'s workflow with its held task "+when, func() bool {
+		_, shown, _ := f.seen()
+		return shown > 0
+	})
+	if testwait.Holds(2*time.Second, 100*time.Millisecond, func() bool {
+		_, _, takes := f.seen()
+		return len(takes) != 0
+	}) {
+		slot, _, takes := f.seen()
+		f.t.Fatalf("Legion took %s's task %s %s, with the takes %+v; want the task held until the link is met", f.issue, slot.Key, when, takes)
+	}
+	slot, shown, _ := f.seen()
+	f.t.Logf("the daemon read %s's workflow %d times showing its task %s held and took nothing %s", f.issue, shown, slot.Key, when)
+}
+
+func (f *flowTaskFront) waitTaken(when string) {
+	f.t.Helper()
+	testwait.Eventually(f.t, "the daemon to take "+f.issue+"'s ready task "+when, func() bool {
+		_, _, takes := f.seen()
+		return len(takes) != 0
+	})
+	f.tookOnce(when)
+}
+
+func (f *flowTaskFront) tookOnce(when string) {
+	f.t.Helper()
+	slot, shown, takes := f.seen()
+	if len(takes) == 0 || slices.ContainsFunc(takes, func(take dispatch.TaskTake) bool {
+		id, err := uuid.Parse(take.RequestID)
+		return err != nil || id == uuid.Nil || take.RequestID != takes[0].RequestID || take.ReadinessRevision != slot.ReadinessRevision
+	}) {
+		f.t.Fatalf("Legion took %s's task %s with %+v %s; want one request, with a nonzero UUID, at readiness %d", f.issue, slot.Key, takes, when, slot.ReadinessRevision)
+	}
+	f.t.Logf("the daemon read %s's workflow %d times and took its task %s %s: %+v", f.issue, shown, slot.Key, when, takes)
+}
+
+func (f *flowTaskFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	f.mu.Lock()
+	issue, held, run := f.issue, f.slot != nil, ""
+	var slot dispatch.WorkflowTaskSlot
+	if held {
+		slot = *f.slot
+	}
+	taking := held && req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+issue+"/tasks/"+slot.Key+"/take"
+	if taking {
+		f.taking.Add(1)
+	}
+	if f.attempt != nil {
+		run = "/api/v2/issues/" + issue + "/runs/" + f.attempt.ID + "/launches/"
+	}
+	f.mu.Unlock()
+	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
+	number, launch := strings.CutPrefix(path, run)
+	launch = launch && run != "" && number != "" && strings.Trim(number, "0123456789") == ""
+	switch {
+	case held && req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+		f.showTask(w, req, issue)
+	case taking:
+		defer f.taking.Done()
+		f.grant(w, req, issue, slot)
+	case launch && execution && req.Method == http.MethodPut:
+		w.WriteHeader(http.StatusNoContent)
+	case launch && !execution && req.Method == http.MethodGet:
+		writeOutsideTaskTestJSON(f.t, w, map[string]any{"eligible": true})
+	case launch && !execution && req.Method == http.MethodPut:
+		f.confirm(w, req, issue)
+	default:
+		f.board.ServeHTTP(w, req)
+	}
+}
+
+func (f *flowTaskFront) showTask(w http.ResponseWriter, req *http.Request, issue string) {
+	answer := httptest.NewRecorder()
+	f.board.ServeHTTP(answer, req)
+	var snapshot map[string]any
+	f.mu.Lock()
+	held := f.slot != nil
+	var slot dispatch.WorkflowTaskSlot
+	if held {
+		slot = *f.slot
+	}
+	attempt, blockedBy := f.attempt, slices.Clone(f.blockedBy)
+	f.mu.Unlock()
+	if !held || answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &snapshot) != nil {
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+		return
+	}
+	task, err := flowJSONObject(slot)
+	if err == nil && attempt != nil {
+		var row map[string]any
+		row, err = flowJSONObject(*attempt)
+		attempts, _ := snapshot["attempts"].([]any)
+		snapshot["attempts"] = append(attempts, row)
+	}
+	if err != nil {
+		f.t.Errorf("encode the task %+v of %s: %v", slot, issue, err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	snapshot["tasks"] = []any{task}
+	if blockedBy != nil {
+		admission, _ := snapshot["admission"].(map[string]any)
+		if admission == nil {
+			admission = map[string]any{}
+		}
+		admission["blocked_by"], admission["eligible"] = blockedBy, false
+		snapshot["admission"] = admission
+	}
+	f.mu.Lock()
+	f.shown++
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
+		f.t.Errorf("write the workflow of %s with its task: %v", issue, err)
+	}
+}
+
+func flowJSONObject(value any) (map[string]any, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var object map[string]any
+	return object, json.Unmarshal(encoded, &object)
+}
+
+func (f *flowTaskFront) grant(w http.ResponseWriter, req *http.Request, issue string, slot dispatch.WorkflowTaskSlot) {
+	var take dispatch.TaskTake
+	if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+		f.t.Errorf("decode the take of %s's task %s: %v", issue, slot.Key, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	plan, _ := f.board.selectedPlanOf(issue)
+	f.mu.Lock()
+	f.takes = append(f.takes, take)
+	if f.attempt == nil {
+		f.attempt = &dispatch.WorkflowAttempt{ID: uuid.NewString(), Task: slot.Key, TaskKey: slot.Key, TeamRun: take.TeamRun,
+			TeamProject: f.board.project, PlanID: plan.ID, Definition: f.task, Inputs: []dispatch.WorkflowInput{},
+			Launches: []dispatch.WorkflowLaunch{}, Current: true}
+		if f.slot != nil {
+			f.slot.Ready, f.slot.Attempt, f.slot.TeamRun, f.slot.LaunchReady = false, f.attempt.ID, take.TeamRun, true
+		}
+	}
+	granted := dispatch.TaskGrant{Task: slot.Key, Attempt: f.attempt.ID, TeamRun: f.attempt.TeamRun}
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(granted); err != nil && !clientGone(req, err) {
+		f.t.Errorf("write the grant of %s's task %s: %v", issue, slot.Key, err)
+	}
+}
+
+func (f *flowTaskFront) confirm(w http.ResponseWriter, req *http.Request, issue string) {
+	var binding report.Binding
+	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
+		f.t.Errorf("decode the launch binding of %s: %v", issue, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeOutsideTaskTestJSON(f.t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+		Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
+	}})
+}
+
+func (r *flowLive) waitKeptBlockers(what, key string, want func(record.VisibleBlockers) bool) record.VisibleBlockers {
+	r.t.Helper()
+	return testwait.Until(r.t, what, func() (record.VisibleBlockers, bool) {
+		kept := keptBlockers(r.t, r.st.Pool(), r.cfg.Project)[key]
+		return kept, want(kept)
 	})
 }
 

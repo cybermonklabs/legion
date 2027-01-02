@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An owed read of another project's issue, which a notification the intake gave up can leave, no
+  longer goes into this project's admission, in a pass for given issues or beside a relist: the daemon
+  hands it to the task reconcile when a task of this project waits on that issue, and otherwise drops it.
+  It logs
+  `workflow: the issue reconcile owed a read of another project's issue; it leaves that issue to the task reconcile, which reads it where a task of this project waits on it`
+  with the issue and whether a task waits on it.
+time: 2027-01-01T01:28:36Z
+custom:
+  Issue: INFRA-10405
