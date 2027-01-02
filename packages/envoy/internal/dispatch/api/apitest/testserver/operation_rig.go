@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -105,13 +106,14 @@ func NewGoingRun(t *testing.T, background api.Background) GoingRun {
 }
 
 // Call is the answer to one call of the run: a read as its agent makes one, and a write as an
-// approved row of its plan makes one.
+// approved row of its plan makes one, with the check of its approval, which stands, at its commit.
 func (run GoingRun) Call(ctx context.Context, method, path, body string) agentwire.CallAnswer {
 	if method == http.MethodGet {
 		return going.AgentListenerServeReadForTest(run.listener, ctx, run.caller, path)
 	}
 	call := goingplan.Call{Method: method, Path: path, Body: json.RawMessage(body)}
-	answer, _, _ := going.Of(api.AgentListenerSForTest(run.listener).Server).ServeGoingWrite(ctx, run.caller, call, nil)
+	approvalStands := func(context.Context, pgx.Tx) error { return nil }
+	answer, _, _ := going.ServeGoingWriteForTest(api.AgentListenerSForTest(run.listener).Server, ctx, run.caller, call, nil, approvalStands)
 	return answer
 }
 
