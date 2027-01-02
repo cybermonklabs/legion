@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -229,6 +230,61 @@ func TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCoold
 		if !cooldown.Active {
 			t.Fatalf("member #%d's cooldown = %+v; want it active", number, cooldown)
 		}
+	}
+}
+
+type unconfirmingStagingWork struct {
+	mergebot.StagingBuilder
+	token string
+}
+
+func (w unconfirmingStagingWork) Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+	answer, err := w.StagingBuilder.Stage(ctx, req)
+	if err == nil && req.Push && req.Token == w.token {
+		answer.Pushed = false
+	}
+	return answer, err
+}
+
+// TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend: past the push's send budget,
+// after GitHub refused the plain push, the staging ends workflows_refused, tells no issue and says
+// why, whatever way the send with the _WORKFLOWS profile fails: an error whose text holds a NUL byte
+// and bytes that are not UTF-8, which the database cannot store as they are, or an answer that does
+// not confirm the push.
+//
+// It fails where such a failure leaves the staging in flight or ends it stalled.
+func TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend(t *testing.T) {
+	for _, row := range []struct {
+		name, want string
+		fail       func(r *stagingRig)
+	}{
+		{"an error that is not text", "worker failed", func(r *stagingRig) {
+			r.builder.failed = map[string]error{"test-token-workflows": errors.New("worker failed\x00 \xff")}
+		}},
+		{"an answer that confirms no push", "did not confirm", func(r *stagingRig) {
+			r.b.Builder = unconfirmingStagingWork{StagingBuilder: r.builder, token: "test-token-workflows"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := workflowsRig(t)
+			pending := unsentWorkflowsStaging(t, r)
+			ageUnsentStaging(t, r, pending.ID)
+			r.builder.refused = map[string]bool{"test-token": true}
+			row.fail(r)
+			r.step(t)
+			s := r.first(t)
+			if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token-workflows"}) {
+				t.Fatalf("the push went with tokens %q; want the plain one, then the workflows one: %s", got, r.logs.String())
+			}
+			if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || tellsOf(t, r, s.ID) != 0 {
+				t.Fatalf("staging = %+v; want it ended workflows_refused with no issue told: %s", s, r.logs.String())
+			}
+			reason := endReason(t, r, s.ID)
+			if !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: ") || !strings.Contains(reason, row.want) ||
+				strings.ContainsRune(reason, 0) || !utf8.ValidString(reason) {
+				t.Fatalf("the end's reason = %q; want the unsent push and %q, as valid text", reason, row.want)
+			}
+		})
 	}
 }
 
