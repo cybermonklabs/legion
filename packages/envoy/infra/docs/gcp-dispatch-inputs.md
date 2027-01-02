@@ -363,8 +363,9 @@ them, since this mode always makes its own cluster on its own network and uses n
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
-`serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
-string, which is the same value in a preview and in an update. A stack already running Dispatch
+`serviceAccountSubject`, `serviceAccountUid`, `listenerServiceAccountUid`, `signInFrontendService`
+and `signInFrontendClusterIp` are an explicit empty string, and `signInFrontendPort` is 0,
+which is the same value in a preview and in an update. A stack already running Dispatch
 cannot turn it on: such a
 stack sets the inputs the mode refuses, so the update is refused before anything it would no
 longer build is deleted.
@@ -525,6 +526,76 @@ or more, each of at most 63 characters, at most 253 characters in all
 and refuses). The entries render trimmed. An empty entry, or any other, is refused naming its
 index. With it unset the component renders exactly what it rendered before it existed. An
 `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
+
+### Sign-in frontend for staging test persons
+
+`signInFrontend`, unset by default, renders a second Deployment that signs people in through an
+OpenID Connect issuer of its own, for a staging deployment's test persons.
+It is for staging alone: every login the issuer issues in the group it names signs in to Dispatch
+as a person, with the same event store, the same people store and the same signing keys as the
+deployment's ordinary frontend.
+Never set it on a production deployment.
+
+`signInFrontend.stagingOnly` must be `true`, and the component refuses the input otherwise.
+The input also needs `roles` with an api entry, and it is refused beside `iapAudience`, where
+Identity-Aware Proxy already signs every person in, and under `clusterOnly`.
+
+The frontend's pod is the api entry's pod: the same image, command, resources, volumes, init
+containers, service account and probes, and the same environment, with four changes.
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and
+`DISPATCH_SIGNIN_GROUP` take the place of the api entry's Google sign-in block, so
+`DISPATCH_SIGNIN_DOMAIN` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are not rendered.
+`DISPATCH_SERVED_ORIGINS` is the frontend's own origin alone.
+`DISPATCH_ROLES` is `api`.
+`DISPATCH_SERVER_URL` stays the deployment's canonical address, so a link the frontend writes
+points at the ordinary frontend, and a write whose `Origin` header is the canonical origin is
+accepted at the frontend.
+A session cookie the frontend writes is host-only at its own origin, and Dispatch accepts it at
+the ordinary frontend for as long as the session lives, up to one hour.
+
+`signInFrontend.issuer` must be an https URL with a host and no user, query or fragment.
+The component refuses Google's issuer `accounts.google.com`, every host under `googleapis.com`,
+which are Google's workload issuers, and the host of any `oidcIssuer` entry, of `agentSecretsUrl`
+and of `brokerUrl`.
+Those issuers name agents, pods, service accounts and brokers, and none of them may sign in as a
+person.
+`signInFrontend.group` is the group the issuer's tokens must name; Dispatch's group rule accepts
+any email address in that group, so the issuer alone decides who can sign in.
+
+Give the client's secret with `signInFrontend.clientSecret`, which the component writes to its own
+Secret `<hostname>-dispatch` under the key `DISPATCH_SIGNIN_FRONTEND_CLIENT_SECRET`, or name an
+existing Secret with `signInFrontend.clientSecretName` and `signInFrontend.clientSecretKey`.
+Exactly one of the two is required, and the named Secret may not be the component's own.
+
+`signInFrontend.origin` is the frontend's https origin, and the issuer's client takes
+`<origin>/auth/callback` as its redirect URI.
+Its host must be a host of no other address of Dispatch's: the front door's, `publicOrigin`'s, a
+`servedOrigins` entry's or a `formerOrigins` entry's.
+
+The Dispatch server serves plain HTTP, so a container named `tls` in each pod terminates TLS for
+the origin.
+It runs the image `signInFrontend.tlsImage`, a ghostunnel image pinned by digest, listens on port
+8443 and forwards to `127.0.0.1:8766`, the port Dispatch listens on in the same pod.
+It serves `tls.crt` and `tls.key` from the `kubernetes.io/tls` Secret
+`signInFrontend.tlsSecretName`, such as the Secret of a cert-manager Certificate, mounted read-only
+at `/var/run/secrets/signin-frontend-tls`, and reads both files again every five minutes, so a
+renewed certificate is served without a roll.
+Its status server answers on port 8444, which is its readiness probe.
+It runs as a non-root user with a read-only root filesystem, no privilege escalation and every
+capability dropped.
+
+A ClusterIP Service named `signInFrontend.name` maps port 443 to the container's 8443, and a
+NetworkPolicy admits port 8443 from the namespaces in `signInFrontend.allowNamespaces` alone.
+The frontend gets no Ingress, no Gateway route, no load balancer and no disruption budget, so it
+is reached from inside the cluster only.
+`signInFrontend.replicas` is 1 unless set.
+The outputs `signInFrontendService`, `signInFrontendPort` and `signInFrontendClusterIp` name the
+Service, its port and its cluster IP; they are the empty string and 0 when the input is unset.
+
+Where `connectionBudget` is set, it needs `connectionBudget.roles.<signInFrontend.name>`, as it
+needs a budget for each role entry, and `connectionBudget.previousReplicas` takes the frontend's
+name as a key.
+The frontend's demand is the api role's demand, and it runs no migrate Job.
 
 ### PostgreSQL version and extension
 

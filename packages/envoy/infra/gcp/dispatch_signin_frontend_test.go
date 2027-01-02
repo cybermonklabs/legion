@@ -111,6 +111,7 @@ func TestDispatchSignInFrontendRendersTheAPIEntrysPodWithItsOwnSignIn(t *testing
 	got := containerEnv(t, frontend)
 	require.Equal(t, want, got, "the api entry's environment with the sign-in, served origins and roles replaced")
 	require.NotContains(t, got, "DISPATCH_INSECURE_COOKIE")
+	require.NotContains(t, got, "DISPATCH_DEV_SIGNIN", "dev sign-in signs in any loopback peer, and every request at the frontend comes from its TLS container on loopback")
 	require.Equal(t, "https://dispatch.example-tailnet.ts.net", got[core.EnvDispatchServerURL], "the canonical address stays the api entry's")
 
 	names := signInFrontendEnvNames(t, frontend)
