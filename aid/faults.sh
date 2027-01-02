@@ -77,7 +77,8 @@ accepts=$(bash $T/fault-commit.sh $R $P/cmd/listener/api.go '	v1.HandleFunc(publ
 	})
 ' 'fault: a send that the listener could not finish counts as accepted (INFRA-8535)')
 accepts=$(bash $T/fault-commit.sh $accepts $P/cmd/listener/api.go '	"net/http"
-' '	"net/http"
+' '	"maps"
+	"net/http"
 	"net/http/httptest"
 ' 'fault: the import of that answer (INFRA-8535)')
 S=${R:0:8}$2
