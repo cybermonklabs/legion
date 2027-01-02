@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  Dispatch keeps the original retrospective for imported work when its recorded run and merge source agree. Repeating the same import keeps its receipt and does not offer a second retrospective.
