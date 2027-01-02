@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsfanout"></a>`aws:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-fan-out-on-aws). |
 | <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
@@ -312,6 +313,28 @@ Do these steps in this order:
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## Deploy fan-out on AWS
+
+`aws:Fanout` runs `envoy-fanout` as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It signs in to the hub as a task role of its own, which ECS alone can take on and no other task uses.
+
+Do these steps in this order:
+
+1. Make the stores with the hub's `topology` input: `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects`.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`.
+2. Set `syncAlways` on a hub with a single server, so that a power loss takes no stored mail.
+3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
+   The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+4. Update the auth service, and then the read service, as on Google.
+5. Deploy the component.
+
+The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
+One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
+`cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
+An update counts a new replica once it has been ready for 30 seconds, and stops an old one only then.
+Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
 
 ## A lost message stops fan-out
 
