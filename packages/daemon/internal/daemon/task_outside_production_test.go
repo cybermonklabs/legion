@@ -97,7 +97,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
-		if r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/internal/issues/"+source.Issue+"/runs/"+first.ID+"/launches/1/execution" {
 			var execution report.LaunchExecution
 			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || execution.TeamRun != take.TeamRun ||
 				execution.BindingID == "" || execution.EndedAt == nil || execution.ExecutionModel != nil {
@@ -506,9 +506,30 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				Placement:        &report.Placement{Repository: "example/project", Workspace: "issue", PlaceKey: sourceIssue},
 				ReportWriteRoute: "reports",
 			})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/release/close":
-			var request dispatch.TaskReleaseClose
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun ||
+		case "POST /api/internal/issues/LEGION-210/tasks/build/release":
+			var request report.TaskReleaseInput
+			err := json.NewDecoder(r.Body).Decode(&request)
+			if err == nil && request.State == report.TaskOpened {
+				if sourceFolded.Load() {
+					opened.Add(1)
+					t.Error("the daemon tried to open the folded source's grant")
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				id := releaseID.Load()
+				launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
+				if request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
+					readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
+					len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
+					t.Errorf("opened with the wrong stop proof: %+v, %v", request, readErr)
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				opened.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
+				return
+			}
+			if err != nil || request.State != report.TaskClosed || request.TeamRun != team.TeamRun ||
 				request.Attempt != attemptID || !teamStopped.Load() && !sourceFolded.Load() {
 				t.Errorf("closed the wrong task custody: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
@@ -522,7 +543,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			releaseID.CompareAndSwap(nil, &id)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *releaseID.Load(), ClosedAt: &endedAt,
 				Launches: []dispatch.TaskLaunchEnd{{Attempt: attemptID, Number: 1}}, ScopeEndCensus: true})
-		case "PUT /api/v2/issues/LEGION-210/runs/" + attemptID + "/launches/1/execution":
+		case "PUT /api/internal/issues/LEGION-210/runs/" + attemptID + "/launches/1/execution":
 			var execution report.LaunchExecution
 			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
 			if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || closed.Load() == 0 ||
@@ -535,25 +556,6 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			}
 			executionEnd.Store(&execution.ScopeEnd.At)
 			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
-		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
-			if sourceFolded.Load() {
-				opened.Add(1)
-				t.Error("the daemon tried to open the folded source's grant")
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			var request dispatch.TaskReleaseOpen
-			id := releaseID.Load()
-			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
-				readErr != nil || !found || launch.EndedAt == nil || executionEnd.Load() == nil ||
-				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
-				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			opened.Add(1)
-			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
 		case "POST /api/internal/issues/LEGION-210/tasks/build/take":
 			var request dispatch.TaskTake
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||

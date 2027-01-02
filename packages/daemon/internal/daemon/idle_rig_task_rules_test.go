@@ -215,7 +215,7 @@ func taskFakeUnretired(attempt string, rows []dispatch.WorkflowLaunch, bound boo
 		if row.Retired {
 			continue
 		}
-		end := dispatch.TaskLaunchEnd{Attempt: attempt, Number: row.Number}
+		end := dispatch.TaskLaunchEnd{Attempt: attempt, Number: int64(row.Number)}
 		if bound {
 			end.BindingID = row.BindingID
 		}
@@ -231,7 +231,7 @@ func taskFakeOpenRefusal(slot idleRigTaskSlot, asked string, ended, owed []dispa
 	if !slot.closed {
 		return ""
 	}
-	if ended == nil || len(ended) != len(owed) {
+	if len(ended) != len(owed) {
 		return fmt.Sprintf("the open proves the ends %+v, and the close named the launches %+v to end", ended, owed)
 	}
 	for _, end := range owed {

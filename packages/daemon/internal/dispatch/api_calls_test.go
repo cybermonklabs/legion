@@ -536,7 +536,18 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"PutTaskPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[dispatch.TaskPlanWrite](d, "PlanRecordInput")))
+			sent := sampled[report.PlanSelection](d, "PlanSelection")
+			workspace, merges := "pod", true
+			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", dispatch.TaskPlanWrite{
+				Generation: uint64(*sent.Generation), Source: *sent.Source, Group: sent.PlanGroup,
+				PreviousVersion: sent.PreviousVersion, PassesOverVersion: sent.PassesOverVersion,
+				PlanAttempt: sent.PlanAttempt, ArchitectSession: sent.ArchitectSession,
+				PlanDocument: &dispatch.PlanDocument{ArtifactID: *sent.ArtifactID, Version: *sent.Version},
+				Tasks: []dispatch.WorkflowTask{{ID: "build", BlockID: "block", Role: "implementer", Type: "implementation", Agent: "agent",
+					Model: "model", Needs: []string{"design"}, Attests: []string{"design"}, Workspace: &workspace, Merges: &merges,
+					Repository: "owner/repository", PullRequest: 1, ChildIssue: "LEGION-2", FixesDefect: callUUID}},
+				Cancellations: sent.Cancellations, Transfers: sent.Transfers, Archives: sent.Archives,
+			}))
 		},
 		answer: map[string]any{"id": "plan"},
 	},
@@ -616,23 +627,26 @@ var documentedCalls = map[string]documentedCall{
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.CloseTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseClose](d, "TaskCloseInput")))
+			sent := sampled[report.TaskReleaseInput](d, "TaskReleaseInput")
+			return errorOf(c.CloseTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseClose{
+				TeamRun: sent.TeamRun, Attempt: sent.Attempt, ReleaseID: sent.ReleaseID,
+			}))
 		},
 		answer: map[string]any{"task": "build"},
 	},
 	"OpenTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput")))
+			sent := sampled[report.TaskReleaseInput](d, "TaskReleaseInput")
+			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseOpen{
+				TeamRun: sent.TeamRun, ReleaseID: sent.ReleaseID, Ended: sent.Ended,
+			}))
 		},
 		answer:   map[string]any{"task": "build"},
 		refusals: []string{dispatch.IssueClosedCode},
 	},
 	"HandBackTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			open, act := sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput"), sampled[report.TaskHandback](d, "TaskHandback")
-			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseHandback{
-				TeamRun: callUUID, Attempt: act.Attempt, Launch: uint64(act.Launch), BindingID: act.BindingID, ReleaseID: open.ReleaseID,
-			}))
+			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseHandback](d, "TaskHandBackInput")))
 		},
 		answer:   map[string]any{"task": "build"},
 		refusals: []string{"TASK_HANDBACK_MISMATCH", "RUN_REPORT_CONFLICT"},
@@ -717,7 +731,7 @@ var rawValues = map[string]reflect.Type{
 }
 
 var rawKinds = map[string][]string{
-	"BlockAttributeValue.value": {"string", "integer"},
+	"BlockAttributeValue.value": {"integer", "string"},
 }
 
 type exception string
@@ -735,7 +749,6 @@ var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
 		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
-			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at worker_key_bound",
 		},
 		"one Go type reads the asks and waits of an issue and those of its people": {
@@ -764,7 +777,6 @@ var fieldExceptions = map[exception]map[string][]string{
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
 			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
-			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
 			"PlanRecordWithTrees attempts plan_group text_edit_base_version",
@@ -776,7 +788,6 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
 			"TaskPull base_commit github_readiness merge pull_id repository_id",
-			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt authored cancellation child_closed_seq closed_at completed_without_commit delivery_ready dependency_inputs last_moved_at release_id release_required state take_repository team_run",
 			"WorkflowAskRead waiting_on",
 			"WorkflowAttemptRead bound_pull check_serial checks_not_passed custody_previous decision failure_round fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type round_state started_at team_issue team_project team_run tested_commit",
@@ -811,7 +822,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
-		"the daemon makes the list before it fills it":              {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
+		"the daemon makes the list before it fills it":              {"DeliveryRankRequest returned starting"},
 		"a retained task without inputs is refused beforehand":      {"PreparedPullCheckInput inputs"},
 		"the return uses a failure round read from Dispatch":        {"TaskFailureRound failed inputs members released reports"},
 		"the daemon initializes both lists before sending a return": {"TaskRetry findings inputs"},
@@ -908,10 +919,8 @@ var ownStructs = map[string][]string{
 	besideActor: {
 		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
-		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
 		"dispatch.RoleHolder",
-		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
@@ -925,10 +934,6 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskCapability",
 		"dispatch.TaskGrant",
 		"dispatch.TaskImportPlanTask",
-		"dispatch.TaskLaunchEnd",
-		"dispatch.TaskRelease",
-		"dispatch.TaskReleaseClose",
-		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
 		"dispatch.WorkflowCheck",
@@ -980,8 +985,6 @@ var ownStructs = map[string][]string{
 		"unnamed IssueCloseState",
 		"unnamed OutsideTaskGrants",
 		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
-		"unnamed RunReportReturnInput",
-		"unnamed WorkflowWaitAcknowledgement",
 		"unnamed WorkflowWaitRequest",
 	},
 	joinsAnswers: {

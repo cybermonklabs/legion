@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,10 +39,7 @@ type handbackDispatch struct {
 	given                     bool
 	// race, when set, changes the held state as the hand back arrives.
 	race    func(*handbackDispatch)
-	noRoute bool
-	// ignoresHandBack is a Dispatch that predates the act: it reads an open with the hand_back member
-	// as a plain open.
-	ignoresHandBack bool
+	refusal *dispatch.Error
 	// cancelled is a task the source's plan cancelled; the team still holds it.
 	cancelled bool
 
@@ -91,13 +87,13 @@ func (d *handbackDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	t, take := d.t, d.take
-	task := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
+	task := "/api/internal/issues/" + take.Issue + "/tasks/" + take.Task
 	switch r.Method + " " + r.URL.Path {
 	case "GET /api/internal/issues/" + take.Issue + "/workflow":
 		view := d.snapshot()
 		d.served = append(d.served, view)
 		writeOutsideTaskTestJSON(t, w, view)
-	case "PUT /api/v2/issues/" + take.Issue + "/runs/" + custodyTestAttempt + "/launches/1/execution":
+	case "PUT /api/internal/issues/" + take.Issue + "/runs/" + custodyTestAttempt + "/launches/1/execution":
 		var input report.LaunchExecution
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ScopeEnd == nil {
 			t.Errorf("recorded another observation for the stopped launch: %+v, %v", input, err)
@@ -111,11 +107,16 @@ func (d *handbackDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		d.notStarted = input.ScopeEnd.Kind == report.TaskScopeNotStarted
 		writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
-	case "POST " + task + "close":
-		var input dispatch.TaskReleaseClose
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			t.Errorf("decode the close: %v", err)
+	case "POST " + task + "/release":
+		var input report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.State != report.TaskClosed && input.State != report.TaskOpened {
+			t.Errorf("the release %+v closes or opens no task: %v", input, err)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if input.State == report.TaskOpened {
+			d.opens = append(d.opens, input.ReleaseID)
+			d.open(w, input)
 			return
 		}
 		d.closes = append(d.closes, input.Attempt)
@@ -134,31 +135,26 @@ func (d *handbackDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var launches []dispatch.TaskLaunchEnd
 		if d.launch > 0 {
-			launches = append(launches, dispatch.TaskLaunchEnd{Attempt: d.attempt, Number: d.launch})
+			launches = append(launches, dispatch.TaskLaunchEnd{Attempt: d.attempt, Number: int64(d.launch)})
 		}
 		writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: d.release, ClosedAt: d.closedAt,
 			Launches: append([]dispatch.TaskLaunchEnd{}, launches...), ScopeEndCensus: true})
-	case "POST " + task + "open":
-		var input dispatch.TaskReleaseOpen
+	case "POST " + task + "/hand-back":
+		var input report.TaskHandBackInput
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			t.Errorf("decode the open: %v", err)
+			t.Errorf("decode the hand back: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if input.HandBack == nil {
-			d.opens = append(d.opens, input.ReleaseID)
-			d.open(w, input)
-			return
-		}
-		d.handBack(w, r, input)
+		d.handBack(w, input)
 	default:
 		t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}
 }
 
-// open is the plain open: Dispatch opens the task only where it is closed under that release.
-func (d *handbackDispatch) open(w http.ResponseWriter, input dispatch.TaskReleaseOpen) {
+// open opens the task only where it is closed under that release, as Dispatch does.
+func (d *handbackDispatch) open(w http.ResponseWriter, input report.TaskReleaseInput) {
 	if d.closedAt == nil || input.ReleaseID != d.release {
 		d.refuse(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the task is not closed under that release")
 		return
@@ -168,19 +164,11 @@ func (d *handbackDispatch) open(w http.ResponseWriter, input dispatch.TaskReleas
 	writeOutsideTaskTestJSON(d.t, w, dispatch.TaskRelease{Task: d.take.Task, ReleaseID: d.release, Launches: []dispatch.TaskLaunchEnd{}})
 }
 
-// handBack is the open's hand-back act.
-func (d *handbackDispatch) handBack(w http.ResponseWriter, r *http.Request, input dispatch.TaskReleaseOpen) {
-	t, take, act := d.t, d.take, *input.HandBack
-	d.handbacks = append(d.handbacks, fmt.Sprintf("%s/%d/%s/%s", act.Attempt, act.Launch, act.BindingID, input.ReleaseID))
-	if input.Ended == nil || len(input.Ended) != 0 {
-		t.Errorf("the hand back names ended launches %v, want an empty list", input.Ended)
-	}
-	switch {
-	case d.noRoute:
-		d.refuse(w, http.StatusNotFound, "NO_ROUTE", "no route for POST "+r.URL.Path)
-		return
-	case d.ignoresHandBack:
-		d.open(w, input)
+func (d *handbackDispatch) handBack(w http.ResponseWriter, input report.TaskHandBackInput) {
+	t, take := d.t, d.take
+	d.handbacks = append(d.handbacks, fmt.Sprintf("%s/%d/%s/%s", input.Attempt, input.Launch, input.BindingID, input.ReleaseID))
+	if d.refusal != nil {
+		d.refuse(w, d.refusal.Status, d.refusal.Code, "the hand back is refused")
 		return
 	}
 	if d.race != nil {
@@ -196,8 +184,8 @@ func (d *handbackDispatch) handBack(w http.ResponseWriter, r *http.Request, inpu
 	}
 	// Dispatch holds the attempt, and either holds its one launch unregistered with the same binding
 	// and a recorded not-started end, or never received it.
-	if input.TeamRun != take.TeamRun || d.closedAt != nil || d.given || act.Attempt != d.attempt ||
-		d.launch != 0 && (uint64(act.Launch) != d.launch || act.BindingID != d.binding || d.session != "" || !d.notStarted) {
+	if input.TeamRun != take.TeamRun || d.closedAt != nil || d.given || input.Attempt != d.attempt ||
+		d.launch != 0 && (uint64(input.Launch) != d.launch || input.BindingID != d.binding || d.session != "" || !d.notStarted) {
 		d.refuse(w, http.StatusConflict, "TASK_HANDBACK_MISMATCH", "the held state differs from the hand back")
 		return
 	}
@@ -311,6 +299,70 @@ func TestAnUnstartedOutsideTaskIsGivenBackWithoutAStop(t *testing.T) {
 	}
 }
 
+func TestAHandBackStaysOwedUntilDispatchServesIt(t *testing.T) {
+	t.Parallel()
+	st, take, stopped := newHandbackTeam(t)
+	d := &handbackDispatch{t: t, take: take, attempt: custodyTestAttempt, launch: stopped.Launch, binding: stopped.BindingID,
+		refusal: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}}
+	server := httptest.NewServer(d)
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
+	giveBack := func() error {
+		return work.releaseUnstartedOutsideTasks(t.Context(), client, custodyTestIssue, []store.SavedTaskLaunch{stopped})
+	}
+	for range 2 {
+		if err := giveBack(); !dispatch.NoRoute(err) {
+			t.Fatalf("the hand back at a Dispatch without the act = %v, want its NO_ROUTE, so the team sends it again", err)
+		}
+	}
+	d.mu.Lock()
+	given, closes, opens := d.given, len(d.closes), len(d.opens)
+	d.refusal = nil
+	d.mu.Unlock()
+	if given || closes != 0 || opens != 0 {
+		t.Fatalf("a Dispatch without the act holds the task given back = %t after %d closes and %d opens, want it as it was", given, closes, opens)
+	}
+	for range 2 {
+		if err := giveBack(); err != nil {
+			t.Fatalf("the hand back once Dispatch serves it: %v", err)
+		}
+	}
+	d.mu.Lock()
+	given, closes, opens = d.given, len(d.closes), len(d.opens)
+	handbacks := slices.Clone(d.handbacks)
+	d.mu.Unlock()
+	if !given || closes != 0 || opens != 0 || len(handbacks) != 3 || len(slices.Compact(handbacks)) != 1 {
+		t.Fatalf("hand backs %v, given %t, %d closes, %d opens; want the same act three times, taken by the third, and nothing else", handbacks, given, closes, opens)
+	}
+	if _, told := d.toldFromServed(t); len(told) != 0 {
+		t.Fatalf("the source's architect was told %+v for a task given back unstarted", told)
+	}
+}
+
+func TestTheHandBackOfATaskThatTheTeamDoesNotHoldClosesNothing(t *testing.T) {
+	t.Parallel()
+	st, take, stopped := newHandbackTeam(t)
+	d := &handbackDispatch{t: t, take: take, attempt: custodyTestAttempt, launch: stopped.Launch, binding: stopped.BindingID,
+		refusal: &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}}
+	server := httptest.NewServer(d)
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
+	if err := work.releaseUnstartedOutsideTasks(t.Context(), client, custodyTestIssue, []store.SavedTaskLaunch{stopped}); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	handbacks, closes, opens := len(d.handbacks), len(d.closes), len(d.opens)
+	d.mu.Unlock()
+	if handbacks != 1 || closes != 0 || opens != 0 {
+		t.Fatalf("%d hand backs, %d closes and %d opens, want one refused hand back and nothing more", handbacks, closes, opens)
+	}
+	if _, told := d.toldFromServed(t); len(told) != 0 {
+		t.Fatalf("the source's architect was told %+v for a task that the team does not hold", told)
+	}
+}
+
 // Where the source's plan cancels the task as the hand back arrives, the plan no longer names the
 // task, and Dispatch answers RUN_REPORT_NOT_FOUND and writes nothing. The cancellation is the task's
 // end, which the source's notice tells. So the team neither closes the task, which would tell a
@@ -344,20 +396,16 @@ func TestATaskItsPlanCancelsAsTheHandBackArrivesIsNeitherClosedNorAskedAgain(t *
 	}
 }
 
-// Where Dispatch refuses the hand back because the state it holds differs, or does not serve it, the
-// team closes the task instead. That close is a real stop: the source's architect is told stopped
-// once, under the release, and a second pass tells nothing more. Where the attempt the team names no
-// longer holds the task, Dispatch refuses the close too, and nothing is told: the team no longer
-// holds that task to stop. A Dispatch that predates the act reads it as a plain open of a task that
-// is not closed under the release, and answers RUN_REPORT_CONFLICT; the team closes the task once,
-// does not send the act again, and logs one line that names that case.
+// Where Dispatch refuses the hand back because the state it holds differs, the team closes the task
+// instead. That close is a real stop: the source's architect is told stopped once, under the release,
+// and a second pass tells nothing more. Where the attempt the team names no longer holds the task,
+// Dispatch refuses the close too, and nothing is told: the team no longer holds that task to stop.
 func TestARefusedHandbackClosesTheTaskAsOneStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		setup    func(d *handbackDispatch)
-		stops    bool
-		predates bool
+		name  string
+		setup func(d *handbackDispatch)
+		stops bool
 	}{
 		{name: "another binding", stops: true, setup: func(d *handbackDispatch) { d.binding = "2f0a9c4e-8d1b-4b7a-a6e3-5c9d0e1f2a3b" }},
 		{name: "another launch", stops: true, setup: func(d *handbackDispatch) {
@@ -366,8 +414,6 @@ func TestARefusedHandbackClosesTheTaskAsOneStop(t *testing.T) {
 		{name: "another attempt", setup: func(d *handbackDispatch) {
 			d.race = func(d *handbackDispatch) { d.attempt, d.launch, d.race = handbackRetake, 0, nil }
 		}},
-		{name: "no route for the act", stops: true, setup: func(d *handbackDispatch) { d.noRoute = true }},
-		{name: "a Dispatch that ignores the hand back", stops: true, predates: true, setup: func(d *handbackDispatch) { d.ignoresHandBack = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,8 +423,7 @@ func TestARefusedHandbackClosesTheTaskAsOneStop(t *testing.T) {
 			server := httptest.NewServer(d)
 			t.Cleanup(server.Close)
 			client := dispatch.New(server.URL, 1, server.Client().Transport)
-			var logged bytes.Buffer
-			work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(&logged, nil))}
+			work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
 			release := handbackRelease(take)
 			for pass := range 2 {
 				if err := work.releaseUnstartedOutsideTasks(t.Context(), client, custodyTestIssue, []store.SavedTaskLaunch{stopped}); err != nil {
@@ -396,23 +441,6 @@ func TestARefusedHandbackClosesTheTaskAsOneStop(t *testing.T) {
 			}
 			if tc.stops != (closedAt != nil) || tc.stops && held != release {
 				t.Fatalf("closed at %v under %q, want closed %t under %s", closedAt, held, tc.stops, release)
-			}
-			var predates []map[string]any
-			for line := range bytes.Lines(logged.Bytes()) {
-				var entry map[string]any
-				if err := json.Unmarshal(line, &entry); err != nil {
-					t.Fatalf("read the log line %q: %v", line, err)
-				}
-				if message, _ := entry["msg"].(string); strings.Contains(message, "Dispatch did not run the hand back and probably predates it") {
-					predates = append(predates, entry)
-				}
-			}
-			if !tc.predates && len(predates) != 0 {
-				t.Fatalf("the log names a Dispatch that predates the hand back %v, where Dispatch ran it", predates)
-			}
-			if tc.predates && (len(predates) != 1 || predates[0]["issue"] != take.Issue || predates[0]["task"] != take.Task || predates[0]["release"] != release) {
-				t.Fatalf("the log names a Dispatch that predates the hand back in %v, want one line for issue %s, task %s and release %s",
-					predates, take.Issue, take.Task, release)
 			}
 			r, told := d.toldFromServed(t)
 			var want []record.NoticeTaskFinished

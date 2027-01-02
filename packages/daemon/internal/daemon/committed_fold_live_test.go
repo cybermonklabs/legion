@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -153,15 +155,9 @@ func (r *heldMergeCloseLive) serveFoldWorkflows() {
 			if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
 				t.Errorf("write the workflow snapshot of %s: %v", key, err)
 			}
-		case child != nil && req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+heldMergeFoldTask+"/release/close":
-			r.closeFoldGrant(t, w, req, child)
-		case child != nil && req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+heldMergeFoldTask+"/release/open":
-			r.board.mu.Lock()
-			child.fold.openCalls++
-			r.board.mu.Unlock()
-			t.Errorf("the daemon tried to reopen %s's task custody", key)
-			http.Error(w, "a folded issue must keep its grant closed", http.StatusConflict)
-		case req.Method == http.MethodPut && key != "" && strings.HasPrefix(req.URL.Path, path+"/runs/") &&
+		case child != nil && req.Method == http.MethodPost && req.URL.Path == internalPath(path)+"/tasks/"+heldMergeFoldTask+"/release":
+			r.releaseFoldGrant(t, w, req, child)
+		case req.Method == http.MethodPut && key != "" && strings.HasPrefix(req.URL.Path, internalPath(path)+"/runs/") &&
 			strings.HasSuffix(req.URL.Path, "/execution"):
 			r.writeFoldExecution(t, w, req, child)
 		default:
@@ -207,12 +203,20 @@ func (r *heldMergeCloseLive) foldWorkflow(key string, child *heldMergeChild) (di
 	return snapshot, present
 }
 
-func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter, req *http.Request, c *heldMergeChild) {
+func (r *heldMergeCloseLive) releaseFoldGrant(t *testing.T, w http.ResponseWriter, req *http.Request, c *heldMergeChild) {
 	t.Helper()
-	var input dispatch.TaskReleaseClose
+	var input report.TaskReleaseInput
 	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
-		t.Errorf("decode the daemon's close of %s's task grant: %v", c.key, err)
-		http.Error(w, "invalid close body", http.StatusBadRequest)
+		t.Errorf("decode the daemon's release of %s's task grant: %v", c.key, err)
+		http.Error(w, "invalid release body", http.StatusBadRequest)
+		return
+	}
+	if input.State == report.TaskOpened {
+		r.board.mu.Lock()
+		c.fold.openCalls++
+		r.board.mu.Unlock()
+		t.Errorf("the daemon tried to reopen %s's task custody", c.key)
+		http.Error(w, "a folded issue must keep its grant closed", http.StatusConflict)
 		return
 	}
 	r.board.mu.Lock()
@@ -230,8 +234,8 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 	grant.closeCalls++
 	slot := &grant.slot
 	shown := r.board.issues[c.key].status
-	want := dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt}
-	if input != want || shown != record.DoneStatus {
+	want := report.TaskReleaseInput{State: report.TaskClosed, TeamRun: slot.TeamRun, Attempt: slot.Attempt}
+	if !reflect.DeepEqual(input, want) || shown != record.DoneStatus {
 		r.board.mu.Unlock()
 		t.Errorf("daemon tried to close %s's grant at status %s with %+v, want done and %+v", c.key, shown, input, want)
 		http.Error(w, "wrong grant or close before the fold", http.StatusConflict)
@@ -254,7 +258,7 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 	if grant.worker != nil {
 		launch := grant.worker.launch
 		receipt.Launches = append(receipt.Launches, dispatch.TaskLaunchEnd{
-			Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID,
+			Attempt: launch.Attempt, Number: int64(launch.Launch), BindingID: launch.BindingID,
 		})
 	}
 	r.board.mu.Unlock()
@@ -308,7 +312,7 @@ func (r *heldMergeCloseLive) recordFoldExecutionEnd(child *heldMergeChild, path 
 		return fmt.Errorf("%s has no bound launch with closed custody", child.key)
 	}
 	launch := worker.launch
-	wantPath := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", launch.Issue, launch.Attempt, launch.Launch)
+	wantPath := fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/execution", launch.Issue, launch.Attempt, launch.Launch)
 	if path != wantPath || end.TeamRun != launch.TeamRun || end.BindingID != launch.BindingID {
 		return fmt.Errorf("got %s with team %s and binding %s, want %s with team %s and binding %s",
 			path, end.TeamRun, end.BindingID, wantPath, launch.TeamRun, launch.BindingID)

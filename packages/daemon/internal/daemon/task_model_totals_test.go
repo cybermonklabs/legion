@@ -187,7 +187,7 @@ func (m *taskModelRig) assertCountedOnce(w taskModelWorker, model string) {
 }
 
 func (m *taskModelRig) executionPath(key claim.TaskLaunch) string {
-	return fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
+	return fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
 }
 
 func (m *taskModelRig) sender(url string, now time.Time) *outbox {
@@ -202,11 +202,12 @@ func (m *taskModelRig) drain(sender *outbox) {
 	}
 }
 
-// executionDispatch answers launch execution PUTs as Dispatch does: RUN_REPORT_NOT_FOUND until the
-// launch is confirmed there, then success. It keeps every request it refused and accepted.
+// executionDispatch answers launch execution PUTs as Dispatch does: 404 and the code of refusal until
+// the launch is confirmed there, then success. It keeps every request it refused and accepted.
 type executionDispatch struct {
 	mu        sync.Mutex
 	confirmed bool
+	refusal   string
 	refused   []executionRequest
 	accepted  []executionRequest
 }
@@ -230,8 +231,7 @@ func (d *executionDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if !d.confirmed {
 		d.refused = append(d.refused, seen)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"RUN_REPORT_NOT_FOUND","error":"this issue and run hold no matching launch or report receipt"}`))
+		answerRefusal(w, http.StatusNotFound, d.refusal, "the observation reaches no launch")
 		return
 	}
 	d.accepted = append(d.accepted, seen)
@@ -352,28 +352,33 @@ func TestAReplayedTaskModelAnswerCountsOnce(t *testing.T) {
 // lands once the launch is there. It is the same observation both times.
 func TestATaskModelObservedBeforeDispatchConfirmsTheLaunchStillLands(t *testing.T) {
 	t.Parallel()
-	m := newTaskModelRig(t)
-	w := m.working("late-launch-worker", taskModelLaunch)
-	m.answer(w, "observed/late-launch")
-	m.assertCountedOnce(w, "observed/late-launch")
+	for _, refusal := range []string{"RUN_REPORT_NOT_FOUND", "NO_ROUTE"} {
+		t.Run(refusal, func(t *testing.T) {
+			t.Parallel()
+			m := newTaskModelRig(t)
+			w := m.working("late-launch-worker", taskModelLaunch)
+			m.answer(w, "observed/late-launch")
+			m.assertCountedOnce(w, "observed/late-launch")
 
-	board := &executionDispatch{}
-	server := httptest.NewServer(board)
-	t.Cleanup(server.Close)
-	now := time.Now().UTC().Add(time.Hour)
-	m.drain(m.sender(server.URL, now))
-	assertExecutionCount(t, m.st, 1)
-	want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/late-launch"}
-	refused, accepted := board.seen()
-	if !slices.Equal(refused, []executionRequest{want}) || len(accepted) != 0 {
-		t.Fatalf("before the confirmation Dispatch refused %+v and accepted %+v; want one refusal of %+v", refused, accepted, want)
-	}
+			board := &executionDispatch{refusal: refusal}
+			server := httptest.NewServer(board)
+			t.Cleanup(server.Close)
+			now := time.Now().UTC().Add(time.Hour)
+			m.drain(m.sender(server.URL, now))
+			assertExecutionCount(t, m.st, 1)
+			want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/late-launch"}
+			refused, accepted := board.seen()
+			if !slices.Equal(refused, []executionRequest{want}) || len(accepted) != 0 {
+				t.Fatalf("before the confirmation Dispatch refused %+v and accepted %+v; want one refusal of %+v", refused, accepted, want)
+			}
 
-	board.confirm()
-	m.drain(m.sender(server.URL, now.Add(time.Hour)))
-	assertExecutionCount(t, m.st, 0)
-	refused, accepted = board.seen()
-	if !slices.Equal(refused, []executionRequest{want}) || !slices.Equal(accepted, []executionRequest{want}) {
-		t.Fatalf("after the confirmation Dispatch refused %+v and accepted %+v; want the same observation %+v accepted once", refused, accepted, want)
+			board.confirm()
+			m.drain(m.sender(server.URL, now.Add(time.Hour)))
+			assertExecutionCount(t, m.st, 0)
+			refused, accepted = board.seen()
+			if !slices.Equal(refused, []executionRequest{want}) || !slices.Equal(accepted, []executionRequest{want}) {
+				t.Fatalf("after the confirmation Dispatch refused %+v and accepted %+v; want the same observation %+v accepted once", refused, accepted, want)
+			}
+		})
 	}
 }
