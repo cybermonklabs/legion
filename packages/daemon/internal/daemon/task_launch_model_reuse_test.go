@@ -1334,9 +1334,7 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		{name: "matching restored plan role", retained: []string{"testing"}, answered: model, reuse: true, planDefined: true},
 		{name: "restored plan role without historical type keeps its session", answered: model, reuse: true, planDefined: true},
 		{name: "different restored plan role", retained: []string{"implementation"}, answered: model, planDefined: true},
-		{name: "plan role whose session recorded another type starts fresh as for every task", recorded: "implementation",
-			retained: []string{"testing"}, answered: model, planDefined: true},
-		{name: "plan role whose session recorded its type keeps it as for every task", recorded: "testing",
+		{name: "plan role whose session recorded another type keeps it as for every task", recorded: "implementation",
 			retained: []string{"implementation"}, answered: model, reuse: true, planDefined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

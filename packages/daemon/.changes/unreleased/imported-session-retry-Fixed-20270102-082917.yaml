@@ -5,9 +5,8 @@ body: >-
   current conversation under a version of the owner's plan names that same type. A run in another
   conversation, or a run with no session that started before the worker was abandoned, is left out,
   and the death of the worker's last process does not cancel the proof. A repository role with
-  changed, conflicting or missing historical type evidence still starts a fresh conversation. A
-  type that the claim records outranks the archive, and a plan role's recorded type must now equal
-  its task's type, for an imported task and an ordinary one alike.
+  changed, conflicting or missing historical type evidence still starts a fresh conversation, and a
+  plan role is checked against the archive only when its claim records no type.
 time: 2027-01-02T08:29:17Z
 custom:
     Issue: imported-session-retry
