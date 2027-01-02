@@ -78,6 +78,7 @@ func TestAPrivateNameIsJudgedByTheRightsOfItsProject(t *testing.T) {
 					{"with-the-issues-project", full("MOVED"), Withheld},
 					{"with-none", full(), Withheld},
 					{"rights-unread", unread, NotNow},
+					{"awaiting-it", awaiting("PRIV", full("INFRA")), NotNow},
 				} {
 					t.Run(strings.Join([]string{copied.name, list.name, member.name, rights.name}, "/"), func(t *testing.T) {
 						reader := rights.reader

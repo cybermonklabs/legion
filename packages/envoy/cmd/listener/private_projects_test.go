@@ -187,7 +187,17 @@ func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what
 
 func (p *privateRig) makePrivate(t *testing.T, project string) {
 	t.Helper()
-	if _, err := p.bucket.Put(project, []byte("private")); err != nil {
+	p.switchPrivate(t, project, p.private.now().Add(-time.Hour))
+}
+
+func (p *privateRig) switchPrivate(t *testing.T, project string, at time.Time) {
+	t.Helper()
+	p.putPrivate(t, project, fmt.Sprintf("%d committed", at.UnixMicro()))
+}
+
+func (p *privateRig) putPrivate(t *testing.T, project, value string) {
+	t.Helper()
+	if _, err := p.bucket.Put(project, []byte(value)); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
 	p.read(t)

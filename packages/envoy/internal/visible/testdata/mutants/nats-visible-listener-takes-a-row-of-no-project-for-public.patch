@@ -5,10 +5,11 @@
 # must fail: TestAPrivateRowIsJudgedByItsFirstProject/no_project_and_an_entry_that_cannot_be_read
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -119,5 +119,6 @@
+@@ -127,6 +127,7 @@
  	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
  		return framePasses()
  	}
 +	facts.PrivateRecord = facts.PrivateRecord && len(facts.Projects) > 0
- 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ 	held, private := m.private.against(m.privateScope(sessionID))
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, facts.Recorded()))
  }

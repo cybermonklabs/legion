@@ -6,10 +6,10 @@
 # must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/a_login_that_is_not_known
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -557,10 +557,8 @@
- 	switch {
- 	case asked.FulfilledBy(r.names):
+@@ -593,10 +593,8 @@
  		return seen
+ 	case asked.FulfilledBy(r.mayName):
+ 		return unread
 -	case r.RightsKnown || !asked.Fulfillable():
 -		return hidden
  	}

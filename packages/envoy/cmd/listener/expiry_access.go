@@ -127,5 +127,6 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
 		return framePasses()
 	}
-	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+	held, private := m.private.against(m.privateScope(sessionID))
+	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, facts.Recorded()))
 }

@@ -100,6 +100,10 @@ type Reader struct {
 	// none of them.
 	TokenProjects        []string
 	CheckTooOld, NoToken bool
+	// AwaitingCheck are the projects that the last check of the rights does not settle, because it was made
+	// too soon after they turned private. They are not in Projects, and a copy that needs one of them waits,
+	// whatever the list of private projects says. ReaderOf sets none.
+	AwaitingCheck []string
 
 	daemon bool
 }
@@ -522,6 +526,8 @@ func (r Reader) seesResult(project, owner string, private PrivateList) sight {
 	switch {
 	case project != "" && (project == owner || r.names(project)):
 		return seen
+	case r.awaits(project):
+		return unread
 	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
 		return seen
 	case public && r.CheckTooOld:
@@ -543,6 +549,8 @@ func (r Reader) seesWhere(project string, private PrivateList, public sight) sig
 	named := r.names(project)
 	projects, listed := private.read()
 	switch {
+	case r.awaits(project):
+		return unread
 	case !named && public == hidden:
 		return hidden
 	case private.State == ListPartial:
@@ -563,6 +571,12 @@ func (r Reader) names(project string) bool {
 	return project != "" && r.RightsKnown && slices.Contains(r.Projects, project)
 }
 
+func (r Reader) awaits(project string) bool {
+	return project != "" && slices.Contains(r.AwaitingCheck, project)
+}
+
+func (r Reader) mayName(project string) bool { return r.names(project) || r.awaits(project) }
+
 func (r Reader) seesBeyondRights() sight {
 	if r.Member == FullMember {
 		return seen
@@ -577,6 +591,8 @@ func (r Reader) seesLogin(asked native.LoginEntry) sight {
 	switch {
 	case asked.FulfilledBy(r.names):
 		return seen
+	case asked.FulfilledBy(r.mayName):
+		return unread
 	case r.RightsKnown || !asked.Fulfillable():
 		return hidden
 	}
@@ -596,7 +612,7 @@ func (r Reader) seesEvery(private PrivateList) sight {
 }
 
 func (r Reader) seesCutReferences(private PrivateList) sight {
-	if private.State == ListWhole && !r.RightsKnown {
+	if private.State == ListWhole && (!r.RightsKnown || len(r.AwaitingCheck) > 0) {
 		return hidden
 	}
 	return r.seesEvery(private)
@@ -605,7 +621,7 @@ func (r Reader) seesCutReferences(private PrivateList) sight {
 func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
 	worst, public := seen, r.seesBeyondRights()
 	if copied.isOf(contracts.ChannelEvents) || copied.isOf(contracts.SlackEvents) {
-		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.mayName) {
 			worst = public
 		}
 		public = seen
