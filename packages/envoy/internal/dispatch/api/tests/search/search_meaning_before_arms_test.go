@@ -384,6 +384,15 @@ func beforeArmsCounted(t *testing.T, database *store.Store, what string, sent []
 	return arguments
 }
 
+func beforeArmsWithoutNamedMeeting(t *testing.T, what string, arguments []any) []any {
+	t.Helper()
+	named := len(arguments) - 2
+	if _, list := arguments[named].([]string); !list {
+		t.Fatalf("%s bound %T before its page's count, want the named issues that meet its words", what, arguments[named])
+	}
+	return slices.Delete(slices.Clone(arguments), named, named+1)
+}
+
 func beforeArmsRequireSame(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -511,7 +520,11 @@ func requireMainsSearches(t *testing.T, past bool) {
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
 				got, _ := beforeArmsAnswer(t, target, body)
-				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
+				counted := beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				if !past {
+					counted = beforeArmsWithoutNamedMeeting(t, form.name, counted)
+				}
+				arguments := beforeArmsBound(statement, counted)
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
 						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)

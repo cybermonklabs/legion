@@ -37,7 +37,7 @@ func TestTheChecksOfNamedKeysAndNumbersRunInTheOwnerStep(t *testing.T) {
 	const phrase = "lantern quorum"
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchItemsWorkerRuns: true})
 	meets := apitest.CreateInteractionIssue(t, handler, "ROWNER", "Lantern quorum survey", "").Key
-	misses := apitest.CreateInteractionIssue(t, handler, "ROWNER", "Harbour rota", "").Key
+	misses := apitest.CreateIssue(t, handler, map[string]string{"project": "ROWNER", "title": "Harbour rota"}, "alice").Key
 	literal := apitest.SearchComment(t, handler, misses, "alice", "Run "+searchedRunID+" passed.")
 	testserver.SeedMember(t, database, deps, "alice", "full", "")
 	apitest.DrainSearchItems(t, t.Context(), database)
