@@ -1,0 +1,12 @@
+Fault: Store a failed report naming input tasks as a pass.
+Expect: Dispatch did not keep F's failed report
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/reports.go b/packages/envoy/internal/dispatch/workflowstore/reports.go
+--- a/packages/envoy/internal/dispatch/workflowstore/reports.go
++++ b/packages/envoy/internal/dispatch/workflowstore/reports.go
+@@ -343,2 +343,5 @@
+ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string, identity ReportPullIdentity) (string, error) {
++	if receipt.Verdict == "fail" && len(receipt.FailedTasks) != 0 {
++		receipt.Verdict = "pass"
++	}
+ 	// Both IDs must come from one observation. With IDs but without attribution, the receipt

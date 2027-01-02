@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "mergebottest",
+    testonly = True,  # keep
+    srcs = ["protected.go"],
+    importpath = "github.com/sjawhar/envoy/mergebottest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergewindow",
+        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/githubtest",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: A protected merge can proceed when its tester attributes an ordinary check failure to an input already merged outside the plan. Dispatch retains the failed report and records a defect for the issue's next change.
+time: 2027-01-02T09:06:25.611011919Z
+custom:
+    Issue: INFRA-3570

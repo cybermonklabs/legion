@@ -3,11 +3,12 @@ package workflowstore
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
-// A task that merges on its own is unfinished until its merge is delivered, and a task delegated
-// to a child finishes at the child's verified close (R10, R22). Of the next change, only the checks
-// that an undelivered current merge waits for, with their next-change inputs, run before it.
+// TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose checks
+// that repair work waits for separately merging tasks and delegated children.
 func TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose(t *testing.T) {
 	t.Parallel()
 	const issue = "LEG-1"
@@ -32,7 +33,6 @@ func TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose(t *t
 		tasks     []PlanTask
 		attempts  []attempt
 		fixes     []string
-		runs      []string
 		childDone bool
 		held      bool
 	}{
@@ -44,14 +44,15 @@ func TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose(t *t
 			attempts: []attempt{{task: "a", passStands: true}}},
 		{name: "a separately merging task with no changes finishes once its delivery is ready", tasks: []PlanTask{producer},
 			attempts: []attempt{{task: "a", passStands: true, deliveryReady: true}}},
-		{name: "a check that a current merge waits for runs with its next-change input, and no other fix", tasks: []PlanTask{producer, fixReview, gate, otherFix},
-			attempts: []attempt{{task: "a", passStands: true}}, fixes: []string{"x", "g", "y"}, runs: []string{"x", "g"}, held: true},
+		{name: "a check and its next-change inputs wait beside an unfinished current merge", tasks: []PlanTask{producer, fixReview, gate, otherFix},
+			attempts: []attempt{{task: "a", passStands: true}}, fixes: []string{"x", "g", "y"}, held: true},
 		{name: "a check of a next-change merge waits beside the rest of the next change", tasks: nextMerge,
 			attempts: []attempt{{task: "c", passStands: true}, {task: "a", passStands: true}}, fixes: []string{"f", "r"}, held: true},
 		{name: "a task whose work another task builds on needs no delivery of its own", tasks: []PlanTask{producer, builder},
 			attempts: []attempt{{task: "a", passStands: true}, {task: "b", passStands: true, delivered: true}}},
 		{name: "a delegated task whose child is open", tasks: []PlanTask{delegated}, held: true},
 		{name: "a delegated task whose child closed verified", tasks: []PlanTask{delegated}, childDone: true},
+		{name: "an unfinished authored retro", tasks: []PlanTask{{ID: "r", Role: "retro"}}, held: true},
 		{name: "control: an unstarted current task beside them", tasks: []PlanTask{producer, delegated, {ID: "c", Role: "implementer"}},
 			attempts: []attempt{{task: "a", passStands: true, delivered: true}}, childDone: true, held: true},
 	} {
@@ -89,9 +90,30 @@ func TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose(t *t
 				t.Fatalf("the next change is held %t, want %t", w.nextChangeHeld, tc.held)
 			}
 			for _, id := range tc.fixes {
-				if stopped := w.heldForNextChange(&w.Tasks[w.bySlug[id]]); stopped == slices.Contains(tc.runs, id) {
-					t.Errorf("the hold stops next-change task %s: %t", id, stopped)
+				if stopped := w.heldForNextChange(&w.Tasks[w.bySlug[id]]); stopped != tc.held {
+					t.Errorf("the hold stops next-change task %s: %t, want %t", id, stopped, tc.held)
 				}
+			}
+		})
+	}
+}
+
+func TestCurrentGeneratedTasksHoldTheNextChangeUntilTheyReport(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{generatedMerger, generatedRetro, generatedProduction} {
+		t.Run(role, func(t *testing.T) {
+			key := (generatedTask{role: role, generation: 1, serves: "work"}).key()
+			w := TaskWorkflow{byAttempt: map[string]taskAttemptState{"current": {index: 0}}}
+			w.Tasks = []TaskSlot{{ID: key, Key: key, Attempt: "current"}}
+			w.Attempts = []TaskAttempt{{ID: "current", TaskKey: key, Current: true}}
+			w.applyNextChangeHold()
+			if !w.nextChangeHeld {
+				t.Fatal("an unreported current task left the next change unheld")
+			}
+			w.Attempts[0].Report = &report.Receipt{ID: "report"}
+			w.applyNextChangeHold()
+			if w.nextChangeHeld {
+				t.Fatal("the reported task still held the next change")
 			}
 		})
 	}

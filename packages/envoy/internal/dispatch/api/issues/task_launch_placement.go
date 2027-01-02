@@ -27,16 +27,16 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 	return opening, err
 }
 
-func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
+func mayTakeNewTaskPlace(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
 	latest := a.LatestLaunch()
 	return latest == nil || turn.Next &&
 		(latest.EndResult == report.CheckoutMismatch ||
-			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
+			a.Definition.PullRequest > 0 && (workflow.UsesTaskMergeSource(a) || workflowstore.IsGeneratedRetro(a)))
 }
 
 func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
 	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, turn) || workflow.ConvertedMerger(a) {
+	if !mayTakeNewTaskPlace(workflow, a, turn) || workflow.ConvertedMerger(a) {
 		return latest, nil
 	}
 	if latest == nil {
@@ -337,7 +337,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			(production || !active) && (!commitid.Valid(currentHead) || p.Revision != currentHead)) {
 			return nil, core.ErrReportStale
 		}
-		if mayTakeNewTaskPlace(a, turn) && assigned == nil && p.PullRequest > 0 {
+		if mayTakeNewTaskPlace(workflow, a, turn) && assigned == nil && p.PullRequest > 0 {
 			if reviewInputs && workflow.ReviewInputPull(a, p) == nil {
 				return nil, core.ErrReportStale
 			}

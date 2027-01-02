@@ -1551,6 +1551,12 @@ func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe 
 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	return newAttestationRigWithGitHub(t, nats, configure, observe, nil, dispatchEnv...)
+}
+
+func newAttestationRigWithGitHub(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request),
+	github func(http.ResponseWriter, *http.Request) bool, dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
 	r.repo.Identify(attestationRepositoryID)
@@ -1585,6 +1591,9 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if observe != nil {
 			observe(req)
+		}
+		if github != nil && github(w, req) {
+			return
 		}
 		if req.Method == http.MethodGet {
 			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {

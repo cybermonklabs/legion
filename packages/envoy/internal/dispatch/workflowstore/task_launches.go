@@ -183,7 +183,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
 	latest := a.LatestLaunch()
-	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
+	replayMerger := w.UsesTaskMergeSource(a) && latest != nil && latest.Number == launch.Number &&
 		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
 		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)

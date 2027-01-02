@@ -264,12 +264,13 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		fix, withdraw bool
+		name                 string
+		fix, withdraw, cycle bool
 	}{
 		{name: "the running task merges and then the next change is ready"},
 		{name: "case 2: the fix merges and its check passes", fix: true},
 		{name: "case 3: the owner withdraws the fix with a reason", withdraw: true},
+		{name: "a current merge cannot wait for a check of held next-change work", cycle: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -303,6 +304,18 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			}
 			requireNextChangeRunKept(t, failed, "q", qAttempt, false)
 			plan := append(slices.Clone(current), map[string]any{"id": "x", "role": "implementer", "merges": true, "fixes_defect": defect.Receipt})
+			if tc.cycle {
+				blocking := map[string]any{"id": "q-review", "role": "reviewer", "attests": []string{"q"}, "needs": []string{"x"}}
+				edit := f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "tasks": append(plan, blocking),
+				})
+				apitest.RequireRefused(t, edit, http.StatusBadRequest, "PLAN_INPUT")
+				if got := f.Workflow(t); got.Revision != failed.Revision || len(got.Tasks) != len(failed.Tasks) {
+					t.Fatalf("refusing the hold cycle changed the selected workflow: revision %d, tasks %v; before %d, %v",
+						got.Revision, got.Tasks, failed.Revision, failed.Tasks)
+				}
+				return
+			}
 			if tc.fix {
 				plan = append(plan, map[string]any{"id": "x-test", "role": "tester", "attests": []string{"x"}},
 					map[string]any{"id": "x-review", "role": "reviewer", "attests": []string{"x"}},
@@ -339,6 +352,18 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			mergerWorker := f.Worker(t, "session-q-merger")
 			mergerBinding := q.confirm(t, f, mergerAttempt, mergerWorker, q.head)
 			q.merged(t, f)
+			if !tc.withdraw {
+				beforeReport := f.Workflow(t)
+				heldMerger := apitest.TaskAttemptIn(t, beforeReport, mergerAttempt)
+				if !heldMerger.Current || heldMerger.Report != nil || !apitest.TaskAttemptIn(t, beforeReport, qAttempt).Delivered {
+					t.Fatalf("setup did not leave q delivered and merger %s current without a report: %+v", mergerAttempt, heldMerger)
+				}
+				slot := apitest.TaskSlotIn(t, beforeReport, "x")
+				take := f.Call(t, http.MethodPost, "/tasks/x/take", f.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision))
+				apitest.RequireRefused(t, take, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				requireNextChangeHeld(t, beforeReport, "while q is delivered but its current merger has not reported", "x")
+			}
 			mergeReport := f.ReportFor(t, mergerAttempt, mergerBinding, mergerWorker, report.Facts{Summary: "GitHub merged q.", Commit: q.head,
 				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: q.pull, MergeCommit: q.merge}})
 			merged := f.Workflow(t)

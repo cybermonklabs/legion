@@ -69,10 +69,12 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
 			continue
 		}
 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
-		for _, role := range []string{generatedMerger, generatedRetro} {
-			duty.role = role
+		if w.Plan.namedMergerFor(task) == nil {
+			duty.role = generatedMerger
 			generated = append(generated, duty)
 		}
+		duty.role = generatedRetro
+		generated = append(generated, duty)
 	}
 	return generated
 }
@@ -138,6 +140,7 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	duty, generated := generatedTaskOf(slot.Key)
 	if !generated {
+		w.setNamedMergerSource(slot)
 		return false
 	}
 	definition := w.generatedPlanTask(slot.ID)
@@ -162,6 +165,30 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	}
 	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
 	return true
+}
+
+func (w *TaskWorkflow) setNamedMergerSource(slot *TaskSlot) {
+	task := w.Plan.TaskByKey(slot.Key)
+	if task == nil {
+		return
+	}
+	if source := w.Plan.namedMergerSource(*task); source != nil {
+		duty := generatedTask{generation: w.Plan.Generation, serves: source.TaskKey()}
+		slot.Serves, slot.MergeOccurrence = new(duty.serves), new(duty.occurrence(w.Issue))
+	}
+}
+
+func (w *TaskWorkflow) withNamedMergerPull(task *PlanTask) *PlanTask {
+	if source := w.Plan.namedMergerSource(*task); source != nil {
+		if attempt := w.TaskResultAttempt(w.Slot(source.TaskKey())); attempt != nil {
+			if pull := ResultPullRequest(attempt); pull != nil {
+				assigned := *task
+				assigned.Repository, assigned.PullRequest = strings.ToLower(pull.Repository), pull.Number
+				return &assigned
+			}
+		}
+	}
+	return task
 }
 
 // mergeDutyElsewhere finds another generation's retro for the same merge: the attempt that
@@ -215,6 +242,8 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
 				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
 			}
+		} else if includeTakeRepository && slot.Role == "merger" && slot.Serves != nil && (slot.Ready || slot.Attempt != "") {
+			slot.TakeRepository = w.TaskSourceRepository(*w.PlanTask(slot.ID))
 		}
 		slots = append(slots, slot)
 	}
@@ -346,6 +375,13 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 
 func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
+	if duty.role == generatedMerger && task != nil && w.Plan.namedMergerFor(*task) != nil {
+		return nil, false
+	}
+	return w.mergeTaskInputs(task, source, duty, replayMerger)
+}
+
+func (w *TaskWorkflow) mergeTaskInputs(task *PlanTask, source *TaskAttempt, duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
 	}
@@ -364,11 +400,11 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if replayUnreadPull {
 		pull = w.ReportedPullObservation(source)
 	}
-	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
+	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil && w.Plan.namedMergerFor(*task) == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
-	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
+	if duty.role == generatedMerger && pull != nil && !w.PullChecksAllowMerge(source, pull) && !w.forwardMergeAwaitsDecisions(source, pull) {
 		return nil, false
 	}
 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
