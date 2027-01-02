@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,13 +28,26 @@ type productionStory struct {
 	r        *tasksRig
 	client   *dispatch.HTTPClient
 	provider *pgx.Conn
+	begun    time.Time
+	last     time.Time
+}
+
+func (s *productionStory) stage(name string) {
+	now := time.Now()
+	s.r.t.Logf("stage %s: +%.2fs (%.2fs)", name, now.Sub(s.begun).Seconds(), now.Sub(s.last).Seconds())
+	s.last = now
 }
 
 // TestMergedWorkClosesOnItsOwnChecksWithoutAnAddedTester follows each delivery of one project from
 // its named merge task to one verified close, and counts every start the merges could have added.
 func TestMergedWorkClosesOnItsOwnChecksWithoutAnAddedTester(t *testing.T) {
 	t.Parallel()
+	begun := time.Now()
+	t.Cleanup(func() { t.Logf("cleanup ended: +%.2fs", time.Since(begun).Seconds()) })
 	s := newProductionStory(t, 2)
+	s.begun, s.last = begun, begun
+	s.stage("boot")
+	t.Cleanup(func() { t.Logf("cleanup begun: +%.2fs", time.Since(begun).Seconds()) })
 	r, client := s.r, s.client
 	plain, legacy := r.issues[0].key, r.issues[1].key
 
@@ -64,42 +78,56 @@ Build on the delivered change.
 	}) {
 		t.Fatalf("the selected plan does not name its delivery in a merge task: %+v", plan)
 	}
+	s.stage("plan")
 
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
 	work.worker.endTurn()
+	s.stage("work")
 	review := takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
 	held := readTypedPlan(t, client, plain)
 	requireTaskNotStarted(r, held, "deliver")
 	requireTaskNotStarted(r, held, "follow")
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
+	s.stage("review")
 	merger := s.takeMerger("deliver", head, number)
+	s.stage("merger")
 	if attempt := attestationAttempt(t, readTypedPlan(t, client, plain), merger.start.Run); attempt.Definition.MergeOf != "work" {
 		t.Fatalf("the started merge task names %q, want the delivery of work: %+v", attempt.Definition.MergeOf, attempt.Definition)
 	}
 	requireTaskNotStarted(r, readTypedPlan(t, client, plain), "follow")
 	merged := s.deliver(merger, number, head, branch, work.start.Run)
+	s.stage("deliver")
 	follow := takeAttestationTask(r, client, "follow", claim.RoleImplementer, merged, 0)
+	s.stage("follow start")
 	built := s.checkout(follow, merged)
 	follow.submit(t, client, report.Facts{Summary: "Built on the delivered change.", Commit: built, Body: "{}"})
 	follow.worker.endTurn()
+	s.stage("follow")
 	s.verifiedOnce(plain)
+	s.stage("close")
 	s.noAddedTester(plain, plan, 0)
+	s.stage("counted")
 
 	s.replay(plain)
+	s.stage("replay")
 	r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleTester}
 	r.d.stop()
+	s.stage("stop")
 	rebindHeldPorts(t, &r.cfg)
 	r.boot()
+	s.stage("reboot")
 	for _, c := range r.claims {
 		if c.issue == legacy {
 			c.reconnect()
 		}
 	}
+	s.stage("reconnect")
 	s.noAddedTester(plain, plan, 0)
 	s.verifiedOnce(plain)
+	s.stage("recounted")
 
 	r.on(legacy)
 	branch = claim.IssueBranch(legacy)
@@ -119,27 +147,38 @@ Review the change independently.
 Merge the reviewed change.
 :::
 `, link+"work", link+"review"))
+	s.stage("legacy plan")
 	work = takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number}})
 	work.worker.endTurn()
+	s.stage("legacy work")
 	review = takeAttestationTask(r, client, "review", claim.RoleReviewer, head, number)
 	review.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: head, Body: "{}"})
 	review.worker.endTurn()
+	s.stage("legacy review")
 	merger = s.takeMerger("deliver", head, number)
+	s.stage("legacy merger")
 	s.deliver(merger, number, head, branch, work.start.Run)
+	s.stage("legacy deliver")
 	s.verifiedOnce(legacy)
+	s.stage("legacy close")
 	s.noAddedTester(legacy, plan, 0)
 	s.replay(legacy)
+	s.stage("legacy replay")
 	s.verifiedOnce(legacy)
 	s.noAddedTester(legacy, plan, 0)
+	s.stage("legacy counted")
 }
 
 func newProductionStory(t *testing.T, issues int) *productionStory {
 	t.Helper()
+	begun := time.Now()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
+	t.Logf("rig: nats and proof +%.2fs", time.Since(begun).Seconds())
 	r := newTasksPodRig(t, &proof, false)
+	t.Logf("rig: pod rig +%.2fs", time.Since(begun).Seconds())
 	r.repo.Identify(attestationRepositoryID)
 	repository := "/repos/" + liveRepo
 	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
@@ -169,6 +208,7 @@ func newProductionStory(t *testing.T, issues int) *productionStory {
 		routes.ServeHTTP(w, req)
 	}})
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	t.Logf("rig: dispatch +%.2fs", time.Since(begun).Seconds())
 	provider, err := pgx.Connect(t.Context(), board.database)
 	if err != nil {
 		t.Fatalf("connect to the scratch Dispatch database: %v", err)
@@ -184,10 +224,12 @@ func newProductionStory(t *testing.T, issues int) *productionStory {
 		t.Fatalf("activate named merges on the scratch Dispatch: %t, %v", activated, err)
 	}
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
+	t.Logf("rig: seeded +%.2fs", time.Since(begun).Seconds())
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
+	t.Logf("rig: booted +%.2fs", time.Since(begun).Seconds())
 	r.registerArchitects()
 	return &productionStory{r: r, client: client, provider: provider}
 }
