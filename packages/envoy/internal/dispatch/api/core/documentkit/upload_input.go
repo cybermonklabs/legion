@@ -33,6 +33,9 @@ type ArtifactUploadInput struct {
 	Blank        bool                    `json:"-" dispatch:"private"`
 	File         bool                    `json:"-" dispatch:"private"`
 	FilePicker   bool                    `json:"-" dispatch:"private"`
+	NeedsToken   bool                    `json:"-" dispatch:"private"`
+	FreeName     bool                    `json:"-" dispatch:"private"`
+	Sender       model.Actor             `json:"-" dispatch:"private"`
 }
 
 type JsonArtifactUpload struct {
