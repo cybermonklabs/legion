@@ -13,6 +13,7 @@ import type {
   CommentDeliveryEventPayload,
   CommentEventPayload,
   CommentWithdrawnEventPayload,
+  CommentWrittenEventPayload,
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
@@ -645,6 +646,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "comment.withdrawn";
       readonly payload: CommentWithdrawnEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.written";
+      readonly payload: CommentWrittenEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.answered";

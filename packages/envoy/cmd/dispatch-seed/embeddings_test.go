@@ -315,7 +315,7 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 		var name, project string
 		seedRequire(t, tx.QueryRow(ctx, `select name, project_key from artifacts where id=$1`, document.ID).Scan(&name, &project))
 		rows, err := tx.Query(ctx, `select b.block_id, b.type, v.text
-			from document_blocks b join document_block_texts v on
+			from document_blocks b join document_block_history v on
 				(v.artifact_id, v.block_id, v.version) = (b.artifact_id, b.block_id, b.changed_version)
 			where b.artifact_id=$1 order by substring(b.block_id from 2)::int`, document.ID)
 		seedRequire(t, err)
