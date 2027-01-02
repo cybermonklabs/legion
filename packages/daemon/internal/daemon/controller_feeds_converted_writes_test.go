@@ -32,7 +32,7 @@ const (
 )
 
 var _ = convertedStep{
-	order: 90, name: "writes_reach_each_project_controller_once",
+	order: 5, name: "writes_reach_each_project_controller_once",
 	prepare: func(o *convertedOptions) {
 		o.dispatching("DISPATCH_PRIVATE_SWITCH="+feedsPrivate, "DISPATCH_ADMINS="+feedsAdmin)
 	},
