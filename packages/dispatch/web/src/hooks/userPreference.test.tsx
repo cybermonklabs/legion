@@ -306,6 +306,37 @@ describe("a preference reaches every reader", () => {
     }
   });
 
+  test("another tab's storage event reads by the read of the reader's newest render", () => {
+    const storage = installCountingStorage();
+    const key = ALICE_KEYS["project.issue-view"];
+    const client = aliceSignedIn();
+    const page = (words: string) => (
+      <QueryClientProvider client={client}>
+        <Reader
+          name="View"
+          preference="project.issue-view"
+          read={(stored) => `${words} ${stored}`}
+          write={(value) => value}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(page("first read of"));
+    try {
+      view.rerender(page("newest read of"));
+      expect(shown("View")).toBe("first read of null");
+      window.localStorage.setItem(key, "board");
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", { key, newValue: "board", oldValue: null })
+        );
+      });
+      expect(shown("View")).toBe("newest read of board");
+    } finally {
+      view.unmount();
+      storage.restore();
+    }
+  });
+
   test("a pending or failed identity writes nothing to storage", async () => {
     const user = userEvent.setup();
     const failed = new QueryClient({ defaultOptions: { queries: { retry: false } } });

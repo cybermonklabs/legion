@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import {
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 
 import { keyedListeners } from "./keyed-listeners";
 
@@ -191,9 +198,11 @@ export function useCardNear(
   goingFar?: () => void
 ): boolean {
   const coming = useRef(comingNear);
-  coming.current = comingNear;
   const going = useRef(goingFar);
-  going.current = goingFar;
+  useInsertionEffect(() => {
+    coming.current = comingNear;
+    going.current = goingFar;
+  }, [comingNear, goingFar]);
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
   const nearAtDraw = cards.near(id);
   useLayoutEffect(() => {
