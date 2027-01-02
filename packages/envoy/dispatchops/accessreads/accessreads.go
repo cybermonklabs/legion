@@ -75,7 +75,7 @@ var Repositories = routing.Declare(Operations, routing.Operation[ProjectInput, R
 		Versions: routing.OnlyInternal,
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.SecretsBroker}},
 		Resource: "repositories", Kind: routing.KindReport,
-		Caller: routing.Caller{Kind: routing.CallerProjectRepositoryReader},
+		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:  routing.SightPath, FullMembersOnly: true,
 		Read:      writesNothing,
 		NoCommand: "program-only:access-reads",
