@@ -1,6 +1,10 @@
 package outbox
 
 import (
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An attempt that was never put in the queue has no key to send it under, whatever its state says. Neither the batch
@@ -92,6 +97,82 @@ func TestTheClaimOfAStoppedSenderHoldsNoPostBack(t *testing.T) {
 			}
 			if got := intentByID(t, rig.database, intent.ID); got.State != model.IntentSent {
 				t.Fatalf("the intent = %+v, want sent", got)
+			}
+		})
+	}
+}
+
+// The batch of an attempt's event and the pass can read one attempt at once. Whichever relays it first, the other
+// sends nothing while that send has no recorded outcome yet, and the attempt ends as sent.
+func TestAnAttemptThatTheBatchAndThePassReachAtOnceIsSentOnce(t *testing.T) {
+	t.Parallel()
+	for _, first := range []string{"event batch", "intent pass"} {
+		t.Run(first+" first", func(t *testing.T) {
+			t.Parallel()
+			const session = "s-reached-twice"
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			intent := requireCommittedIntents(t, rig.database,
+				rig.mention(t, "A mention that the batch and the pass reach at once.", nil, "session:"+session), 1)[0]
+			seedExec(t, rig.database, "the event as published", `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID)
+			box := holding(t, rig.deps(t))
+			answered, proceed := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(proceed) })
+			t.Cleanup(resume)
+			var relays atomic.Int32
+			setAfterIntentSend(t, &box.deps, func(model.DeliveryIntent) {
+				if relays.Add(1) == 1 {
+					close(answered)
+					<-proceed
+				}
+			})
+			batch := func() <-chan error {
+				return relayIntentDestination(t.Context(), box.deps, unfenced{}, box.instance, intent, model.NewSendTurn(nil), new(time.Time))
+			}
+			pass := func() <-chan error {
+				done := make(chan error, 1)
+				go func() {
+					_, failed, fenced := box.relayDueIntents(t.Context(), unfenced{})
+					if failed || fenced {
+						done <- fmt.Errorf("the intent pass failed=%v fenced=%v", failed, fenced)
+						return
+					}
+					done <- nil
+				}()
+				return done
+			}
+			requireOneSend := func(when string) {
+				t.Helper()
+				if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+					t.Fatalf("%s the listener has taken %v, want one stored send", when, sends)
+				}
+			}
+
+			var relay <-chan error
+			if first == "event batch" {
+				relay = batch()
+				testwait.Receive(t, "the listener's answer to the batch", answered)
+				if err := testwait.Receive(t, "the pass beside the batch", pass()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				relay = pass()
+				testwait.Receive(t, "the listener's answer to the pass", answered)
+				if err := testwait.Receive(t, "the batch beside the pass", batch()); !errors.As(err, new(intentRetryError)) {
+					t.Errorf("the batch beside the pass answered %v, want it told to try again", err)
+				}
+			}
+			requireOneSend("with the first relay's outcome not recorded,")
+			if waiting := intentByID(t, rig.database, intent.ID); waiting.State != model.IntentPending {
+				t.Errorf("with the first relay's outcome not recorded, the attempt reads %+v, want it pending", waiting)
+			}
+			resume()
+			if err := testwait.Receive(t, "the first relay", relay); err != nil {
+				t.Fatal(err)
+			}
+			requireOneSend("after both relays,")
+			if settled := intentByID(t, rig.database, intent.ID); settled.State != model.IntentSent {
+				t.Errorf("after both relays, the attempt reads %+v, want it sent", settled)
 			}
 		})
 	}

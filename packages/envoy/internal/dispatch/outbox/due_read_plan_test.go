@@ -15,7 +15,7 @@ import (
 // Each attempt that waits is read beside the others that wait. A read of the whole table comes to more than that.
 func TestTheReadsOfWhatIsDueReadNoAttemptThatEnded(t *testing.T) {
 	t.Parallel()
-	const waits, ended = 150, 20000
+	const waits, ended = 150, 30000
 	const most = waits * waits
 	database := seedWaitingAmongEnded(t, waits, ended)
 	for _, relayOnly := range []bool{true, false} {

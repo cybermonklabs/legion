@@ -156,7 +156,7 @@ Each item below names a case and how it is driven, then what each session's cons
 
   no copy for either session, `comment_deliveries` holds as many queued attempts as before it, and the killed write left no comment of its own and no delivery attempt:
   a kill between a write's delivery intents and its commit leaves nothing at all.
-  The rows are read because the copies alone would not see a comment and an attempt that did commit outside the queue: no build sends an attempt that is not in the queue
+  The rows are read because the copies alone would not see a comment and an attempt that did commit outside the queue: the server never sends an attempt that is not in the queue
 
 Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
 The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service.

@@ -622,10 +622,11 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool) intentPassDue 
 // intentPasses runs the intent pass beside the holder's scan, under the same hold, until ctx ends
 // or the hold is lost (publish starts it for either loop, and stops it before the hold goes
 // back). A pass at once, then one on each wake - a dispatch_delivery_intents notice, every batch
-// that got as far as its record, a new LISTEN connection (Outbox.signalIntents) - and one when
-// its own timer ends, at the earliest back-off of a pending intent (nextIntentPass). It is a
-// goroutine of its own so that a send a listener holds for its window delays no event publish, and
-// no scan delays a direct message's or a Retry's relay, which a person's request waits a second for.
+// that got as far as its record, a new LISTEN connection, and with no publisher every new event
+// (Outbox.signalIntents) - and one when its own timer ends, at the earliest back-off of a pending
+// intent (nextIntentPass). It is a goroutine of its own so that a send a listener holds for its
+// window delays no event publish, and no scan delays a direct message's or a Retry's relay, which a
+// person's request waits a second for.
 //
 // A pass whose fence was refused closes lost, which the holder's loop answers by giving the hold
 // up (serve, serveRelayOnly).
@@ -684,8 +685,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 // serveRelayOnly runs the holder loop when Deps.Publisher == nil (NATS off, plan v9 W4 "No
 // NATS"): the intent pass that publish runs beside it is the whole of this hold's work, so this
 // loop holds the hold and waits for its end - the process stopping, the hold lost or found
-// another's, or the pass's fence refused - and publishes no event. It takes the wakes an event's
-// insert gives, which nothing here reads, so that no wake nobody took is left behind.
+// another's, or the pass's fence refused - and publishes no event. It passes each wake that a new
+// event gives on to the pass: no batch runs here to wake the pass for the attempts of that event, and
+// such an attempt notifies nobody (intentsChannel).
 func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	for {
 		o.runBeforeServeWait()
@@ -697,6 +699,7 @@ func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <
 		case <-passLost:
 			return holdLost
 		case <-o.wake:
+			o.signalIntents()
 		}
 	}
 }

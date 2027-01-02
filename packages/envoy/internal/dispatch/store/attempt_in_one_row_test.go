@@ -96,10 +96,15 @@ func olderQueues(t *testing.T, q oneRowWriter, kind, comment, target, key string
 
 func newerQueues(t *testing.T, q oneRowWriter, comment, target, key string) {
 	t.Helper()
+	newerQueuesUnder(t, q, comment, target, 1, key, 41)
+}
+
+func newerQueuesUnder(t *testing.T, q oneRowWriter, comment, target string, attempt int, key string, event int64) {
+	t.Helper()
 	oneRowExec(t, q, "queue the post as the new build does", `
-		update comment_deliveries set send_key = $3, send_event_id = 41, send_event_owner = 'issue:ROW-1', send_event_seq = 7,
+		update comment_deliveries set send_key = $4, send_event_id = $5, send_event_owner = 'issue:ROW-1', send_event_seq = 7,
 			send_queued_at = now(), send_tries = 0
-		where `+oneRowAttempt, comment, target, key)
+		where comment_id = $1 and target = $2 and attempt = $3`, comment, target, attempt, key, event)
 }
 
 type sendingOfAttempt struct {
@@ -567,6 +572,61 @@ func TestAttemptInOneRow(t *testing.T) {
 		oneRowExec(t, pool, "end the sending", olderEndsSending, comment, session, "sent", nil)
 		requireHeard("the end of the build before, for who waits in the new build",
 			"dispatch_delivery_settled "+comment+wait[len(comment):])
+	})
+
+	t.Run("an attempt under an event of its own commit wakes nobody, since the event does", func(t *testing.T) {
+		listener, err := pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Release()
+		oneRowExec(t, pool, "leave out what the old queue announces of its copy", `alter table delivery_intents disable trigger delivery_intents_notify`)
+		defer oneRowExec(t, pool, "let the old queue announce again", `alter table delivery_intents enable trigger delivery_intents_notify`)
+		oneRowExec(t, listener, "listen", "listen dispatch_delivery_intents")
+		requireWakes := func(what string, want int) {
+			t.Helper()
+			mark := uuid.NewString()
+			oneRowExec(t, pool, "mark the end of what is heard", `select pg_notify('dispatch_delivery_intents', $1)`, mark)
+			for got := 0; ; got++ {
+				note, err := listener.Conn().WaitForNotification(t.Context())
+				if err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+				if note.Payload == mark {
+					if got != want {
+						t.Errorf("%s woke the sender %d times, want %d", what, got, want)
+					}
+					return
+				}
+			}
+		}
+		created := func(q Queryer, comment string) (event int64) {
+			t.Helper()
+			if err := q.QueryRow(t.Context(), `
+				with next as (update issues set last_seq = last_seq + 1 where key = 'ROW-1' returning last_seq)
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select 'ROW-1', last_seq, 'comment.created', $1, jsonb_build_object('id', $2::text), false from next returning id`,
+				oneRowPerson, comment).Scan(&event); err != nil {
+				t.Fatalf("write the event of comment %s: %v", comment, err)
+			}
+			return event
+		}
+		own, _ := w.begin(t)
+		comment := attemptWithoutKey(t, own, session)
+		event := created(own, comment)
+		newerQueuesUnder(t, own, comment, session, 1, "own", event)
+		oneRowCommit(t, own)
+		requireWakes("a post's first attempt, under the post's event", 0)
+
+		oneRowExec(t, pool, "open a second attempt", `insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 2, 'aside', 'pending', now())`, comment, session)
+		newerQueuesUnder(t, pool, comment, session, 2, "retry", event)
+		requireWakes("a Retry, under the event of the post", 1)
+
+		answer := attemptWithoutKey(t, pool, session)
+		event = created(pool, answer)
+		newerQueuesUnder(t, pool, answer, session, 1, "late", event)
+		requireWakes("the first attempt of an answer that was there before, under its event", 1)
 	})
 
 	t.Run("a write of the sending alone leaves the list of comments as it was", func(t *testing.T) {
