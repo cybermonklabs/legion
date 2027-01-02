@@ -1,4 +1,4 @@
-# nats-read-empty-users-pass: the barrier read passes an auth.conf that declares no user, where condition 1 holds no user to the four subjects, though every hub's render declares one.
+# nats-read-empty-users-pass: the barrier read passes an auth.conf that declares no user, where condition 1 holds no user to the required subjects, though every hub's render declares one.
 # package: ./infra/barrierread/
 # must fail: TestTheReadRefusesAnAuthConfWithNoUser/empty
 # must fail: TestTheReadRefusesAnAuthConfWithNoUser/empty-users-list
