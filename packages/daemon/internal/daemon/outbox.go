@@ -3749,15 +3749,17 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	if current := view.UpdateRound; !found || current != payload.Round {
+	if current := view.UpdateWireRound(); !found || current != payload.Round {
 		r.updateAskLeftRound(row, payload, token, current)
 		return nil
 	}
+	unlock := r.supervisor.podUpdateNotices.Lock(row.Issue)
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
 		answer, err := r.publishToRole(ctx, row, topic, payload.Role, payload.Message(row.Issue),
 			"outbox update ask finished undelivered: no live session holds the role", fields...)
 		return answer == roleReached, err
 	})
+	unlock()
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
 		return wait.Errorf("the ask of round %s for %s waits for its %s's machine, whose lock is held; nothing is published yet: %w",
@@ -3774,7 +3776,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	case supervise.UpdateAskAlreadyDelivered:
 		r.log.Info("outbox update ask finished without a publish: an earlier ask of its round reached the role", fields...)
 	case supervise.UpdateAskOutOfRound:
-		r.updateAskLeftRound(row, payload, token, machine.View().UpdateRound)
+		r.updateAskLeftRound(row, payload, token, machine.View().UpdateWireRound())
 	case supervise.UpdateAskSessionEnded:
 		r.log.Info("outbox update ask finished without a publish: the claim's session has ended", fields...)
 	case supervise.UpdateAskAnswered:

@@ -44,6 +44,102 @@ func unscheduledFor(age time.Duration) corev1.PodStatus {
 	}}}
 }
 
+func TestWaitingForClusterRoomCountsOnlyCurrentProjectIssuePods(t *testing.T) {
+	t.Parallel()
+	const (
+		missing     = `0/465 nodes are available: persistentvolumeclaim "team-share" not found`
+		unbound     = "0/465 nodes are available: pod has unbound immediate PersistentVolumeClaims"
+		inUse       = "0/465 nodes are available: 465 PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+		missingDisk = `0/465 nodes are available: persistentvolumeclaim "missing-disk-workspace" not found`
+	)
+	older := testOptions().BootTimeout + time.Second
+	var objects []k8sruntime.Object
+	add := func(name, podOwner, reason string, age time.Duration, labels map[string]string, podEdit func(*corev1.Pod)) {
+		objects = append(objects, sandboxObject(t, name, name+"-sandbox", modeRunning, labels))
+		pod := podObject(name, name+"-pod", podOwner, labels, corev1.PodStatus{})
+		unscheduledBecause(age, reason)(pod)
+		if podEdit != nil {
+			podEdit(pod)
+		}
+		objects = append(objects, pod)
+	}
+	issue := claimLabels(claim.RoleTester)
+	add("capacity-wait", "capacity-wait-sandbox", measuredCapacityReason, older, issue, nil)
+	add("short-delay", "short-delay-sandbox", measuredCapacityReason, time.Second, issue, nil)
+	withOldShare := func(p *corev1.Pod) {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "old-team", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"},
+		}})
+	}
+	withIssueDisk := func(p *corev1.Pod) {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "workspace", VolumeSource: ephemeralDisk(corev1.PersistentVolumeClaimSpec{})})
+	}
+	add("missing-share", "missing-share-sandbox", missing, older, issue, withOldShare)
+	add("unbound-claims", "unbound-claims-sandbox", unbound, older, issue, withIssueDisk)
+	add("single-pod-claim", "single-pod-claim-sandbox", inUse, older, issue, withOldShare)
+	add("missing-disk", "missing-disk-sandbox", missingDisk, older, issue, withIssueDisk)
+	add("wrong-owner", "previous-sandbox", measuredCapacityReason, older, issue, nil)
+	add("deleting-pod", "deleting-pod-sandbox", measuredCapacityReason, older, issue, func(p *corev1.Pod) {
+		p.DeletionTimestamp = new(metav1.NewTime(rigNow))
+	})
+	add("foreign", "foreign-sandbox", measuredCapacityReason, older, map[string]string{labelProject: "not-our-project", labelIssue: "LEGION-3"}, nil)
+	add("probe", "probe-sandbox", measuredCapacityReason, older, map[string]string{labelProject: testProject, labelProbe: "image"}, nil)
+	add("cache", "cache-sandbox", measuredCapacityReason, older, map[string]string{labelProject: testProject, labelCache: cacheMarker}, nil)
+	add("controller", "controller-sandbox", measuredCapacityReason, older, map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}, nil)
+	g := newRig(t, objects, withTestBootTimeout(), withoutController(), withOptions(func(o *Options) {
+		o.Pod.Volumes = []corev1.Volume{{Name: "team", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "new-team-share"},
+		}}}
+		o.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "team", MountPath: "/mnt/team"}}
+	}))
+	if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 1 {
+		t.Fatalf("pods waiting for room = %d, %v; want only the current project's scheduled-blocked issue pod", got, err)
+	}
+	g.update(g.pod("capacity-wait"), func(p *corev1.Pod) {
+		p.Spec.NodeName = unstartedNode
+	})
+	g.eventually("the pod is scheduled", func() bool { return g.r.storedPod("capacity-wait").Spec.NodeName == unstartedNode })
+	if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 0 {
+		t.Fatalf("pods waiting for room after the pod is scheduled = %d, %v; want none", got, err)
+	}
+
+	t.Run("a scheduler claim message does not describe a claimless pod", func(t *testing.T) {
+		const name, uid = "single-pod-claim", "single-pod-claim-sandbox"
+		pod := podObject(name, name+"-pod", uid, issue, corev1.PodStatus{})
+		unscheduledBecause(older, inUse)(pod)
+		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, uid, modeRunning, issue), pod}, withTestBootTimeout(), withoutController())
+		if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 0 {
+			t.Fatalf("pods waiting for room = %d, %v; want none for a claim refusal on a claimless pod", got, err)
+		}
+		if block := g.r.schedulingBlock(pod); block.kind != schedulingOtherRefusal {
+			t.Fatalf("the claimless pod has scheduling block %+v, want an unschedulable pod with no mounted claim refusal", block)
+		}
+	})
+}
+
+func TestWaitingForClusterRoomSkipsAnUnreadableSandbox(t *testing.T) {
+	t.Parallel()
+	const good, bad = "capacity-wait", "bad-sandbox"
+	labels := claimLabels(claim.RoleTester)
+	pending := func(name string) *corev1.Pod {
+		pod := podObject(name, name+"-pod", name+"-sandbox", labels, corev1.PodStatus{})
+		unscheduledBecause(testOptions().BootTimeout+time.Second, measuredCapacityReason)(pod)
+		return pod
+	}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, good, good+"-sandbox", modeRunning, labels), pending(good)}, withTestBootTimeout(), withoutController())
+	broken := sandboxObject(t, bad, bad+"-sandbox", modeRunning, labels)
+	broken.Object["spec"] = "not a Sandbox spec"
+	if err := g.r.sandboxes.GetStore().Add(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.pods.GetStore().Add(pending(bad)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := g.r.WaitingForClusterRoom(); err != nil || got != 1 {
+		t.Fatalf("room inventory with one malformed Sandbox = %d, %v; want the other waiting issue pod", got, err)
+	}
+}
+
 func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -281,6 +377,19 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			objects: withPod(modeRunning, []metav1.Condition{condition(conditionFinished, "True", "PodSucceeded", 1)},
 				recorded, sandboxUID, failed(terminated(workerContainer, 1, "Error"))),
 			want: runtime.Gone, absent: []string{"Finished"},
+		},
+		{
+			row: "6 a scheduler capacity wait is not a lost process",
+			objects: withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodPending},
+				unscheduledBecause(3*time.Second, measuredCapacityReason)),
+			want: runtime.Uncertain, detail: []string{measuredCapacityReason, "waiting for room in the cluster"},
+		},
+		{
+			row: "6 the assigned node ends the wait before the status changes",
+			objects: withPod(modeRunning, nil, recorded, sandboxUID, unscheduledFor(3*time.Second), func(p *corev1.Pod) {
+				p.Spec.NodeName = unstartedNode
+			}),
+			want: runtime.Alive,
 		},
 		{
 			row: "6 unscheduled past the boot timeout",

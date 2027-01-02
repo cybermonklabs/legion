@@ -205,6 +205,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
+		PodUpdateWithdrawn: st.PodUpdateWithdrawn,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
@@ -1367,6 +1368,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
+	sup.deps.PodUpdateWithdrawn = st.PodUpdateWithdrawn
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
@@ -1388,7 +1390,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
-		if pod := podOf(c.Locator); pod != "" && supervise.PodRound(pod) != c.UpdateRound {
+		if pod := podOf(c.Locator); pod != "" && pod != supervise.PodOfRound(c.UpdateRound) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))
@@ -1891,7 +1893,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 	read := make(chan roundHolds, 1)
 	rig.rt.HoldResume(func() {
 		rig.rt.HoldResume(nil)
-		read <- rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
+		read <- rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow())
 		<-released
 	})
 	relaunching := rig.tokens[claim.RoleTester]
@@ -1911,7 +1913,7 @@ func TestPodUpdateHoldsThePodWhileAMachineOfTheIssueDecides(t *testing.T) {
 		t.Fatalf("the round's holds name %v deciding, hold=%t; want %v: a machine in a decision keeps the pod", holds.deciding, holds.hold(), want)
 	}
 	rig.settleAll()
-	if holds := rig.s.readRoundHolds(rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
+	if holds := rig.s.readRoundHolds(rig.ctx, rig.snapshot(), podUpdateRound, rig.s.roundClockNow()); len(holds.deciding) != 0 {
 		t.Fatalf("the round's holds name %v deciding once every machine has decided, want none", holds.deciding)
 	}
 }

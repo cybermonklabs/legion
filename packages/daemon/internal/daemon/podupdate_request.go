@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -58,7 +57,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	now := s.plan.clock.Now()
 	sweep := s.readPodUpdateSweep(now, byIssue)
-	if ended := sweep.ended[issue]; ended != "" {
+	if len(sweep.ended[issue]) != 0 {
+		ended := wireRoundOf(group, openPodRound(group))
 		group = sweep.asEnded(issue, group)
 		if openPodRound(group) == "" {
 			return refusePodUpdate(api.PodUpdatePodChanging,
@@ -67,8 +67,18 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	pod, split := groupPod(group)
 	open := openPodRound(group)
+	if open != "" {
+		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open, group)
+		if err != nil {
+			return api.PodUpdateResponse{}, nil, err
+		}
+		if withdrawn {
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the update round %s of %s was withdrawn for cluster room and its claims are settling. Nothing was opened", wireRoundOf(group, open), issue)
+		}
+	}
 	round := supervise.PodRound(pod)
-	alreadyOpen := open != "" && (split || pod == "" || open == round)
+	alreadyOpen := open != "" && (split || pod == "" || supervise.PodOfRound(open) == pod)
 	var told, asked []supervise.Claim
 	if !alreadyOpen {
 		switch {
@@ -77,7 +87,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 				"the claims of %s record two pods: a replacement of the issue's pod is in flight, and a sweep reads it settled once that replacement ends. Nothing was opened; ask again then", issue)
 		case open != "":
 			return refusePodUpdate(api.PodUpdatePodChanging,
-				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
+				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", wireRoundOf(group, open), issue)
 		case pod == "":
 			return refusePodUpdate(api.PodUpdateNoPod,
 				"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
@@ -101,20 +111,20 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	if !split {
 		checkedPod, checkedRound := pod, round
-		if alreadyOpen && pod == "" {
-			checkedPod, checkedRound = strings.TrimPrefix(open, supervise.PodRoundPrefix), open
+		if alreadyOpen {
+			checkedPod, checkedRound = supervise.PodOfRound(open), open
 		}
 		if reason := s.podUpdateVolumeBlock(issue, checkedPod, group, checkedRound, now); reason != "" {
 			if open == checkedRound {
 				s.settleBlockedPodRound(ctx, issue, group, checkedRound, podDeparture{diskBlocked: reason})
-			} else {
-				s.forgetPodUpdateOpening(issue, checkedRound)
+			} else if opening := sweep.inFlight[issue]; supervise.PodOfRound(opening.round) == checkedPod {
+				s.forgetPodUpdateOpening(issue, opening.round)
 			}
 			return refusePodUpdateDisk(issue, checkedPod, reason)
 		}
 	}
 	if alreadyOpen {
-		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
+		return api.PodUpdateResponse{Round: wireRoundOf(group, open), Reasons: s.roundTerms(group, open)}, nil, nil
 	}
 	tokens := make([]claim.Token, len(asked))
 	for i, c := range asked {
@@ -125,7 +135,14 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now)
+	sweep.roomWaits, sweep.roomErr = s.clusterRoomWaits()
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	if step.roomErr != nil {
+		return api.PodUpdateResponse{}, nil, step.roomErr
+	}
+	if step.roomHeld {
+		return refusePodUpdate(api.PodUpdateBusy, "%s; nothing was opened. Ask again after room returns", podUpdateRoomReason)
+	}
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
@@ -138,9 +155,9 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	if step.opened {
 		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
-			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
+			"issue", issue, "round", step.round, "pod", pod, "roles", namesOf(asked))
 	}
-	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
+	return api.PodUpdateResponse{Round: step.round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
 }
 
 func refusePodUpdateDisk(issue, pod, reason string) (api.PodUpdateResponse, []claim.Token, error) {
@@ -213,7 +230,7 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 		return false, fmt.Errorf("read the claims of %s for the record of round %s: %w", issue, round, err)
 	}
 	return slices.ContainsFunc(claims, func(c supervise.Claim) bool {
-		return c.Issue == issue && memberOf(c, round)
+		return c.Issue == issue && round != "" && c.UpdateWireRound() == round
 	}), nil
 }
 

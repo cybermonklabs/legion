@@ -1,14 +1,17 @@
 package daemon
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -182,7 +185,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			}
 			s := &supervision{supervisor: &supervisor{}, log: quietLogger()}
 
-			holds := s.readRoundHolds(group, podUpdateRound, clock)
+			holds := s.readRoundHolds(t.Context(), group, podUpdateRound, clock)
 			var want []string
 			if tc.held {
 				want = []string{holdName(t, claim.RoleImplementer)}
@@ -190,7 +193,7 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			if !slices.Equal(holds.tasks, want) {
 				t.Errorf("the round's holds name the unfinished tasks of %v, want %v", holds.tasks, want)
 			}
-			wait := s.readReplacement(group, podUpdateRound, clock).wait
+			wait := s.readReplacement(t.Context(), group, podUpdateRound, clock).wait
 			switch {
 			case tc.held && wait != waitsForHolds:
 				t.Errorf("72 hours on, the walk reads wait %d, want waitsForHolds: no bound ends an unfinished task's hold", wait)
@@ -203,6 +206,226 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestALegacyServedPlanEntryHoldsItsPodBetweenTurns(t *testing.T) {
+	t.Parallel()
+	const role, entry = claim.RoleImplementer, int64(7)
+	rig := newPodUpdateRig(t, readyWorker(role))
+	worker := rig.claimOf(role)
+	worker.UpdateRound = podUpdateRound
+	worker.ServingGeneration, worker.ServedEntry = 1, entry
+	worker.Pending = nil
+	version := record.PlanVersion{Issue: worker.Issue, Generation: 1, Version: 1, GivenAt: rig.clock.Now(),
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, worker.Issue, claim.RoleArchitect)}
+	task := record.PlanTask{Issue: worker.Issue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Finish the implementation.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(worker.Issue)}
+	step := record.PlanStep{Issue: worker.Issue, Generation: 1, Task: task.Task, Position: 1,
+		Role: string(role), Type: record.BuiltinDeployment.Roles[string(role)].Type, Agent: claim.RoleAgentName(role)}
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, rig.records, worker.Issue, 1, task.Task)
+		_, err := rig.records.StartRun(ctx, tx, id, task.Place, record.RunStart{
+			Claim: worker.Token, StartedAt: version.GivenAt, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task.Task, Step: 1, Kind: record.PlaceStep, Role: string(role),
+					Agent: string(worker.Token), Generation: 1, StartedAt: &version.GivenAt, Session: &worker.Session}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld := func(c supervise.Claim, held bool) {
+		t.Helper()
+		reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{c}, podUpdateRound, rig.s.roundClockNow())
+		if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != held {
+			t.Errorf("legacy entry %d on process %d gives hold %v, want %v for the retained unfinished task: wait=%v tasks=%v",
+				c.ServedEntry, c.Generation, got, held, reading.wait, reading.holds.tasks)
+		}
+	}
+	wantHeld(worker, true)
+	other := worker
+	other.ServedEntry = entry + 1
+	wantHeld(other, false)
+	other = worker
+	other.Session = "another-session"
+	wantHeld(other, false)
+	gone := worker
+	gone.ProcessGone = true
+	wantHeld(gone, false)
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, _, err := rig.records.RunOfEntry(ctx, tx, worker.Issue, 1, worker.Token, role, entry)
+		if err != nil {
+			return err
+		}
+		_, _, err = rig.records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantHeld(worker, false)
+}
+
+func TestALegacyJoinedStepHoldsItsPodAfterTheLeadReports(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer}
+	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]), readyWorker(roles[2]))
+	const generation, entry = 1, int64(7)
+	workers := make([]supervise.Claim, len(roles))
+	steps := make([]record.PlanStep, len(roles))
+	runs := make([]record.Run, len(roles))
+	now := rig.clock.Now()
+	version := record.PlanVersion{Issue: podUpdateIssue, Generation: generation, Version: 1, GivenAt: now,
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)}
+	task := record.PlanTask{Issue: podUpdateIssue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Finish the task.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(podUpdateIssue)}
+	for i, role := range roles {
+		worker := rig.claimOf(role)
+		worker.UpdateRound = podUpdateRound
+		worker.ServingGeneration, worker.ServedEntry, worker.Pending = generation, entry, nil
+		workers[i] = worker
+		steps[i] = record.PlanStep{Issue: podUpdateIssue, Generation: generation, Task: task.Task, Position: i + 1,
+			Role: string(role), Type: record.BuiltinDeployment.Roles[string(role)].Type, Agent: claim.RoleAgentName(role), Together: i == 1}
+	}
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, rig.records, podUpdateIssue, generation, task.Task)
+		for i, worker := range workers {
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+			run, err := rig.records.StartRun(ctx, tx, id, place, record.RunStart{
+				Claim: worker.Token, StartedAt: now, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task.Task, Step: place.Position, Kind: place.Kind, Role: string(worker.Role),
+						Agent: string(worker.Token), Generation: generation, StartedAt: &now, Session: &worker.Session}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			runs[i] = run
+		}
+		if err := rig.records.ReportJoinedStep(ctx, tx, podUpdateIssue, generation, task.Task, 1, 0); err != nil {
+			return err
+		}
+		_, _, err := rig.records.EndRun(ctx, tx, runs[0].Ref, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(worker supervise.Claim, want bool) {
+		t.Helper()
+		reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{worker}, podUpdateRound, rig.s.roundClockNow())
+		if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != want {
+			t.Errorf("%s's retained entry holds the pod = %t, want %t (wait=%v, tasks=%v)", worker.Role, got, want, reading.wait, reading.holds.tasks)
+		}
+	}
+	check(workers[0], false)
+	check(workers[1], true)
+	check(workers[2], false)
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.ReportJoinedStep(ctx, tx, podUpdateIssue, generation, task.Task, 2, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(workers[1], false)
+}
+
+func TestALegacyNamedStepHoldsThePodOfTheClaimThatServedIt(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{stepChecker, claim.RoleTester} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(role))
+			worker := rig.claimOf(role)
+			const generation, entry = 1, int64(7)
+			worker.UpdateRound = podUpdateRound
+			worker.ServingGeneration, worker.ServedEntry, worker.Pending = generation, entry, nil
+			if role != stepChecker {
+				worker.RoleEntries = supervise.RoleEntries{stepChecker: {Given: entry, Served: entry}}
+			}
+			now := rig.clock.Now()
+			version := record.PlanVersion{Issue: worker.Issue, Generation: generation, Version: 1, GivenAt: now,
+				Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, worker.Issue, claim.RoleArchitect)}
+			task := record.PlanTask{Issue: worker.Issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Check the task.",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(worker.Issue)}
+			step := record.PlanStep{Issue: worker.Issue, Generation: generation, Task: task.Task, Position: 1,
+				Role: string(stepChecker), Type: "testing", Agent: claim.RoleAgentName(role)}
+			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+					return err
+				}
+				id := storedTaskID(t, tx, rig.records, worker.Issue, generation, task.Task)
+				_, err := rig.records.StartRun(ctx, tx, id, task.Place, record.RunStart{
+					Claim: worker.Token, StartedAt: now, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: task.Task, Step: 1, Kind: record.PlaceStep, Role: string(stepChecker),
+							Agent: string(worker.Token), Generation: generation, StartedAt: &now, Session: &worker.Session}
+					},
+				})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(c supervise.Claim, want bool) {
+				t.Helper()
+				reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{c}, podUpdateRound, rig.s.roundClockNow())
+				if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != want {
+					t.Errorf("%s's served checker entry holds the pod = %t, want %t (wait=%v, tasks=%v)", c.Role, got, want, reading.wait, reading.holds.tasks)
+				}
+			}
+			check(worker, true)
+			worker.RoleEntries = supervise.RoleEntries{stepChecker: {Given: entry}}
+			if role == stepChecker {
+				worker.GivenEntry, worker.ServedEntry = entry, 0
+			}
+			check(worker, false)
+		})
+	}
+}
+
+func TestPodUpdateWaitsForTheCurrentLauncherTurnState(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	c := rig.claimOf(role)
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+	if err := runs.Ordered(rig.ctx, c.Token, podUpdatePod, c.Generation, c.Session); err != nil {
+		t.Fatal(err)
+	}
+	ends := &taskEnds{}
+	ends.read(dispatch.WorkflowSnapshot{Issue: c.Issue}, nil)
+	rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+	rig.openRoundAnsweredBy(role)
+	rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+	logStart := len(rig.logs.String())
+	rig.sweepsSettled(1)
+	held := rig.claimOf(role)
+	if calls := rig.replacements(); len(calls) != 0 || held.UpdateRound != podUpdateRound || podOf(held.Locator) != podUpdatePod {
+		t.Fatalf("the round did not keep its original pod before the launcher state arrived: round %q, pod %q, replacements %+v",
+			held.UpdateRound, podOf(held.Locator), calls)
+	}
+	unread := loggedLines(t, rig.logs.String()[logStart:], `"turnUnread"`)
+	want := []any{holdName(t, role)}
+	if !slices.ContainsFunc(unread, func(line map[string]any) bool {
+		workers, _ := line["turnUnread"].([]any)
+		return line["round"] == podUpdateRound && line["pod"] == podUpdatePod && slices.Equal(workers, want)
+	}) {
+		t.Fatalf("the sweep did not hold pod %s for its unread launcher %v: %+v", podUpdatePod, want, unread)
+	}
+
+	host := agentChild(c.Generation, "")
+	host.Agent.Session = c.Session
+	runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+	rig.sweepsSettled(1)
+	if calls := rig.replacements(); len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+		t.Fatalf("the first sweep after the launcher said no turn runs made replacements %+v, want one for %s", calls, podUpdatePod)
 	}
 }
 

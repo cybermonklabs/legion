@@ -72,6 +72,46 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	}
 }
 
+func TestReadyForUpdateRefusalNamesTheReopenedRoundTheWorkerLeft(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	const session = "ses_implementer"
+	registration := h.registered(boot, session)
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("no machine for the implementer")
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestReady{
+		Claim: token, Generation: registration.Generation, Session: session,
+	}); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	c := h.stored(token)
+	c.UpdateRound, c.UpdateLeftRound = testUpdateRound, testUpdateRound
+	c.UpdateRoundWithdrawals = 1
+	opened := c.LastReady
+	c.UpdateOpenedAt = &opened
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatalf("record the round the worker left: %v", err)
+	}
+	machine = h.supervisor.restart(t, token)
+
+	round := testUpdateRound + "/2"
+	answer := claim.ReadyForUpdateRequest{
+		ClaimToken: token, SessionID: session, Secret: registration.Secret, Generation: registration.Generation,
+		Round: round, Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
+	}
+	wantRefusal(t, h.readyForUpdate(answer), http.StatusConflict,
+		"ready_for_update refused: the answer comes from a process in another pod than the update round's own. "+
+			"It answers \""+round+"\". The daemon started this claim in another pod than that round's own. "+
+			"Do not answer \""+round+"\" again. The daemon asks this claim for no answer now")
+	if after := machine.Claim(); after.UpdateRound != testUpdateRound || after.UpdateLeftRound != testUpdateRound ||
+		after.UpdateSignalledAt != nil || after.UpdateHead != "" {
+		t.Fatalf("the refusal changed the round or recorded the answer: %+v", after)
+	}
+}
+
 func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

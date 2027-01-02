@@ -67,7 +67,7 @@ type supervision struct {
 	podUpdateRoundsMu       sync.Mutex
 	podUpdateRounds         api.PodUpdateRounds
 	podUpdateEndedMu        sync.Mutex
-	podUpdateEnded          map[string]string
+	podUpdateEnded          map[string]map[string]bool
 	podWaitHeldTold         map[string]podWaitHeld
 	podUpdateBootMu         sync.Mutex
 	podUpdateBootSwept      bool
@@ -263,6 +263,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BeforeProcessStart:      p.beforeProcessStart,
 		TaskStartDue:            p.taskStartDue,
 		PodRoundWanted:          sup.wantPodRound,
+		PodUpdateWithdrawn:      st.PodUpdateWithdrawn,
 		TaskProcessHeld:         st.TaskProcessHeld,
 		TaskSessionOwed:         st.TaskSessionOwed,
 		RetireBoundReports:      p.retireBoundReports,

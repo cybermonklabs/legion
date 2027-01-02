@@ -1189,6 +1189,21 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
+- When Kubernetes cannot schedule an issue pod for lack of room past its boot timeout, the launch waits without using its retry budget.
+  The daemon keeps the pod and tells the controller once for that issue and pod UID.
+  While any such pod waits in this project, the daemon holds new update rounds before they use an opening slot.
+  The daemon checks for room again under the pod's launch turn before replacing it, both on a sweep and at launch.
+  A round that would otherwise replace the pod withdraws, tells its roles and releases held tasks on the working pod.
+  The next eligible sweep can open a new round as soon as room returns.
+  If the last worker fails, the controller hears once that its request is waiting for a worker.
+  After a rollback, the next upgrade keeps a controller request that the older daemon opened on the same pod and opens it with a fresh packet name once it can.
+  Each pod's capacity hold expires three hours after its first hold, excluding project pauses.
+  When the cluster's room cannot be read, the daemon starts or reads the same hold and waits until room returns or that hold expires.
+  The first hold and the round's packet epoch survive a restart.
+  Every round for the pod uses `pod:<uid>` in the claim so a rolled-back daemon still recognizes that pod.
+  A round that reopens after a withdrawal uses a new name in packets, so a late answer or ask cannot apply to it.
+  Worker refusals, the controller's replacement answer, claim views and withdrawal notices use that same name.
+
 - An issue pod is built with sixteen free places, `place-1` and up (`claim.PodPlace`, `freePodPlaces` in `internal/daemon/task_pod_place.go`), beside the slots of the agents that are known then.
   An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.
   The place's name becomes the name of the agent's claim, for its later tasks and in each later pod of the issue, and a later pod gets sixteen free places again.
@@ -1198,7 +1213,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   When the tasks of all those agents are open, the start waits until one of them ends, and reserves no launch before that.
   A pod from before the places has none, so there such an agent keeps its own name and waits for the update round.
 
-- An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+- An open round replaces its pod once nothing holds the pod, and no hold for work in the pod has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
   The round asks no agent anything and reads no workspace.
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.
@@ -1212,6 +1227,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   That is not so while an agent of the pod waits in a begun task, by a wait that it declared for something other than a job of its own (`taskEnds.waitsForOthers`): it can wait for such a task, so the tasks begin in the round's pod until the wait is over.
   A round that ends with no replacement wakes that task at once.
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
+  A legacy worker also keeps its saved served entry after the delivery is retired.
+  Once import completes, the exact Dispatch attempt bound to that process decides the hold for that entry.
   For a role that the launcher runs, it is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
   The daemon keeps the first in its database, so a daemon that starts again knows it too.
   While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
@@ -1235,7 +1252,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Once the round replaces that pod, each role launched into it is launched a second time, through the wake pacing: that is what keeping the pod costs.
   An end of a round names a role as one that was in the round's pod only where an agent of that role registered in that pod, or where the daemon cannot know which pods it registered in (`roundWorkers`).
 
-- A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
+- A replacement evicts the pod through the Eviction API with the pod's UID as a precondition.
+  Both the sweep and a launch suspend the Sandbox after Kubernetes accepts the eviction, then wait for the pod to disappear.
+  Between eviction and suspension, Agent Sandbox can create a successor from the old template if the original pod has already disappeared.
+  The suspension targets the Sandbox, so it can remove that successor too.
+  The capacity check leaves this race open.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
   An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
   The replacement asks once more, under the pod's own launch turn and immediately before it acts, whether it is still due.

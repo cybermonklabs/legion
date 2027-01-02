@@ -1532,6 +1532,39 @@ Output: mount.nfs: Connection timed out for ` + export + ` on /var/lib/kubelet/p
 	}
 }
 
+func TestSchedulingBlockRequiresCapacityReason(t *testing.T) {
+	t.Parallel()
+	boot := testOptions().BootTimeout
+	for _, tc := range []struct {
+		name, message string
+		wantRoom      bool
+	}{
+		{name: "cpu shortage", message: "0/3 nodes are available: 3 Insufficient cpu.", wantRoom: true},
+		{name: "memory shortage alongside a taint", message: "0/3 nodes are available: 1 node(s) had untolerated taint, 2 Insufficient memory.", wantRoom: true},
+		{name: "resource last before deallocation and preemption", message: "0/12 nodes are available: 4 node(s) had untolerated taint, 8 Insufficient memory. no new claims to deallocate, preemption: 0/12 nodes are available: 12 No preemption victims found for incoming pod.", wantRoom: true},
+		{name: "cpu and memory before deallocation and preemption", message: "0/12 nodes are available: 4 Insufficient cpu, 8 Insufficient memory. no new claims to deallocate, preemption: 0/12 nodes are available: 12 No preemption victims found for incoming pod.", wantRoom: true},
+		{name: "resource in the middle", message: "0/12 nodes are available: 4 node(s) had untolerated taint, 5 Insufficient cpu, 3 node(s) were unschedulable. no new claims to deallocate, preemption: 0/12 nodes are available: 12 Preemption is not helpful for scheduling.", wantRoom: true},
+		{name: "resource before legacy preemption", message: "0/3 nodes are available: 3 Insufficient cpu. preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod.", wantRoom: true},
+		{name: "unprefixed measured capacity", message: "192 Insufficient cpu, 192 Insufficient memory, 2 node(s) were unschedulable, 227 node(s) had untolerated taint(s), 44 node(s) didn't match Pod's node affinity/selector", wantRoom: true},
+		{name: "ephemeral storage shortage", message: "0/3 nodes are available: 3 Insufficient ephemeral-storage.", wantRoom: true},
+		{name: "pod limit", message: "0/3 nodes are available: 3 Too many pods.", wantRoom: true},
+		{name: "preemption only names capacity", message: "0/3 nodes are available: 3 node(s) had untolerated taint. no new claims to deallocate, preemption: 0/3 nodes are available: 1 Preemption is not helpful for scheduling, 2 Insufficient memory."},
+		{name: "GPU shortage outside the pod resource contract", message: "0/3 nodes are available: 3 Insufficient nvidia.com/gpu. no new claims to deallocate, preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod."},
+		{name: "taints", message: "0/3 nodes are available: 3 node(s) had untolerated taint."},
+		{name: "affinity", message: "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."},
+		{name: "unknown reason", message: "0/3 nodes are available: 3 scheduling plugin declined placement."},
+		{name: "capacity words within an unrelated reason", message: "0/3 nodes are available: 3 scheduler plugin ruled out Insufficient cpu."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{}
+			unscheduledBecause(boot+time.Second, tc.message)(pod)
+			if got := schedulingBlockOf(pod, nil).waitingForRoom(rigNow, boot); got != tc.wantRoom {
+				t.Fatalf("waiting for room with %q = %t, want %t", tc.message, got, tc.wantRoom)
+			}
+		})
+	}
+}
+
 func TestProbeImageRefusesAClaimThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	team := corev1.Volume{Name: "team", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "team-share"}}}
@@ -1730,7 +1763,7 @@ const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 
 
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 	t.Parallel()
-	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+	waitsThenPasses := func(t *testing.T, message string) {
 		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
@@ -1738,7 +1771,7 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 		var pods atomic.Int32
 		g.finishes(func(p *corev1.Pod) {
 			if pods.Add(1) == 1 {
-				unschedulable(testOptions().BootTimeout + time.Second)(p)
+				unscheduledBecause(testOptions().BootTimeout+time.Second, message)(p)
 				return
 			}
 			p.Status = corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
@@ -1751,25 +1784,34 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 		report, err := g.r.ProbeImage(g.ctx, p)
 
 		if err != nil {
-			t.Fatalf("ProbeImage = %v, want the pass after one capacity wait", err)
+			t.Fatalf("ProbeImage = %v, want the pass after one scheduler wait", err)
 		}
 		if n := g.creates.Load(); n != 2 {
 			t.Errorf("created the probe Sandbox %d times, want the unplaceable pod's and the one that passed", n)
 		}
-		wantReason := "probe pod " + probeSandboxName + " is Unschedulable: " + unschedulableMessage
+		wantReason := "probe pod " + probeSandboxName + " is Unschedulable: " + message
 		if report.CapacityWaits != 1 || report.CapacityReason != wantReason {
 			t.Errorf("report = %d waits, reason %q; want 1 and %q", report.CapacityWaits, report.CapacityReason, wantReason)
 		}
 		if got := strings.Count(logged.String(), "boot probe is waiting on capacity; running it again"); got != 1 {
 			t.Errorf("logged %d capacity waits, want 1:\n%s", got, logged.String())
 		}
-		if !strings.Contains(logged.String(), `probe="worker image"`) || !strings.Contains(logged.String(), unschedulableMessage) {
+		if !strings.Contains(logged.String(), `probe="worker image"`) || !strings.Contains(logged.String(), message) {
 			t.Errorf("the wait was not logged with the probe and the scheduler's reason:\n%s", logged.String())
 		}
 		if strings.Contains(logged.String(), "failed transiently") {
 			t.Errorf("a capacity wait was logged as a transient failure:\n%s", logged.String())
 		}
 		g.eventually("the probe Sandbox to be deleted", func() bool { return g.sandbox(probeSandboxName) == nil })
+	}
+	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
+		waitsThenPasses(t, unschedulableMessage)
+	})
+	t.Run("untolerated taint, then placed", func(t *testing.T) {
+		waitsThenPasses(t, "0/3 nodes are available: 3 node(s) had untolerated taint {dedicated: other}.")
+	})
+	t.Run("node affinity refusal, then placed", func(t *testing.T) {
+		waitsThenPasses(t, "0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector.")
 	})
 
 	t.Run("unschedulable within the boot timeout waits to the budget", func(t *testing.T) {

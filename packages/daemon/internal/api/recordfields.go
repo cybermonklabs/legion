@@ -155,6 +155,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the role profile the claim's launch ran, as its claim_launches row names it, which places a session on the role catalog it was started on, the root architect's and the controller's among them, whose runs no step record covers"},
 	{Field: "UpdateRound", Column: ColumnAgents, Keys: []string{"updateRound"},
 		Reason: "the round the claim is in, which says the process holding it is waiting to be replaced"},
+	{Field: "UpdateRoundWithdrawals", Column: ColumnWithheld,
+		Reason: "the saved epoch that fences earlier packets for the same pod. The round name served in updateRound identifies that epoch"},
 	{Field: "UpdateReasons", Column: ColumnAgents, Keys: []string{"updateReasons"},
 		Reason: "why the daemon must replace this pod, which the worker answering the round is told to act on"},
 	{Field: "UpdateRepository", Column: ColumnWithheld,
