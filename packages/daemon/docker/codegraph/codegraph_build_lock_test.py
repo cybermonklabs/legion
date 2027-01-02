@@ -1394,6 +1394,35 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
                 if actions(s.started()) not in ([f"init {checkout}"], [f"init {os.path.realpath(checkout)}"]):
                     s.error(f"with the lock free, codegraph {args} built {actions(s.started())}, want init {checkout}")
 
+    def test_names_the_checkout_that_codegraph_reads_when_it_gives_up(self):
+        """Its messages name the checkout that CodeGraph's init or index works on, as commander gives their path
+        operand after CodeGraph dropped --color and --no-color: the argument after --, whatever it is, and - or a
+        negative number, which are operands. Each case gives up, since another process holds the lock."""
+        for args, name in (
+            (["init", "fresh"], "fresh"),
+            (["init", "--", "-listed"], "-listed"),
+            (["init", "--yes", "--local-only", "--no-color", "--", "-listed"], "-listed"),
+            (["index", "-"], "-"),
+            (["init", "-1.5"], "-1.5"),
+            (["init", "--", "--color"], None),
+        ):
+            with self.subTest(" ".join(args)), Scene() as s:
+                work = os.path.join(s.tmp, "work")
+                os.makedirs(work)
+                holder, _ = s.hold(os.path.join(work, "elsewhere"))
+                command = s.start(
+                    {"CODEGRAPH_BUILD_WAIT": "1"}, "/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller", work,
+                    s.codegraph, *args,
+                )
+                if (code := command.wait()) != 75:
+                    s.error(f"codegraph {args} exited {code} while PID {holder} held the lock, want 75")
+                checkout = os.path.join(work, name) if name else work
+                want = f"codegraph: did not {args[0]} {checkout}: another build held the pod's build lock {s.lock}"
+                if want not in command.stderr():
+                    s.error(f"codegraph {args} in {work} did not say {want!r}; stderr:\n{command.stderr()}")
+                if s.started():
+                    s.error(f"codegraph {args} built {actions(s.started())} while PID {holder} held the lock")
+
 
 class TheImagesCodegraphsCLI(unittest.TestCase):
     """The image's codegraph runs CodeGraph's CLI as its child, so that the build, the CLI and the pod's build lock
