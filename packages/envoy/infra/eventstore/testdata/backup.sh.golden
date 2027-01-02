@@ -65,7 +65,7 @@ while :; do
       AND (NOT JSONHas(j, 'nextPageToken') OR JSONType(j, 'nextPageToken') = 'String') AS listing
     SELECT field.1, field.2 FROM table ARRAY JOIN arrayConcat([('listing', toString(listing))],
       if(listing, arrayMap(x -> ('name', x.1), JSONExtract(j, 'items', 'Array(Tuple(name String))')), []),
-      if(listing, [('page', encodeURLComponent(JSONExtractString(j, 'nextPageToken')))], [])) AS field" <<<"$body")
+      if(listing, [('page', encodeURLComponent(JSONExtractString(j, 'nextPageToken')))], [])) AS field FORMAT TSVRaw" <<<"$body")
   listing=()
   listed=()
   page=''
