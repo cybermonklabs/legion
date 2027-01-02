@@ -435,6 +435,7 @@ user_threads project content
 verification_decisions server repositories
 verification_group_decisions server repositories
 verification_group_members server repositories
+verification_logged_runs server repositories
 verification_owed server repositories
 verification_owed_groups server repositories
 word_questions link content

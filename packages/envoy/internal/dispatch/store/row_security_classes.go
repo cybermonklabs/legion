@@ -1097,6 +1097,7 @@ var RowSecurityClasses = RowSecurityList{
 	"verification_decisions":               {Class: RowSecurityServer, Holds: "a pull request's head, the issue that owns it and the records its decision counted and missed", Requests: true},
 	"verification_group_decisions":         {Class: RowSecurityServer, Holds: "a repository, a merge group commit and the pull requests it merges, with their decisions"},
 	"verification_group_members":           {Class: RowSecurityServer, Holds: "a repository, a merge group commit and the pull requests it merges"},
+	"verification_logged_runs":             {Class: RowSecurityServer, Holds: "a repository, a commit and the check run and title that the verification writer logged last there"},
 	"verification_owed":                    {Class: RowSecurityServer, Holds: "an issue whose pull requests the verification writer owes a decision", Requests: true},
 	"verification_owed_groups":             {Class: RowSecurityServer, Holds: "a repository and a merge group commit"},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
