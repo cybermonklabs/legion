@@ -1,5 +1,5 @@
 Fault: a running retrospective no longer holds D's CI failure, so a fix starts while it runs.
-Expect: TBD
+Expect: retro bound, merger not taken: Dispatch selected attempt .* recorded CI failures \[\{Source:
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
 index 1b275a42540..a3d18a499db 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go

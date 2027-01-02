@@ -1,5 +1,5 @@
 Fault: a repeat of the same failure at the same head and check starts another fix of A.
-Expect: TBD
+Expect: the repeated build failure at [0-9a-f]{40} started another fix
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
 index 1b275a42540..9be9932cfe3 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go

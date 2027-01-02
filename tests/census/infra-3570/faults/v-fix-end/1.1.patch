@@ -1,5 +1,5 @@
 Fault: the merge gate counts a required result that has not failed, such as a build still in progress, as a pass, so A goes on to its merge while its job is pending.
-Expect: TBD
+Expect: the required build is in progress after the tester's report: the work of work went on to its merge
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
 index d227090afa8..35b8a495e75 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
