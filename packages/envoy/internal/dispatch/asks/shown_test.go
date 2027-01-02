@@ -32,7 +32,7 @@ func TestAListOfTheAsksThatWaitOnAnEmptyLoginIsEmpty(t *testing.T) {
 			"Waiting": Waiting(credential, "", waits.on, false),
 		}
 		for name, list := range lists {
-			answer, err := reads.Read(ctx, Reader{Who: alice}, list)
+			answer, err := reads.Read(ctx, Reader{Who: reader}, list)
 			if err != nil {
 				t.Fatalf("%s, on %s: %v", name, waits.name, err)
 			}

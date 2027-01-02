@@ -120,7 +120,7 @@ func TestACountOfReferencesIsTheListOfItsReader(t *testing.T) {
 			person string
 			want   int
 		}{{member, 3}, {outside, 1}, {limited, 1}} {
-			viewer, err := access.Resolve(t.Context(), rig.Database.Pool, model.Actor{Kind: "user", ID: reader.person, Proven: true})
+			viewer, err := access.Resolve(t.Context(), rig.Database.Pool, model.BrowserActor(reader.person))
 			if err != nil {
 				t.Fatal(err)
 			}
