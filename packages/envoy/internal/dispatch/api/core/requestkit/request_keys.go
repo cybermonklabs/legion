@@ -130,6 +130,8 @@ func (s *Server) RenewRequestKey(claim core.RequestKeyClaim) bool {
 	return renewed == 1
 }
 
+const sessionLoginPrefix = "session:"
+
 func writeRequestFields(digest hash.Hash, r *http.Request, method, pattern string, wildcards []string) {
 	field := func(value string) {
 		var length [binary.MaxVarintLen64]byte
@@ -253,6 +255,9 @@ func (s *Server) PrepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.Login = core.RequestKeyLogin(caller, human)
+		if mounted.SessionOwnsKey && core.CredentialProvesSession(caller) && !caller.Credential.Delegated {
+			prepared.Login = sessionLoginPrefix + caller.ID
+		}
 		storageKey, found, err := s.ResolveInvocationKey(r.Context(), prepared.Login, InvocationOf(r), key.Logical)
 		if err == nil && found {
 			prepared.StorageKey = storageKey
@@ -597,21 +602,6 @@ func FilterKeyedHeaders(headers http.Header) {
 	headers.Del(contracts.IdempotencyKeyHeader)
 }
 
-type RecoveryReplayAnswer struct {
-	http.ResponseWriter
-}
-
-func (a RecoveryReplayAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
-	if code == apicode.RecoveryUnreadable {
-		a.Header().Del(contracts.IdempotencyReplayedHeader)
-		a.Header().Set("Connection", "close")
-	}
-	apirefusal.RecordCode(a.ResponseWriter, code, callStatus)
-}
-
-// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
-func (a RecoveryReplayAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
-
 func (s *Server) WriteKeyFreed(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, recovery json.RawMessage) {
 	refusal := core.Errorf(apicode.KeyInFlight,
 		"the first request under %s %q ended while this one's body arrived, and this one, whose body was not kept, was not run: ask again under the same key",
@@ -638,7 +628,6 @@ func (s *Server) WriteKeyCommitted(w http.ResponseWriter, r *http.Request, route
 
 const answerEndedQuery = `
 	select exists (select 1 from comments where id = any($1::uuid[]) and deleted_at is not null)
-	    or exists (select 1 from messages where id = any($1::uuid[]) and deleted_at is not null)
 	    or exists (
 	        select 1 from unnest($2::uuid[], $3::bigint[]) held (artifact_id, number)
 	        join artifact_versions v on v.artifact_id = held.artifact_id and v.number = held.number
