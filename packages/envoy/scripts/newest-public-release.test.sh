@@ -215,7 +215,7 @@ commit() {
   git commit -qm "$1"
 }
 commit floor
-git tag legion-envoy-v102.0.0
+git tag legion-envoy-v102.7.0
 commit published
 git tag -a -m 'published release' legion-envoy-v103.0.0
 git tag legion-envoy-v103.0.1
@@ -233,7 +233,7 @@ git tag claude-envoy-v1.3.0
 git tag claude-envoy-v2.0.0-rc.1
 reserved=$(git rev-parse HEAD)
 git push -q origin main --tags
-git checkout -q -b unmerged legion-envoy-v102.0.0
+git checkout -q -b unmerged legion-envoy-v102.7.0
 commit unmerged
 git tag legion-envoy-v107.0.0
 git checkout -q -b feature main
@@ -288,7 +288,7 @@ refuses() {
 }
 
 releases <<'EOF'
-legion-envoy-v102.0.0 public
+legion-envoy-v102.7.0 public
 legion-envoy-v103.0.0 public
 legion-envoy-v104.0.0 prerelease
 legion-envoy-v105.0.0 draft
@@ -481,7 +481,7 @@ expect "an error for a reached release: gives gh's words" "$(cat "$work/stderr")
 releases <<'EOF'
 legion-envoy-v103.0.0 public
 EOF
-walk legion-envoy-v103.0.0 ../foo legion-envoy-v102.0.0
+walk legion-envoy-v103.0.0 ../foo legion-envoy-v102.7.0
 expect 'malformed tag past the public one: changes nothing' "$status $out" '0 legion-envoy-v103.0.0'
 expect 'malformed tag past the public one: no request names it' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v103.0.0'
 releases <<'EOF'

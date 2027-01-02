@@ -16,6 +16,7 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
 Before deploying this version, deploy a release that holds the migrations `20270102034108_person_nodes_from_records` and `20270102054500_waiting_controller_feed_recipients` to every serving Dispatch process, and check each process's commit through `/healthz`.
+Before that release, wait until step 6 of [the upgrade steps](/legion/dispatch/running-dispatch/#migrations) says to go on: what an older release wrote and has not sent yet would otherwise reach nobody.
 A process of a release before `legion-envoy-v102.0.0` can write no event beside this version, and the events of the other older ones reach nobody ([An event's static recipients](#two-builds-at-once)).
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 

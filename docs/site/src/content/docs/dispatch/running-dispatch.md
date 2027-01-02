@@ -2031,6 +2031,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.7.0`, and step 7 runs the release that reads neither an event's mark nor the link `delivered_to`.
 Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
+A database that `legion-envoy-v102.7.0` or a later release serves with no such work takes steps 1, 6, 7 and 8 while the query of step 6 still names an event, or while a server of it has `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2202,10 +2203,10 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v93.1.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
    A server of that release whose roles include `worker` does all three.
-   Go on once `/healthz` of every server names a commit that begins with `8325873f9578`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2218,8 +2219,10 @@ This version does none of the work that they finish, and reads what that work wr
    Where a release after that one and before `legion-envoy-v102.7.0` already runs on every server, keep it, and go on once the three queries answer so.
    No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
    So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
+   `legion-envoy-v104.0.0` removed `event_delivery_rollout`, so from that release on the query on `seeded` fails and counts as answered: an earlier migration already required that copy.
 
 6. Upgrade every Dispatch process to `legion-envoy-v102.7.0`, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and wait for the events that an older release wrote.
+   Where a later release before this version already runs on every server, keep it, with that setting not `off` either.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
    That release records whom an event reaches when it is written, and this version looks nobody up later.
@@ -2239,27 +2242,11 @@ This version does none of the work that they finish, and reads what that work wr
    This version then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
    The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
 
-   Neither the query nor that warning names a half-done unsubscribe request, so an answer of no row says nothing about those.
-   Such a request is a `subscription.remove_requested` whose payload holds `pending: true`.
-   Only an older release writes one, and it stays out of the queue.
-   This query names each one with no recorded recipients:
-
-   ```sql
-   select d.id, d.created_at, d.payload ->> 'session_id' as session_id
-   from event_delivery d
-   where d.type = 'subscription.remove_requested' and d.payload -> 'pending' = 'true' and d.published_at is null
-     and not exists (select from event_recipients_written w where w.event_id = d.id)
-   order by d.id;
-   ```
-
-   This version sends such an event to nobody while its payload holds `pending: true`, and completes none itself.
-   Where a process of an older release completes one beside this version, the event goes to its own topic alone.
-
 7. Upgrade every Dispatch process to a release before this version that holds the migrations `20270102034108_person_nodes_from_records` and `20270102054500_waiting_controller_feed_recipients`.
    Go on once `/healthz` of every server names a commit of such a release, and `/readyz` of each one answers 200.
 
    This version writes no mark in `event_recipients_written`, and no link `delivered_to` in `graph_tuples`.
-   A release without the second migration looks up again who gets an event that has no mark, so its answer can differ from what the write recorded.
+   A release without the second migration looks up again who gets an event that has no mark, and its answer can differ from what the write recorded: a post of this version can miss a recipient.
    A release without the first one reads a person's list from the link, so each comment and message that this version delivers is missing there.
    The marks and the links that are stored stay, and this version reads neither.
 
@@ -2270,7 +2257,7 @@ This version does none of the work that they finish, and reads what that work wr
 8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
-   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take steps 5 and 6 again, whatever release its hint names.
 
 This version goes back to the release of step 7 with no step, and to nothing older: an older release looks for the marks and the links that this version does not write, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.
 
