@@ -59,7 +59,10 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
   `events.session_batches` is ordered by host and batch. The store's projection `by_session` orders it by host, session and batch, so a read that names sessions takes only their granules; without it, the read scans its hosts' batches. ClickHouse evaluates a CTE again at each reference.
-  The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
+  The certification and recovery reads therefore name the session batches in one CTE that they read once.
+  The recovery reads join it to the named hosts' loads.
+  The certification read joins it only to the loads of those batches, by the loads' (host, batch) key, and reads the session batch rows to join by the same key.
+  Both conditions sit on the join, so ClickHouse builds one set of the member batches for both, and the join's right side does not grow with the loads history when ClickHouse keeps the join order as written.
   That CTE never uses `DISTINCT`: from ClickHouse 26.12 a `DISTINCT` read is planned in the table's own order, which refuses the projection, so the recovery reads drop repeated rows with `GROUP BY`. `session-batches-projection.clickhouse.test.ts` checks in the server's query log that the certification and recovery reads take `by_session`.
   CI runs it on the store's release, ClickHouse 26.8.34.13 (`bun_test_projection_26_8`), and on the next one, 26.12.7.8 (`bun_test_projection_26_12`), and each target checks that its server runs the release it names.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
@@ -198,11 +201,13 @@ Run the focused transport controls from the repository root:
 bun test packages/activity/server/sources/sources.test.ts
 ```
 
-With a read-only `tq` login, run the SQL and loopback HTTP controls:
+Run the SQL and loopback HTTP controls on a local `clickhouse` binary, with no store:
 
 ```sh
-bun packages/activity/server/sources/sql-controls.ts
+ACTIVITY_CLICKHOUSE_LOCAL=/path/to/clickhouse bun packages/activity/server/sources/sql-controls.ts
 ```
+
+Without `ACTIVITY_CLICKHOUSE_LOCAL`, the controls run through a read-only `tq` login instead, which reaches a store.
 
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.

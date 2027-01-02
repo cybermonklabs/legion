@@ -5,6 +5,7 @@ import {
   verifyChangeSelection,
   verifyCutGuard,
   verifyIssueChanges,
+  verifyIssueParents,
   verifyNamedMembers,
   verifyRecoveryResets,
   verifyRevisionChanges,
@@ -26,6 +27,7 @@ test("replays exact ClickHouse responses without widening issue or experiment sc
   await runSqlWorkload(replay.read);
   await verifyRecoveryResets(replay.read);
   await verifyIssueChanges(replay.read);
+  await verifyIssueParents(replay.read);
   await verifyVisibleProjects(replay.read);
   await verifyChangeSelection(replay.read);
   await verifyRevisionChanges(replay.read);
