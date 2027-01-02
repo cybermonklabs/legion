@@ -1861,6 +1861,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - A write of an attempt takes its lock in a statement of its own.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  Only the renewal of a claim locks by its own update (`attempts.Renew`): what must still hold after a wait, the attempt's state and its claim, stands on the attempt's own row.
   In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
 
 - The key fill writes an attempt without its lock.

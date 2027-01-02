@@ -126,14 +126,15 @@ type Try struct {
 
 // BeginTry marks the attempt right before a send, so that a relay after this one knows that the send may have begun.
 // before is what the attempt kept when the relay claimed it. The mark has its cause, its holder and its holder's epoch
-// from during, whose time is the database's. ok is false, and the relay sends nothing, where the attempt has an outcome,
+// from during, whose time is the database's at this write, so a wait for the attempt is not part of the time in which a
+// failed send is tried again. ok is false, and the relay sends nothing, where the attempt has an outcome,
 // its sending ended, or another relay tried it first since.
 func BeginTry(ctx context.Context, tx pgx.Tx, attempt Key, before, during Tried) (try Try, ok bool, err error) {
 	try = Try{before: before, Changed: before.FirstTriedAt == nil || !same(before.LastError, during.LastError) ||
 		!same(before.Holder, during.Holder) || !same(before.HolderEpoch, during.HolderEpoch)}
 	err = writeRow(ctx, tx, attempt, func(row pgx.Row) error { return row.Scan(&try.FirstTriedAt) }, `
 		update comment_deliveries
-		set send_first_tried_at = coalesce(send_first_tried_at, now()), send_last_error = $5, send_holder = $6, send_holder_epoch = $7
+		set send_first_tried_at = coalesce(send_first_tried_at, statement_timestamp()), send_last_error = $5, send_holder = $6, send_holder_epoch = $7
 		where `+openHere+` and send_first_tried_at is not distinct from $4::timestamptz
 		returning send_first_tried_at`,
 		before.FirstTriedAt, during.LastError, during.Holder, during.HolderEpoch)

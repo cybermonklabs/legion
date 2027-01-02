@@ -66,8 +66,8 @@ type IntentWriteForTest struct {
 	Run  func(ctx context.Context) error
 }
 
-// IntentWritesForTest is each write by which the relay changes the row of intent, whose first try is over, in a
-// transaction of its own.
+// IntentWritesForTest is what the relay writes of intent, whose first try is over, from the stamp of a try on, each in a
+// transaction of its own. The claim of the attempt and its resolution, which come before the stamp, are not among them.
 func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWriteForTest {
 	server, failure := &Server{Server: s}, "the listener did not answer"
 	relay := func(write func(ctx context.Context, relay *CommentRelay) error) func(ctx context.Context) error {

@@ -18,8 +18,9 @@ import (
 
 // renewPendingIntentClaims renews the claim of every pending intent whose claim is due
 // for renewal (older than intentClaimRenewEvery), in one statement for each (attempts.Renew). One
-// statement for all of them would hold the attempts of several issues at once, and could then wait in
-// a circle with a Stop that holds some of them in another order.
+// statement for all of them would change attempts of several issues in one commit, which writes each
+// issue's row of comment_watermarks in an order that the order of the attempts does not decide, so it
+// could wait in a circle with another such commit.
 // Its caller marks it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where
 // the relay writes, so it takes no connection of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
@@ -60,9 +61,8 @@ type dueClaim struct {
 }
 
 // keepIntentClaimsRenewed renews pending intent claims every intentClaimRenewEvery
-// (model.DeliveryClaimLapse / 6) while this process holds the publisher hold, so a claim is
-// never older than two of those ticks - a third of the lapse, as Decision 1 asks - whatever a
-// slow send or a long batch is doing meanwhile. It renews on a ticker of its own, and the intent
+// (model.DeliveryClaimLapse / 6) while this process holds the publisher hold, whatever a slow send
+// or a long batch is doing meanwhile. It renews on a ticker of its own, and the intent
 // pass renews none: a pass waiting on a listener's window would let them lapse. Its statements
 // run on the relay's own pool (store.OnRelayPool), where the relay writes, so a renewal waits
 // for no request's connection.

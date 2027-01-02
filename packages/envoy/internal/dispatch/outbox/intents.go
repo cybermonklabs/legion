@@ -28,8 +28,9 @@ import (
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
-// intents and the age at which one is renewed, so a claim is never older than two of them
-// (Decision 1, plan v9 W4: at least every model.DeliveryClaimLapse / 3).
+// intents and the age at which one is renewed, so a claim is due again before it is as old as two of
+// them. The renewals before it in the same pass come on top, and so does a wait for an attempt that
+// another transaction holds: the rest of model.DeliveryClaimLapse is for them.
 const intentClaimRenewEvery = model.DeliveryClaimLapse / 6
 
 // intentRetryError wraps a retryable intent failure so sendChains treats it as an ordinary
