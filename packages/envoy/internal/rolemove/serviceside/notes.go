@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -15,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-const notesKeep = 3
+const (
+	notesKeep   = 3
+	slowerStore = 500 * time.Millisecond
+)
+
+var errSlowerStore = fmt.Errorf("given up %s after the other store of the records had been read", slowerStore)
 
 var (
 	noteStores = [2]string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
@@ -42,11 +48,18 @@ func NewNotes(ctx context.Context, stores *nats.Conn) (*Notes, error) {
 }
 
 // Read asks both stores at once. A leader that shows less than an earlier answer is a former one, and is asked again.
+// Once one store is read, the other has slowerStore left, since the mover can have what it needs while its group stands
+// still. That time begins with the first store, so servers that are slow for both cut no reading off.
 func (n *Notes) Read(ctx context.Context) rolemove.NotesRead {
 	var read [2][2]rolemove.NoteRead
 	var asks sync.WaitGroup
+	ctx, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
 	for store := range noteStores {
-		asks.Go(func() { read[store] = n.readStore(ctx, store) })
+		asks.Go(func() {
+			read[store] = n.readStore(ctx, store)
+			time.AfterFunc(slowerStore, func() { cut(errSlowerStore) })
+		})
 	}
 	asks.Wait()
 	return rolemove.NotesRead{
@@ -63,6 +76,9 @@ func (n *Notes) readStore(ctx context.Context, store int) (read [2]rolemove.Note
 		defer n.mu.Unlock()
 		return values.last >= slices.Max(n.seen[store][:])
 	})
+	if err != nil && errors.Is(context.Cause(ctx), errSlowerStore) {
+		err = fmt.Errorf("%w: %w", errSlowerStore, err)
+	}
 	for i, key := range noteKeys {
 		switch {
 		case err != nil:

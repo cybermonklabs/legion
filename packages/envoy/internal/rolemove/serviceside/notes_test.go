@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -193,5 +194,49 @@ func TestARecordThatNobodyCanReadIsUnread(t *testing.T) {
 	}
 	if got := read.Rest[0]; got.State != rolemove.ReadFound || got.Answer.Said != roles.GroupAbsent {
 		t.Errorf("the other record says %+v", got)
+	}
+}
+
+func TestASilentStoreOfRecordsHoldsTheOtherUpForAMomentAlone(t *testing.T) {
+	const silent = time.Hour
+	for name, row := range map[string]struct {
+		answersAfter [2]time.Duration
+		found        [2]bool
+		atMost       time.Duration
+	}{
+		"the first store is silent":     {[2]time.Duration{silent, 0}, [2]bool{false, true}, slowerStore},
+		"the second store is silent":    {[2]time.Duration{0, silent}, [2]bool{true, false}, slowerStore},
+		"both stores are slow alike":    {[2]time.Duration{200 * time.Millisecond, 200 * time.Millisecond}, [2]bool{true, true}, time.Second},
+		"neither of them says anything": {[2]time.Duration{silent, silent}, [2]bool{false, false}, atleader.AnswerLimit + time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				notes := &Notes{request: func(ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
+					store := 0
+					if strings.HasSuffix(message.Subject, ".KV_"+noteStores[1]) {
+						store = 1
+					}
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(row.answersAfter[store]):
+					}
+					if strings.HasPrefix(message.Subject, "$JS.API.STREAM.MSG.GET.") {
+						return noMessageFound(), nil
+					}
+					return &nats.Msg{Data: []byte(`{"state":{}}`)}, nil
+				}}
+				began := time.Now()
+				read := notes.Read(t.Context())
+				if lasted := time.Since(began); lasted > row.atMost {
+					t.Errorf("the reading lasted %s, want at most %s", lasted, row.atMost)
+				}
+				for store, got := range read.Small {
+					if found := got.State == rolemove.ReadFound; found != row.found[store] || found == (got.Cause != "") {
+						t.Errorf("the store %d says %+v", store+1, got)
+					}
+				}
+			})
+		})
 	}
 }
