@@ -483,7 +483,8 @@ const LauncherExitMissingCheckout = -3
 // LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
 // saved and that have no final answer, but not one whose sender Dispatch found without authority for its launch,
 // and UnsentReportsUnknown is true when the launcher could not list them. The daemon keeps a pod for these reports.
-// UnansweredReports counts those of them about which Dispatch has not said anything yet.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet, and, when no agent runs, the
+// declared waits of its last launch of which the same is true.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`

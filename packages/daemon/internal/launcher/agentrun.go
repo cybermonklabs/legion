@@ -990,14 +990,23 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 	if err != nil {
 		return reportCount{unknown: err.Error()}, nil
 	}
+	waits, err := m.unsentWaits()
+	if err != nil {
+		return reportCount{unknown: err.Error()}, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, wait := range waits {
+		if failure, tried := m.reportTries[wait]; !tried || failure != nil && !errors.Is(failure, agentrun.ErrNoLogin) && m.unanswered(wait) {
+			count.unanswered++
+		}
+	}
 	for _, report := range unsent {
 		failure := m.reportTries[report.Key]
 		if !errors.As(failure, new(noAuthority)) {
 			count.unsent++
 		}
-		if m.unanswered(report) {
+		if m.unanswered(report.Key) {
 			count.unanswered++
 		}
 		if failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
@@ -1025,9 +1034,13 @@ type reportSender struct {
 	ended chan struct{}
 }
 
-func (m *manager) sendReports(ctx context.Context) {
+func (m *manager) savedSettings() agentrun.Settings {
 	state := m.stateHome()
-	settings := agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+	return agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+}
+
+func (m *manager) sendReports(ctx context.Context) {
+	settings := m.savedSettings()
 	if _, err := os.Stat(settings.Saved); errors.Is(err, os.ErrNotExist) {
 		return
 	}
