@@ -353,6 +353,7 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	withoutTheBuildJob.Terminate(t)
 	withoutTheBuildJob.WaitExit(t, "SIGTERM")
 
+	letTheBuildsEnd := holdOlderSnapshot(t, rig.database)
 	builds := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, builds)
 	pid := waitForBuild(t, rig.database, smallRepeatKey)
@@ -362,13 +363,14 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 		t.Fatalf("cancel the build: %v", err)
 	}
 	testwait.Eventually(t, "the cancelled build to end", func() bool { return !slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) })
-	requireTheOlderKeys("after the cancelled build,", true)
 
-	looks, pid := 0, waitForBuild(t, rig.database, smallRepeatKey)
-	for ; slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid); looks++ {
+	pid = waitForBuild(t, rig.database, smallRepeatKey)
+	requireTheOlderKeys("after the cancelled build,", true)
+	requireNoWriteWaitsForTheBuild(t, rig.database, pid)
+	letTheBuildsEnd()
+	for slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) {
 		requireNoWriteWaitsForTheBuild(t, rig.database, pid)
 	}
-	t.Logf("%d looks at the second build", looks)
 	awaitValidIndex(t, rig.database, smallRepeatKey)
 	race.awaitRounds(t, withAllThree, events)
 	builds.Terminate(t)
