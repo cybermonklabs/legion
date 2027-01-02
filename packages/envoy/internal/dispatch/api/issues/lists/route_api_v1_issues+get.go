@@ -63,7 +63,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
 		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
 		"when the route has no listed holder or one that the "+
-		"reader may not see. It is unknown if the listener gave no list, and null if the "+
+		"reader may not see, or is a role of a project that the reader may not see. It is unknown if the listener gave no list, and null if the "+
 		"issue has no route. route_status_reason is refilling when the listener cannot yet provide its list. "+
 		"It is unreachable when the listener is not configured, times out, or otherwise fails. The reason is "+
 		"null unless route_status is unknown. A refilling list never means no_holder. The issue list and "+
