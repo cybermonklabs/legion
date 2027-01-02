@@ -37,6 +37,9 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
+	// dbNow is the database's clock when the landing's step read its staging (InFlightStaging),
+	// the clock of the staging's stored times.
+	dbNow  time.Time
 	merged map[string]bool
 }
 
@@ -46,11 +49,11 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, dbNow, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, dbNow: dbNow}).step(ctx)
 	})
 	return false, err
 }
@@ -609,7 +612,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	var readinessErr error
 	for _, m := range rest {
 		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef], l.dbNow)
 		if errors.Is(err, errPeerReadPending) {
 			readinessErr = errPeerReadPending
 			continue

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -14,7 +15,9 @@ var errPeerReadPending = errors.New("the window is waiting for facts that decide
 
 var errLandingWaits = errors.New("the landing waits for the next step")
 
-func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string) (checks []GroupTargetCheck, named []int, err error) {
+// landingMemberReady rechecks member of staging s before its landing merges it, at now by the
+// database's clock (the clock of s.TestedAt).
+func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated, member Member, pr mergewindow.PullRequest, base string, now time.Time) (checks []GroupTargetCheck, named []int, err error) {
 	if pr.Number == 0 {
 		return nil, []int{}, fmt.Errorf("member #%d is absent from the latest window read", member.Number)
 	}
@@ -27,8 +30,9 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		return nil, nil, err
 	case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, pr, member) && b.now().Before(s.TestedAt.Add(admissionWait)):
 		// A later window pass may admit the member again: wait for it, for at most admissionWait
-		// after the staging's run passed (TestedAt, a stored database time); with no stored time,
-		// or with a verdict that names why the window leaves it out, the member is refused at once.
+		// after the staging's run passed (TestedAt, a stored database time, read against the
+		// database's clock); with no stored time, or with a verdict that names why the window
+		// leaves it out, the member is refused at once.
 		return nil, nil, fmt.Errorf("member #%d has no current window admission yet: %w", member.Number, errLandingWaits)
 	case err == errNoWindowAdmission:
 		return nil, []int{}, fmt.Errorf("member #%d has no current window admission", member.Number)

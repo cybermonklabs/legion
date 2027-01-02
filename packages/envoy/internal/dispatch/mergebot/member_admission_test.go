@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,7 +83,7 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				if !reflect.DeepEqual(notReady[0].Named, tc.named) {
 					t.Errorf("the conclusion %q names %#v, want %#v", notReady[0].Test, notReady[0].Named, tc.named)
 				}
-				if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base"); err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, tc.named) {
+				if _, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", at); err == nil || !strings.Contains(err.Error(), tc.landing) || !reflect.DeepEqual(named, tc.named) {
 					t.Fatalf("landing recheck = %v, which names %#v; want a refusal of %q that names %#v", err, named, tc.landing, tc.named)
 				}
 			})
@@ -94,13 +95,15 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 // admissionWait has passed since its run completed, then leaves, where the window's verdict there
 // names no reason to leave it out (none, Free); a verdict that names one (a conflict with the
 // default branch) makes it leave at once. A Not judged verdict whose peer read passed its bound
-// leaves at once, named Not judged, since the window already waited.
+// leaves at once, named Not judged with the verdict's line, since the window already waited; that
+// line can name any pull request, so the departure's names are not known.
 func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
 	at := time.Now()
+	const peerLine = "Not judged: #1 waits for GitHub's conflict result for #3"
 	ended := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.NotJudged,
-		PeerReadUntil: at.Add(-time.Second), Line: "Not judged: #1 waits for GitHub's conflict result for #3"}}}}
+		PeerReadUntil: at.Add(-time.Second), Line: peerLine}}}}
 	verdict := func(kind mergewindow.VerdictKind) []mergewindow.HeadVerdict {
 		return []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: kind}}}}
 	}
@@ -110,12 +113,13 @@ func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 		heads     []mergewindow.HeadVerdict
 		completed time.Time
 		fact      string
+		named     []int
 	}{
-		{"absent within the bound", nil, within, ""},
-		{"absent within the bound, with a Free verdict", verdict(mergewindow.Free), within, ""},
-		{"absent at the bound", nil, at.Add(-admissionWait), "no merge window admission at this head"},
-		{"absent within the bound, with a verdict that names a reason", verdict(mergewindow.ConflictsWithBase), within, "no merge window admission at this head"},
-		{"peer read past its bound", ended, at, string(LeftOutNotJudged)},
+		{"absent within the bound", nil, within, "", nil},
+		{"absent within the bound, with a Free verdict", verdict(mergewindow.Free), within, "", nil},
+		{"absent at the bound", nil, at.Add(-admissionWait), "no merge window admission at this head", []int{}},
+		{"absent within the bound, with a verdict that names a reason", verdict(mergewindow.ConflictsWithBase), within, "no merge window admission at this head", []int{}},
+		{"peer read past its bound", ended, at, string(LeftOutNotJudged) + ": " + peerLine, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,15 +139,19 @@ func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 			if ready || !judged || pending || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 				t.Fatalf("conclusion = %+v, ready %t, judged %t, pending %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, pending, tc.fact)
 			}
+			if !reflect.DeepEqual(notReady[0].Named, tc.named) {
+				t.Errorf("the departure %q names %#v, want %#v", notReady[0].Test, notReady[0].Named, tc.named)
+			}
 		})
 	}
 }
 
 // A landing's recheck of a member at its unchanged head with no admission row waits for the
 // next window pass until the window's read bound (mergewindow.GitHubReadBound) has passed since
-// its staging's run passed (Staging.TestedAt), then refuses the member; a staging with no stored
-// pass time, a window verdict that names why it leaves the member out, or a place in the merge
-// queue at its head refuses it at once.
+// its staging's run passed (Staging.TestedAt), by the database's clock whatever the bot's own
+// clock says, then refuses the member; a staging with no stored pass time, a window verdict that
+// names why it leaves the member out, or a read place in the merge queue at its head refuses it at
+// once, also where another fact of it is not read.
 func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 	t.Parallel()
 	const repo = "cybermonklabs/legion"
@@ -151,40 +159,44 @@ func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
 	within := at.Add(-mergewindow.GitHubReadBound + time.Second)
 	queued := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Queued}}}}
 	for _, tc := range []struct {
-		name    string
-		heads   []mergewindow.HeadVerdict
-		inQueue bool
-		tested  time.Time
-		waits   bool
+		name       string
+		heads      []mergewindow.HeadVerdict
+		inQueue    bool
+		rankUnread bool
+		tested     time.Time
+		waits      bool
 	}{
-		{"within the bound", nil, false, within, true},
-		{"at the bound", nil, false, at.Add(-mergewindow.GitHubReadBound), false},
-		{"no stored pass time", nil, false, time.Time{}, false},
-		{"within the bound, with a verdict that names a reason", queued, false, within, false},
-		{"within the bound, in the merge queue at its head", nil, true, within, false},
+		{"within the bound", nil, false, false, within, true},
+		{"at the bound", nil, false, false, at.Add(-mergewindow.GitHubReadBound), false},
+		{"no stored pass time", nil, false, false, time.Time{}, false},
+		{"within the bound, with a verdict that names a reason", queued, false, false, within, false},
+		{"within the bound, in the merge queue at its head", nil, true, false, within, false},
+		{"within the bound, in the merge queue at its head, its rank not read", nil, true, true, within, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
-			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
-			mergewindowtest.SetGitHubInputs(&pr, "base")
-			if tc.inQueue {
-				pr.Queued, pr.QueueHead = true, pr.Head
-			}
-			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
-				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads})
-			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: tc.tested}
-			_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base")
-			if tc.waits {
-				if !errors.Is(err, errLandingWaits) {
-					t.Fatalf("landing recheck %s after the run passed = %v, which names %#v; want the landing to wait for the next window pass", at.Sub(tc.tested), err, named)
+		for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+			t.Run(fmt.Sprintf("%s/bot clock %s", tc.name, skew), func(t *testing.T) {
+				t.Parallel()
+				b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at.Add(skew) }}
+				pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: !tc.rankUnread}}
+				mergewindowtest.SetGitHubInputs(&pr, "base")
+				if tc.inQueue {
+					pr.Queued, pr.QueueHead = true, pr.Head
 				}
-				return
-			}
-			if err == nil || errors.Is(err, errLandingWaits) || !strings.Contains(err.Error(), "has no current window admission") || !reflect.DeepEqual(named, []int{}) {
-				t.Fatalf("landing recheck = %v, which names %#v; want a refusal for no current window admission that names no one", err, named)
-			}
-		})
+				StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+					mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads})
+				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: tc.tested}
+				_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base", at)
+				if tc.waits {
+					if !errors.Is(err, errLandingWaits) {
+						t.Fatalf("landing recheck %s after the run passed = %v, which names %#v; want the landing to wait for the next window pass", at.Sub(tc.tested), err, named)
+					}
+					return
+				}
+				if err == nil || errors.Is(err, errLandingWaits) || !strings.Contains(err.Error(), "has no current window admission") || !reflect.DeepEqual(named, []int{}) {
+					t.Fatalf("landing recheck = %v, which names %#v; want a refusal for no current window admission that names no one", err, named)
+				}
+			})
+		}
 	}
 }
 
@@ -228,7 +240,7 @@ func TestALandingDoesNotKnowWhomAFailedReadOfItsIssueNames(t *testing.T) {
 	StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
 		mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Admissions: []mergewindow.Admission{{Number: 1, Head: "head-1", Kind: mergewindow.Free}}})
 	member := Member{Number: 1, Head: "head-1"}
-	if _, named, err := b.landingMemberReady(t.Context(), Staging{Repo: repo, Members: []Member{member}}, b.latest[repo], member, pr, "base"); err == nil || !strings.Contains(err.Error(), "issue facts are unreadable") || named != nil {
+	if _, named, err := b.landingMemberReady(t.Context(), Staging{Repo: repo, Members: []Member{member}}, b.latest[repo], member, pr, "base", at); err == nil || !strings.Contains(err.Error(), "issue facts are unreadable") || named != nil {
 		t.Fatalf("landing recheck = %v, which names %#v; want unreadable issue facts and names that are not known", err, named)
 	}
 }
