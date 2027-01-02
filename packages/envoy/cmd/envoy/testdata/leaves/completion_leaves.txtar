@@ -1,0 +1,49 @@
+# __complete gives the paths and flags of mcp serve, slack-poster serve and slack message send
+# with no server: it reaches neither the listener nor Slack, runs no agent-secrets and writes no
+# file. None of these leaves has a flag with enum values or a completer that asks a server.
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+exec $CLI_BINARY __complete mcp ''
+stdout '^serve\t'
+stdout '^:4$'
+exec $CLI_BINARY __complete slack-poster se
+stdout '^serve\t'
+exec $CLI_BINARY __complete slack message ''
+stdout '^send\t'
+exec $CLI_BINARY __complete slack ''
+stdout '^message\t'
+
+# A required flag comes first; once it is given, the other flags follow.
+exec $CLI_BINARY __complete slack message send --
+stdout '^--channel\t'
+exec $CLI_BINARY __complete slack message send --channel C00000000 --
+stdout '^--thread-ts\t'
+! stdout '^--thread\t'
+stdout '^--message\t'
+stdout '^--message-file\t'
+stdout '^--json\t'
+stdout '^--fields\t'
+! stdout '^--channel\t'
+exec $CLI_BINARY __complete mcp serve --
+stdout '^--help\t'
+exec $CLI_BINARY __complete slack-poster serve --
+stdout '^--help\t'
+
+# A flag value with no completer gives no candidate.
+exec $CLI_BINARY __complete slack message send --channel ''
+stdout '\A:\d+\n\z'
+
+exec $CLI_BINARY completion bash
+stdout .
+exec $CLI_BINARY completion zsh
+stdout .
+exec $CLI_BINARY completion fish
+stdout .
+exec $CLI_BINARY completion powershell
+stdout .
+
+fake-idle listener
+fake-idle slack
+! exists $FAKE_ARGS

@@ -1,0 +1,67 @@
+# A usage error of mcp serve, slack-poster serve or slack message send exits 2 and prints
+# "envoy PATH was not called: N problems", one line for each problem, the allowed flags and an
+# example on stderr, and nothing on stdout, before any request.
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+# leaf: mcp serve stderr
+exits 2 $CLI_BINARY mcp serve --clitest-unknown-flag
+! stdout '(?s).'
+stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy mcp serve\n\z'
+exits 2 $CLI_BINARY mcp serve extra
+! stdout '(?s).'
+stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]+\n- Allowed flags: [^\n]+\n- Example: envoy mcp serve\n\z'
+
+# leaf: slack-poster serve stderr
+exits 2 $CLI_BINARY slack-poster serve --clitest-unknown-flag
+! stdout '(?s).'
+stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy slack-poster serve\n\z'
+exits 2 $CLI_BINARY slack-poster serve extra
+! stdout '(?s).'
+stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- [^\n]+\n- Allowed flags: [^\n]+\n- Example: envoy slack-poster serve\n\z'
+
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --clitest-unknown-flag
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy slack message send [^\n]+\n\z'
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt extra
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 1 problem\n'
+exits 2 $CLI_BINARY slack message send --message-file body.txt
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 1 problem\n- required flag\(s\) "channel" not set\n- Allowed flags: [^\n]+\n- Example: envoy slack message send [^\n]+\n\z'
+exits 2 $CLI_BINARY slack message send --channel C00000000
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*--message[^\n]*\n'
+exits 2 $CLI_BINARY slack message send --channel=
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 2 problems\n- [^\n]+\n- [^\n]+\n- Allowed flags: '
+
+fake-idle listener
+fake-idle slack
+! exists $FAKE_ARGS
+
+# A post prints its result on stdout and nothing on stderr: one line with the channel and the ts
+# that Slack gave.
+fake-route slack GET /conversations.info channel-info.json
+fake-route slack POST /chat.postMessage posted.json
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
+! stderr '(?s).'
+stdout '\A[^\n]+\n\z'
+stdout 'C00000000'
+stdout '1700000000\.000200'
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
+! stderr '(?s).'
+stdout '\A\{"channel":"C00000000","ts":"1700000000\.000200"[^\n]*\}\n\z'
+fake-idle listener
+
+-- body.txt --
+Filed as ACME-12.
+-- channel-info.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"channel-info-body.json"}]
+-- channel-info-body.json --
+{"ok":true,"channel":{"id":"C00000000","is_channel":true,"is_private":true,"is_im":false,"is_mpim":false}}
+-- posted.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"posted-body.json"}]
+-- posted-body.json --
+{"ok":true,"channel":"C00000000","ts":"1700000000.000200"}

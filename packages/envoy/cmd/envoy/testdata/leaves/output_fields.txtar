@@ -1,0 +1,32 @@
+# --fields on slack message send accepts a JSON Pointer and prints null in JSON, and an empty value
+# in text, for a field that the answer leaves out: a new message has no thread_ts. Slack message
+# send answers one object, so there is no list to project.
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+fake-route slack GET /conversations.info channel-info.json
+fake-route slack POST /chat.postMessage posted.json
+
+# leaf: slack message send fields
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields thread_ts
+! stderr '(?s).'
+stdout '\A\n\z'
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields thread_ts --json
+! stderr '(?s).'
+stdout '\A\{"thread_ts":null\}\n\z'
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /channel --json
+! stderr '(?s).'
+stdout '\A\{"/channel":"C00000000"\}\n\z'
+exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /ts
+! stderr '(?s).'
+stdout '\A1700000000\.000200\n\z'
+
+-- body.txt --
+hello
+-- channel-info.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"channel-info-body.json"}]
+-- channel-info-body.json --
+{"ok":true,"channel":{"id":"C00000000","is_channel":true,"is_private":true,"is_im":false,"is_mpim":false}}
+-- posted.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"posted-body.json"}]
+-- posted-body.json --
+{"ok":true,"channel":"C00000000","ts":"1700000000.000200"}

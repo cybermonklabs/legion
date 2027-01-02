@@ -1,0 +1,43 @@
+# The help of each leaf mcp serve, slack-poster serve and slack message send adds holds the
+# sections in order: summary, usage, description, arguments, flags, input, output, errors and exit
+# codes, authority and examples. Each flag line gives its type, default and whether it is
+# required, and a flag with a file form names it. Help reads nothing and calls nothing.
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+exec $CLI_BINARY mcp serve --help
+! stderr '(?s).'
+stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy mcp serve \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy mcp serve\n\z'
+stdout '^  -h, --help \(bool, default "false", required false\)  \S'
+! stdout '^  -[^(\n]*$'
+
+exec $CLI_BINARY slack-poster serve --help
+! stderr '(?s).'
+stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy slack-poster serve \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy slack-poster serve\n\z'
+stdout '^  -h, --help \(bool, default "false", required false\)  \S'
+! stdout '^  -[^(\n]*$'
+
+exec $CLI_BINARY slack message send --help
+! stderr '(?s).'
+stdout '(?s)\A\S[^\n]*\n\nUsage:\n  envoy slack message send \[flags\]\n\nDescription:\n  \S[^\n]*\n\nArguments:\n  \S[^\n]*\n\nFlags:\n(  -[^\n]+\n)+\nInput:\n  \S[^\n]*\n\nOutput:\n  \S[^\n]*\n(  \S[^\n]*\n)*\nErrors and exit codes:\n(  \d+  \S[^\n]*\n)+\nAuthority:\n  \S[^\n]*\n\nExamples:\n  envoy slack message send --channel C\S+ --message-file -\n\z'
+stdout '^  --channel \(string, default "", required true\)  \S'
+stdout '^  --thread-ts \(string, default "", required false\)  \S'
+! stdout '^  --thread '
+stdout '^  --message \(string, default "", required false\)  \S.* File form: \S'
+stdout '^  --message-file \(string, default "", required false\)  \S.* File form: \S'
+stdout '^  --json \(bool, default "false", required false\)  \S'
+stdout '^  --fields \(string, default "", required false\)  \S'
+stdout '^  -h, --help \(bool, default "false", required false\)  \S'
+! stdout '^  -[^(\n]*$'
+cp stdout help-send.txt
+
+# help PATH and -h print the same help.
+exec $CLI_BINARY help slack message send
+cmp stdout help-send.txt
+exec $CLI_BINARY slack message send -h
+cmp stdout help-send.txt
+
+fake-idle listener
+fake-idle slack
+! exists $FAKE_ARGS

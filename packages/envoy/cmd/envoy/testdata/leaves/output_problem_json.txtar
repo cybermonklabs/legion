@@ -1,0 +1,66 @@
+# With --json, a failure of slack message send is one RFC 9457 problem object on stderr, with type
+# (a URI), title, detail and the extensions code and applied, and nothing on stdout. A local usage
+# error, and a failure that no HTTP answer gave, have no status. mcp serve and slack-poster serve
+# take no --json: the refusal of the flag is itself the one object.
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+exits 2 $CLI_BINARY slack message send --channel C00000000 --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
+stderr '"title":"[^"]+"'
+stderr '"detail":"envoy slack message send was not called: 1 problem"'
+stderr '"code":"USAGE"'
+stderr '"applied":"no"'
+! stderr '"status"'
+
+exits 2 $CLI_BINARY mcp serve --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"detail":"envoy mcp serve was not called: 1 problem"'
+stderr '"code":"USAGE"'
+! stderr '"status"'
+exits 2 $CLI_BINARY slack-poster serve --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"detail":"envoy slack-poster serve was not called: 1 problem"'
+! stderr '"status"'
+
+# The broker refuses: no HTTP answer, so no status.
+# leaf: slack message send stderr
+env FAKE_BROKER=denied
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
+stderr '"title":"[^"]+"'
+stderr '"detail":"[^"]+"'
+stderr '"code":"GRANT_DENIED"'
+stderr '"applied":"no"'
+! stderr '"status"'
+env FAKE_BROKER=granted
+fake-idle slack
+
+# Slack refuses the post after its answer: still one object on stderr and nothing on stdout.
+fake-route slack GET /conversations.info channel-info.json
+fake-route slack POST /chat.postMessage not-in-channel.json
+exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
+stderr '"title":"[^"]+"'
+stderr '"detail":"[^"]+"'
+stderr '"code":"SLACK_REFUSED"'
+stderr '"applied":"no"'
+
+-- body.txt --
+hello
+-- channel-info.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"channel-info-body.json"}]
+-- channel-info-body.json --
+{"ok":true,"channel":{"id":"C00000000","is_channel":true,"is_private":true,"is_im":false,"is_mpim":false}}
+-- not-in-channel.json --
+[{"status":200,"headers":{"Content-Type":["application/json"]},"body_file":"not-in-channel-body.json"}]
+-- not-in-channel-body.json --
+{"ok":false,"error":"not_in_channel"}

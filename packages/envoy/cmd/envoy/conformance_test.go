@@ -40,7 +40,7 @@ func expectedPaths(t *testing.T) []string {
 
 // TestEnvoyLeafScenarios is c-scenarios on this branch: each leaf of the manifest is in help --json,
 // its help runs with no request, and the scenario files of testdata/messaging, testdata/ops,
-// testdata/settings and testdata/migration hold each kind of scenario for it. The leaves with old forms are the paths of
+// testdata/settings, testdata/migration, testdata/leaves and testdata/slack hold each kind of scenario for it. The leaves with old forms are the paths of
 // the new forms of the migration table, read from its fixture.
 func TestEnvoyLeafScenarios(t *testing.T) {
 	manifest := branchManifest(t)
@@ -48,7 +48,7 @@ func TestEnvoyLeafScenarios(t *testing.T) {
 	clitest.Leaves(t, cmdtest.Build(t, "envoy"), clitest.Case{
 		Commands: manifest.Commands(), Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
 	}, manifest, clitest.LeafScenarios{
-		Dirs:     []string{filepath.Join("testdata", "messaging"), filepath.Join("testdata", "ops"), filepath.Join("testdata", "settings"), filepath.Join("testdata", "migration")},
+		Dirs:     []string{filepath.Join("testdata", "messaging"), filepath.Join("testdata", "ops"), filepath.Join("testdata", "settings"), filepath.Join("testdata", "migration"), filepath.Join("testdata", "leaves"), filepath.Join("testdata", "slack")},
 		OldForms: oldFormLeaves(t),
 	})
 }

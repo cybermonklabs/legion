@@ -1,0 +1,560 @@
+{
+  "source": "spec v96 spec.md R17 rows P1, P2 and P4 (lines 448, 450 and 454) with lines 434, 438 and 442, and R42 (lines 896 and 902); today's results from /work/infra-3469/envoy-mcp-server/today-captures/ 01-subscribe.json, 02-list.json and 03-role-set.json; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131) for the envoy_subscribe cases",
+  "cases": [
+    {
+      "name": "envoy_subscribe: two topics and one warning",
+      "source": "capture 01-subscribe.json [0] and [2] give the socket's answer with the warning; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ],
+          "POST /subscribe": [
+            {
+              "status": 200,
+              "body": {
+                "added": ["notifications.team.capture-one", "notifications.team.capture-two"],
+                "already": [],
+                "refused": [],
+                "warnings": [
+                  "notifications.team.capture-two is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-u9apdoyi/project-dir",
+              "topics": [
+                "notifications.agent.${A}",
+                "notifications.team.capture-one",
+                "notifications.team.capture-two"
+              ],
+              "updated_at": 1798744289840,
+              "stopped": true
+            }
+          }
+        ]
+      },
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-one", "notifications.team.capture-two"]
+      },
+      "want": {
+        "source": "spec v109 R17 row P1 (ruling 111m): {added, already, refused, warnings, registration_error?}, the socket's answer, after the two GET /session of R10 (ruling 111k); R42: no updated_at, no stopped and no listener request",
+        "result": {
+          "added": ["notifications.team.capture-one", "notifications.team.capture-two"],
+          "already": [],
+          "refused": [],
+          "warnings": [
+            "notifications.team.capture-two is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
+          ]
+        },
+        "absent": ["updated_at", "stopped"],
+        "requests": {
+          "listener GET /v1/interests/${A}": 0,
+          "socket POST /subscribe": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe: a partial refusal beside a warning",
+      "source": "spec v109 R17 row P1 (ruling 111m): refused holds each refused topic with its reason, apart from warnings; capture 01-subscribe.json [1] gives the warning fixture-warning-with-no-space; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ],
+          "POST /subscribe": [
+            {
+              "status": 200,
+              "body": {
+                "added": ["notifications.team.capture-one"],
+                "already": [],
+                "refused": [
+                  {
+                    "topic": "notifications.github.acme.private.pr.7",
+                    "reason": "repository_not_in_project"
+                  }
+                ],
+                "warnings": ["fixture-warning-with-no-space"]
+              }
+            }
+          ]
+        }
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-u9apdoyi/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
+              "updated_at": 1798744290506
+            }
+          }
+        ]
+      },
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-one", "notifications.github.acme.private.pr.7"]
+      },
+      "want": {
+        "source": "spec v109 R17 row P1 (ruling 111m): the socket's answer, refused and warnings each as the socket gives them",
+        "result": {
+          "added": ["notifications.team.capture-one"],
+          "already": [],
+          "refused": [
+            {
+              "topic": "notifications.github.acme.private.pr.7",
+              "reason": "repository_not_in_project"
+            }
+          ],
+          "warnings": ["fixture-warning-with-no-space"]
+        },
+        "requests": {
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe: a failed registration",
+      "source": "spec v109 R17 row P1 (ruling 111m): a failed registration keeps the P1 shape and adds registration_error; R42: no updated_at; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ],
+          "POST /subscribe": [
+            {
+              "status": 200,
+              "body": {
+                "added": ["notifications.team.capture-five"],
+                "already": [],
+                "refused": [],
+                "warnings": [],
+                "registration_error": "not connected to Envoy: this holds from the next connection"
+              }
+            }
+          ]
+        }
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-u9apdoyi/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
+              "updated_at": 1798744290506
+            }
+          }
+        ]
+      },
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-five"]
+      },
+      "want": {
+        "source": "spec v109 R17 row P1 (ruling 111m) and R42: {added, already, refused, warnings, registration_error} as the socket gives them, with no updated_at",
+        "result": {
+          "added": ["notifications.team.capture-five"],
+          "already": [],
+          "refused": [],
+          "warnings": [],
+          "registration_error": "not connected to Envoy: this holds from the next connection"
+        },
+        "absent": ["updated_at"],
+        "requests": {
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_list: the registry and the live registration",
+      "source": "capture 02-list.json [1] and [2]: today's result merges the interest record (registry) and the live registration (live), both, keeps updated_at and drops stopped; spec v96 spec.md R17 row P2, line 450",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-registry",
+                    "source": "registry"
+                  },
+                  {
+                    "topic": "notifications.team.capture-both",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-live",
+                    "source": "live"
+                  }
+                ],
+                "refused": [
+                  {
+                    "topic": "notifications.github.acme.private.pr.7",
+                    "reason": "repository_not_in_project"
+                  }
+                ],
+                "registration_error": "envoy said no"
+              }
+            }
+          ]
+        }
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-6m4ewnka/project-dir",
+              "topics": [
+                "notifications.agent.${A}",
+                "notifications.team.capture-registry",
+                "notifications.team.capture-both"
+              ],
+              "updated_at": 1798744294155,
+              "stopped": true
+            }
+          }
+        ]
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R17 row P2, line 450; R42, line 896: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": [
+            "notifications.agent.${A}",
+            "notifications.team.capture-registry",
+            "notifications.team.capture-both",
+            "notifications.team.capture-live"
+          ],
+          "interests": [
+            {
+              "topic": "notifications.agent.${A}",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-registry",
+              "source": "registry"
+            },
+            {
+              "topic": "notifications.team.capture-both",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-live",
+              "source": "live"
+            }
+          ],
+          "refused": [
+            {
+              "topic": "notifications.github.acme.private.pr.7",
+              "reason": "repository_not_in_project"
+            }
+          ],
+          "registrationError": "envoy said no"
+        },
+        "absent": ["updated_at"],
+        "requests": {
+          "listener GET /v1/interests/${A}": 0,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_list: no registration error, one topic refused",
+      "source": "spec v96 spec.md R17 row P2 with no registration error (check c-mcp part (3): P2 with and without a registration error); the socket's GET /session answer of local contract draft 11 with a refused topic and no registration_error",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-registry",
+                    "source": "registry"
+                  },
+                  {
+                    "topic": "notifications.team.capture-live",
+                    "source": "live"
+                  }
+                ],
+                "refused": [
+                  {
+                    "topic": "notifications.github.acme.private.pr.7",
+                    "reason": "repository_not_in_project"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R17 row P2: {session_id, machine_id, dir, topics, interests: [{topic, source}], refused?, registrationError?} from GET /session; R42: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": [
+            "notifications.agent.${A}",
+            "notifications.team.capture-registry",
+            "notifications.team.capture-live"
+          ],
+          "interests": [
+            {
+              "topic": "notifications.agent.${A}",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-registry",
+              "source": "registry"
+            },
+            {
+              "topic": "notifications.team.capture-live",
+              "source": "live"
+            }
+          ],
+          "refused": [
+            {
+              "topic": "notifications.github.acme.private.pr.7",
+              "reason": "repository_not_in_project"
+            }
+          ]
+        },
+        "absent": ["registrationError", "updated_at"],
+        "requests": {
+          "socket GET /session": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_list: no registration error and no refused topic",
+      "source": "spec v96 spec.md R17 row P2 with no registration error; refused is present only when Envoy refuses some topic, as R17 says of P1",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.team.capture-both",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R17 row P2: {session_id, machine_id, dir, topics, interests: [{topic, source}], refused?, registrationError?} from GET /session; R42: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": ["notifications.agent.${A}", "notifications.team.capture-both"],
+          "interests": [
+            {
+              "topic": "notifications.agent.${A}",
+              "source": "both"
+            },
+            {
+              "topic": "notifications.team.capture-both",
+              "source": "both"
+            }
+          ]
+        },
+        "absent": ["refused", "registrationError", "updated_at"],
+        "requests": {
+          "socket GET /session": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_role_set: a claim that releases the earlier role",
+      "source": "capture 03-role-set.json [2] (today's members and warnings); spec v96 spec.md R17 row P4, line 454; R42 line 898 (a held role is taken)",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [
+                  {
+                    "topic": "notifications.agent.${A}",
+                    "source": "both"
+                  },
+                  {
+                    "topic": "notifications.role.capture-free",
+                    "source": "both"
+                  }
+                ],
+                "refused": []
+              }
+            }
+          ],
+          "POST /role": [
+            {
+              "status": 200,
+              "body": {
+                "role": "capture-free",
+                "released": "capture-old",
+                "warnings": [
+                  "fixture warning: the claim landed, and the listener reports one warning"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-jyin3qwx/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.role.capture-free"],
+              "updated_at": 1798744297430
+            }
+          }
+        ]
+      },
+      "tool": "envoy_role_set",
+      "arguments": {
+        "role": "capture-free"
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P4, line 454; R42, line 896: no updated_at and no extra listener request",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "pod-3f",
+          "dir": "/work/src/legion",
+          "topics": ["notifications.agent.${A}", "notifications.role.capture-free"],
+          "warnings": ["fixture warning: the claim landed, and the listener reports one warning"],
+          "role": "capture-free",
+          "released": "capture-old"
+        },
+        "absent": ["updated_at"],
+        "requests": {
+          "listener GET /v1/interests/${A}": 0,
+          "socket POST /role": 1,
+          "listener GET /v1/roles/capture-free": 0,
+          "listener": 0
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+# A --fields name or JSON Pointer that slack message send's output lacks exits 2 before any
+# request and lists the valid fields, the members of its answer: channel, ts and thread_ts
+# (testdata/slack/post.txtar).
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+# leaf: slack message send refused-field
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields nosuch
+! stdout '(?s).'
+stderr '\Aenvoy slack message send was not called: 1 problem\n'
+stderr '\bchannel\b'
+stderr '\bts\b'
+stderr '\bthread_ts\b'
+fake-idle slack
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields /nosuch --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*\}\n\z'
+stderr '"code":"USAGE"'
+stderr '\bchannel\b'
+stderr '\bthread_ts\b'
+exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --fields channel,nosuch
+! stdout '(?s).'
+stderr '\bthread_ts\b'
+
+fake-idle listener
+fake-idle slack
+! exists $FAKE_ARGS
+
+-- body.txt --
+hello

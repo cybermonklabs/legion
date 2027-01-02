@@ -1,0 +1,75 @@
+{
+  "source": "spec v96 spec.md R17 line 444 and row P6 (c), line 458, row P8, line 462, and verification v56 verification.md line 125, check c-mcp parts (3) row P8 and (4)",
+  "cases": [
+    {
+      "name": "a tool that the server does not serve",
+      "source": "verification v56 verification.md line 125, check c-mcp part (4)",
+      "under": "omp",
+      "tool": "no_such_tool",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 line 444 and row P6 (c), line 458: code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+        "rpc_error": {
+          "code": -32602,
+          "message": "unknown tool \"no_such_tool\""
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_session_get",
+      "source": "spec v96 spec.md R17 row P8, line 462, and verification v56 verification.md line 125, check c-mcp part (3) row P8: a call to each of envoy_session_get, envoy_config_get and envoy_config_check is a call to an unknown tool",
+      "under": "omp",
+      "tool": "envoy_session_get",
+      "arguments": {
+        "session_id": "${B}"
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P8, line 462: a call to one of these tools is a call to an unknown tool; spec v96 spec.md R17 line 444 and row P6 (c), line 458: code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+        "rpc_error": {
+          "code": -32602,
+          "message": "unknown tool \"envoy_session_get\""
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_config_get",
+      "source": "spec v96 spec.md R17 row P8, line 462, and verification v56 verification.md line 125, check c-mcp part (3) row P8: a call to each of envoy_session_get, envoy_config_get and envoy_config_check is a call to an unknown tool",
+      "under": "omp",
+      "tool": "envoy_config_get",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P8, line 462: a call to one of these tools is a call to an unknown tool; spec v96 spec.md R17 line 444 and row P6 (c), line 458: code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+        "rpc_error": {
+          "code": -32602,
+          "message": "unknown tool \"envoy_config_get\""
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_config_check",
+      "source": "spec v96 spec.md R17 row P8, line 462, and verification v56 verification.md line 125, check c-mcp part (3) row P8: a call to each of envoy_session_get, envoy_config_get and envoy_config_check is a call to an unknown tool",
+      "under": "omp",
+      "tool": "envoy_config_check",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P8, line 462: a call to one of these tools is a call to an unknown tool; spec v96 spec.md R17 line 444 and row P6 (c), line 458: code -32602 and the message unknown tool \"<name>\" (go-sdk Server.callTool)",
+        "rpc_error": {
+          "code": -32602,
+          "message": "unknown tool \"envoy_config_check\""
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    }
+  ]
+}

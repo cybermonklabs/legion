@@ -1,0 +1,386 @@
+{
+  "source": "spec v96 spec.md R17 row P6 part (a), line 458, with the bad inputs of today's zod texts, and the envoy_broadcast refusals that the command gives in its own words",
+  "cases": [
+    {
+      "name": "envoy_send line 1",
+      "source": "today.jsonl line 1: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_send",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 1: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["session_id", "message"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_send line 3",
+      "source": "today.jsonl line 3: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_send",
+      "arguments": {
+        "session_id": 5,
+        "message": "hi",
+        "urgency": "now",
+        "expects_reply": "no",
+        "expires_at": 1.5
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 3: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["session_id", "urgency", "expects_reply", "expires_at"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_send line 5",
+      "source": "today.jsonl line 5: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_send",
+      "arguments": {
+        "session_id": "019b1d2e-0000-7000-8000-00000000000b",
+        "message": "hi",
+        "expects_reply": null
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 5: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["expects_reply"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_publish line 7",
+      "source": "today.jsonl line 7: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_publish",
+      "arguments": {
+        "topic": null,
+        "message": ["hi"]
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 7: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["topic", "message"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe line 9",
+      "source": "today.jsonl line 9: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": "notifications.team.example"
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 9: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["topics"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe line 10",
+      "source": "today.jsonl line 10: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.example", 7]
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 10: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["topics.1"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe line 12",
+      "source": "today.jsonl line 12: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_subscribe",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 12: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["topics"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "slack_post line 15",
+      "source": "today.jsonl line 15: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "slack_post",
+      "arguments": {
+        "channel": "",
+        "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 15: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["channel", "text"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "slack_post line 16",
+      "source": "today.jsonl line 16: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "slack_post",
+      "arguments": {
+        "channel": "C00000000",
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 16: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["text"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_role_set line 17",
+      "source": "today.jsonl line 17: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_role_set",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 17: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["role"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_role_get line 19",
+      "source": "today.jsonl line 19: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_role_get",
+      "arguments": {
+        "role": 7
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 19: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["role"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_sessions line 20",
+      "source": "today.jsonl line 20: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+      "tool": "envoy_sessions",
+      "arguments": {
+        "machine": 5,
+        "dir": true
+      },
+      "want": {
+        "source": "spec v96 spec.md R17 row P6 part (a), line 458: a bad input gives `<tool> was not called: N problems`, one line for each problem; the problems are those of today.jsonl line 20: tool-contract.ts zod parse of today's envoyToolSpecs, run 20261231T053222Z-fda528a09d7d-9dd5 at fda528a09d7d (/work/infra-3469/envoy-mcp-server/today/)",
+        "error": {
+          "problems": ["machine", "dir"]
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast empty machine",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": ""
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast blank machine",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": "  "
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast blank machine beside all_machines",
+      "source": "cmd/envoy/flags.go filterProblems, which envoy session broadcast runs before any request: a --machine that is given but blank (cmd.Flags().Changed(\"machine\") && strings.TrimSpace(machine) == \"\") gives '--machine needs a machine ID.', and that case comes before the --machine and --all-machines conflict; cmd/envoy/testdata/messaging/session-broadcast.txtar checks '--machine needs a machine ID' for --machine '' and --machine ' '",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "machine": " ",
+        "all_machines": true
+      },
+      "want": {
+        "source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the command's, with the flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- machine needs a machine ID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast local beside machine",
+      "source": "case table row D-B5; #envoy-command at 0d11aa843a40 cmd/envoy/flags.go:63-64: 'Choose --local or --machine.' before any request; spec v99 lines 1240-1249: session broadcast accepts --local, --machine and --all-machines",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "local": true,
+        "machine": "box-1"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- Choose local or machine."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast local beside all_machines",
+      "source": "case table row D-B6; #envoy-command at 0d11aa843a40 cmd/envoy/flags.go:65-66: 'Choose --local or --all-machines.' before any request",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "local": true,
+        "all_machines": true
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- Choose local or all_machines."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast invocation_id not a UUID",
+      "source": "case table row D-B7; #envoy-command at 0d11aa843a40 cmd/envoy/envoyops_run.go:77-78: '--invocation-id must be a UUID.'; cmd/envoy/testdata/messaging/session-broadcast.txtar:50-52",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "hi",
+        "invocation_id": "not-a-uuid"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the line is the command's, with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- invocation_id must be a UUID."
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast no message and no dry_run",
+      "source": "case table row D-B8; #envoy-command at 0d11aa843a40 refuses a send with no body before any request (cmd/envoy/flags.go:91-92); today's texts.json form for a missing member: '- topic is required (string)'",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "machine": "box-1"
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the command's line ('Supply the body with exactly one of --message or --message-file.', cmd/envoy/flags.go bodyProblems) names --message-file, which has no tool input, so the line takes today's tool-input-errors.ts form at ae66beb1fd56 for the same issue",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- message is required (string)"
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast empty message",
+      "source": "case table row D-B11; #envoy-command at 0d11aa843a40 refuses --message '' (cmd/envoy/flags.go:91-92); today's texts.json form for an empty string under a minimum rule (today-captures-r5/04-slack-post.json #12): '- text: Too small: expected string to have >=1 characters'",
+      "under": "omp",
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": ""
+      },
+      "want": {
+        "source": "spec v99 R17 row P6 part (a), line 464: a bad input gives '<tool> was not called: N problems', with one line for each problem; the command's line ('Supply the body with exactly one of --message or --message-file.', cmd/envoy/flags.go bodyProblems) names --message-file, which has no tool input, so the line takes today's tool-input-errors.ts form at ae66beb1fd56 for the same issue",
+        "error": {
+          "text": "envoy_broadcast was not called: 1 problem\n- message: Too small: expected string to have >=1 characters"
+        },
+        "requests": {
+          "listener": 0,
+          "socket": 0
+        }
+      }
+    }
+  ]
+}

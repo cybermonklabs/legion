@@ -1,0 +1,263 @@
+{
+  "source": "verification v56 verification.md line 125, check c-mcp part (2): envoy_broadcast has its own fixture written from the spec's Design section 'Envoy tool map' and R18: an input schema, a valid call and a bad call. The schema leaves out descriptions, which the spec does not give. envoy_broadcast's schema has 'local' (case table row D-S1): spec v99 lines 1240-1249 give session broadcast --local, the default, and #envoy-command's cmd/envoy/flags.go:29 declares it among the broadcast filters.",
+  "tools": [
+    {
+      "name": "envoy_broadcast",
+      "source": "spec v96 spec.md R18 line 472 (the filters, the preview of R15 and the recovery by recipient), Design 'Lists and the listener's pages' lines 1172 to 1183 (session broadcast accepts --machine, --local as its default, --all-machines, --dir, --title and --untitled, and refuses --subagents), R15 line 408 (the preview), line 474 (one line for each recipient with the key of that send)",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "local": {
+            "type": "boolean"
+          },
+          "all_machines": {
+            "type": "boolean"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "untitled": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "invocation_id": {
+            "type": "string"
+          }
+        }
+      },
+      "bad": {
+        "arguments": {
+          "message": "hi",
+          "machine": "box-1",
+          "all_machines": true
+        },
+        "source": "Design line 1780: --all-machines sends no machine key, so a machine and all_machines together cannot both hold",
+        "problems": 1,
+        "text": "envoy_broadcast was not called: 1 problem\n- Choose machine or all_machines.",
+        "text_source": "spec R17 row P6 part (a): the text is the problem of the Go command, and a bad input gives '<tool> was not called: N problems' with one line for each problem; the line is the refusal of 'envoy session broadcast --machine ID --all-machines' ('Choose --machine or --all-machines.', from filterProblems in cmd/envoy/flags.go, which session broadcast runs; cmd/envoy/testdata/messaging/session-list.txtar checks it), with each flag named as its tool input (Design 'Envoy tool map'), because commands and tools agree on errors (R18, INFRA-9958 check c-acp)"
+      },
+      "valid": {
+        "name": "envoy_broadcast valid call",
+        "source": "spec R18: one line for each recipient with its result and the key of that send; Design 'Writes': sent, the listener took the message; Design 'Lists and the listener's pages': the listing is read when the broadcast runs; the keys: cmd/envoy/testdata/messaging/session-broadcast.txtar, the send with --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e, gives key 54984824-4698-58c1-8211-4f252df87bac to session ${B} (and 0d5db34e-498b-5c79-90c5-d05ccd69cf5d to ${A}); the key of ${C} is uuid5(invocation, session), the rule that gives those two keys (Design 'Writes': each send with its own key; listenerclient.BroadcastKey)",
+        "under": "omp",
+        "listener": {
+          "GET /v1/sessions": [
+            {
+              "status": 200,
+              "body": [
+                {
+                  "session_id": "${B}",
+                  "state": "connected",
+                  "machine_id": "machine-here",
+                  "host": "h1",
+                  "dir": "/work/a",
+                  "port": 0,
+                  "title": "Beta",
+                  "capabilities": [],
+                  "self_subscribed": false,
+                  "topics": [],
+                  "roles": [],
+                  "updated_at": 1,
+                  "last_seen": 2,
+                  "delivery": "stream"
+                },
+                {
+                  "session_id": "${C}",
+                  "state": "connected",
+                  "machine_id": "machine-here",
+                  "host": "h1",
+                  "dir": "/work/a",
+                  "port": 0,
+                  "title": "Gamma",
+                  "capabilities": [],
+                  "self_subscribed": false,
+                  "topics": [],
+                  "roles": [],
+                  "updated_at": 1,
+                  "last_seen": 2,
+                  "delivery": "stream"
+                }
+              ]
+            }
+          ],
+          "POST /v1/messages/send": [
+            {
+              "status": 200,
+              "body": {
+                "event_id": "e-1",
+                "source": "agent",
+                "recipient": "${B}",
+                "state": "connected"
+              }
+            },
+            {
+              "status": 200,
+              "body": {
+                "event_id": "e-2",
+                "source": "agent",
+                "recipient": "${C}",
+                "state": "connected"
+              }
+            }
+          ]
+        },
+        "tool": "envoy_broadcast",
+        "arguments": {
+          "message": "rebase on main",
+          "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+        },
+        "want": {
+          "source": "Design 'Envoy tool map', row envoy_broadcast: the tool server value is the result lines of Design 'Writes' as JSON (R18); the JSON is that of the command's result for the same broadcast, since commands and tools agree on results (INFRA-9958 check c-acp): {invocation_id, total, sent: [{session_id, key, answer}], failed} (envoyops_test.go TestABroadcastEncodesItsStepsAndItsProblem), where answer is the listener's answer to that send",
+          "result": {
+            "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "total": 2,
+            "sent": [
+              {
+                "session_id": "${B}",
+                "key": "54984824-4698-58c1-8211-4f252df87bac",
+                "answer": {
+                  "event_id": "e-1",
+                  "source": "agent",
+                  "recipient": "${B}",
+                  "state": "connected"
+                }
+              },
+              {
+                "session_id": "${C}",
+                "key": "5b3a04d4-5d36-56a2-aa30-25f6a2efa887",
+                "answer": {
+                  "event_id": "e-2",
+                  "source": "agent",
+                  "recipient": "${C}",
+                  "state": "connected"
+                }
+              }
+            ],
+            "failed": []
+          },
+          "requests": {
+            "listener GET /v1/sessions": 1,
+            "listener POST /v1/messages/send": 2
+          }
+        }
+      },
+      "unknown": {
+        "source": "spec R18: an agent recovers an unknown send with one envoy_send call whose session_id is the recipient, whose message is the same and whose idempotency_key is that send's key; the listener keeps one message for each key, so the recipient holds one message",
+        "call": {
+          "name": "envoy_broadcast unknown send",
+          "source": "Design 'Writes': unknown, the outcome is unknown, and the line names the recipient and that send's key; spec R13: a keyed send with no answer is sent once more with the same key, and then its outcome is unknown; the keys: cmd/envoy/testdata/messaging/session-broadcast.txtar, the send with --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e, gives key 54984824-4698-58c1-8211-4f252df87bac to session ${B} (and 0d5db34e-498b-5c79-90c5-d05ccd69cf5d to ${A}); the key of ${C} is uuid5(invocation, session), the rule that gives those two keys (Design 'Writes': each send with its own key; listenerclient.BroadcastKey)",
+          "under": "omp",
+          "listener": {
+            "GET /v1/sessions": [
+              {
+                "status": 200,
+                "body": [
+                  {
+                    "session_id": "${B}",
+                    "state": "connected",
+                    "machine_id": "machine-here",
+                    "host": "h1",
+                    "dir": "/work/a",
+                    "port": 0,
+                    "title": "Beta",
+                    "capabilities": [],
+                    "self_subscribed": false,
+                    "topics": [],
+                    "roles": [],
+                    "updated_at": 1,
+                    "last_seen": 2,
+                    "delivery": "stream"
+                  },
+                  {
+                    "session_id": "${C}",
+                    "state": "connected",
+                    "machine_id": "machine-here",
+                    "host": "h1",
+                    "dir": "/work/a",
+                    "port": 0,
+                    "title": "Gamma",
+                    "capabilities": [],
+                    "self_subscribed": false,
+                    "topics": [],
+                    "roles": [],
+                    "updated_at": 1,
+                    "last_seen": 2,
+                    "delivery": "stream"
+                  }
+                ]
+              }
+            ],
+            "POST /v1/messages/send": [
+              {
+                "status": 200,
+                "body": {
+                  "event_id": "e-1",
+                  "source": "agent",
+                  "recipient": "${B}",
+                  "state": "connected"
+                }
+              },
+              {
+                "drop": true
+              },
+              {
+                "drop": true
+              },
+              {
+                "status": 200,
+                "body": {
+                  "event_id": "e-2",
+                  "source": "agent",
+                  "recipient": "${C}",
+                  "state": "connected",
+                  "duplicate": true
+                }
+              }
+            ]
+          },
+          "tool": "envoy_broadcast",
+          "arguments": {
+            "message": "rebase on main",
+            "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+          },
+          "want": {
+            "source": "the command's problem for the same broadcast, since commands and tools agree on partial refusals and errors (INFRA-9958 check c-acp) and the tool's error is the problem of the Go command (R17 row P6 part (a)): cmd/envoy/testdata/messaging/session-broadcast.txtar gives the code BROADCAST_INCOMPLETE, 'Applied: unknown' and 'Step SESSION: applied unknown (key KEY)'; case table row D-K1: #envoy-command at a9c52f9d1967 envoyops.go:1064-1096 gives the detail 'The broadcast sent to %d of %d sessions: SESSION: sent; SESSION: unknown (CODE).' (its shared cases A41 and A42), the line 'Invocation ID: ...' and the hint that names 'envoy session send RECIPIENT --idempotency-key KEY' for each unknown step",
+            "error": {
+              "code": "BROADCAST_INCOMPLETE",
+              "applied": "unknown",
+              "contains": [
+                "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
+                "Step ${C}: applied unknown (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)",
+                "BROADCAST_INCOMPLETE: The broadcast sent to 1 of 2 sessions: ${B}: sent; ${C}: unknown (TRANSPORT).",
+                "Invocation ID: 0f8fad5b-d9cb-469f-a165-70867728950e",
+                "envoy session send ${C} --idempotency-key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887"
+              ]
+            },
+            "requests": {
+              "listener GET /v1/sessions": 1,
+              "listener POST /v1/messages/send": 3
+            }
+          }
+        },
+        "send": {
+          "session_id": "${C}",
+          "message": "rebase on main",
+          "idempotency_key": "5b3a04d4-5d36-56a2-aa30-25f6a2efa887"
+        }
+      }
+    }
+  ]
+}

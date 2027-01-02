@@ -1,0 +1,258 @@
+{
+  "source": "spec v99 R18 (line 492: envoy_broadcast has the complete set of R14 and the recovery by recipient) and Design 'Writes' (the outcome of each send), checked against the problem of #envoy-command's session broadcast for the same answers, since commands and tools agree on partial refusals and errors (INFRA-9958 check c-acp; R17 row P6 part (a))",
+  "cases": [
+    {
+      "name": "envoy_broadcast one recipient refused",
+      "source": "case table row D-K2: ${C}'s send is refused with 400, as the refused-then-sent route of cmd/envoy/testdata/messaging/session-broadcast.txtar:23-29 at 0d11aa843a40; the listing and the call of added-tools.json 'envoy_broadcast valid call' (case table row D-V1): sessions ${B} and ${C} on this machine, invocation 0f8fad5b-d9cb-469f-a165-70867728950e, whose keys are 54984824-4698-58c1-8211-4f252df87bac for ${B} (cmd/envoy/testdata/messaging/session-broadcast.txtar) and uuid5(invocation, session) = 5b3a04d4-5d36-56a2-aa30-25f6a2efa887 for ${C}",
+      "under": "omp",
+      "listener": {
+        "GET /v1/sessions": [
+          {
+            "status": 200,
+            "body": [
+              {
+                "session_id": "${B}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Beta",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              },
+              {
+                "session_id": "${C}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Gamma",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              }
+            ]
+          }
+        ],
+        "POST /v1/messages/send": [
+          {
+            "status": 200,
+            "body": {
+              "event_id": "e-1",
+              "source": "agent",
+              "recipient": "${B}",
+              "state": "connected"
+            }
+          },
+          {
+            "status": 400,
+            "body": {
+              "error": "the recipient refuses messages"
+            }
+          }
+        ]
+      },
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "rebase on main",
+        "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+      },
+      "want": {
+        "source": "Design 'Writes' (spec.md:1203): failed, the listener refused the send before it stored the message, so nothing is stored; session-broadcast.txtar:23-29 gives BROADCAST_INCOMPLETE with the taken step applied yes and the refused step applied no; a refused step is not unknown, so the problem has no 'Applied: unknown' and no hint to send again (envoyops.go:1190-1217 at 0d11aa843a40)",
+        "error": {
+          "code": "BROADCAST_INCOMPLETE",
+          "contains": [
+            "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
+            "Step ${C}: applied no (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)"
+          ],
+          "lacks": ["Applied: unknown", "envoy session send"]
+        },
+        "requests": {
+          "listener GET /v1/sessions": 1,
+          "listener POST /v1/messages/send": 2
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast one recipient stored",
+      "source": "case table row D-K3: ${C}'s send answers 202, the listener's answer when it stored the message and no live session took it (the answer of rows_test.go TestEachUndeliveredOutcomeGivesItsOwnResult); the listing and the call of added-tools.json 'envoy_broadcast valid call' (case table row D-V1): sessions ${B} and ${C} on this machine, invocation 0f8fad5b-d9cb-469f-a165-70867728950e, whose keys are 54984824-4698-58c1-8211-4f252df87bac for ${B} (cmd/envoy/testdata/messaging/session-broadcast.txtar) and uuid5(invocation, session) = 5b3a04d4-5d36-56a2-aa30-25f6a2efa887 for ${C}",
+      "under": "omp",
+      "listener": {
+        "GET /v1/sessions": [
+          {
+            "status": 200,
+            "body": [
+              {
+                "session_id": "${B}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Beta",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              },
+              {
+                "session_id": "${C}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Gamma",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              }
+            ]
+          }
+        ],
+        "POST /v1/messages/send": [
+          {
+            "status": 200,
+            "body": {
+              "event_id": "e-1",
+              "source": "agent",
+              "recipient": "${B}",
+              "state": "connected"
+            }
+          },
+          {
+            "status": 202,
+            "body": {
+              "event_id": "e-2",
+              "recipient": "${C}",
+              "kept": true,
+              "kept_until": 1794738600000
+            }
+          }
+        ]
+      },
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "rebase on main",
+        "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+      },
+      "want": {
+        "source": "Design 'Writes' (spec.md:1202): stored (202) counts as a failure, so ${C} is not among the sent; the detail 'The broadcast sent to N of M sessions: SESSION: sent; SESSION: stored, not delivered yet (CODE).' of envoyops.go:1064-1088 at a9c52f9d1967, which shows each recipient as sent, stored or unknown (#envoy-command's shared cases A41 and A42)",
+        "error": {
+          "code": "BROADCAST_INCOMPLETE",
+          "contains": [
+            "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
+            "The broadcast sent to 1 of 2 sessions: ${B}: sent; ${C}: stored, not delivered yet (KEPT)."
+          ]
+        },
+        "requests": {
+          "listener GET /v1/sessions": 1,
+          "listener POST /v1/messages/send": 2
+        }
+      }
+    },
+    {
+      "name": "envoy_broadcast one answer names no event",
+      "source": "case table row D-K4: ${C}'s send answers 200 {}, a 2xx answer that names no event_id (session-broadcast.txtar:4-6, 41-48 at 0d11aa843a40); the listing and the call of added-tools.json 'envoy_broadcast valid call' (case table row D-V1): sessions ${B} and ${C} on this machine, invocation 0f8fad5b-d9cb-469f-a165-70867728950e, whose keys are 54984824-4698-58c1-8211-4f252df87bac for ${B} (cmd/envoy/testdata/messaging/session-broadcast.txtar) and uuid5(invocation, session) = 5b3a04d4-5d36-56a2-aa30-25f6a2efa887 for ${C}",
+      "under": "omp",
+      "listener": {
+        "GET /v1/sessions": [
+          {
+            "status": 200,
+            "body": [
+              {
+                "session_id": "${B}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Beta",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              },
+              {
+                "session_id": "${C}",
+                "state": "connected",
+                "machine_id": "machine-here",
+                "host": "h1",
+                "dir": "/work/a",
+                "port": 0,
+                "title": "Gamma",
+                "capabilities": [],
+                "self_subscribed": false,
+                "topics": [],
+                "roles": [],
+                "updated_at": 1,
+                "last_seen": 2,
+                "delivery": "stream"
+              }
+            ]
+          }
+        ],
+        "POST /v1/messages/send": [
+          {
+            "status": 200,
+            "body": {
+              "event_id": "e-1",
+              "source": "agent",
+              "recipient": "${B}",
+              "state": "connected"
+            }
+          },
+          {
+            "status": 200,
+            "body": {}
+          },
+          {
+            "status": 200,
+            "body": {}
+          }
+        ]
+      },
+      "tool": "envoy_broadcast",
+      "arguments": {
+        "message": "rebase on main",
+        "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
+      },
+      "want": {
+        "source": "session-broadcast.txtar:4-6 at 0d11aa843a40: a step whose 2xx answer names no event_id (answer_lost) exits 1 and names its key and the session send that recovers it; :41-48: no 'Applied: unknown', and no send for the taken step",
+        "error": {
+          "code": "BROADCAST_INCOMPLETE",
+          "contains": [
+            "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
+            "Step ${C}: applied answer_lost (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)",
+            "envoy session send ${C} --idempotency-key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887"
+          ],
+          "lacks": ["Applied: unknown", "envoy session send ${B}"]
+        },
+        "requests": {
+          "listener GET /v1/sessions": 1
+        }
+      }
+    }
+  ]
+}

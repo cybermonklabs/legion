@@ -26,6 +26,7 @@ const (
 var serverPackages = []string{
 	"github.com/sjawhar/envoy/clikit/problem",
 	"github.com/sjawhar/envoy/envoyops",
+	"github.com/sjawhar/envoy/envoytools",
 	"github.com/sjawhar/envoy/slackpost",
 }
 

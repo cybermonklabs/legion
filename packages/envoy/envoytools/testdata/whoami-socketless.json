@@ -1,0 +1,74 @@
+{
+  "source": "spec v96 spec.md R17 row P9, line 464, and verification v56 verification.md line 125, check c-mcp part (3) row P9",
+  "cases": [
+    {
+      "name": "ENVOY_MACHINE_ID and CLAUDE_PROJECT_DIR",
+      "source": "the first source of each member",
+      "under": "omp",
+      "env": {
+        "ENVOY_MACHINE_ID": "machine-here",
+        "AGENTBOX_HOST": "agentbox-7",
+        "CLAUDE_PROJECT_DIR": "/work/src/legion"
+      },
+      "tool": "envoy_whoami",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P9, line 464: session_id is the session R7 finds, machine_id ENVOY_MACHINE_ID, else AGENTBOX_HOST, else the host name, dir CLAUDE_PROJECT_DIR, else the working directory, with zero requests (verification v56 verification.md line 125, check c-mcp part (3) row P9)",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "machine-here",
+          "dir": "/work/src/legion"
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "AGENTBOX_HOST",
+      "source": "machine_id from its second source",
+      "under": "omp",
+      "env": {
+        "ENVOY_MACHINE_ID": null,
+        "AGENTBOX_HOST": "agentbox-7",
+        "CLAUDE_PROJECT_DIR": "/work/src/legion"
+      },
+      "tool": "envoy_whoami",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P9, line 464: session_id is the session R7 finds, machine_id ENVOY_MACHINE_ID, else AGENTBOX_HOST, else the host name, dir CLAUDE_PROJECT_DIR, else the working directory, with zero requests (verification v56 verification.md line 125, check c-mcp part (3) row P9)",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "agentbox-7",
+          "dir": "/work/src/legion"
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "the host name and the working directory",
+      "source": "the last source of each member: ${HOST} is the rig's host name (envoyopstest), ${CWD} the test process's working directory",
+      "under": "omp",
+      "env": {
+        "ENVOY_MACHINE_ID": null,
+        "AGENTBOX_HOST": null,
+        "CLAUDE_PROJECT_DIR": null
+      },
+      "tool": "envoy_whoami",
+      "arguments": {},
+      "want": {
+        "source": "spec v96 spec.md R17 row P9, line 464: session_id is the session R7 finds, machine_id ENVOY_MACHINE_ID, else AGENTBOX_HOST, else the host name, dir CLAUDE_PROJECT_DIR, else the working directory, with zero requests (verification v56 verification.md line 125, check c-mcp part (3) row P9)",
+        "result": {
+          "session_id": "${A}",
+          "machine_id": "${HOST}",
+          "dir": "${CWD}"
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    }
+  ]
+}

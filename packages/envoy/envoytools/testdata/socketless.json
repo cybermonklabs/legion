@@ -1,0 +1,211 @@
+{
+  "source": "spec v96 spec.md R41 (lines 884 to 890) and R16 (line 420); the listener answers come from /work/infra-3469/envoy-mcp-server/today-captures/ 01-04 and 07, so that a tool that sent to the listener would get today's answer",
+  "cases": [
+    {
+      "name": "envoy_subscribe without a socket",
+      "source": "capture 01-subscribe.json [0], [2] and 07-requests.json: POST /v1/interests/subscribe and GET /v1/interests/SESSION; the result is the interest record's members, stopped dropped, with the registration answer's warnings",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "listener": {
+        "POST /v1/interests/subscribe": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-u9apdoyi/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
+              "updated_at": 1798744289840,
+              "warnings": [
+                "notifications.team.capture-one is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
+              ]
+            }
+          }
+        ],
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-u9apdoyi/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-one"],
+              "updated_at": 1798744289840,
+              "stopped": true
+            }
+          }
+        ]
+      },
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-one"]
+      },
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_subscribe without a socket: the registration answers 500 on every attempt",
+      "source": "capture 01-subscribe.json [3]: a failed registration gives {added, registrationError} with the listener's error, and no updated_at; spec v96 spec.md R17 line 442",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "listener": {
+        "POST /v1/interests/subscribe": [
+          {
+            "status": 500,
+            "body": {
+              "error": "fixture: the interest record was not written"
+            }
+          }
+        ]
+      },
+      "tool": "envoy_subscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-five"]
+      },
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_unsubscribe of a named topic without a socket",
+      "source": "capture 04-unsubscribe.json [2] and 07-requests.json: POST /v1/interests/unsubscribe; the result is {removed, kept: []}",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "listener": {
+        "POST /v1/interests/unsubscribe": [
+          {
+            "status": 200,
+            "body": {
+              "removed": ["notifications.team.capture-u1"]
+            }
+          }
+        ]
+      },
+      "tool": "envoy_unsubscribe",
+      "arguments": {
+        "topics": ["notifications.team.capture-u1"]
+      },
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_list without a socket",
+      "source": "capture 02-list.json [1], [2] and 07-requests.json: GET /v1/interests/SESSION; with no live registration every topic is the registry's",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "listener": {
+        "GET /v1/interests/${A}": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-6m4ewnka/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.team.capture-registry"],
+              "updated_at": 1798744294155,
+              "stopped": true
+            }
+          }
+        ]
+      },
+      "tool": "envoy_list",
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_role_set without a socket",
+      "source": "capture 03-role-set.json [0] and 07-requests.json: POST /v1/roles/set; today's result is that answer without holder_epoch, with no interest read",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "listener": {
+        "POST /v1/roles/set": [
+          {
+            "status": 200,
+            "body": {
+              "session_id": "${A}",
+              "machine_id": "capture-machine",
+              "dir": "/tmp/today-capture-jyin3qwx/project-dir",
+              "topics": ["notifications.agent.${A}", "notifications.role.capture-free"],
+              "updated_at": 1798744297430,
+              "holder_epoch": 1
+            }
+          }
+        ]
+      },
+      "tool": "envoy_role_set",
+      "arguments": {
+        "role": "capture-free"
+      },
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "envoy_inbox without a socket",
+      "source": "spec v96 spec.md R41 line 888: no listener route returns an inbox, so envoy_inbox has no other source",
+      "under": "omp",
+      "env": {
+        "ENVOY_TOKEN": "token-for-the-socketless-cases"
+      },
+      "tool": "envoy_inbox",
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": ["ENVOY_AGENT_SOCKET"]
+        },
+        "requests": {
+          "listener": 0
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "source": "verification v56 verification.md line 125, check c-mcp part (1): tools/list holds the eleven short names of envoyToolSpecs at fc89d94ba358, the pin of ruling 111j (the same eleven names as at ae66beb1fd56), and envoy_broadcast, twelve tools, and no other tool",
+  "cases": [
+    {
+      "name": "with a socket",
+      "source": "verification v56 verification.md line 125, check c-mcp part (1)",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [],
+                "refused": []
+              }
+            }
+          ]
+        }
+      },
+      "list": true,
+      "want": {
+        "source": "spec v96 spec.md R16 line 416 (today's eleven tools), R18 line 472 (envoy_broadcast and no other tool) and R17 row P8 line 462 (no envoy_session_get, envoy_config_get or envoy_config_check)",
+        "tools": [
+          "envoy_subscribe",
+          "envoy_unsubscribe",
+          "envoy_list",
+          "envoy_inbox",
+          "envoy_send",
+          "envoy_publish",
+          "envoy_role_set",
+          "envoy_role_get",
+          "envoy_whoami",
+          "envoy_sessions",
+          "slack_post",
+          "envoy_broadcast"
+        ]
+      }
+    },
+    {
+      "name": "without a socket",
+      "source": "spec v96 spec.md R16, line 420, and R41, line 884: without a socket each local tool gives a tool error, so the server serves it",
+      "under": "omp",
+      "list": true,
+      "want": {
+        "source": "spec v96 spec.md R16 line 416 (today's eleven tools), R18 line 472 (envoy_broadcast and no other tool) and R17 row P8 line 462 (no envoy_session_get, envoy_config_get or envoy_config_check)",
+        "tools": [
+          "envoy_subscribe",
+          "envoy_unsubscribe",
+          "envoy_list",
+          "envoy_inbox",
+          "envoy_send",
+          "envoy_publish",
+          "envoy_role_set",
+          "envoy_role_get",
+          "envoy_whoami",
+          "envoy_sessions",
+          "slack_post",
+          "envoy_broadcast"
+        ]
+      }
+    }
+  ]
+}

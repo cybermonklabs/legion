@@ -1,10 +1,9 @@
-# --version --json prints the default version object: the program's name and version.
+# --version --json prints the program's name and version, its build, and the MCP SDK's version
+# and protocol versions.
 exec $CLI_BINARY --version --json
-cmp stdout version.json
+stdout '^\{"name":"envoy","version":"devel","build":\{'
+stdout '"mcp":\{"go_sdk":"[^"]*","protocol_versions":\["'
 ! stderr '(?s).'
 
 exec $CLI_BINARY --version
 stdout '^envoy devel$'
-
--- version.json --
-{"name":"envoy","version":"devel"}

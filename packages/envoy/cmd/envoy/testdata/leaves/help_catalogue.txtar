@@ -1,0 +1,56 @@
+# help --json lists mcp serve, slack-poster serve and slack message send, and help --json and the
+# help of each leaf print the same bytes with no credential, with each of two credentials and
+# offline. None of these calls reaches the listener or Slack, or runs agent-secrets.
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+exec $CLI_BINARY help --json
+! stderr '(?s).'
+stdout '"path":\["mcp","serve"\],"kind":"protocol"'
+stdout '"path":\["slack-poster","serve"\],"kind":"protocol"'
+stdout '"path":\["slack","message","send"\],"kind":"composite"'
+cp stdout catalogue.json
+exec $CLI_BINARY help mcp serve
+cp stdout mcp.txt
+exec $CLI_BINARY help slack-poster serve
+cp stdout poster.txt
+exec $CLI_BINARY help slack message send
+cp stdout send.txt
+
+env ENVOY_TOKEN=credential-a
+exec $CLI_BINARY help --json
+cmp stdout catalogue.json
+exec $CLI_BINARY help mcp serve
+cmp stdout mcp.txt
+exec $CLI_BINARY help slack-poster serve
+cmp stdout poster.txt
+exec $CLI_BINARY help slack message send
+cmp stdout send.txt
+
+env ENVOY_TOKEN=credential-b
+exec $CLI_BINARY help --json
+cmp stdout catalogue.json
+exec $CLI_BINARY help mcp serve
+cmp stdout mcp.txt
+exec $CLI_BINARY help slack-poster serve
+cmp stdout poster.txt
+exec $CLI_BINARY help slack message send
+cmp stdout send.txt
+
+fake-idle listener
+fake-idle slack
+! exists $FAKE_ARGS
+
+env ENVOY_TOKEN=
+env ENVOY_URL=http://127.0.0.1:9
+env SLACK_POST_API_URL=http://127.0.0.1:9
+exec $CLI_BINARY help --json
+cmp stdout catalogue.json
+exec $CLI_BINARY help mcp serve
+cmp stdout mcp.txt
+exec $CLI_BINARY help slack-poster serve
+cmp stdout poster.txt
+exec $CLI_BINARY help slack message send
+cmp stdout send.txt
+! exists $FAKE_ARGS

@@ -103,18 +103,20 @@ func exampleRig(t *testing.T) *envoyopstest.Rig {
 
 type exampleCall struct {
 	rig   *envoyopstest.Rig
+	slack slackExample
 	stdin string
 }
 
 func newExampleCall(t *testing.T, work string, configured bool) exampleCall {
 	t.Helper()
 	r := exampleRig(t)
+	slack := slackExampleFixture(t, r)
 	if configured {
 		if err := os.WriteFile(filepath.Join(work, "envoy.json"), []byte(`{"envoy":{"url":"`+r.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return exampleCall{rig: r, stdin: "hello"}
+	return exampleCall{rig: r, slack: slack, stdin: slack.stdin()}
 }
 
 func (c exampleCall) reached() []string {
@@ -128,7 +130,7 @@ func (c exampleCall) reached() []string {
 	for _, session := range c.rig.Broker.Sessions() {
 		reached = append(reached, "broker trade for "+session)
 	}
-	return reached
+	return append(reached, c.slack.reached()...)
 }
 
 type exampleRun struct {

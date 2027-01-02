@@ -1,0 +1,21 @@
+# help exit-codes gives each exit code each leaf uses, with its meaning: 0, 1 and 2 for each, and
+# 75 for slack message send, which exits 75 when the post may have landed (testdata/slack/answers.txtar).
+# The leaf's own help gives the same codes.
+exec $CLI_BINARY help exit-codes
+! stderr '(?s).'
+stdout '^envoy mcp serve\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n(?:envoy |\z)'
+stdout '^envoy slack-poster serve\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n(?:envoy |\z)'
+stdout '^envoy slack message send\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n  75  \S[^\n]*\n(?:envoy |\z)'
+
+exec $CLI_BINARY slack message send --help
+stdout '(?s)\nErrors and exit codes:\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n  75  \S[^\n]*\n\n'
+exec $CLI_BINARY mcp serve --help
+stdout '(?s)\nErrors and exit codes:\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n\n'
+exec $CLI_BINARY slack-poster serve --help
+stdout '(?s)\nErrors and exit codes:\n  0  \S[^\n]*\n  1  \S[^\n]*\n  2  \S[^\n]*\n\n'
+
+# The topics environment, output and exit-codes exist.
+exec $CLI_BINARY help environment
+stdout '\AEnvironment\n'
+exec $CLI_BINARY help output
+stdout '\AOutput\n'

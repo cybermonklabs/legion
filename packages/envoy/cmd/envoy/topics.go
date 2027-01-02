@@ -48,11 +48,20 @@ Output:
   NO_COLOR                          Not empty: no color on a terminal.
   XDG_CACHE_HOME                    Holds legion/envoy/output, the rest of a cut answer; unset, HOME's .cache.
 
+Slack, for slack message send, slack-poster serve and mcp serve's slack_post:
+  SLACK_POST_SECRET_NAME            Broker secret that holds the Slack bot token.
+  SLACK_POST_API_URL                Slack Web API base; unset, https://slack.com/api.
+  SLACK_POST_BOT_TOKEN              Bot token that agent-secrets gives slack-poster serve.
+  PATH                              Directories where slack message send finds agent-secrets.
+  DISPATCH_URL                      Dispatch's API address; with another DISPATCH_PUBLIC_URL, a link to its host is refused.
+  DISPATCH_PUBLIC_URL               Dispatch's public address; see DISPATCH_URL.
+
 Network and temporary files, read by Go's standard library:
-  HTTP_PROXY                        Proxy of listener and broker calls over http; http_proxy too.
-  HTTPS_PROXY                       Proxy of listener and broker calls over https; https_proxy too.
-  NO_PROXY                          Hosts that skip the proxy; no_proxy too. A loopback listener never uses one.
+  HTTP_PROXY, http_proxy            Proxy of listener and broker calls over http.
+  HTTPS_PROXY, https_proxy          Proxy of listener and broker calls over https.
+  NO_PROXY, no_proxy                Hosts that skip the proxy. A loopback listener never uses one.
   TMPDIR                            Directory of the file that holds a !command bearer's output; unset, /tmp.
+slack-poster serve reads the three proxy pairs too, for its calls to Slack, the lower-case name first.
 
 ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 

@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoytoolstest",
+    testonly = True,
+    srcs = ["today.go"],
+    embedsrcs = [
+        "testdata/contract-constants.json",
+        "testdata/tool-contract.ts.golden",
+    ],
+    importpath = "github.com/sjawhar/envoy/envoytools/envoytoolstest",
+    visibility = ["//visibility:public"],
+)
+
+# keep
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy/cmd/envoy:__pkg__"],
+)
+
+go_test(
+    name = "envoytoolstest_test",
+    size = "small",
+    srcs = ["today_test.go"],
+    data = [
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:srcs",
+    ],  # keep
+    embed = [":envoytoolstest"],
+    deps = ["//packages/envoy/testcheckout"],
+)

@@ -21,15 +21,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
-	ops, err := envoyops.New(envoyops.Config{
+func opsConfig(cmd *cobra.Command) envoyops.Config {
+	return envoyops.Config{
 		Lookup:        settings.Lookup,
 		Ancestry:      processAncestry(),
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
 		Detect:        detect(),
 		Transport:     listenerTransport(),
-	})
+	}
+}
+
+func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
+	ops, err := envoyops.New(opsConfig(cmd))
 	if err != nil {
 		return nil, opsFailure(err)
 	}

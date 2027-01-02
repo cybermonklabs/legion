@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,26 +15,30 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/envoysettings"
 	internalcipher "github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/slackpost"
+	"github.com/sjawhar/envoy/slackpost/slackposttest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestHelpEnvironmentNamesWhatTheCommandReads holds the rows of `help environment` to the
 // variables the command reads, both ways. The variables come from the packages that read them:
-// every name agentsession.Detect and envoysettings.Load look up, and every name the calls of
+// every name agentsession.Detect and envoysettings.Load look up, every name the calls of
 // listenerclient's broker route look up (cipherclient.MachineIdentity from each identity kind,
-// TradeSession, MachineKey, TradeProjects and BrokerURLVar), each found by running the call with
-// an environment that grows until no new name is read; GCE_METADATA_HOST, which the metadata
-// identity reads from the process; HTTP_PROXY, HTTPS_PROXY, NO_PROXY and TMPDIR, which Go's
-// net/http reads for each listener and broker call and os.CreateTemp reads for the output of a
-// bearer command (parent spec line 86: standard and host inputs keep their names and are listed);
-// each name cmd/envoy itself passes to Settings.Lookup; and each name envoyops passes to its
-// Config.Lookup.
+// TradeSession, MachineKey, TradeProjects and BrokerURLVar), and every name slackpost.Post and
+// slackpost.Serve look up with the lookup slack message send, slack-poster serve and mcp serve's
+// slack_post pass them, each found by running the call with an environment that grows until no
+// new name is read; GCE_METADATA_HOST, which the metadata identity reads from the process;
+// HTTP_PROXY, HTTPS_PROXY, NO_PROXY and TMPDIR, which Go's net/http reads for each listener and
+// broker call and os.CreateTemp reads for the output of a bearer command (parent spec line 86:
+// standard and host inputs keep their names and are listed); each name cmd/envoy itself passes to
+// Settings.Lookup; and each name envoyops passes to its Config.Lookup.
 func TestHelpEnvironmentNamesWhatTheCommandReads(t *testing.T) {
 	environment := callWith(migration, "help", "environment")
 	if environment.exit != 0 || environment.stderr != "" {
@@ -197,6 +203,7 @@ func variablesTheCommandReads(t *testing.T) map[string]bool {
 		_ = get(cipherclient.BrokerURLVar)
 	}, candidates, starts...))
 	read[googleidentity.MetadataHostVar] = true
+	maps.Copy(read, slackVariablesRead(t))
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "TMPDIR"} {
 		read[name] = true
 	}
@@ -264,7 +271,28 @@ func variablesRead(t *testing.T, read func(lookup func(string) (string, bool)), 
 	return all
 }
 
-var variableName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func slackVariablesRead(t *testing.T) map[string]bool {
+	t.Helper()
+	candidates := []string{t.TempDir(), "1", "http://127.0.0.1:9", slackposttest.SecretName, "https://slack.example/api"}
+	bounded := func(read func(ctx context.Context)) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		read(ctx)
+	}
+	read := variablesRead(t, func(lookup func(string) (string, bool)) {
+		bounded(func(ctx context.Context) {
+			_, _ = slackpost.Post(ctx, slackpost.Environment{Lookup: lookup, Poster: []string{"/nonexistent/poster"}}, slackpost.Request{Channel: "C00000000", Text: "hello"})
+		})
+	}, candidates)
+	maps.Copy(read, variablesRead(t, func(lookup func(string) (string, bool)) {
+		bounded(func(ctx context.Context) {
+			_ = slackpost.Serve(ctx, lookup, "envoy-test", strings.NewReader(`{"api":"http://127.0.0.1:9","channel":"C00000000","text":"hello"}`), io.Discard)
+		})
+	}, candidates))
+	return read
+}
 
 func topicProblems(topic string, read map[string]bool) []string {
 	named := map[string]bool{}

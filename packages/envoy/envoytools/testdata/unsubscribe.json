@@ -1,0 +1,99 @@
+{
+  "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?}, the socket's answer; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+  "cases": [
+    {
+      "name": "a kept list",
+      "source": "verification v56 verification.md line 125, check c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [],
+                "refused": []
+              }
+            }
+          ],
+          "POST /unsubscribe": [
+            {
+              "status": 200,
+              "body": {
+                "removed": ["notifications.team.example"],
+                "kept": ["notifications.agent.${A}", "notifications.role.example-lead"]
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_unsubscribe",
+      "arguments": {
+        "topics": ["notifications.team.example"]
+      },
+      "want": {
+        "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+        "result": {
+          "removed": ["notifications.team.example"],
+          "kept": ["notifications.agent.${A}", "notifications.role.example-lead"]
+        },
+        "requests": {
+          "socket POST /unsubscribe": 1,
+          "listener": 0
+        }
+      }
+    },
+    {
+      "name": "a kept list and a failed registration",
+      "source": "verification v56 verification.md line 125, check c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
+      "socket": {
+        "routes": {
+          "GET /session": [
+            {
+              "status": 200,
+              "body": {
+                "session": "${A}",
+                "title": "t",
+                "machine_id": "pod-3f",
+                "dir": "/work/src/legion",
+                "connected": true,
+                "topics": [],
+                "refused": []
+              }
+            }
+          ],
+          "POST /unsubscribe": [
+            {
+              "status": 200,
+              "body": {
+                "removed": ["notifications.team.example"],
+                "kept": ["notifications.agent.${A}", "notifications.role.example-lead"],
+                "registration_error": "not connected to Envoy: this holds from the next connection"
+              }
+            }
+          ]
+        }
+      },
+      "tool": "envoy_unsubscribe",
+      "arguments": {
+        "topics": ["notifications.team.example"]
+      },
+      "want": {
+        "source": "spec v109 R17 row P10 (ruling 111m): {removed, kept, registration_error?} as the socket gives them; ruling 111m (spec v109 R17 rows P1 and P10): the result is the socket's answer, the shape of main's SubscribeAnswer and UnsubscribeAnswer (packages/envoy-client/src/host/follow-answers.ts:8-21 at fc89d94ba358; agentsocket wire.go:120-131)",
+        "result": {
+          "removed": ["notifications.team.example"],
+          "kept": ["notifications.agent.${A}", "notifications.role.example-lead"],
+          "registration_error": "not connected to Envoy: this holds from the next connection"
+        },
+        "requests": {
+          "socket POST /unsubscribe": 1,
+          "listener": 0
+        }
+      }
+    }
+  ]
+}

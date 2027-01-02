@@ -1,0 +1,62 @@
+# The c-scenarios blocks that no other script of these leaves holds. mcp serve and slack-poster
+# serve declare no --json and no --fields, so each refuses both before any request. mcp serve's
+# output is fed by the listener's answer, and a message that one of its tools publishes reaches the
+# listener whole.
+fake-start listener ENVOY_URL
+fake-start slack SLACK_POST_API_URL loopback
+env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
+
+# leaf: mcp serve json
+exits 2 $CLI_BINARY mcp serve --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*"detail":"envoy mcp serve was not called: 1 problem"[^\n]*\}\n\z'
+fake-idle listener
+
+# leaf: mcp serve fields,refused-field
+exits 2 $CLI_BINARY mcp serve --fields id
+! stdout '(?s).'
+stderr '\Aenvoy mcp serve was not called: 1 problem\n- Unknown flag --fields\.\n'
+fake-idle listener
+
+# leaf: slack-poster serve json
+exits 2 $CLI_BINARY slack-poster serve --json
+! stdout '(?s).'
+stderr '\A\{[^\n]*"detail":"envoy slack-poster serve was not called: 1 problem"[^\n]*\}\n\z'
+fake-idle slack
+
+# leaf: slack-poster serve fields,refused-field
+exits 2 $CLI_BINARY slack-poster serve --fields ts
+! stdout '(?s).'
+stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- Unknown flag --fields\.\n'
+fake-idle slack
+
+# leaf: mcp serve output
+fake-route listener GET /v1/sessions sessions.route
+stdin sessions.jsonl
+exec $CLI_BINARY mcp serve
+stdout '^\{"jsonrpc":"2\.0","id":2,"result":\{'
+fake-fed listener stdout
+
+# leaf: mcp serve whole
+fake-route listener POST /v1/messages/publish published.route
+stdin publish.jsonl
+exec $CLI_BINARY mcp serve
+stdout '^\{"jsonrpc":"2\.0","id":2,"result":\{'
+fake-field listener POST /v1/messages/publish /message 1 '\Aline one\n  line two \n\z'
+
+-- sessions.jsonl --
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoy-scenario","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"envoy_sessions","arguments":{}}}
+-- sessions.route --
+[{"headers":{"Envoy-Total":["2"]},"body_file":"sessions.json"}]
+-- sessions.json --
+[{"session_id":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","machine_id":"machine-1","dir":"/work/example"},{"session_id":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","machine_id":"machine-2","dir":"/work/other"}]
+-- publish.jsonl --
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoy-scenario","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"envoy_publish","arguments":{"topic":"notifications.team.example","message":"line one\n  line two \n"}}}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}

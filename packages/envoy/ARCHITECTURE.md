@@ -592,6 +592,12 @@ The six share one module, which pins their dependency versions, and one image; t
   It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
   It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
 
+- `envoy mcp serve` (`cmd/envoy`) serves the tool catalogue of `envoytools` to one Model Context Protocol client on stdin and stdout, for an agent without a shell.
+  `envoytools` is a library that links no command framework and no NATS client, so a harness can serve the same tools itself: `cmd/envoy`'s closure tests build a probe that calls only the packages a server may import (`clikit/problem`, `envoyops`, `envoytools` and `slackpost`) and check it links no cobra, and check that `envoy` links no NATS client.
+  Each tool runs the `envoyops` operation that its `envoy` command runs, under the same settings, session, credential and retry rules.
+  With `ENVOY_AGENT_SOCKET`, the tools act through the socket for the first session it names, for the server's life; without it, the server registers nothing, and the tools that need the local registration refuse.
+  `slackpost` posts to Slack for `slack_post` and `envoy slack message send`: the bot token reaches only the child that `agent-secrets` runs, `envoy slack-poster serve`, which answers with one line on stdout.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
 - The Actions refusal collector runs as one process outside the Dispatch server and uses the event store's public jobs and pull request check views.
