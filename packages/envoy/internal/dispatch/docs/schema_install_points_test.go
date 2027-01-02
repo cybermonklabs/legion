@@ -298,26 +298,6 @@ func TestAnExcerptRecordAnInstallOvertookIsLeftForTheNextPass(t *testing.T) {
 	}
 }
 
-// A rebuild from new markdown of a document whose history cannot load, which an install
-// overtakes, stores its version spelled whole under the installed schema.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestARebuildAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newTestService(t)
-	seedServiceText(t, service, id, "First paragraph.\n")
-	closeDocumentRoom(t, service, id)
-	corruptStoredHistory(t, service.store, id)
-	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
-	markdown := calloutsDocument
-	if _, _, err := rebuildDocument(t, service, id, &markdown); err != nil {
-		t.Fatalf("a rebuild an install overtook answered %v, want it taken", err)
-	}
-	if stored := latestVersionMarkdown(t, service, id); strings.Count(stored, calloutKindDefault) != 2 {
-		t.Errorf("the rebuild stored %q, want both callouts in the installed schema's spelling", stored)
-	}
-}
-
 // A rebuild from the stored updates leaves its version to the settlement it owes, and a rebuild from
 // markdown stores its own.
 //
@@ -349,6 +329,9 @@ func TestARebuildAcrossAnInstallLeavesAVersionThatNamesTheServedSchema(t *testin
 				t.Fatalf("a rebuild an install overtook answered %v, want it taken", err)
 			}
 			requireSource(t, report, test.from, test.version)
+			if stored := latestVersionMarkdown(t, service, artifactID); test.markdown != nil && strings.Count(stored, calloutKindDefault) != 2 {
+				t.Errorf("the rebuild stored %q, want both callouts in the installed schema's spelling", stored)
+			}
 			settleCurrentGeneration(t, service, artifactID)
 
 			served := pmdoc.ServedSchema().Digest()

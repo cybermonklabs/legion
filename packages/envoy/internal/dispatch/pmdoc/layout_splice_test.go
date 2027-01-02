@@ -197,7 +197,7 @@ func TestSpliceOfGeneratedNestedLiteralsEqualsTheWholeRender(t *testing.T) {
 				continue
 			}
 			name := fmt.Sprintf("generated %d block %d", generated, index)
-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
+			ok := assertChangesSpliceWhole(t, name, markdown, offsets, layout, doc, map[int]*Node{index: changed})
 			tally.count("changed", false, ok)
 			if !ok {
 				t.Errorf("%s: Splice declined", name)

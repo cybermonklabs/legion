@@ -100,8 +100,8 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 	return schema
 }
 
-// EncodeTokenJSON validates n, which need not be a whole document, and answers its token JSON as
-// pmdoc.ValidDocument.TokenJSON does for a document.
+// EncodeTokenJSON validates n, which need not be a whole document, and answers its token JSON, whose
+// hash is n's edit token.
 func EncodeTokenJSON(n *pmdoc.Node) ([]byte, error) {
 	if err := n.Validate(); err != nil {
 		return nil, err

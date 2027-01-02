@@ -3,6 +3,7 @@ internal/dispatch/api/core.(*Server).writeSessionUseBounded
 internal/dispatch/api/core.(*Server).writeSessionUseBriefly
 internal/dispatch/api/core/checkkit.markCISupersession
 internal/dispatch/api/delivery.(*checkStatesSettler).askWholeReads
+internal/dispatch/api/delivery.(*checkStatesSettler).dropMarksOfGoneIssue
 internal/dispatch/api/delivery.(*checkStatesSettler).dropRefused
 internal/dispatch/api/delivery.(*checkStatesSettler).recordCIExpiry
 internal/dispatch/delivery.execDiscoveryWrite

@@ -12,7 +12,7 @@ import (
 func writtenTokenOf(t *testing.T, tree *Node) []byte {
 	t.Helper()
 	var written bytes.Buffer
-	if err := tree.WriteToken(&written); err != nil {
+	if err := tree.writeToken(&written); err != nil {
 		t.Fatalf("write the token: %v", err)
 	}
 	return written.Bytes()
@@ -53,7 +53,7 @@ func TestWritingATokenAllocatesNoCopyOfTheDocument(t *testing.T) {
 	tree := validOf(t, parseFixture(t, source.String()))
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err := tree.WriteToken(io.Discard)
+	err := writeToken(tree.doc, io.Discard)
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatal(err)

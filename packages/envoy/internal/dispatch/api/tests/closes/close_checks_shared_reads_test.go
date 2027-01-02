@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -77,7 +78,7 @@ func childInRepository(t *testing.T, handler http.Handler, parent, repo, title s
 	return apitest.DecodeBody[model.Issue](t, response).Key
 }
 
-func newMergedFamily(t *testing.T, passes string) *mergedFamily {
+func newMergedFamily(t *testing.T) *mergedFamily {
 	t.Helper()
 	family := &mergedFamily{
 		confirms: &branchCommitConfirmations{}, childRepo: apitest.CloseCheckRepo + "-second", checks: []string{"k7", "k8", "k9"},
@@ -91,7 +92,7 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 			return http.StatusOK, "diverged"
 		})
 	merges := []string{strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)}
-	for index, letter := range passes {
+	for index, letter := range "abc" {
 		pass := strings.Repeat(string(letter), 40)
 		holds[pass+merges[index]] = true
 		family.passes = append(family.passes, pass)
@@ -153,7 +154,7 @@ func (f *mergedFamily) forgetDefaultBranch(t *testing.T, repo string) {
 
 func TestAStateWriteConfirmsEachClosedIssuesOwnCommitsOnce(t *testing.T) {
 	t.Parallel()
-	f := newMergedFamily(t, "abc")
+	f := newMergedFamily(t)
 	f.confirms.take()
 	var want []string
 	for index, issue := range f.issues {
@@ -190,7 +191,7 @@ func TestAChangedBranchAnswerStalesOnlyTheIssueThatReadIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newMergedFamily(t, "abc")
+			f := newMergedFamily(t)
 			reads := map[string]*core.CloseCheckRead{}
 			for _, issue := range f.issues[1:] {
 				reads[issue] = f.read(t, issue)
@@ -206,25 +207,32 @@ func TestAChangedBranchAnswerStalesOnlyTheIssueThatReadIt(t *testing.T) {
 	}
 }
 
-func TestABranchAnswerThatTwoIssuesReadIsConfirmedForEach(t *testing.T) {
+func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		change func(*testing.T, *mergedFamily)
-	}{
-		{"their commit left the branch", func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[0]) }},
-		{"their repository's default branch is not read any more", func(t *testing.T, f *mergedFamily) { f.forgetDefaultBranch(t, apitest.CloseCheckRepo) }},
+	for name, change := range map[string]func(*testing.T, *mergedFamily){
+		"its commit left the branch": func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[0]) },
+		"its repository's default branch is not read any more": func(t *testing.T, f *mergedFamily) {
+			f.forgetDefaultBranch(t, apitest.CloseCheckRepo)
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newMergedFamily(t, "aac")
-			parent, child := f.read(t, f.issues[0]), f.read(t, f.issues[1])
-			if err := f.confirm(t, f.issues[0], parent); err != nil {
-				t.Fatalf("the parent, before the answer changes: %v", err)
+			f := newMergedFamily(t)
+			issue, facts := f.issues[0], checkkit.IssueGitHubFacts{}
+			read := func() *core.CloseCheckRead {
+				t.Helper()
+				read, err := issuekit.Of(f.served.Server).ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
+				if err != nil {
+					t.Fatalf("read the checks of %s: %v", issue, err)
+				}
+				return read
 			}
-			tc.change(t, f)
-			if err := f.confirm(t, f.issues[1], child); !errors.Is(err, core.ErrStaleCloseChecks) {
-				t.Errorf("the child, whose answer changed after the parent confirmed it: %v, want %v", err, core.ErrStaleCloseChecks)
+			if err := f.confirm(t, issue, read()); err != nil {
+				t.Fatalf("the first read, before the answer changes: %v", err)
+			}
+			change(t, f)
+			if err := f.confirm(t, issue, read()); !errors.Is(err, core.ErrStaleCloseChecks) {
+				t.Errorf("the repeated read, whose kept answer changed: %v, want %v", err, core.ErrStaleCloseChecks)
 			}
 		})
 	}

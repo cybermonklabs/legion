@@ -628,10 +628,15 @@ func TestADecisionThatAWriteRenamesIsDecidedByItsAuthorInTheVersionOfThatWrite(t
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			pair := newProcessPair(t)
-			editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, bob, appendBlocks(t, decision))
-			waitForLandedAppends(t, pair.taskA, pair.artifactID)
-			editAsBrowserPeer(t, test.preface(pair), pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
-			waitForLandedAppends(t, test.preface(pair), pair.artifactID)
+			pair.leaveTaskABehind(t, 1, bob, decision)
+			preface := test.preface(pair)
+			if roomBehind(t, preface, pair.artifactID) {
+				if outcome, err := preface.catchUpRoom(t.Context(), pair.database.Pool, pair.artifactID, preface.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch the room up = %v, %v, want catchUpApplied", outcome, err)
+				}
+			}
+			editAsBrowserPeer(t, preface, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "shared"))
+			waitForLandedAppends(t, preface, pair.artifactID)
 			if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
 				if err := test.before(t, ctx, pair.taskA, pair.artifactID); err != nil {
 					return err
@@ -700,6 +705,11 @@ Ship it.
 	ask := func(id, question string) string {
 		return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 	}
+	readsAuthors := func() bool {
+		return slices.ContainsFunc(recorder.recorded(), func(trip roundTrip) bool {
+			return !trip.prepare && slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, "actor from doc_ask_block_authors") })
+		})
+	}
 	for _, step := range []struct {
 		name   string
 		edit   func(t *testing.T)
@@ -721,14 +731,24 @@ Ship it.
 		step.edit(t)
 		waitForLandedAppends(t, service, artifactID)
 		step.change()
-		for _, trip := range recorder.recorded() {
-			if !trip.prepare && slices.ContainsFunc(trip.sql, func(sql string) bool { return strings.Contains(sql, "actor from doc_ask_block_authors") }) {
-				t.Errorf("%s: the edit read the question authors, though it renames no question", step.name)
-			}
+		if readsAuthors() {
+			t.Errorf("%s: the edit read the question authors, though it renames no question", step.name)
 		}
 		if stored := recordedAskAuthors(t, service.store, artifactID); !maps.Equal(stored, recorded) {
 			t.Errorf("%s: the recorded authors are %v, want %v", step.name, stored, recorded)
 		}
+	}
+	editAsBrowserPeer(t, service, artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "one"))
+	waitForLandedAppends(t, service, artifactID)
+	recorder.reset()
+	inOneWrite(model.EditOp{Op: "insert", After: "end", Markdown: "A third line.\n"})(t)
+	if !readsAuthors() {
+		t.Error("the edit that renames a question reads no question authors, so the steps above prove nothing")
+	}
+	stored := recordedAskAuthors(t, service.store, artifactID)
+	maps.DeleteFunc(stored, func(id string, _ model.Actor) bool { return recorded[id] != (model.Actor{}) })
+	if authors := slices.Collect(maps.Values(stored)); !slices.Equal(authors, []model.Actor{bob}) {
+		t.Errorf("the authors recorded under new ids are %v, want bob alone, who wrote the renamed question", authors)
 	}
 }
 

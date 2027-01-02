@@ -246,7 +246,7 @@ func assertTokenJSONAsEncodingJSON(t *testing.T, name string, tree *Node) {
 		t.Fatalf("%s: error %v, encoding/json's %v", name, gotErr, wantErr)
 	}
 	var written bytes.Buffer
-	if err := tree.WriteToken(&written); wantErr != nil && (err == nil || err.Error() != wantErr.Error()) || wantErr == nil && (err != nil || !bytes.Equal(written.Bytes(), want)) {
+	if err := tree.writeToken(&written); wantErr != nil && (err == nil || err.Error() != wantErr.Error()) || wantErr == nil && (err != nil || !bytes.Equal(written.Bytes(), want)) {
 		t.Fatalf("%s: written in pieces: %v\n got: %s\nwant: %s", name, err, written.Bytes(), want)
 	}
 	if wantErr != nil {

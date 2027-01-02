@@ -734,14 +734,11 @@ func addedAskBlockIDs(before, after *pmdoc.Node) (added, anew map[string]struct{
 	type identity struct{ id, nodeType string }
 	held, readable := map[identity]struct{}{}, map[string]struct{}{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
-		waits := pmdoc.TypeWaitsOnPerson(node.Type)
-		if waits || node.Type == "decision" || node.Type == "reading" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "reading" {
 			held[identity{node.ID(), node.Type}] = struct{}{}
 		}
-		if waits {
-			if _, err := parseAskBlock(node); err == nil {
-				readable[node.ID()] = struct{}{}
-			}
+		if _, read := readableAskBlock(node); read {
+			readable[node.ID()] = struct{}{}
 		}
 		return true
 	})
@@ -754,7 +751,7 @@ func addedAskBlockIDs(before, after *pmdoc.Node) (added, anew map[string]struct{
 			if _, read := readable[id]; read {
 				return true
 			}
-			if _, err := parseAskBlock(node); err != nil {
+			if _, read := readableAskBlock(node); !read {
 				return true
 			}
 		case node.Type == "decision" || node.Type == "reading":
@@ -773,13 +770,19 @@ func addedAskBlockIDs(before, after *pmdoc.Node) (added, anew map[string]struct{
 	return added, anew
 }
 
+func readableAskBlock(node *pmdoc.Node) (askBlock, bool) {
+	if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		return askBlock{}, false
+	}
+	block, err := parseAskBlock(node)
+	return block, err == nil
+}
+
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if pmdoc.TypeWaitsOnPerson(node.Type) {
-			if _, err := parseAskBlock(node); err == nil {
-				ids[node.ID()] = struct{}{}
-			}
+		if block, read := readableAskBlock(node); read {
+			ids[block.id] = struct{}{}
 		}
 		return true
 	})
@@ -790,11 +793,8 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
-			return true
-		}
-		block, err := parseAskBlock(node)
-		if err != nil {
+		block, read := readableAskBlock(node)
+		if !read {
 			return true
 		}
 		if _, kept := held[block.id]; !kept {
@@ -811,10 +811,10 @@ func rewordedAskBlocks(before, after *pmdoc.Node) []askBlock {
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
 		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			held[node.ID()] = nil
-			if block, err := parseAskBlock(node); err == nil {
-				held[block.id] = &model.AskEditPrevious{
-					Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
-				}
+		}
+		if block, read := readableAskBlock(node); read {
+			held[block.id] = &model.AskEditPrevious{
+				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
 			}
 		}
 		return true

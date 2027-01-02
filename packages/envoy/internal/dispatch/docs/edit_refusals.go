@@ -175,8 +175,8 @@ func blockHoldingText(tree *batchTree, quote string) (string, bool) {
 	}
 	current := ""
 	for _, match := range matches {
-		blockID, err := pmdoc.BlockIDForRange(tree.node, match)
-		if err != nil || blockID == "" {
+		blockID := tree.valid.BlockIDForRange(match)
+		if blockID == "" {
 			return "", false
 		}
 		if current != "" && current != blockID {

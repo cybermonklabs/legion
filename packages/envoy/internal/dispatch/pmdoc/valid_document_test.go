@@ -55,10 +55,10 @@ func TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree(t *tes
 			message: "outside Proof schema: Render wants a doc, got nil",
 		},
 		{
-			name: "TokenJSON",
+			name: "tokenJSON",
 			got: func() (any, error) {
 				var spans []TokenSpan
-				encoded, err := zero.TokenJSON(&spans)
+				encoded, err := zero.tokenJSON(&spans)
 				return []any{encoded, spans}, err
 			},
 			want: func() (any, error) {

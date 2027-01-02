@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -16,7 +15,6 @@ import (
 )
 
 type spliceTally struct {
-	mu                         sync.Mutex
 	documents, trials, spliced int
 	textTrials, textSpliced    int
 	byKind                     map[string][2]int
@@ -25,8 +23,6 @@ type spliceTally struct {
 func newSpliceTally() *spliceTally { return &spliceTally{byKind: map[string][2]int{}} }
 
 func (tally *spliceTally) count(kind string, text, spliced bool) {
-	tally.mu.Lock()
-	defer tally.mu.Unlock()
 	tally.trials++
 	counts := tally.byKind[kind]
 	counts[0]++
@@ -44,8 +40,6 @@ func (tally *spliceTally) count(kind string, text, spliced bool) {
 }
 
 func (tally *spliceTally) countDocument() {
-	tally.mu.Lock()
-	defer tally.mu.Unlock()
 	tally.documents++
 }
 
@@ -163,6 +157,11 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 		t.Errorf("%s: Splice of %v answered block offsets %+v, the whole render answers %+v", name, runs, gotOffsets, wantOffsets)
 	}
 	return true
+}
+
+func assertChangesSpliceWhole(t *testing.T, name, markdown string, offsets []BlockOffset, layout *Layout, doc *Node, changes map[int]*Node) bool {
+	t.Helper()
+	return assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), slices.Sorted(maps.Keys(changes))))
 }
 
 func changedRuns(blocks int, touched []int) []BlockRun {
@@ -464,8 +463,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 			kind := mutationKinds[(index+trial)%len(mutationKinds)]
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
-			next := replaceBlocks(doc, map[int]*Node{index: changed})
-			ok := assertSpliceIsWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+			ok := assertChangesSpliceWhole(t, fmt.Sprintf("%s block %d %s #%d", name, index, kind, trial), markdown, offsets, layout, doc, map[int]*Node{index: changed})
 			tally.count(kind, isTextEdit(kind, block), ok)
 		}
 	}
@@ -477,8 +475,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 			mutate(changed, mutationKinds[rng.IntN(len(mutationKinds))], rng, texts)
 			changes[index] = changed
 		}
-		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+		ok := assertChangesSpliceWhole(t, fmt.Sprintf("%s round %d", name, round), markdown, offsets, layout, doc, changes)
 		tally.count("several", false, ok)
 	}
 }
@@ -608,9 +605,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 		tried[block.Type]++
 		changed := cloneNode(block)
 		mutate(changed, kind, rng, texts)
-		name := fmt.Sprintf("large block %d %s", index, kind)
-		next := replaceBlocks(doc, map[int]*Node{index: changed})
-		ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+		ok := assertChangesSpliceWhole(t, fmt.Sprintf("large block %d %s", index, kind), markdown, offsets, layout, doc, map[int]*Node{index: changed})
 		tally.count(kind, isTextEdit(kind, block), ok)
 	}
 	for round := range rounds {
@@ -621,8 +616,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
 			changes[index] = changed
 		}
-		touched := slices.Sorted(maps.Keys(changes))
-		ok := assertSpliceIsWhole(t, fmt.Sprintf("large round %d", round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+		ok := assertChangesSpliceWhole(t, fmt.Sprintf("large round %d", round), markdown, offsets, layout, doc, changes)
 		tally.count("several", false, ok)
 	}
 	tally.countDocument()
@@ -713,8 +707,7 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
-	touched := slices.Sorted(maps.Keys(changes))
-	if got := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched)); got != want {
+	if got := assertChangesSpliceWhole(t, name, markdown, offsets, layout, doc, changes); got != want {
 		t.Errorf("%s: Splice answered %v, want %v", name, got, want)
 	}
 }

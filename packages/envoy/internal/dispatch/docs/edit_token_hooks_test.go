@@ -248,7 +248,7 @@ func TestABlockInsideAnotherNamedOneIsWrittenOnceForTheirTokens(t *testing.T) {
 	made := 0
 	testcleanup.Add(t, pmdoc.CountTokensForTest(func(int) { made++ }))
 
-	got, err := blockTokens(valid, append(slices.Collect(maps.Keys(want)), "no-such-block")...)
+	got, err := valid.BlockTokens(append(slices.Collect(maps.Keys(want)), "no-such-block")...)
 
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("the named blocks have the tokens %v, %v, want %v", got, err, want)

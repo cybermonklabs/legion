@@ -1,11 +1,8 @@
 package docs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strconv"
@@ -187,89 +184,9 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 	return failed
 }
 
-func nodeToken(node *pmdoc.Node) (string, error) { return writtenToken(node.WriteToken) }
+func nodeToken(node *pmdoc.Node) (string, error) { return node.Token() }
 
-func validToken(tree pmdoc.ValidDocument) (string, error) { return writtenToken(tree.WriteToken) }
-
-func writtenToken(write func(io.Writer) error) (string, error) {
-	hash := sha256.New()
-	if err := write(hash); err != nil {
-		return "", err
-	}
-	return tokenOf([sha256.Size]byte(hash.Sum(nil))), nil
-}
-
-func tokenHash(encoded []byte) string { return tokenOf(sha256.Sum256(encoded)) }
-
-func tokenOf(sum [sha256.Size]byte) string {
-	const prefix = "sha256:"
-	var buf [len(prefix) + 2*sha256.Size]byte
-	copy(buf[:], prefix)
-	hex.Encode(buf[len(prefix):], sum[:])
-	return string(buf[:])
-}
-
-func blockTokens(tree pmdoc.ValidDocument, ids ...string) (map[string]string, error) {
-	tokens, named := make(map[string]string, len(ids)), make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		named[id] = struct{}{}
-	}
-	isNamed := func(id string) bool {
-		_, named := named[id]
-		return named && id != ""
-	}
-	write := tree.BlockTokenWriter()
-	var add func(block *pmdoc.Node) error
-	add = func(block *pmdoc.Node) error {
-		if !isNamed(block.ID()) {
-			for _, child := range block.Children {
-				if err := add(child); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		if !holdsBlock(block, isNamed) {
-			token, err := writtenToken(func(out io.Writer) error { return write(block, out) })
-			tokens[block.ID()] = token
-			return err
-		}
-		var spans []pmdoc.TokenSpan
-		encoded, err := tree.BlockTokenJSON(block, &spans)
-		if err != nil {
-			return err
-		}
-		for _, span := range spans {
-			if isNamed(span.ID) {
-				tokens[span.ID] = tokenHash(encoded[span.Start:span.End])
-			}
-		}
-		return nil
-	}
-	if err := add(tree.Node()); err != nil {
-		return nil, err
-	}
-	return tokens, nil
-}
-
-func holdsBlock(block *pmdoc.Node, named func(id string) bool) bool {
-	holds := false
-	for _, child := range block.Children {
-		pmdoc.Walk(child, func(node *pmdoc.Node) bool {
-			holds = holds || named(node.ID())
-			return !holds
-		})
-	}
-	return holds
-}
-
-func spanTokens(encoded []byte, spans []pmdoc.TokenSpan) (document string, blocks map[string]string) {
-	blocks = make(map[string]string, len(spans))
-	for _, span := range spans {
-		blocks[span.ID] = tokenHash(encoded[span.Start:span.End])
-	}
-	return tokenHash(encoded), blocks
-}
+func validToken(tree pmdoc.ValidDocument) (string, error) { return tree.Token() }
 
 type treeTokens struct {
 	document    string
@@ -279,10 +196,8 @@ type treeTokens struct {
 }
 
 func documentTokens(tree pmdoc.ValidDocument) treeTokens {
-	var spans []pmdoc.TokenSpan
-	encoded, err := tree.TokenJSON(&spans)
+	document, blocks, err := tree.Tokens()
 	if err == nil {
-		document, blocks := spanTokens(encoded, spans)
 		return treeTokens{document: document, blocks: blocks}
 	}
 	tokens := treeTokens{documentErr: err, blocks: make(map[string]string)}
@@ -343,7 +258,7 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	for index, block := range precondition.Blocks {
 		ids[index] = block.ID
 	}
-	current, err := blockTokens(valid, ids...)
+	current, err := valid.BlockTokens(ids...)
 	if err != nil {
 		return err
 	}
@@ -418,7 +333,13 @@ func watchedGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
 	if precondition.Document != "" {
 		return nil
 	}
-	return newGuardCoverage(precondition)
+	covered := make(map[string]struct{}, len(precondition.Blocks))
+	for _, block := range precondition.Blocks {
+		covered[block.ID] = struct{}{}
+	}
+	return &guardCoverage{
+		covered: covered, required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
+	}
 }
 
 func (g *guardCoverage) watch(current *batchTree, op model.EditOp) {
@@ -429,16 +350,6 @@ func (g *guardCoverage) watch(current *batchTree, op model.EditOp) {
 		g.refused = stampOperation(g.operations, err)
 	}
 	g.operations++
-}
-
-func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
-	covered := make(map[string]struct{}, len(precondition.Blocks))
-	for _, block := range precondition.Blocks {
-		covered[block.ID] = struct{}{}
-	}
-	return &guardCoverage{
-		covered: covered, required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
-	}
 }
 
 func (g *guardCoverage) collect(current *batchTree, op model.EditOp) error {
@@ -482,7 +393,7 @@ func (g *guardCoverage) unguarded(start *batchTree) ([]model.EditBlockPreconditi
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := blockTokens(read, slices.Concat(unremoved, unrewritten)...)
+	tokens, err := read.BlockTokens(slices.Concat(unremoved, unrewritten)...)
 	if err != nil {
 		return nil, err
 	}
@@ -497,10 +408,10 @@ func (g *guardCoverage) unguarded(start *batchTree) ([]model.EditBlockPreconditi
 }
 
 func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (unguarded []model.EditBlockPrecondition, err error) {
-	if precondition.Document != "" {
+	coverage := watchedGuardCoverage(precondition)
+	if coverage == nil {
 		return nil, nil
 	}
-	coverage := newGuardCoverage(precondition)
 	if _, err := runBatch(tree, ops, coverage.collect, nil, working); err != nil {
 		return nil, err
 	}

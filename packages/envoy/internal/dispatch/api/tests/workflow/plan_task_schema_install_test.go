@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -133,6 +135,53 @@ func TestATaskLaunchAnInstallOvertakesKeepsTheHeadItRead(t *testing.T) {
 				t.Fatalf("the launch is placed at %+v, want %s", confirmed.Placement, apitest.TaskWorkflowHead)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAReviewLaunchAnInstallOvertakesKeepsThePullItRead(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := testserver.NewTaskWorkflowRig(t)
+	h := mergewindowtest.NewHarness(t, rig.Database)
+	const repo, number, repositoryID = mergewindowtest.Repo, 73, mergewindowtest.RepositoryID
+	head := h.Origin.Commit(t, h.Origin.Clone(t), h.Origin.SHA("main"), "Pull to review", map[string]string{"review.txt": "review\n"})
+	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"id":77,"permissions":{"contents":"read","pull_requests":"read"}}`)
+	})
+	rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, repositoryID, repo)
+	})
+	rig.Github.Answer(http.MethodPost, "/app/installations/77/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_review_installation","expires_at":%q}`, time.Now().UTC().Add(time.Hour).Format(time.RFC3339))
+	})
+	var reads atomic.Int32
+	rig.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), func(w http.ResponseWriter, _ *http.Request) {
+		if reads.Add(1) > 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"base":{"sha":%q,"repo":{"id":%d,"full_name":%q}},"head":{"sha":%q,"repo":{"id":%[4]d,"full_name":%[5]q}}}`,
+			mergewindowtest.PullRequestID(number), number, h.Origin.SHA("main"), repositoryID, repo, head)
+	})
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	h.Open(number, rig.Issue.Key, head, "review-evidence", "main")
+	apitest.VerifyFixturePullRepository(t, rig.Database, repo, number)
+	rig.SetPlan(t, map[string]any{"id": "review", "role": "reviewer", "repository": repo, "pull_request": number})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "review", team)
+	launch := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt), Repository: repo, Revision: head, PullRequest: number}
+	quietTour(t, rig.RouteTour)
+	reads.Store(0)
+	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	response := rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, launch)
+	docs.OnTransactionSchemaCheckForTest(nil)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the review launch that an install overtook", response, http.StatusOK))
+	if checks.Load() < 2 || reads.Load() != 1 {
+		t.Errorf("the launch reached %d commits and read the pull request from GitHub %d times, want a repeat after the first commit and one read", checks.Load(), reads.Load())
+	}
+	if placed := confirmed.Placement; placed == nil || placed.RepositoryID != repositoryID || placed.PullID != mergewindowtest.PullRequestID(number) {
+		t.Errorf("the launch is placed at %+v, want the repository %d and the pull request %d that GitHub named", placed, repositoryID, mergewindowtest.PullRequestID(number))
 	}
 }
 

@@ -103,8 +103,8 @@ func TestDocumentTokensKeepTheLastNodeInPreOrderForARepeatedID(t *testing.T) {
 	if err != nil || document != wantDocument {
 		t.Fatalf("validToken = %s, %v, want %s", document, err, wantDocument)
 	}
-	named, err := blockTokens(valid, slices.Collect(maps.Keys(want))...)
+	named, err := valid.BlockTokens(slices.Collect(maps.Keys(want))...)
 	if err != nil || !maps.Equal(named, want) {
-		t.Fatalf("blockTokens = %v, %v, want %v", named, err, want)
+		t.Fatalf("BlockTokens = %v, %v, want %v", named, err, want)
 	}
 }

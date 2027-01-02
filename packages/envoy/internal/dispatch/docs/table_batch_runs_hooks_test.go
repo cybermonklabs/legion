@@ -191,7 +191,6 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 		arrives func(*pmdoc.Node) *pmdoc.Node
 		refused string
 		want    string
-		last    string
 	}{
 		{
 			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks, covers: 2,
@@ -208,7 +207,6 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 				return tree
 			},
 			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo.\n",
-			last: "made-again",
 		},
 		{
 			name: "an anchor on the row refuses a batch whose guard leaves the table out", guard: guardOfItsBlocks, covers: 1,
@@ -235,9 +233,13 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			guard.Blocks = guardOnly(guard.Blocks, tree.Children[:row.covers]...)
 			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
 			var arrived atomic.Bool
+			var sent *pmdoc.Node
 			service.whileComputing = func() {
 				if arrived.CompareAndSwap(false, true) {
-					peer.editTree(row.arrives)
+					peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+						sent = row.arrives(tree)
+						return sent
+					})
 				}
 			}
 			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}, editingSession, &guard)
@@ -260,8 +262,10 @@ func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testin
 			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
 				t.Fatalf("the document holds %q, want %q", stored, row.want)
 			}
-			if stored := liveTree(t, service, artifactID).Children[2].ID(); row.last != "" && stored != row.last {
-				t.Fatalf("the last paragraph is stored as block %q, want %q", stored, row.last)
+			for index, block := range liveTree(t, service, artifactID).Children {
+				if want := sent.Children[index].ID(); block.ID() != want {
+					t.Errorf("top-level block %d is stored as %q, want the browser's %q", index, block.ID(), want)
+				}
 			}
 		})
 	}

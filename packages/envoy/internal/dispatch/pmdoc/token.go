@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math"
@@ -17,7 +19,107 @@ type TokenSpan struct {
 
 const tokenPiece = 16 << 10
 
-func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
+// Token answers n's edit token, the hash of its token JSON. It hashes the JSON in pieces, so that the
+// token of a large document needs no buffer of the document's size.
+func (n *Node) Token() (string, error) { return writtenToken(n.writeToken) }
+
+// Token is Node.Token for the document.
+func (d ValidDocument) Token() (string, error) {
+	if d.doc == nil {
+		return (*Node)(nil).Token()
+	}
+	return writtenToken(func(out io.Writer) error { return writeToken(d.doc, out) })
+}
+
+// Tokens answers the token of the document and, by its ID, the token of each block in it. It encodes the
+// document once for all of them.
+func (d ValidDocument) Tokens() (document string, blocks map[string]string, err error) {
+	var spans []TokenSpan
+	encoded, err := d.tokenJSON(&spans)
+	if err != nil {
+		return "", nil, err
+	}
+	blocks = make(map[string]string, len(spans))
+	for _, span := range spans {
+		blocks[span.ID] = tokenHash(encoded[span.Start:span.End])
+	}
+	return tokenHash(encoded), blocks, nil
+}
+
+// BlockTokens answers, by its ID, the token of each block that ids names and the document has.
+func (d ValidDocument) BlockTokens(ids ...string) (map[string]string, error) {
+	tokens, named := make(map[string]string, len(ids)), make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		named[id] = struct{}{}
+	}
+	isNamed := func(id string) bool {
+		_, named := named[id]
+		return named && id != ""
+	}
+	var writer tokenWriter
+	var add func(block *Node) error
+	add = func(block *Node) error {
+		if !isNamed(block.ID()) {
+			for _, child := range block.Children {
+				if err := add(child); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if !holdsBlock(block, isNamed) {
+			token, err := writtenToken(func(out io.Writer) error { return writer.write(block, out) })
+			tokens[block.ID()] = token
+			return err
+		}
+		var spans []TokenSpan
+		encoded, err := d.BlockTokenJSON(block, &spans)
+		if err != nil {
+			return err
+		}
+		for _, span := range spans {
+			if isNamed(span.ID) {
+				tokens[span.ID] = tokenHash(encoded[span.Start:span.End])
+			}
+		}
+		return nil
+	}
+	if err := add(d.doc); err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+func holdsBlock(block *Node, named func(id string) bool) bool {
+	holds := false
+	for _, child := range block.Children {
+		Walk(child, func(node *Node) bool {
+			holds = holds || named(node.ID())
+			return !holds
+		})
+	}
+	return holds
+}
+
+func writtenToken(write func(io.Writer) error) (string, error) {
+	hash := sha256.New()
+	if err := write(hash); err != nil {
+		return "", err
+	}
+	return tokenOf([sha256.Size]byte(hash.Sum(nil))), nil
+}
+
+func tokenHash(encoded []byte) string { return tokenOf(sha256.Sum256(encoded)) }
+
+func tokenOf(sum [sha256.Size]byte) string {
+	const prefix = "sha256:"
+	var buf [len(prefix) + 2*sha256.Size]byte
+	copy(buf[:], prefix)
+	hex.Encode(buf[len(prefix):], sum[:])
+	return string(buf[:])
+}
+
+func (d ValidDocument) tokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	if d.doc == nil {
 		return nil, (*Node)(nil).Validate()
 	}
@@ -34,36 +136,24 @@ func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	return encoded, nil
 }
 
-// WriteToken writes n's token JSON, which ValidDocument.TokenJSON answers for a document, to out in
-// pieces, so that the token of a large document needs no buffer of the document's size.
-func (n *Node) WriteToken(out io.Writer) error {
+func (n *Node) writeToken(out io.Writer) error {
 	if err := n.Validate(); err != nil {
 		return err
 	}
 	return writeToken(n, out)
 }
 
-// WriteToken is Node.WriteToken for the document.
-func (d ValidDocument) WriteToken(out io.Writer) error {
-	if d.doc == nil {
-		return (*Node)(nil).WriteToken(out)
-	}
-	return writeToken(d.doc, out)
-}
-
-// BlockTokenJSON is ValidDocument.TokenJSON for block, which stands in the document.
+// BlockTokenJSON answers the token JSON of block, which stands in the document, and adds to blocks where
+// each block in it is written.
 func (ValidDocument) BlockTokenJSON(block *Node, blocks *[]TokenSpan) ([]byte, error) {
 	return encodeTokenJSON(block, blocks)
 }
 
-// BlockTokenWriter answers a Node.WriteToken for blocks that stand in the document. It writes one
-// after another in one buffer, so that many small blocks cost no buffer each.
-func (ValidDocument) BlockTokenWriter() func(block *Node, out io.Writer) error {
-	return new(tokenWriter).write
-}
-
 func writeToken(n *Node, out io.Writer) error {
-	writer := tokenWriter{buffer: make([]byte, 0, 2*tokenPiece)}
+	var writer tokenWriter
+	if n.Type == "doc" {
+		writer.buffer = make([]byte, 0, 2*tokenPiece)
+	}
 	return writer.write(n, out)
 }
 

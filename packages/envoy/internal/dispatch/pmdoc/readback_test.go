@@ -442,7 +442,6 @@ func TestAPartOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 				half.Children[0].Attrs.Core = core
 			}
 			test.paragraphs(half.Children[1]).Children[0].Children = nil
-			half = SettleDerived(half, half, nil)
 			emptied := cloneNode(half)
 			test.paragraphs(emptied.Children[1]).Children[1].Children = nil
 			emptied = SettleDerived(half, emptied, nil)

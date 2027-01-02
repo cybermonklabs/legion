@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -366,73 +367,24 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 	}
 }
 
-func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name, fixture string
-		run           func(t *testing.T, doc *Node, valid ValidDocument) error
-		refusal       error
-	}{
-		{
-			name:    "a move whose block its new parent cannot hold",
-			fixture: ":::requirement{#r1}\nThe read succeeds.\n:::\n\n## Latency\n",
-			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "The read succeeds."), true, nil)
-				return err
-			},
-			refusal: ErrSchema,
-		},
-		{
-			name:    "a move that empties its anchor list",
-			fixture: "- only\n\nAfter.\n",
-			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[0].Children[0].ID(), idRange(t, doc, doc.Children[0].ID()), true, nil)
-				return err
-			},
-			refusal: ErrSchema,
-		},
-		{
-			name:    "an inserted list item the document cannot hold",
-			fixture: "One.\n\nTwo.\n",
-			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				boundary, err := valid.BlockBoundary(idRange(t, doc, doc.Children[0].ID()), true)
-				if err != nil {
-					return err
-				}
-				_, err = valid.InsertAt(boundary, &Node{Type: "doc", Children: []*Node{{Type: "list_item", Children: []*Node{paragraph("x")}}}})
-				return err
-			},
-			refusal: ErrSchema,
-		},
-		{
-			name:    "a kept table row that cannot stand beside top-level blocks",
-			fixture: "| a |\n| --- |\n| b |\n| c |\n",
-			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				table := doc.Children[0]
-				_, err := valid.DeleteBlockKeeping(table.ID(), heldExcept(t, doc, table.ID(), table.Children[2].ID()))
-				return err
-			},
-			refusal: ErrKeptBlocksDoNotFit,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			doc, err := Parse(test.fixture)
-			if err != nil {
-				t.Fatal(err)
-			}
-			valid, err := ValidateDocument(doc, "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			before, rendered := cloneNode(doc), renderedMarkdown(t, doc)
-			if err := test.run(t, doc, valid); !errors.Is(err, test.refusal) {
-				t.Fatalf("the operation answered %v, want %v", err, test.refusal)
-			}
-			if !doc.EqualWithBlockIDs(before) || renderedMarkdown(t, doc) != rendered {
-				t.Fatalf("the refused operation changed its input: it renders %q, want %q", renderedMarkdown(t, doc), rendered)
-			}
-		})
+//nolint:paralleltest // it installs block schemas for the whole process (installStoreManifest).
+func TestAnOperationAfterAnInstallIsCheckedWholeUnderTheServedSchema(t *testing.T) {
+	doc := parseFixture(t, pathCopyFixture)
+	valid, intro := validOf(t, doc), quoteRange(t, doc, "Intro")
+	if _, err := valid.Splice(intro, inlineReplacement("Opening")); err != nil {
+		t.Fatalf("a replace beside a callout before the install: %v", err)
+	}
+	var value BlockSchema
+	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(value.Types, func(block BlockTypeSchema) bool { return block.Name == "callout" })
+	value.Types[at].Since, value.Types[at].CreatableSince = BuiltSchemaVersion()+1, BuiltSchemaVersion()+1
+	if err := installStoreManifest(t, value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := valid.Splice(intro, inlineReplacement("Opening")); !errors.Is(err, ErrSchema) {
+		t.Fatalf("a replace beside a callout that the served schema does not hold answered %v, want %v", err, ErrSchema)
 	}
 }
 

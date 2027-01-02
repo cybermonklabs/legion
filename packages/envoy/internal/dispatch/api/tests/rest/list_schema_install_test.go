@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -44,4 +45,56 @@ func TestACommentListAfterASchemaInstallAnswersANewETag(t *testing.T) {
 	if after := formatted(); !strings.Contains(after, `"kind":"note"`) {
 		t.Errorf("the formatted comment list after the install reads %s, want the callout with the kind of the installed schema", after)
 	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestTheInboxAfterASchemaInstallDrawsItsAsksUnderTheInstalledSchema(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An Inbox after an install", "Spec.\n")
+	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": ":::callout{#c1}\nInside the callout?\n:::\n", "asked_of": "alice", "actor": apitest.SessionActor(),
+	}); response.Code != http.StatusCreated {
+		t.Fatalf("ask the question: status=%d body=%s", response.Code, response.Body.String())
+	}
+	targets := []string{"/api/v1/inbox", "/api/v2/me/inbox"}
+	for _, target := range targets {
+		if held := apitest.TreesRequest(t, handler, target, true).Body.String(); !strings.Contains(held, `"type":"callout"`) || strings.Contains(held, `"kind":"note"`) {
+			t.Fatalf("%s before the install reads %s, want the callout with no kind", target, held)
+		}
+	}
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatalf("install the schema that makes a callout's kind creatable: %v", err)
+	}
+	for _, target := range targets {
+		if after := apitest.TreesRequest(t, handler, target, true).Body.String(); !strings.Contains(after, `"kind":"note"`) {
+			t.Errorf("%s after the install reads %s, want the callout with the kind of the installed schema", target, after)
+		}
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAPriorityDescriptionAfterASchemaInstallIsJudgedUnderTheInstalledSchema(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks))
+	handler := testserver.NewTestHandler(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
+		"id": "hosts", "title": "Hosts", "description": ":::callout{#c1}\n- first host\n:::\n",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create the priority: status=%d body=%s", response.Code, response.Body.String())
+	}
+	requireExact := func(when string, want bool) {
+		t.Helper()
+		rows := apitest.DecodeBody[displaymodel.Priorities](t, apitest.TreesRequest(t, handler, "/api/v1/priorities", true)).Priorities
+		if len(rows) != 1 || rows[0].DescriptionTreeExact == nil {
+			t.Fatalf("%s the list answers %+v, want the one priority and whether its description is read exactly", when, rows)
+		}
+		if got := *rows[0].DescriptionTreeExact; got != want {
+			t.Errorf("%s the description is read exactly: %t, want %t", when, got, want)
+		}
+	}
+	requireExact("before the install", true)
+	if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)); err != nil {
+		t.Fatalf("install the schema whose callout holds paragraphs alone: %v", err)
+	}
+	requireExact("after the install", false)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestIssueTreePreparationChargesEveryRepeatedTree(t *testing.T) {
@@ -143,6 +144,17 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		}
 		if got, fits := core.BoundedBlockTree(pmdoc.DisplayLatest, markdown, source, len(want)-1); fits || got != nil {
 			t.Fatalf("fallback one byte short = %s, fits %v; want refusal", got, fits)
+		}
+	})
+	t.Run("the tree that a list builds for the fallback is kept", func(t *testing.T) {
+		const markdown = "An open fence in a list keeps the synthetic definitions inside its code.\n\n```"
+		var drawn displaymodel.DisplayTree
+		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+			core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &drawn, markdown, core.BlockTreeSource{Labels: []string{"a]b"}})
+		})
+		kept, held := pmdoc.HeldDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum(markdown), pmdoc.DisplayLatest)
+		if !held || len(drawn) == 0 || !bytes.Equal(kept, drawn) {
+			t.Fatalf("the list draws %s and keeps %s (%t), want the drawn tree kept", drawn, kept, held)
 		}
 	})
 }

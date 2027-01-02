@@ -135,7 +135,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)
 		}
 	}
-	stampAskBlockIDs(start.node)
+	pmdoc.EnsureBlockIDs(start.node)
 	apply := skillScenariosBatch
 	if removalNeedsToken && precondition == nil {
 		apply = skillScenariosJudgedBatch

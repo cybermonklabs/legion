@@ -30,10 +30,6 @@ type writeWorkKey struct{}
 
 type writeWorkTracer struct{}
 
-func keepsASlowWriteAlive(statement string) bool {
-	return strings.Contains(statement, "idle_in_transaction_session_timeout")
-}
-
 func (writeWorkTracer) count(ctx context.Context, statements, rows int64) {
 	if work, counted := ctx.Value(writeWorkKey{}).(*writeWork); counted {
 		work.statements.Add(statements)
@@ -42,7 +38,7 @@ func (writeWorkTracer) count(ctx context.Context, statements, rows int64) {
 }
 
 func (tracer writeWorkTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !keepsASlowWriteAlive(data.SQL) {
+	if data.SQL != store.AllowIdleSetting(coldReadTimeout) {
 		tracer.count(ctx, 1, 0)
 	}
 	return ctx
@@ -66,8 +62,7 @@ func (writeWorkTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 //nolint:paralleltest // The count is of the whole process's work.
 func TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatementForOne(t *testing.T) {
 	ctx := context.Background()
-	database := storetest.Open(t)
-	service := newTestServiceOn(t, &store.Store{Pool: storetest.Traced(t, database.Pool, writeWorkTracer{}, nil)})
+	service := newTestServiceOn(t, storetest.TracedStore(t, storetest.Open(t), writeWorkTracer{}))
 	service.settle = time.Hour
 	plain := createDocument(t, service.store, "# First")
 	anchored := createDocument(t, service.store, "# First")
@@ -147,10 +142,9 @@ func TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatement
 		}
 		return work
 	}
-	var beside, none *writeWork
-	for round := range 2 {
-		none, beside = write(plain, round), write(anchored, round)
-	}
+	write(plain, 0)
+	write(anchored, 0)
+	none, beside := write(plain, 1), write(anchored, 1)
 	const nodes = 1 + 2*writeCostParagraphs
 	statements := beside.statements.Load() - none.statements.Load()
 	rows := beside.rows.Load() - none.rows.Load()
@@ -160,14 +154,11 @@ func TestAWriteBesideThousandsOfAnchoredCommentsReadsEachOnceAndSendsNoStatement
 	if none.statements.Load() == 0 || none.nodes.Load() == 0 {
 		t.Fatalf("the write sent %d statements and reached %d nodes, want both counted", none.statements.Load(), none.nodes.Load())
 	}
-	if read := beside.rows.Load(); read < writeCostComments {
-		t.Errorf("the statements of the write read %d rows beside %d anchored comments, want each comment counted", read, writeCostComments)
-	}
 	if statements > 0 {
 		t.Errorf("the write sends %d more statements beside %d anchored comments than beside none, want none more", statements, writeCostComments)
 	}
-	if rows > writeCostComments {
-		t.Errorf("the statements of the write read or change %d more rows beside %d anchored comments than beside none, want at most one for each comment", rows, writeCostComments)
+	if rows != writeCostComments {
+		t.Errorf("the statements of the write read or change %d more rows beside %d anchored comments than beside none, want one for each comment", rows, writeCostComments)
 	}
 	if walks > 4 {
 		t.Errorf("the write reaches the document's %d nodes %.2f times more beside %d anchored comments than beside none, want at most 4 times", nodes, walks, writeCostComments)

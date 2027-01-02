@@ -44,14 +44,21 @@ func (l *placeLine) overtaken(w *turn, documents ...string) *turn {
 	return w
 }
 
-func (l *placeLine) repeatLoads(place *turn, document string) *turn {
+func (l *placeLine) loads(owner Owner, number uint64, document string) *turn {
 	l.Helper()
-	repeat := l.queue.join(nil, place.number, &TurnLoad{Owner: l.issue.owner, Key: document})
-	if !l.queue.claimKnown(repeat, false) {
-		l.Fatal("the repeat may not load its document")
+	w := l.queue.join(nil, number, &TurnLoad{Owner: owner, Key: document})
+	if !l.queue.claimKnown(w, false) {
+		l.Fatalf("the write may not load %q", document)
 	}
-	l.queue.startLoad(repeat)
-	return repeat
+	l.queue.startLoad(w)
+	return w
+}
+
+func (l *placeLine) requireClaim(what string, w *turn, issue Owner, mode turnMode) {
+	l.Helper()
+	if !l.queue.claim(w, []turnLock{{owner: issue}}, mode, true, 0) {
+		l.Fatalf("%s may not lock %s", what, issue.Key)
+	}
 }
 
 func (l *placeLine) requireRepeat(repeat, place *turn, documents ...string) {
@@ -81,7 +88,7 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 	}{
 		{"the repeat loads its document again", func(l *placeLine) {
 			place := l.overtaken(l.write(), "one")
-			repeat, edit := l.repeatLoads(place, "one"), l.write()
+			repeat, edit := l.loads(l.issue.owner, place.number, "one"), l.write()
 			l.requireComment("while the repeat loads")
 			l.requireTurn("a later edit of the document while the repeat loads it", edit, false, "one")
 			l.queue.giveBack(repeat)
@@ -124,7 +131,7 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 		}},
 		{"the repeat needs one document less", func(l *placeLine) {
 			place := l.overtaken(l.write(), "one", "two")
-			repeat, edit := l.repeatLoads(place, "one"), l.write()
+			repeat, edit := l.loads(l.issue.owner, place.number, "one"), l.write()
 			l.requireTurn("a later edit of the document that the repeat no longer needs", edit, false, "two")
 			l.queue.giveBack(repeat)
 			l.requireRepeat(repeat, place, "one")
@@ -135,7 +142,7 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 		}},
 		{"the repeat ends in its load", func(l *placeLine) {
 			place := l.overtaken(l.write(), "one")
-			repeat, edit := l.repeatLoads(place, "one"), l.write()
+			repeat, edit := l.loads(l.issue.owner, place.number, "one"), l.write()
 			l.queue.end(repeat)
 			if len(l.queue.loads) != 0 {
 				l.Errorf("%d documents still load, want none", len(l.queue.loads))
@@ -146,12 +153,8 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 			l.queue.end(edit)
 		}},
 		{"a document of another issue loads", func(l *placeLine) {
-			place, other := l.overtaken(l.write(), "one"), turnLock{owner: turnIssues(2)[1]}
-			load := l.queue.join(nil, 0, &TurnLoad{Owner: other.owner, Key: "elsewhere"})
-			if !l.queue.claimKnown(load, false) {
-				l.Fatal("the write of another issue may not load its document")
-			}
-			l.queue.startLoad(load)
+			place := l.overtaken(l.write(), "one")
+			load := l.loads(turnIssues(2)[1], 0, "elsewhere")
 			comment := l.write()
 			l.requireTurn("a comment on the issue before the repeat", comment, false)
 			repeat := l.queue.join(nil, place.number, nil)
@@ -163,7 +166,7 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 		}},
 		{"a step of the server comes while the repeat loads", func(l *placeLine) {
 			place := l.overtaken(l.write(), "one")
-			repeat, step := l.repeatLoads(place, "one"), l.write()
+			repeat, step := l.loads(l.issue.owner, place.number, "one"), l.write()
 			step.step = true
 			if !l.queue.claim(step, []turnLock{l.issue}, turnExclusive, true, 0) {
 				l.Fatal("the step may not lock the issue while the repeat loads")
@@ -179,6 +182,35 @@ func TestAKeptPlaceHoldsItsDocumentsAlwaysAndItsOwnerWhileNothingReadsThem(t *te
 			l.queue.end(repeat)
 			l.requireTurn("the step", step, true)
 			l.queue.end(step)
+		}},
+		{"a step that shares an issue with the place waits for a busy one", func(l *placeLine) {
+			issues := turnIssues(3)
+			busy, alone, shared := issues[0], issues[1], issues[2]
+			place := l.write()
+			l.requireClaim("the overtaken attempt", place, shared, turnShared)
+			l.queue.grant(place)
+			if !l.queue.keepPlace(place) {
+				l.Fatal("the overtaken attempt keeps no place")
+			}
+			step := l.write()
+			step.step = true
+			l.requireClaim("the step", step, alone, turnExclusive)
+			l.requireClaim("the step", step, shared, turnShared)
+			l.requireClaim("the step", step, busy, turnExclusive)
+			l.queue.noteFound(step, turnLock{owner: busy})
+			l.queue.giveBack(step)
+			l.queue.endRound(step)
+			repeat := l.queue.join(nil, place.number, nil)
+			l.requireClaim("the repeat", repeat, shared, turnExclusive)
+			l.queue.giveBack(repeat)
+			later := l.write()
+			later.step = true
+			if l.queue.claim(later, []turnLock{{owner: alone}}, turnShared, true, 0) {
+				l.Error("a later step locks an issue that the waiting step needs alone")
+			}
+			for _, w := range []*turn{later, repeat, step, place} {
+				l.queue.end(w)
+			}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

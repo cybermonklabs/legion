@@ -40,7 +40,10 @@ func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *d
 		if shown, ok := WithoutStandInDefinitions(tree, len(source.Labels)); ok {
 			return shown
 		}
-		return texttrees.BuildUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
+		sum := pmdoc.TextSum(markdown)
+		built := texttrees.BuildUnder(schema, sum, markdown, mode)
+		pmdoc.PutStoredDisplayTreeUnder(schema, sum, mode, built)
+		return built
 	})
 }
 

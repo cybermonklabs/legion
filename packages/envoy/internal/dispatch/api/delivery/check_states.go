@@ -279,13 +279,8 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 	}
 	var settled checkStatesSettled
 	if !exists {
-		if _, err := duty.ExecFenced(ctx, c.pool, deleteCheckStateMarks, marks); err != nil {
-			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
-		}
-		if len(pullScopeOwed) != 0 {
-			if _, err := c.pool.Exec(ctx, deleteCheckStatePullScopeMarks, issue, pullScopeOwed); err != nil {
-				return false, fmt.Errorf("delete the scope marks of %s, which no longer exists: %w", issue, err)
-			}
+		if err := c.dropMarksOfGoneIssue(ctx, issue, marks, pullScopeOwed); err != nil {
+			return false, err
 		}
 	} else {
 		computed, err := c.compute(ctx, issue)
@@ -340,6 +335,18 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", settled.heads,
 		"parts", settled.parts, "longest_transaction", settled.longest)
 	return c.dueMarkLeft(ctx, issue)
+}
+
+func (c *checkStatesSettler) dropMarksOfGoneIssue(ctx context.Context, issue string, marks []int64, pullScopeOwed []string) error {
+	if _, err := duty.ExecFenced(ctx, c.pool, deleteCheckStateMarks, marks); err != nil {
+		return fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
+	}
+	if len(pullScopeOwed) != 0 {
+		if _, err := c.pool.Exec(ctx, deleteCheckStatePullScopeMarks, issue, pullScopeOwed); err != nil {
+			return fmt.Errorf("delete the scope marks of %s, which no longer exists: %w", issue, err)
+		}
+	}
+	return nil
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {

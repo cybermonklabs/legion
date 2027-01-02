@@ -462,6 +462,48 @@ func TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands(t *testing.T
 	}
 }
 
+func TestASettlementWithoutItsRepairsRecordsTheAuthorOfAQuestionThatIsNotStoredYet(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	const question = "Which region goes last?"
+	ask := func(question string) string {
+		return ":::ask{#reused urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+	}
+	seedServiceText(t, service, artifactID, "First.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	editAsBrowserPeer(t, service, artifactID, 1, bob, appendBlocks(t, ask("Which region goes first?")))
+	editAsBrowserPeer(t, service, artifactID, 1, bob, removeBlockWithID("reused"))
+	waitForLandedAppends(t, service, artifactID)
+	service.addConnection(artifactID, 2, alice)
+	release := holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree = appendBlocks(t, limitedAsk+"\n"+ask(question))(tree)
+		emptyMalformedOption(tree)
+		return tree
+	})
+	if recorded := recordedAskAuthors(t, service.store, artifactID); recorded["reused"] != bob {
+		t.Fatalf("the recorded authors before the settlement are %v, want bob for the earlier question", recorded)
+	}
+	limit := service.roomItemLimit
+	service.roomItemLimit = 1
+	settleNow(service, artifactID)
+	if asked := asksOn(t, service, artifactID); asked != 0 {
+		t.Fatalf("the settlement opened %d questions, so its repairs fitted and nothing here is tested", asked)
+	}
+	if recorded := recordedAskAuthors(t, service.store, artifactID); recorded["reused"] != alice {
+		t.Errorf("the recorded authors after the settlement are %v, want alice for the question that she typed", recorded)
+	}
+	service.roomItemLimit = limit
+	release()
+	waitForLandedAppends(t, service, artifactID)
+	service.removeConnection(artifactID, 2)
+	settleCurrentGeneration(t, service, artifactID)
+	if author := askAuthorByQuestion(t, service, artifactID, question); author != alice {
+		t.Errorf("the question has author %+v, want alice", author)
+	}
+}
+
 func TestAnUploadClearsOnlyTheEditsItsForkHeld(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
