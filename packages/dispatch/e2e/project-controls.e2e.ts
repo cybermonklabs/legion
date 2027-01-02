@@ -69,7 +69,10 @@ for (const width of WIDTHS) {
         expect(middle(button), "New document in the tabs' row").toBeGreaterThan(tabs.top);
         expect(middle(button), "New document in the tabs' row").toBeLessThan(tabs.bottom);
         expect(middle(pill), "one row").toBeCloseTo(middle(button), 0);
-        expect(pill.left - button.right, "New document beside Asks waiting on you").toBeCloseTo(8, 0);
+        expect(pill.left - button.right, "New document beside Asks waiting on you").toBeCloseTo(
+          8,
+          0
+        );
         expect(pill.right, "the end of the row").toBeCloseTo(panel.right, 0);
       }
       expect(button.bottom, "New document over the panel").toBeLessThanOrEqual(panel.top);

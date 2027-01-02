@@ -562,7 +562,7 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const shownKeys = new Set(snapshot.shown.map(identityKey));
   const blocks = inWindow
     .filter((item) => shownKeys.has(identityKey(item)) && !isHeld(item))
-    .map((item) => renderSessionAnswerItemAt(item, options.asOf));
+    .map((item) => renderSessionAnswerItemAt(item, options.asOf, LIST_WORDS));
   const items = snapshot.items.filter((item) => !isHeld(item));
   const kept = {
     ...options,
@@ -571,7 +571,12 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const text =
     blocks.length === 0 && leftOut === 0
       ? undefined
-      : listText(listHeader(options), blocks, leftOut, options.withoutCommand !== true);
+      : listText(
+          listHeader(options, LIST_WORDS.marker),
+          blocks,
+          leftOut,
+          options.withoutCommand !== true
+        );
   return {
     ...read,
     text: sessionAnswersTextOrFailure(text, read.reason, options),

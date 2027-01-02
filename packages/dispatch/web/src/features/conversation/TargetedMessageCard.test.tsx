@@ -336,8 +336,7 @@ test.each([
     const duplicate = attempt({ delivery: "steer", state: "sent", duplicate: true });
     const view = render(card({ attempts: [duplicate, ...later] }));
     try {
-      const words =
-        "Already sent, so not sent again unless the agent restarted since it was sent";
+      const words = "Already sent, so not sent again unless the agent restarted since it was sent";
       expect(view.container.textContent).toContain(words);
       expect(view.container.textContent).not.toMatch(/deliver/iu);
     } finally {
@@ -440,7 +439,11 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
 test.each([
   ["that found no session", `${NO_LIVE_SESSION} s1`, "no live agent s1."],
   ["whose receipt timed out", RECEIPT_TIMEOUT_CAUSE, deliveryCauseText(RECEIPT_TIMEOUT_CAUSE)],
-  ["whose store was not confirmed", STORE_UNCONFIRMED_CAUSE, deliveryCauseText(STORE_UNCONFIRMED_CAUSE)],
+  [
+    "whose store was not confirmed",
+    STORE_UNCONFIRMED_CAUSE,
+    deliveryCauseText(STORE_UNCONFIRMED_CAUSE),
+  ],
   [
     "whose kept copy's forward was not confirmed",
     KEPT_FORWARD_UNCONFIRMED_CAUSE,

@@ -53,9 +53,7 @@ export function dispatch_read() {
       project: z.string().describe("Project key owning the artifact.").optional(),
       artifact: z
         .string()
-        .describe(
-          "Artifact id, slug, or filename: one of the issue's, or one of the project's."
-        )
+        .describe("Artifact id, slug, or filename: one of the issue's, or one of the project's.")
         .optional(),
       ref: z
         .string()

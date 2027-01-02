@@ -329,10 +329,7 @@ describe("recoverSessionAnswersSnapshot", () => {
     const url = "https://dispatch.example";
     const directory = sessionDirectory(env, session);
     mkdirSync(directory, { recursive: true });
-    const pair = (length: number) => [
-      waiting,
-      message("m-long", hoursAgo(2), "x".repeat(length)),
-    ];
+    const pair = (length: number) => [waiting, message("m-long", hoursAgo(2), "x".repeat(length))];
     const shownAt = (length: number) => renderSessionAnswers(pair(length), { now: NOW }).shown;
     let length = 7_999;
     while (shownAt(length).length < 2) length -= 1;
