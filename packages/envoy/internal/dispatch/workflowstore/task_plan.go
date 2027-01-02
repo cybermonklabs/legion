@@ -705,6 +705,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, retireLaunchesSQL, issue, keys); err != nil {
+			return err
+		}
 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return err
