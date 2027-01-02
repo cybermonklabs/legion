@@ -58,10 +58,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				found.waiting = true
 				continue
 			}
-			if a.leavesAtOnce() {
-				found.refused = append(found.refused, a)
+			if !a.everyLayerMerged() {
+				if a.leavesAtOnce() {
+					found.refused = append(found.refused, a)
+				}
+				continue
 			}
-			continue
 		}
 		failed := ""
 		if a.Request != "" && a.Refused == "" {
@@ -182,16 +184,16 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		}
 		if stop := a.landingStop(); stop != "" {
 			reason = stop
-			if a.leavesAtOnce() {
-				a.Layers = layers
-				found.refused = append(found.refused, a)
-			}
 		}
-		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, "", sentEarlier)
+		saved, done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, "", sentEarlier)
 		if err != nil {
 			return settlement{}, err
 		}
 		found.waiting = found.waiting || !done
+		a.Layers = saved.Layers
+		if a.leavesAtOnce() && !a.everyLayerMerged() {
+			found.refused = append(found.refused, a)
+		}
 	}
 	return found, trailerErr
 }
@@ -292,12 +294,13 @@ const (
 	sentEarlier
 )
 
-func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason, call string, success successSent) (bool, error) {
+func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason, call string, success successSent) (MergeAction, bool, error) {
 	saved, err := store.PlanFailure(ctx, id, layers, reason, call)
 	if err != nil {
-		return false, err
+		return MergeAction{}, false, err
 	}
-	return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+	done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+	return saved, done, err
 }
 
 func (b *Bot) successMayArrive(ctx context.Context, reads LandReads, repo string, a MergeAction, head string) (bool, error) {
@@ -364,14 +367,15 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			return false, err
 		}
 	}
+	if a.everyLayerMerged() {
+		return true, nil
+	}
 	if err := readMergedPart(ctx, reads, repo, a); err != nil {
 		return false, err
 	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
 }
 
-// readMergedPart binds the squash parent and tree of the layers that merged before the failure, so a
-// stack that merged in part owes the main run at its last merge once the landing ends (spec R6).
 func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAction) error {
 	merged := 0
 	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {

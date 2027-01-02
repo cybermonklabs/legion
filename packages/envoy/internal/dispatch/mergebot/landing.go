@@ -151,10 +151,6 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
-		// A pull request whose direct merge GitHub refused, and that did not merge since, leaves
-		// after the second refusal, also where the process stopped before it recorded that
-		// departure. After the first it waits before the second call. Both come before the
-		// rules and the proof that a new call needs.
 		if refusals, last := directRefusals(merges, unit); len(unit) == 1 && refusals >= directRefusalLimit {
 			return memberLeft(l.leaveNotReady(ctx, unit[0], unit[0].Head, refusedTwice(last), nil))
 		} else if len(unit) == 1 && refusals > 0 && l.now.Before(refusalEnded(last).Add(landRetryWait)) {

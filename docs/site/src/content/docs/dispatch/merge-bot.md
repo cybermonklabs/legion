@@ -1149,7 +1149,7 @@ any status: marked `Cipher-Proxy-Forwarded: false`, the merge call did not reach
 that is not in a stack, the bot sets `merge-bot` back to failure on its head and calls it once
 more after the wait below. Where GitHub refuses that second call too, the member leaves as
 `not_ready`, with GitHub's reason in its test. Where GitHub refuses a stack's merge or fails it,
-the departure is `refused` at once, with GitHub's reason as its test. Neither departure keeps a head
+with any number of layers in the unit, the departure is `refused` at once, with GitHub's reason as its test. Neither departure keeps a head
 out of a later group. GitHub's answer to a stack call names no
 layer. Where no layer merged, the layer that the call named, the top, leaves; the layers below it
 are called again, so a refusal that belongs to a lower layer shows on that call, and that layer
@@ -1221,7 +1221,10 @@ lost the lease before it recorded a stack's departure, the next step records it 
 does not ask GitHub for that merge again. The next step also counts a pull request's refused
 squashes from those rows: it calls a squash that GitHub refused once again after the wait, and
 records the `not_ready` departure after the second refusal. If the bot sees that a refused unit's
-heads merged in another way before it posts the failure, those heads count as merged.
+heads merged in another way before it posts the failure, those heads count as merged. Where a read
+after a refused or failed call shows every layer of the unit merged at its tested head, the bot
+checks that merge as [a merge found done](#a-merge-found-done) says before the refusal counts or
+the row closes: the row is confirmed, and no member leaves.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
@@ -1250,9 +1253,11 @@ Right before a stack's `merge-async` call, the bot marks the unit's row as a sta
 merge window's lease during the call records the call's end and keeps the mark, so the lease's
 holder reads what GitHub did with the call. Where GitHub refused the call or answered without
 acting on it, or the grants proxy did not forward it, GitHub cannot run that merge later, so the
-process clears the mark with the call's end whether or not it still holds the lease. A process can stop after
+process clears the mark with the call's end whether or not it still holds the lease. After it
+records GitHub's refusal of a stack call, the bot marks the row again, so the row of a refused
+stack call stays apart from that of a refused squash. A process can stop after
 GitHub accepted the call and before the row recorded the call's request or its end, or the bot can
-fail to record a request GitHub accepted. A marked row with no request and a layer that did not
+fail to record a request GitHub accepted. A marked row with no request, no refusal and a layer that did not
 merge is then in doubt: GitHub may still run that merge, and the bot has no request to read. A
 lost answer in a running step is no such doubt: the bot reads the unit, posts the failure and
 calls again after the wait. The
