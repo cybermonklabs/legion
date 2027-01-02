@@ -7,7 +7,8 @@ use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 struct Pack(PathBuf);
@@ -18,7 +19,21 @@ impl Drop for Pack {
     }
 }
 
+/// Nobody can start a file that is open for writing, and a process that another test starts in that moment has it open too until its
+/// own `exec`. So no test writes a program while another one starts one.
+static STARTS: RwLock<()> = RwLock::new(());
+
+fn start(command: &mut Command) -> Child {
+    let _starts = STARTS.read().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().unwrap()
+}
+
+fn output(command: &mut Command) -> Output {
+    start(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap()
+}
+
 fn program(file: &Path, text: &str) {
+    let _writes = STARTS.write().unwrap_or_else(PoisonError::into_inner);
     fs::write(file, format!("#!/bin/sh\n{text}\n")).unwrap();
     fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -33,7 +48,10 @@ impl Pack {
             fs::create_dir_all(dir.join(part)).unwrap();
         }
         let this = Self(dir.canonicalize().unwrap());
-        fs::copy(env!("CARGO_BIN_EXE_lake"), this.0.join("pack/lake")).unwrap();
+        {
+            let _writes = STARTS.write().unwrap_or_else(PoisonError::into_inner);
+            fs::copy(env!("CARGO_BIN_EXE_lake"), this.0.join("pack/lake")).unwrap();
+        }
         program(&this.0.join("pack/leanplug"), leanplug);
         program(
             &this.0.join("tc/bin/lake"),
@@ -59,7 +77,7 @@ impl Pack {
     }
 
     fn says(&self, args: &[&str]) -> (i32, String, String) {
-        said(self.lake(args).output().unwrap())
+        said(output(&mut self.lake(args)))
     }
 
     fn lock(&self) -> File {
@@ -119,8 +137,7 @@ fn a_leanplug_that_can_not_say_what_became_of_the_build_gives_it_to_lake() {
         ("killed", "kill -KILL $$"),
     ] {
         let pack = Pack::new(name, script);
-        let output = pack.lake(&["build", "Look"]).env("LAKE_ENDS", "3").output().unwrap();
-        let (code, out, err) = said(output);
+        let (code, out, err) = said(output(pack.lake(&["build", "Look"]).env("LAKE_ENDS", "3")));
         assert_eq!((code, out), (3, pack.lakes("build Look")), "{name}: {err}");
         assert!(!err.contains("error"), "{err}");
         assert!(pack.lock().try_lock().is_ok(), "{name}: Lake would wait for the lock");
@@ -133,7 +150,7 @@ fn a_leanplug_that_can_not_say_what_became_of_the_build_gives_it_to_lake() {
 #[test]
 fn a_setting_that_keeps_nothing_is_for_lake() {
     let pack = Pack::new("keep", "echo leanplug");
-    let (_, out, err) = said(pack.lake(&["build"]).env("LAKE_USAGE_KEEP", "off").output().unwrap());
+    let (_, out, err) = said(output(pack.lake(&["build"]).env("LAKE_USAGE_KEEP", "off")));
     assert_eq!(out, pack.lakes("build"));
     assert!(err.contains("LAKE_USAGE_KEEP"), "{err}");
 }
@@ -147,7 +164,7 @@ fn a_variable_that_names_this_program_names_lake_in_all_that_it_starts() {
     let says = |args: &[&str], ends: &str| {
         let mut command = pack.lake(args);
         command.env("INNER", pack.0.join("current/lake")).env("OTHER", "/there/lake").env("ENDS", ends);
-        said(command.output().unwrap()).1
+        said(output(&mut command)).1
     };
     let (lake, other) = (lake.display(), "/there/lake");
     let by_leanplug = format!("leanplug: {lake} {other}\nLake: env inside {lake} {other} no\n");
@@ -176,7 +193,7 @@ fn a_pack_for_another_lake_gives_the_build_to_lake() {
     for _ in 0..2 {
         assert_eq!(pack.says(&["build"]).1, pack.lakes("build"));
     }
-    let digest = Command::new("sha256sum").arg(pack.0.join("tc/lib/lean/libLake_shared.so")).output().unwrap().stdout;
+    let digest = output(Command::new("sha256sum").arg(pack.0.join("tc/lib/lean/libLake_shared.so"))).stdout;
     version(String::from_utf8(digest).unwrap().split(' ').next().unwrap()).unwrap();
     for _ in 0..2 {
         assert_eq!(pack.says(&["build"]).1, "leanplug\n");
@@ -191,14 +208,14 @@ fn a_build_waits_for_lakes_lock_and_holds_it() {
     let pack = Pack::new("lock", "flock -n .lake/build.lock true && echo free || echo held");
     let held = pack.lock();
     held.lock().unwrap();
-    let mut waits = pack.lake(&["build"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut waits = start(pack.lake(&["build"]).stdout(Stdio::piped()).stderr(Stdio::piped()));
     std::thread::sleep(Duration::from_millis(300));
     assert!(waits.try_wait().unwrap().is_none(), "it did not wait");
     drop(held);
     let (code, out, err) = said(waits.wait_with_output().unwrap());
     assert_eq!((code, out.as_str()), (0, "held\n"));
     assert!(err.contains("waiting for another Lake process building this workspace to finish"), "{err}");
-    let (_, out, _) = said(pack.lake(&["build"]).env("LAKE_NO_BUILD_LOCK", "1").output().unwrap());
+    let (_, out, _) = said(output(pack.lake(&["build"]).env("LAKE_NO_BUILD_LOCK", "1")));
     assert_eq!(out, "free\n");
 }
 
@@ -210,7 +227,7 @@ fn a_signal_ends_both_and_frees_the_lock() {
         let pack = Pack::new(&format!("signal-{signal}-{only_parent}"), "echo $$ > ../pid; exec sleep 300");
         let mut command = pack.lake(&["build"]);
         command.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        let mut runs = command.spawn().unwrap();
+        let mut runs = start(&mut command);
         let pid = || fs::read_to_string(pack.0.join("pid")).ok()?.trim().parse::<i32>().ok();
         until("the start of leanplug", || pid().is_some());
         let parent = runs.id().cast_signed();
@@ -230,16 +247,13 @@ fn what_a_source_imports_is_brought_before_lake_runs() {
     assert_eq!(pack.says(&args), (0, pack.lakes("env lean Scratch.lean"), String::new()));
     assert!(!pack.0.join("brought").exists(), "without a service nothing can have stayed there");
     let mut command = pack.lake(&args);
-    assert_eq!(
-        said(command.env("LAKE_REMOTE_EXEC", "there:1").output().unwrap()).1,
-        pack.lakes("env lean Scratch.lean")
-    );
+    assert_eq!(said(output(command.env("LAKE_REMOTE_EXEC", "there:1"))).1, pack.lakes("env lean Scratch.lean"));
     let brought = fs::read_to_string(pack.0.join("brought")).unwrap();
     assert!(brought.starts_with("bring --store ") && brought.ends_with(" --root . Scratch.lean\n"), "{brought}");
     // What does not come is no reason to stop: Lean says what it misses.
     program(&pack.0.join("pack/leanplug"), "exit 2");
     let mut command = pack.lake(&args);
-    let (code, out, err) = said(command.env("LAKE_REMOTE_EXEC", "there:1").output().unwrap());
+    let (code, out, err) = said(output(command.env("LAKE_REMOTE_EXEC", "there:1")));
     assert_eq!((code, out), (0, pack.lakes("env lean Scratch.lean")));
     assert!(!err.contains("error") && err.contains("import"), "{err}");
 }
