@@ -46,6 +46,7 @@ var Stagings = routing.Declare(Operations, routing.Operation[StagingsInput, Stag
 			{Condition: apicode.LegionPublisherReadOutsideItsReceipts, Code: apicode.ReadOnlyToken},
 		},
 	}),
+	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}}},
 })
 
 type StagingsInput struct {

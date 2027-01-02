@@ -3,14 +3,14 @@
   "properties": {
     "attempt": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "conclusion": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "created_at": {
