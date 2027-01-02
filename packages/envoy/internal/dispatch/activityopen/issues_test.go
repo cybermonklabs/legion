@@ -658,7 +658,9 @@ func TestTheRolesAtWorkNameAMovingIssue(t *testing.T) {
 // TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt reads the role holders of an
 // issue at the cut from the first change of its holders after the cut, since the holder table
 // keeps only the present set: the architect replaced after the cut still names the moving row at
-// the cut, and a read after the change is the control.
+// the cut, and a read after the change is the control. A role names the one session that Dispatch
+// publishes for it, whose every change is an event, so a second session of the role that leaves
+// after the cut, with no event, changes no read of the cut.
 func TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
@@ -671,11 +673,20 @@ func TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt(t *testing.T)
 		`{"key":%q,"holders":[{"role":"architect","session":"arch-new","recorded_at":%q}],`+
 			`"previous_holders":[{"role":"architect","session":"arch-old","recorded_at":%q}]}`,
 		key, changed.Format(time.RFC3339Nano), old.Format(time.RFC3339Nano)), changed)
-	page := w.board([]string{key})
+	shared := w.open("STK-2", "in_progress", old, nil)
+	w.holdsRole(shared, "architect", "arch-lead", old.Add(anHour))
+	w.holdsRole(shared, "architect", "arch-helper", old)
+	w.event(shared, "comment.created", "session", "arch-helper", `{"id":"c-2"}`, w.now.Add(-time.Hour))
+	page := w.board([]string{key, shared})
 	requireRow(t, page, key, activity.GroupMoving, "architect")
+	requireRow(t, page, shared, activity.GroupMoving, "comment 1 h ago · no agent")
 	if page.Open.Counts.AgentsAtWork != 1 {
 		t.Errorf("the page counts %d agents at work at the cut, want arch-old", page.Open.Counts.AgentsAtWork)
 	}
+	w.exec("arch-helper leaves after the cut", `delete from issue_role_session_holders where session = 'arch-helper'`)
+	page = w.board([]string{key, shared})
+	requireRow(t, page, key, activity.GroupMoving, "architect")
+	requireRow(t, page, shared, activity.GroupMoving, "comment 1 h ago · no agent")
 	w.now = changed.Add(time.Minute)
 	requireRow(t, w.board([]string{key}), key, activity.GroupMoving, "comment 2 h ago · no agent")
 }

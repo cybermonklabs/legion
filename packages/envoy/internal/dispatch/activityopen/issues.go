@@ -87,8 +87,12 @@ left join lateral (
 			cross join jsonb_array_elements(first_later.payload->'previous_holders') held
 			where (held->>'recorded_at')::timestamptz <= $4
 			union all
-			select r.session, r.role from issue_role_session_holders r
-			where r.issue_key = i.key and r.recorded_at <= $4 and not exists (
+			select now_held.session, now_held.role from (
+				select distinct on (r.role) r.session, r.role, r.recorded_at from issue_role_session_holders r
+				where r.issue_key = i.key
+				order by r.role, r.works_step desc, r.recorded_at desc, r.session desc
+			) now_held
+			where now_held.recorded_at <= $4 and not exists (
 				select from public.events later
 				where later.issue_key = i.key and later.type = 'issue.role_holders_changed' and later.created_at > $4)
 		) h

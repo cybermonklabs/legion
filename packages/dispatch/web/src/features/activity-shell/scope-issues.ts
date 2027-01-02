@@ -4,12 +4,16 @@ import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
 import { type ActivityWindow, windowReadAt } from "./activity-address";
 
-export function scopeIssuesQuery(project: string, window: ActivityWindow | null) {
+export function scopeIssuesQuery(
+  project: string,
+  window: ActivityWindow | null,
+  readFrom?: string
+) {
   return queryOptions({
     enabled: project !== "",
     queryFn: async () => {
       const same = sameRead();
-      const since = windowReadAt(window, Date.now()).from;
+      const since = readFrom ?? windowReadAt(window, Date.now()).from;
       const [open, closed] = await Promise.all([
         same(() => api.listIssues({ open: true, project })),
         same(() => api.listIssues({ closed_since: since, project, status: ["done"] })),
@@ -17,6 +21,6 @@ export function scopeIssuesQuery(project: string, window: ActivityWindow | null)
       const keys = new Set(open.map((issue) => issue.key));
       return [...open, ...closed.filter((issue) => !keys.has(issue.key))];
     },
-    queryKey: ["activity", "scope-issues", project, window?.from ?? "recent"] as const,
+    queryKey: ["activity", "scope-issues", project, readFrom ?? window?.from ?? "recent"] as const,
   });
 }

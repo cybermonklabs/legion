@@ -11,16 +11,18 @@ import { scopeIssuesQuery } from "./scope-issues";
 export const EVERY_ISSUE = "Every issue of the project";
 
 export function ActivityScopePicker({
+  finishedSince,
   onChange,
   scope,
 }: {
+  readonly finishedSince?: string | undefined;
   readonly onChange: SetActivityScope;
   readonly scope: ActivityScope;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const projects = useQuery(projectsQuery());
   const issues = useQuery({
-    ...scopeIssuesQuery(scope.project, scope.window),
+    ...scopeIssuesQuery(scope.project, scope.window, finishedSince),
     enabled: open && scope.project !== "",
   });
   const titles = new Map((issues.data ?? []).map((issue) => [issue.key, issue.title]));

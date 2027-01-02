@@ -115,9 +115,10 @@ function HeadOf({ scope }: { readonly scope: ActivityScope }): ReactNode {
 
 export function ActivityOpenPage(): ReactNode {
   const [scope] = useActivityScope();
+  const finishedSince = useQuery(openPageQuery(scope)).data?.window.from;
   return (
     <ActivityShell>
-      <ActivityHeader>
+      <ActivityHeader finishedSince={finishedSince}>
         <HeadOf scope={scope} />
       </ActivityHeader>
       <Work scope={scope} />

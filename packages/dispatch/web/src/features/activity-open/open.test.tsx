@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { IssueRow, PageOfIssueRow } from "@legion/contracts/dispatch-api-v2";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -535,4 +535,28 @@ test("a read that fails shows the failure with a way to read again", async () =>
   mount();
   expect(await screen.findByText("Could not load the open issues.", { exact: false })).toBeTruthy();
   expect(screen.getByRole("button", { name: /again|retry/i })).toBeTruthy();
+});
+
+test("the issue tree picker lists the issues finished since the start the page read", async () => {
+  const asked: URLSearchParams[] = [];
+  const answer = openAnswer();
+  answerRequests(
+    http.get("/api/v2/activity", () => Response.json(answer)),
+    http.get("/api/v1/projects", () =>
+      Response.json([{ key: "ACT", name: "Accounts", status: "active" }])
+    ),
+    http.get("/api/v1/issues", ({ request }) => {
+      asked.push(new URL(request.url).searchParams);
+      return Response.json([]);
+    })
+  );
+  mount("/activity?project=ACT&from=2099-01-01T00%3A00%3A00.000Z&to=2099-01-02T00%3A00%3A00.000Z");
+  await screen.findByText("Waits for a person");
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: /^Choose an issue tree/ }));
+  await waitFor(() => expect(asked.some((query) => query.has("closed_since"))).toBe(true));
+  expect(asked.find((query) => query.has("closed_since"))?.get("closed_since")).toBe(
+    answer.window.from
+  );
 });

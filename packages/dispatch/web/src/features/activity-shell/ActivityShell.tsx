@@ -5,11 +5,17 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { ActivityScopePicker } from "./ActivityScopePicker";
 import { useActivityScope } from "./activity-address";
 
-export function ActivityHeader({ children }: { readonly children: ReactNode }): ReactNode {
+export function ActivityHeader({
+  children,
+  finishedSince,
+}: {
+  readonly children: ReactNode;
+  readonly finishedSince?: string | undefined;
+}): ReactNode {
   const [scope, setScope] = useActivityScope();
   return (
     <header className="flex flex-wrap items-end gap-x-3 gap-y-1">
-      <ActivityScopePicker onChange={setScope} scope={scope} />
+      <ActivityScopePicker finishedSince={finishedSince} onChange={setScope} scope={scope} />
       {children}
     </header>
   );
