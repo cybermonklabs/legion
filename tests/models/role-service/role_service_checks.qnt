@@ -26,6 +26,8 @@ module role_service_deep {
 /// with an end of either kind for its first or second copy, and with either of them stored. An end
 /// "confirmed" names the session that read the copy, or none, and the sessions that read a copy before may
 /// name either session, also where the message has no outcome, as after a new copy was named and not stored.
+/// A receipt, a refusal or the pass may have one end under way, for a message whose copy is stored and has no
+/// end, so that each end is decided often: DECIDE is its next write. The session of a receipt is the holder.
 module role_service_replay {
   import role_service(BUDGETS = Set()) as M from "./role_service"
   action init = {
@@ -43,8 +45,15 @@ module role_service_replay {
     nondet readBy = M::MESSAGES.setOfMaps(Set(M::NOBODY, "a", "b")).oneOf()
     nondet readAt = M::MESSAGES.setOfMaps(Set(1, 2, 3)).oneOf()
     nondet readers = M::MESSAGES.setOfMaps(Set(Set(), Set("a"), Set("b"), Set("a", "b"))).oneOf()
+    nondet deciding = Set(M::NO_END, "confirmed", "expired", "recipient_refused").oneOf()
+    nondet decidingOf = M::MESSAGES.oneOf()
     val holder = if (kind == "held") by else M::NOBODY
-    M::startFrom({
+    val reader = if (deciding == "confirmed") by else M::NOBODY
+    val under = {
+      of: decidingOf, number: numbers.get(decidingOf), mark: 0, todo: [M::DECIDE], late: false, end: deciding,
+      twin: false, by: reader, at: if (reader == M::NOBODY) 0 else 3,
+    }
+    M::startWith({
       budget: { messages: M::MESSAGES, sends: 9, holders: 9, suspends: 9, losses: 9 },
       lease: {
         kind: kind, holder: holder, handedBack: kind == "held" and back,
@@ -52,19 +61,21 @@ module role_service_replay {
       },
       key: if (keyed == M::NOBODY) M::NO_KEY else { session: keyed, epoch: keyEpoch, mark: 1, crossed: false },
       mail: M::MESSAGES.mapBy(m =>
-        val ended = ends.get(m) != M::NO_END
-        val read = ends.get(m) == "confirmed" and readBy.get(m) != M::NOBODY
+        val open = deciding != M::NO_END and m == decidingOf
+        val ended = ends.get(m) != M::NO_END and not(open)
+        val stored = copies.get(m) or open
+        val read = ended and ends.get(m) == "confirmed" and readBy.get(m) != M::NOBODY
         {
-          copy: copies.get(m), stored: numbers.get(m), outcome: if (ended) "stored" else outcomes.get(m),
-          end: ends.get(m), endOf: if (ended) endsOf.get(m) else 0,
-          fate: "waits", received: if (copies.get(m)) 0 else numbers.get(m), told: M::NO_END,
+          copy: stored, stored: numbers.get(m), outcome: if (ended) "stored" else outcomes.get(m),
+          end: if (ended) ends.get(m) else M::NO_END, endOf: if (ended) endsOf.get(m) else 0,
+          fate: "waits", received: if (stored) 0 else numbers.get(m), told: M::NO_END,
           readBy: if (read) readBy.get(m) else M::NOBODY, readAt: if (read) readAt.get(m) else 0,
           readers: readers.get(m), anewFor: M::NOBODY,
         }),
       suspended: M::SESSIONS.mapBy(s => { mark: marks.get(s), runs: true, kept: false }),
       epochs: [1, 2, 3], owner: holder, harm: Set(),
       sends: 0, suspends: 2, losses: 0,
-    })
+    }, if (deciding == M::NO_END) Set() else Set(under))
   }
   action step = M::step
 }

@@ -45,9 +45,11 @@ func TestTheRulesFollowTheModel(t *testing.T) {
 			was = is
 		}
 	}
+	// Each decision is compared often enough that another seed would still reach it.
+	const fewest = 10
 	for _, what := range compared {
-		if r.counts[what] == 0 {
-			t.Errorf("no trace compares %q", what)
+		if r.counts[what] < fewest {
+			t.Errorf("the traces compare %q %d times, want at least %d", what, r.counts[what], fewest)
 		}
 	}
 	t.Logf("compared: %v", r.counts)

@@ -310,7 +310,9 @@ module role_service {
     said' = if (a.todo[0] == DECIDE) endFor(w.mail.get(a.of), a.number) else what,
   }
 
-  action startFrom(w: World): bool = all { now' = w, acts' = Set(), said' = "nothing" }
+  /// The replay may start with acts under way.
+  action startWith(w: World, under: Set[Act]): bool = all { now' = w, acts' = under, said' = "nothing" }
+  action startFrom(w: World): bool = startWith(w, Set())
 
   action begin(budget: Budget): bool = startFrom({
     budget: budget, lease: NO_LEASE, key: NO_KEY,
