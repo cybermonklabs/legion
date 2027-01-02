@@ -16,7 +16,7 @@ var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c sho
 func shotReferenceReads(c shotCorpus) string {
 	return apitest.ReferenceReadsOf("v2",
 		"/api/v1/asks/"+c.ask,
-		"/api/v1/issues/"+c.issue+"/summary",
+		"/api/v2/issues/"+c.issue+"/artifacts?slug=spec",
 		"/api/v1/references?to=dispatch://"+c.issue,
 		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
 		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",

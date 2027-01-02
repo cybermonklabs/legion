@@ -19,12 +19,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { linkedIssues, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { linkedIssues, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";

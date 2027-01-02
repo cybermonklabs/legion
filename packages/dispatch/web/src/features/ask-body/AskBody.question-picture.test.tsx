@@ -4,9 +4,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";

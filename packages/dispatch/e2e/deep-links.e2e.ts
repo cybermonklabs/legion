@@ -28,6 +28,7 @@ import {
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
 import { expectView, viewPanel } from "./issue-views";
+import { readsLinkedIssue } from "./linked-records";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -651,10 +652,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
 
   try {
     const page = await context.newPage();
-    reference = await holdReads(
-      page,
-      (read) => read.pathname === `/api/v1/issues/${target.key}/summary`
-    );
+    reference = await holdReads(page, readsLinkedIssue(target.key));
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");

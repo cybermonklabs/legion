@@ -60,6 +60,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   blockQuery,
   documentSummaryQuery,
+  issueDocumentQuery,
   issueSummaryQuery,
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery } from "../features/refs/reference-target";
@@ -238,6 +239,10 @@ const READS = {
   },
   steps: { key: issueStepsQuery("CORE-1").queryKey },
   summary: { key: issueSummaryQuery("CORE-1").queryKey },
+  absentLink: { data: null, key: issueDocumentQuery("CORE-1", "no-such").queryKey },
+  notesLink: { data: { id: "artifact-5" }, key: issueDocumentQuery("CORE-1", "notes").queryKey },
+  otherSpecLink: { data: { id: "artifact-9" }, key: issueDocumentQuery("CORE-9", "spec").queryKey },
+  specLink: { data: { id: "artifact-3" }, key: issueDocumentQuery("CORE-1", "spec").queryKey },
   thread: {
     data: { ask: { asked_of: null, id: "ask-1", issue_key: "CORE-1", state: "open" } },
     key: askThreadQuery("ask-1").queryKey,
@@ -1231,13 +1236,13 @@ const rules: Record<string, Rule> = {
         },
       ],
     }),
-    refreshes: ["specBlock", "specBlockPinned", "specPanel", "summary"],
-    spares: ["otherSpecBlock", "documentPanel"],
+    refreshes: ["specBlock", "specBlockPinned", "specPanel", "specLink", "absentLink"],
+    spares: ["otherSpecBlock", "documentPanel", "summary", "notesLink", "otherSpecLink"],
   },
   "a version of a document that names none of its blocks leaves every block read alone": {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
-    refreshes: ["summary"],
-    spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
+    refreshes: ["specLink", "absentLink"],
+    spares: ["specBlock", "specBlockPinned", "otherSpecBlock", "summary", "notesLink"],
   },
   "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
@@ -1408,17 +1413,25 @@ const rules: Record<string, Rule> = {
     refreshes: [],
     spares: ["userState", "pinned", "inbox"],
   },
-  "a version of an issue's document refreshes the issue's reference summary": {
+  "a version of an issue's document refreshes the links to it and to no document, and no other": {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
-    refreshes: ["summary", "detail"],
-    spares: ["projects", "inbox", "docSummary", "parentSummary"],
+    refreshes: ["specLink", "absentLink", "detail"],
+    spares: [
+      "projects",
+      "inbox",
+      "docSummary",
+      "parentSummary",
+      "summary",
+      "notesLink",
+      "otherSpecLink",
+    ],
   },
   "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {
       artifact: { id: "artifact-4", name: "notes.md", slug: "notes-md" },
     }),
-    refreshes: ["summary", "detail"],
-    spares: ["decisions"],
+    refreshes: ["specLink", "notesLink", "absentLink", "detail"],
+    spares: ["decisions", "summary", "otherSpecLink"],
   },
   "a version of a project document refreshes that document's summary and page alone": {
     event: event("artifact.version", { artifact_id: "artifact-1", name: "Plan" }, documentOwner),

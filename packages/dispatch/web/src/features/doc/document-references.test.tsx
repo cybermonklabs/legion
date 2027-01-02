@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { Agent, Ask, AskRead, GraphReferences } from "@legion/contracts";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -6,11 +6,15 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { type IssueWithDocuments, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -20,7 +24,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
@@ -37,14 +41,16 @@ beforeAll(async () => {
 
 answerTextReadsWithTheSeededText();
 
+let readLinkedIssue: Mock<typeof linkedIssues.read>;
+
 beforeEach(() => {
-  answerRequests(
-    http.get("/api/v1/issues/:key/summary", ({ params }) =>
-      Response.json({ code: "NOT_FOUND", error: `no issue ${String(params.key)}` }, { status: 404 })
-    ),
-    ...documentSurfaceHandlers()
-  );
+  readLinkedIssue = spyOn(linkedIssues, "read").mockImplementation(async (key) => {
+    throw new ApiError(404, { code: "NOT_FOUND", error: `no issue ${key}` });
+  });
+  answerRequests(...documentSurfaceHandlers());
 });
+
+afterEach(() => readLinkedIssue.mockRestore());
 
 const TEXT = "See CORE-2 and #q2 and dispatch://CORE-1/artifact/design here.";
 

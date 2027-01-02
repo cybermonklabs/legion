@@ -5,12 +5,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import capturedBodies from "./fixtures/handoff-bodies.json";

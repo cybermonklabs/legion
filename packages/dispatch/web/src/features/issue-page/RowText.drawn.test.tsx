@@ -5,10 +5,9 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";

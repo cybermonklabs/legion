@@ -23,7 +23,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { movedMessage } from "../../__tests__/comment-fixture";
 import { COMPOSER_MODES, COMPOSER_SESSION_MODES } from "../../__tests__/composer-modes";
@@ -44,6 +43,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { lostThenRefused } from "../../__tests__/late-endings";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";

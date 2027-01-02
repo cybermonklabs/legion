@@ -4,10 +4,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { precedes } from "../../__tests__/document-order";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { pressHeld } from "../../__tests__/held-press";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { pickNamed } from "../../__tests__/list-picks";
 import {
   answerAskAnswers,

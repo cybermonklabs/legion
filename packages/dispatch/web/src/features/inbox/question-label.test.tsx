@@ -5,9 +5,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { type IssueWithDocuments, seedLinkedIssue } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, seedLinkedIssue } from "../../__tests__/linked-issues";
 import {
   answerAskAnswers,
   answerAskDeclines,

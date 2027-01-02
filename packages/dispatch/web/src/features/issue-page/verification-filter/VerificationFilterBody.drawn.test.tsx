@@ -13,11 +13,11 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { linkedIssues, seedLinkedIssue } from "../../../__tests__/linked-issues";
 import { displayTree } from "../../../__tests__/display-trees";
 import { issueSummary, pictureDocument } from "../../../__tests__/document-rows";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import { linkedIssues, seedLinkedIssue } from "../../../__tests__/linked-issues";
 import { ApiError, api } from "../../../api/client";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap } from "../../../hooks/keymap";

@@ -20,6 +20,7 @@ import {
 } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
+import { readsLinkedDocument } from "./linked-records";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { withAlice } from "./users";
 
@@ -1378,7 +1379,7 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
   });
   const release = Promise.withResolvers<void>();
   let held = false;
-  await page.route(`**/api/v1/issues/${other.key}/summary`, async (route) => {
+  await page.route(readsLinkedDocument(other.key, "spec"), async (route) => {
     held = true;
     await release.promise;
     await route.continue();

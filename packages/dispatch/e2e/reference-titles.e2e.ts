@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
 import { DONE } from "./inbox-pane";
+import { missingIssueAnswered } from "./linked-records";
 import {
   ANCHOR,
   answeredQuestionPreview,
@@ -37,7 +38,7 @@ const MISSING_ASK = "00000000-0000-4000-8000-000000000000";
 interface Missing {
   readonly label: string;
   readonly address: string;
-  readonly path: string;
+  answered(page: Page): Promise<unknown>;
 }
 
 interface Written {
@@ -67,12 +68,13 @@ async function seedTitles(): Promise<Seeded> {
     {
       address: `dispatch://${world.host.project}-999999`,
       label: "Missing issue",
-      path: `/api/v1/issues/${world.host.project}-999999/summary`,
+      answered: (page) => missingIssueAnswered(page, `${world.host.project}-999999`),
     },
     {
       address: `dispatch://${world.target.key}/ask/${MISSING_ASK}`,
       label: "Missing question",
-      path: `/api/v1/asks/${MISSING_ASK}`,
+      answered: (page) =>
+        readAnswered(page, (read) => read.pathname === `/api/v1/asks/${MISSING_ASK}`, 404),
     },
   ];
   const lines = [
@@ -177,9 +179,7 @@ async function expectDrawnTitles(
 }
 
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
-  return Promise.all(
-    seeded.missing.map(({ path }) => readAnswered(page, (read) => read.pathname === path, 404))
-  );
+  return Promise.all(seeded.missing.map(({ answered }) => answered(page)));
 }
 
 for (const kind of KINDS) {

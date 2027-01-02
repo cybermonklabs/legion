@@ -49,12 +49,12 @@ function staleAfter(
   return stale;
 }
 
-test("a correction, a delete and a restore refresh the issue's document list, the document and the summary", () => {
+test("a correction, a delete and a restore refresh the issue's document list, the document and the links to its documents", () => {
   for (const type of ["artifact.renamed", "artifact.removed", "artifact.restored"] as const) {
     const keys = refreshedKeys(wayBackEvent(type));
     expect(keys).toContain(JSON.stringify(["artifacts", "CORE-1"]));
     expect(keys).toContain(JSON.stringify(["artifact", "artifact-3"]));
-    expect(keys).toContain(JSON.stringify(["issue-summary", "CORE-1"]));
+    expect(keys).toContain(JSON.stringify(["issue-document", "CORE-1"]));
     expect(keys).toContain(JSON.stringify(["references", "to", "dispatch://CORE-1"]));
     expect(keys).not.toContain(JSON.stringify(["issue", "CORE-1", "coverage"]));
   }

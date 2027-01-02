@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 
-import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+import {
+  MAX_ISSUE_PAGE_LIMIT,
+  REFERENCE_TARGETS_MAX,
+} from "@legion/contracts/dispatch-api-constants";
 import type { Page, Request, Route } from "@playwright/test";
 
+import { linkedIssueKeys } from "./linked-records";
 import { isLiveSocket } from "./live-socket-watch";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 
@@ -43,7 +47,7 @@ const SINGLE_POSTS: readonly (readonly ["ask" | "comment", RegExp])[] = [
   ["comment", new RegExp(`^/api/v\\d+/comments/(${UUID})$`)],
   ["ask", new RegExp(`^/api/v\\d+/asks/(${UUID})$`)],
 ];
-const SUMMARY = /^\/api\/v\d+\/issues\/([^/]+)\/summary$/;
+const ISSUE_DOCUMENT = /^\/api\/v\d+\/issues\/([^/]+)\/artifacts$/;
 const DOCUMENT_SUMMARY = /^\/api\/v\d+\/projects\/([^/]+)\/artifacts\/([^/]+)\/summary$/;
 const QUESTIONS = /^\/api\/v\d+\/references\/questions$/;
 const GRAPH = /^\/api\/v\d+\/references$/;
@@ -60,8 +64,13 @@ export function singleRead(address: string, prefix: string): Read | null {
     const id = pattern.exec(pathname)?.[1];
     if (id !== undefined) return { family, key: readKeys[family](id), path };
   }
-  const issue = SUMMARY.exec(pathname)?.[1];
+  const [issue] = linkedIssueKeys(url);
   if (issue !== undefined) return { family: "summary", key: readKeys.summary(issue), path };
+  const owner = ISSUE_DOCUMENT.exec(pathname)?.[1];
+  const slug = url.searchParams.get("slug");
+  if (owner !== undefined && slug !== null) {
+    return { family: "document", key: readKeys.document(owner, slug), path };
+  }
   const document = DOCUMENT_SUMMARY.exec(pathname);
   if (document?.[1] !== undefined && document[2] !== undefined) {
     return { family: "document", key: readKeys.document(document[1], document[2]), path };
@@ -123,7 +132,25 @@ function multiParam(url: URL): string | undefined {
   return names.find((name) => url.searchParams.getAll(name).length > 1 && addresses(name));
 }
 
+function rowsRead(keys: readonly string[], url: URL): Classified {
+  return {
+    multi: {
+      itemChars: keys.map((key) => new URLSearchParams({ key }).toString().length),
+      items: keys,
+      param: "key",
+      queryChars: url.search.length - 1,
+    },
+    reads: keys.map((key) => ({
+      family: "summary",
+      key: readKeys.summary(key),
+      path: `${url.pathname}?${new URLSearchParams({ key })}`,
+    })),
+  };
+}
+
 export function classify(url: URL, prefix: string): Classified {
+  const keys = linkedIssueKeys(url);
+  if (keys.length > 1) return rowsRead(keys, url);
   const param = multiParam(url);
   if (param === undefined) {
     const read = singleRead(`${url.pathname}${url.search}`, prefix);
@@ -450,13 +477,14 @@ export function multiFullness(entries: readonly Entry[]): MultiFullness[] {
     for (const [index, entry] of group.entries()) {
       const multi = entry.multi;
       if (multi === null) continue;
+      const most = multi.param === "key" ? MAX_ISSUE_PAGE_LIMIT : REFERENCE_TARGETS_MAX;
       const later = group.slice(index + 1);
       const laterChars = later.flatMap((one) => one.multi?.itemChars ?? []);
       const shortestLaterChars = laterChars.length === 0 ? null : Math.min(...laterChars);
       const full =
         shortestLaterChars === null
           ? null
-          : multi.items.length >= REFERENCE_TARGETS_MAX ||
+          : multi.items.length >= most ||
             multi.queryChars + 1 + shortestLaterChars > QUERY_CHARS_MAX;
       verdicts.push({
         full,
@@ -466,8 +494,7 @@ export function multiFullness(entries: readonly Entry[]): MultiFullness[] {
         queryChars: multi.queryChars,
         seq: entry.seq,
         shortestLaterChars,
-        withinBounds:
-          multi.items.length <= REFERENCE_TARGETS_MAX && multi.queryChars <= QUERY_CHARS_MAX,
+        withinBounds: multi.items.length <= most && multi.queryChars <= QUERY_CHARS_MAX,
       });
     }
   }

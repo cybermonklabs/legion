@@ -41,7 +41,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
@@ -50,6 +49,7 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";

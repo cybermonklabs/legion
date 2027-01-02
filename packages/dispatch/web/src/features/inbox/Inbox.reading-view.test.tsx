@@ -4,7 +4,6 @@ import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
@@ -13,6 +12,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
@@ -96,14 +96,13 @@ test.each(["page", "drawer"])(
       status: "in_progress",
       title: `Issue ${key}`,
     }));
-    const getBatches = spyOn(api, "getReferenceReads");
+    const getRows = spyOn(api, "getLinkedIssues");
     const { queryClient, unmount } = renderInbox("/", { pane: layout === "page" });
     try {
       await waitFor(() => expect(shortRow(ask.id)).toHaveTextContent("Original question"));
       await act(async () =>
         queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
       );
-      const read = keys.map((key) => `/api/v1/issues/${key}/summary`);
       await waitFor(() =>
         expect(
           keys.every(
@@ -111,16 +110,16 @@ test.each(["page", "drawer"])(
           )
         ).toBe(true)
       );
-      const batches = getBatches.mock.calls
-        .map(([paths]) => paths.filter((path) => read.includes(path)))
-        .filter((paths) => paths.length > 0);
-      expect(batches).toEqual([read]);
+      const batches = getRows.mock.calls
+        .map(([asked]) => asked.filter((key) => keys.includes(key)))
+        .filter((asked) => asked.length > 0);
+      expect(batches).toEqual([keys]);
       expect(
         shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-2"]')
       ).not.toBeNull();
     } finally {
       unmount();
-      getBatches.mockRestore();
+      getRows.mockRestore();
       getSummary.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();

@@ -34,6 +34,7 @@ import { refreshQueries } from "./query-refresh";
 const DOCUMENT = "11111111-1111-4111-8111-111111111111";
 const OTHER_DOCUMENT = "22222222-2222-4222-8222-222222222222";
 const SPEC = "33333333-3333-4333-8333-333333333333";
+const CORE_2_SPEC = "55555555-5555-4555-8555-555555555555";
 
 interface Cached {
   readonly key: QueryKey;
@@ -53,8 +54,11 @@ function refreshedBy(raw: unknown, entries: readonly Cached[]): QueryKey[] {
 
 const ON_CORE_1 = { issue_key: "CORE-1", artifact_id: null, anchor: null };
 const CONTENT: readonly Cached[] = [
-  { key: ["issue-summary", "CORE-1"], data: { key: "CORE-1", documents: [{ id: SPEC }] } },
-  { key: ["issue-summary", "CORE-2"], data: { key: "CORE-2", documents: [] } },
+  { key: ["issue-summary", "CORE-1"], data: { key: "CORE-1", primary_artifact_id: SPEC } },
+  { key: ["issue-summary", "CORE-2"], data: { key: "CORE-2", primary_artifact_id: CORE_2_SPEC } },
+  { key: ["issue-document", "CORE-1", "no-such"], data: null },
+  { key: ["issue-document", "CORE-2", "a"], data: { id: DOCUMENT } },
+  { key: ["issue-document", "CORE-2", "b"], data: { id: OTHER_DOCUMENT } },
   { key: ["issue-messages", "CORE-1"], data: [] },
   { key: ["issue-messages", "CORE-2"], data: [] },
   { key: ["ask", "on-CORE-1"], data: { ask: ON_CORE_1 } },
@@ -134,6 +138,7 @@ const CONTENT: readonly Cached[] = [
 
 const ISSUE_READS: QueryKey[] = [
   ["issue-summary", "CORE-1"],
+  ["issue-document", "CORE-1", "no-such"],
   ["issue-messages", "CORE-1"],
   ["ask", "on-CORE-1"],
   ["comment", "on-CORE-1"],
@@ -148,6 +153,7 @@ const ISSUE_READS: QueryKey[] = [
   ["references", "questions", "comment", "c-1"],
 ];
 const DOCUMENT_READS: QueryKey[] = [
+  ["issue-document", "CORE-2", "a"],
   ["ask", "anchored-in-document"],
   ["ask-thread", "block-in-document"],
   ["comment", "anchored-in-document"],
@@ -162,6 +168,8 @@ const DOCUMENT_READS: QueryKey[] = [
 ];
 const ISSUE_AND_DOCUMENT_READS: QueryKey[] = [
   ["issue-summary", "CORE-1"],
+  ["issue-document", "CORE-1", "no-such"],
+  ["issue-document", "CORE-2", "a"],
   ["issue-messages", "CORE-1"],
   ["ask", "anchored-in-document"],
   ["ask-thread", "block-in-document"],
@@ -214,8 +222,17 @@ const SPEC_MAP = questionMap(SPEC);
 const OTHER_MAP = questionMap(OTHER_DOCUMENT);
 const NOTES_MAP = questionMap(NOTES);
 const ISSUE_DOCUMENTS = [{ id: SPEC }, { id: NOTES }];
-for (const [lister, listing] of [
-  ["its summary", { key: ["issue-summary", "CORE-1"], data: { documents: ISSUE_DOCUMENTS } }],
+for (const [lister, listing, listed = [SPEC_MAP, NOTES_MAP]] of [
+  [
+    "its row",
+    { key: ["issue-summary", "CORE-1"], data: { primary_artifact_id: SPEC } },
+    [SPEC_MAP],
+  ],
+  [
+    "a link to one",
+    { key: ["issue-document", "CORE-1", "notes-md"], data: { id: NOTES } },
+    [NOTES_MAP],
+  ],
   [
     "its details",
     { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },
@@ -229,9 +246,9 @@ for (const [lister, listing] of [
   ],
   ["its documents list", { key: ["artifacts", "CORE-1"], data: ISSUE_DOCUMENTS }],
 ] as const) {
-  test(`unknown issue event refreshes the question maps of the documents ${lister} lists`, () => {
+  test(`unknown issue event refreshes the question maps of the documents ${lister} names`, () => {
     expect(refreshedBy({ issue_key: "CORE-1" }, [listing, SPEC_MAP, OTHER_MAP, NOTES_MAP])).toEqual(
-      [listing.key, SPEC_MAP.key, NOTES_MAP.key]
+      [listing.key, ...listed.map(({ key }) => key)]
     );
   });
 }

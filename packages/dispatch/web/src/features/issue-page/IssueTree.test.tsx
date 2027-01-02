@@ -42,8 +42,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { movedThreads } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -51,6 +49,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssueComments } from "../../__tests__/send-answers";

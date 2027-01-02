@@ -17,6 +17,7 @@ import {
   createProject,
   patchIssue,
 } from "./api";
+import { linkedIssueKeys } from "./linked-records";
 import { stubbed } from "./stub/stub-test";
 
 const EDITOR_LIBRARY = /\/assets\/lib-[\w-]{8}\.js$/;
@@ -96,17 +97,22 @@ test("the priority page's first row stays where it first stood while the descrip
   const cites = [
     `/api/v1/asks/${scene.ask}`,
     `/api/v1/comments/${scene.comment}`,
-    `/api/v1/issues/${scene.cited}/summary`,
-    `/api/v1/issues/${scene.named}/summary`,
+    `/api/v2/issues/${scene.cited}/artifacts?`,
   ];
   const readsOfCited: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
     const reads = url.pathname.endsWith("/reference-reads")
       ? url.searchParams.getAll("read")
-      : [url.pathname];
+      : [url.pathname + url.search];
     for (const read of reads) {
-      if (cites.some((cited) => read.startsWith(cited))) readsOfCited.push(read);
+      const keys = linkedIssueKeys(new URL(read, url));
+      if (
+        cites.some((cited) => read.startsWith(cited)) ||
+        keys.some((key) => key === scene.cited || key === scene.named)
+      ) {
+        readsOfCited.push(read);
+      }
     }
   });
   await page.addInitScript(() => {

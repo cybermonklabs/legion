@@ -3,7 +3,6 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { ApiError, api } from "../api/client";
 import { type LinkedDocument, type LinkedIssue, linkedDocument } from "../api/linked-records";
-import { issueDocumentQuery, issueSummaryQuery } from "../features/refs/reference-queries";
 
 export interface IssueWithDocuments extends Omit<LinkedIssue, "primary_artifact_id"> {
   readonly documents: readonly (LinkedDocument & Pick<ArtifactV2, "retired">)[];
@@ -38,11 +37,11 @@ export function seedLinkedIssue(
   issue: IssueWithDocuments,
   ...absent: readonly string[]
 ): void {
-  client.setQueryData(issueSummaryQuery(issue.key).queryKey, rowOf(issue));
+  client.setQueryData(["issue-summary", issue.key], rowOf(issue));
   const addresses = issue.documents.flatMap(({ name, slug }) => [slug, name]);
   for (const address of new Set([...addresses, ...absent])) {
     client.setQueryData(
-      issueDocumentQuery(issue.key, address).queryKey,
+      ["issue-document", issue.key, address],
       linkedDocument(documentsAt(issue, address), address)
     );
   }

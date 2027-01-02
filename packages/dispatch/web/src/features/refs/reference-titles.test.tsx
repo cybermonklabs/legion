@@ -4,13 +4,13 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { movedMessage } from "../../__tests__/comment-fixture";
+import { graphNode } from "../../__tests__/graph-fixture";
 import {
   type IssueWithDocuments,
   linkedIssues,
   seedLinkedIssue,
 } from "../../__tests__/linked-issues";
-import { movedMessage } from "../../__tests__/comment-fixture";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import { MarkdownBody } from "./MarkdownBody";

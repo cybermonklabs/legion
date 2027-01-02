@@ -48,11 +48,6 @@ import { http } from "msw";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
-  type IssueWithDocuments,
-  linkedIssues,
-  seedLinkedIssue,
-} from "../../__tests__/linked-issues";
-import {
   commentDeliveryFields,
   commentThreadPage,
   movedMessage,
@@ -78,6 +73,11 @@ import {
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import {
+  type IssueWithDocuments,
+  linkedIssues,
+  seedLinkedIssue,
+} from "../../__tests__/linked-issues";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";

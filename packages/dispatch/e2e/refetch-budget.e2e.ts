@@ -22,10 +22,11 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
-import { apiPath, issueKeyOf } from "./api-path";
+import { apiPath, issueKeysOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { linkedIssueKeys } from "./linked-records";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -317,8 +318,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = issueKeyOf(get);
-      return key !== undefined && !written.has(decodeURIComponent(key));
+      return issueKeysOf(get).some((key) => !written.has(key));
     });
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ in the window: ${window.length}; reads of an issue no write touched: ${untouched.length}`
@@ -362,16 +362,20 @@ async function seedCitations() {
   return { source, targets };
 }
 
-function summaryReads(gets: readonly string[], issues: readonly { key: string }[]): string[] {
-  const paths = new Set(issues.map(({ key }) => `/api/v1/issues/${key}/summary`));
-  return gets.filter((get) => paths.has(get)).sort();
+function linkReads(gets: readonly string[], issues: readonly { key: string }[]): string[][] {
+  const linked = new Set(issues.map(({ key }) => key));
+  return gets
+    .map((get) =>
+      linkedIssueKeys(new URL(get, "http://refetch-budget.test")).filter((key) => linked.has(key))
+    )
+    .filter((keys) => keys.length > 0);
 }
 
 const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 67;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
-test("first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue", async ({
+test("first load: a page citing 50 issues reads them in one list and one check-in for the open issue", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -402,9 +406,10 @@ test("first load: a page citing 50 issues reads one summary per citation and one
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`
     );
-    expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
-      targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
-    );
+    expect(
+      linkReads(firstLoad, targets).map((keys) => keys.sort()),
+      "the list reads of the cited issues"
+    ).toEqual([targets.map(({ key }) => key).sort()]);
     const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
     const issueDetailReads = firstLoad.filter((get) =>
       /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
@@ -455,7 +460,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
+      gets.filter(
+        (get) => apiPath(get)?.startsWith("issues/") || linkReads([get], targets).length > 0
+      );
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -510,8 +517,8 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       turns.getByRole("link", { exact: true, name: `${fresh.key}, Triage, ${fresh.title}` })
     ).toHaveCount(1);
     await drainRefreshWindow(page, traffic);
-    expect(summaryReads(traffic.gets, [fresh]), "summary reads of the newly cited issue").toEqual([
-      `/api/v1/issues/${fresh.key}/summary`,
+    expect(linkReads(traffic.gets, [fresh]), "the list reads of the newly cited issue").toEqual([
+      [fresh.key],
     ]);
   } finally {
     await alice.close();
@@ -520,7 +527,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
 
 // SLOW(>=2s): seeding 52 issues, an event barrier, and seven writes in five windows, each drained
 // If this test fails because it is brittle, delete it.
-test("status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once", async ({
+test("status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue is read once", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -753,8 +760,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = issueKeyOf(get);
-      return key !== undefined && !written.has(decodeURIComponent(key));
+      return issueKeysOf(get).some((key) => !written.has(key));
     });
     console.log(
       `REFETCH-ASSIGNEE [${testInfo.project.name}] GETs in the window: ${window.length}; count reads: ${countReads}`
@@ -808,8 +814,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = issueKeyOf(get);
-        return key !== undefined && decodeURIComponent(key) !== open.key;
+        return issueKeysOf(get).some((key) => key !== open.key);
       });
       console.log(
         `REFETCH-PROJECT-DEFAULT ${label} [${testInfo.project.name}] GETs in the window: ${window.length}; count reads: ${countReads}`

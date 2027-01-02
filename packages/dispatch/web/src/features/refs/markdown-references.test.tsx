@@ -6,13 +6,13 @@ import { render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import {
   type IssueWithDocuments,
   linkedIssues,
   seedLinkedIssue,
 } from "../../__tests__/linked-issues";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";

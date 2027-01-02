@@ -199,6 +199,7 @@ import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
+import { readsLinkedDocument, readsLinkedIssue } from "./linked-records";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -2173,7 +2174,7 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
       await page.setViewportSize(size);
       for (const read of [
         "**/api/v1/reference-targets?**",
-        `**/api/v1/issues/${seeded.cited}/summary`,
+        readsLinkedDocument(seeded.cited, seeded.slug),
       ]) {
         await page.route(read, async (route) => {
           await names.promise;
@@ -2467,8 +2468,8 @@ test("a link Show more focused that a live update draws again with its words kee
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    const unfiledRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/issues/${FILED_LATER}/summary`
+    const unfiledRead = page.waitForResponse((response) =>
+      readsLinkedIssue(FILED_LATER)(new URL(response.url()))
     );
     await gotoIssue(page, `/issues/${issue.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
@@ -2483,10 +2484,13 @@ test("a link Show more focused that a live update draws again with its words kee
     const link = first.locator(`.dispatch-markdown a[href="/issues/${cited.key}"]`);
     await expect(link, "Show more did not focus the reference to the cited issue").toBeFocused();
     const filedLink = first.locator(`a[href="/issues/${FILED_LATER}"]`);
+    const listed: { readonly items: readonly { readonly key: string }[] } = await (
+      await unfiledRead
+    ).json();
     expect(
-      (await unfiledRead).status(),
+      listed.items.map(({ key }) => key),
       `${FILED_LATER} was filed before the row filed it, so the row proves nothing`
-    ).toBe(404);
+    ).not.toContain(FILED_LATER);
     await expect(filedLink, `${FILED_LATER} is a link before it is filed`).toHaveCount(0);
     await expectIssueReference(link, cited);
     await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);

@@ -11,6 +11,7 @@ import {
 } from "./api";
 import { documentEditor } from "./editor";
 import { modKey } from "./keyboard-palette";
+import { readsLinkedIssue } from "./linked-records";
 import { commentField, openRefPicker } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import {
@@ -533,7 +534,7 @@ test("a search mark inside a reference stays on the words as the server sent it,
   try {
     const page = await context.newPage();
     const summaryHeld = Promise.withResolvers<void>();
-    await page.route(new RegExp(`/api/v1/issues/${issue.key}/summary$`), async (route) => {
+    await page.route(readsLinkedIssue(issue.key), async (route) => {
       await summaryHeld.promise;
       await route.continue();
     });

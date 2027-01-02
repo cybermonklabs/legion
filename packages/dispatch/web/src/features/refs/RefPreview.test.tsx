@@ -12,15 +12,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
+import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import {
   type IssueWithDocuments,
   linkedIssues,
   seedLinkedIssue,
 } from "../../__tests__/linked-issues";
-import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
-import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import {
   answerQuestionOf,

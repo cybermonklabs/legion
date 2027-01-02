@@ -4,12 +4,12 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

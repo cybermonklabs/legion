@@ -11,6 +11,7 @@ import {
   putDocumentRead,
 } from "./api";
 import { documentEditor, marginCard, markSpan, openSpec, placeCaret } from "./editor";
+import { readsLinkedIssue } from "./linked-records";
 import { pauseClock } from "./page-clock";
 import { type HeldReads, holdReads } from "./single-reads";
 import { expect, type Locator, type Page, test } from "./test";
@@ -134,10 +135,7 @@ for (const path of paths) {
       } else if (path === "reference title") {
         const reference = await createIssue({ project: "CORE", title: REFERENCE_TITLE });
         expect(reference.key, "the issue the reference paragraph names").toBe(REFERENCE_KEY);
-        answer = await holdReads(
-          page,
-          (read) => read.pathname === `/api/v1/issues/${REFERENCE_KEY}/summary`
-        );
+        answer = await holdReads(page, readsLinkedIssue(REFERENCE_KEY));
       } else if (path === "spec marks") {
         expect(await latestVersion(artifactId), "the fresh spec's version").toBe(1);
         await putDocumentRead(artifactId, 1);

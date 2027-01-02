@@ -18,15 +18,15 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { displayTree } from "../../__tests__/display-trees";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import {
   type IssueWithDocuments,
   linkedIssues,
   seedLinkedIssue,
 } from "../../__tests__/linked-issues";
-import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { displayTree } from "../../__tests__/display-trees";
-import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
-import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -487,12 +487,12 @@ test("hovering an issue a page holds whole warms its spec from that read and ref
 });
 
 // If this test fails because it is brittle, delete it.
-test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
+test("hovering an issue's document warms its own row and its text, not its issue", async () => {
   const reads = spyReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "artifact", slug: "design" });
   await expectKeys(queryClient, [
-    ["issue-summary", "CORE-1"],
+    ["issue-document", "CORE-1", "design"],
     ["artifact", "doc-1", "text"],
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
@@ -993,7 +993,7 @@ test("watchPicturePath reports an image's latest version and follows its summary
 
   const query = queryClient
     .getQueryCache()
-    .find({ queryKey: issueSummaryQuery("CORE-1").queryKey });
+    .find({ queryKey: ["issue-document", "CORE-1", "shot-png"] });
   expect(query?.getObserversCount()).toBe(1);
   stop();
   expect(query?.getObserversCount()).toBe(0);

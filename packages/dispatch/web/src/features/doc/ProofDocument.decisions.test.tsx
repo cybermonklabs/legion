@@ -3,9 +3,9 @@ import type { Artifact, Ask, IssueAskRow } from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { seedLinkedIssue } from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,

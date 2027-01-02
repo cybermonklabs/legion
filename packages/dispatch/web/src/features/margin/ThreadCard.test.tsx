@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { snippetTree } from "../../__tests__/display-trees";
 import {
@@ -19,6 +18,7 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { answerRequests } from "../../__tests__/network";
 import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";

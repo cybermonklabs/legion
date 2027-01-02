@@ -36,9 +36,9 @@
  *
  * (1) counts every request of a page's load that reads several records, whatever it reads, and
  * every single read of a family the check names - a comment, an ask, a message, a question map,
- * an issue summary, a project document's summary or a block (`e2e/doc-links-network.ts`) -
+ * an issue's row, a document or a block (`e2e/doc-links-network.ts`) -
  * whatever record it names and whichever part of the page sends it: the document's links, the
- * asks its ask blocks' `#id`s name, their question maps, the page's own issue summary and any
+ * asks its ask blocks' `#id`s name, their question maps, the page's own issue and any
  * other, the margin's open-ask cards' reads among them. It leaves out only the graph read of the
  * link written with a shortened id, which the check names, and a graph read of an address no link
  * writes, of no family the check names; the ledger lists each with the reason. Each request that
@@ -142,14 +142,14 @@ import { type Browser, type BrowserContext, expect, type Page, type TestInfo, te
 import { LOAD_QUIET_MS } from "./traffic";
 import { asUser } from "./users";
 
-const SCHEMA = "c-doc-links/4";
+const SCHEMA = "c-doc-links/5";
 const NEGATIVE_CONTROLS = ["s1", "s5"] as const;
 const MODES = ["base", "head"] as const;
 type Mode = (typeof MODES)[number];
 const REQUESTED = process.env.DOC_LINKS_MODE ?? "";
 
 const VIEWPORT = { height: 800, width: 1280 };
-const MOST_READS = 6;
+const MOST_READS = 7;
 const HIDDEN_MS = 35_000;
 const SHOWN_MS = 10_000;
 const CUT_MS = 20_000;
@@ -396,6 +396,11 @@ function parsed(text: string): unknown {
   } catch {
     return text;
   }
+}
+
+function rowsOf(page: unknown): readonly Record<string, unknown>[] {
+  const items = typeof page === "object" && page !== null ? Reflect.get(page, "items") : undefined;
+  return Array.isArray(items) ? items : [];
 }
 
 function differences(now: readonly unknown[], want: readonly unknown[]): unknown[] {
@@ -1043,6 +1048,12 @@ function pageAnswer(run: Run, ledger: Ledger, key: string) {
     if (entry.multi === null && entry.reads[0]?.key === key && entry.status !== null) {
       const body = parsed(ledger.bodies.get(entry.seq) ?? "");
       return { body, status: entry.status, via: `single request ${entry.seq}` };
+    }
+    if (entry.multi?.param === "key" && entry.reads.some((one) => one.key === key)) {
+      const rows = rowsOf(parsed(ledger.bodies.get(entry.seq) ?? ""));
+      const items = rows.filter((row) => readKeys.summary(String(row.key)) === key);
+      const body = { items, limit: 1, offset: 0, total: items.length };
+      return { body, status: entry.status, via: `request ${entry.seq}, which reads several` };
     }
     for (const item of entry.items ?? []) {
       if (item.read === null || singleRead(item.read, run.world.short.written)?.key !== key) {

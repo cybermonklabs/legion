@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-
-import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import renderedAnswers from "../../../../../contracts/fixtures/rendered-answers.json";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { MarkdownBody } from "./MarkdownBody";

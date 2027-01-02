@@ -4,9 +4,9 @@ import { act, render, renderHook, waitFor, within } from "@testing-library/react
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { type IssueWithDocuments, linkedIssues } from "../../__tests__/linked-issues";
 import { api } from "../../api/client";
 import { hereHref, setDispatchOrigins } from "../../api/origins";
 import { joinSplitLinks } from "../issue-page/joined-links";

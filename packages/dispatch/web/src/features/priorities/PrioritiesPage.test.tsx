@@ -14,10 +14,10 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { controlBar, layOutBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import { installResizeObserver } from "../../__tests__/scroll-box";

@@ -2,10 +2,9 @@ import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";

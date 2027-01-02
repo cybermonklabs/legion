@@ -18,7 +18,6 @@ import { act, fireEvent, type RenderResult, render, waitFor, within } from "@tes
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { linkedIssues } from "../../__tests__/linked-issues";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
@@ -28,6 +27,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { linkedIssues } from "../../__tests__/linked-issues";
 import { rows, textBoxes } from "../../__tests__/list-picks";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";

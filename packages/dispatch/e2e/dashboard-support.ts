@@ -124,8 +124,9 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/handoffs`:
     case `${issue}/decisions`:
     case `${issue}/coverage`:
-    case `${issue}/summary`:
       return query === "";
+    case `/api/v2/issues/${seed.key}/artifacts`:
+      return query === "slug=spec";
     case `${issue}/results`:
       return query === "comparisons=none&results=standing";
     case `${issue}/asks`:
