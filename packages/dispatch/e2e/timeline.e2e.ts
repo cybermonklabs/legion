@@ -3,10 +3,9 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import type { PlanRecordInput } from "@legion/contracts";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
-
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-import type { IssueTimeline } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   EMPTY_STATE_LINES,

@@ -561,7 +561,7 @@
           "^packages/dispatch/web/src/(.*/|)[^/]*Page(/|\\.[cm]?[jt]sx?$)"
         ],
         "pathNot": [
-          "^packages/dispatch/web/src/(.*/|)api/(paths|types)\\.ts$",
+          "^packages/dispatch/web/src/(.*/|)api/(paths|read-shapes)\\.ts$",
           "^packages/dispatch/web/src/(.*/|)writes/(LandedWithoutAnswer|StopTrying)\\.tsx$"
         ]
       }
