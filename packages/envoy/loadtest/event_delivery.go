@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	sqlEventDeliveryView = "select to_regclass('public.event_delivery') is not null"
+	sqlEventDeliveryView = "select false"
 	eventsRelation       = "public.events"
 	deliveryRelation     = "public.event_delivery"
 )
