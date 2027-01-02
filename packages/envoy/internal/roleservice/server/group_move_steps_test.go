@@ -91,7 +91,7 @@ func movesAndComesBack(t *testing.T, group movedGroup) {
 	b.requireNothingLost(t)
 	require.Len(t, b.helper.openings, len(bothWays))
 	for i, o := range b.helper.openings {
-		again := b.here.reads(t, b.traffic.wanted(b.here), []opening{o}).Again
+		again := b.here.reads(t, b.traffic.wanted(b.here), []opening{o}, nil).Again
 		require.NotEmpty(t, again, "what %s got again after opening %d, which it had confirmed only then", b.here.identity, i+1)
 	}
 }
@@ -151,6 +151,8 @@ type moveBench struct {
 	open      bool
 	confirmed map[string]uint64
 	back      chan struct{}
+
+	partIsAServer bool
 }
 
 type tokenText string

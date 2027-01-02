@@ -70,10 +70,9 @@ type agent struct {
 	role  string
 	epoch uint64
 	heard *nats.Subscription
-	stops []stopOfARole
+	stops []span
 
 	mu    sync.Mutex
-	back  time.Time
 	kept  []relayed
 	waits bool
 	owed  []*nats.Msg
@@ -93,11 +92,15 @@ func (p *programs) newAgentAs(t *testing.T, sessionID, account, registrar string
 	return a
 }
 
-type stopOfARole struct{ from, until time.Time }
+type span struct{ from, until time.Time }
+
+func (s span) meets(from, until time.Time) bool {
+	return !until.Before(s.from) && (s.until.IsZero() || !from.After(s.until))
+}
 
 func (a *agent) stopsServing(from time.Time) {
 	if n := len(a.stops); n == 0 || !a.stops[n-1].until.IsZero() {
-		a.stops = append(a.stops, stopOfARole{from: from})
+		a.stops = append(a.stops, span{from: from})
 	}
 }
 
@@ -107,23 +110,12 @@ func (a *agent) servesAgain() {
 	}
 }
 
-func (a *agent) metAStop(sent, stored time.Time) bool {
-	return slices.ContainsFunc(a.stops, func(s stopOfARole) bool {
-		return !stored.Before(s.from) && (s.until.IsZero() || !sent.After(s.until))
-	})
-}
-
 func (a *agent) listens(t *testing.T) {
 	t.Helper()
-	a.conn.SetReconnectHandler(func(*nats.Conn) {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		a.back = time.Now()
-	})
 	var err error
 	a.heard, err = a.conn.Subscribe(bus.DeliverSubject(a.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
-			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq), storedAt: message.Header.Get(bus.RelayHeaderStoredAt)}
+			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq), storedAt: message.Header.Get(bus.RelayHeaderStoredAt), cameAt: time.Now()}
 			if err := json.Unmarshal(message.Data, &frame.item); err != nil {
 				t.Errorf("%s was sent %s: %v", a.identity, message.Data, err)
 			}
@@ -140,7 +132,6 @@ func (a *agent) listens(t *testing.T) {
 func (a *agent) keeps(frame relayed, message *nats.Msg) (answersLater bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	frame.back = a.back
 	a.kept = append(a.kept, frame)
 	if a.waits {
 		a.owed = append(a.owed, message)
@@ -263,6 +254,8 @@ type traffic struct {
 	done    sync.WaitGroup
 	again   atomic.Int64
 	longest atomic.Int64
+
+	serversAway []span
 
 	outages, unanswered atomic.Int64
 	refusals            sync.Map
@@ -448,7 +441,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	for _, a := range m.agents {
 		read[a.identity] = f.reads(t, a, m.openings)
 		t.Logf("%s got again: %q", a.identity, read[a.identity].Again)
-		t.Logf("%s got late what was on its way as its own connection broke: %q", a.identity, read[a.identity].CutOff)
+		t.Logf("%s got late what was on its way as a server stopped: %q", a.identity, read[a.identity].CutOff)
 	}
 	requireOnceInOrder(t, read)
 	for _, a := range m.agents {
@@ -464,7 +457,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 
 func (f *traffic) reads(t *testing.T, a *agent, openings []opening) reading {
 	t.Helper()
-	r := a.reads(t, f.wanted(a), openings)
+	r := a.reads(t, f.wanted(a), openings, f.serversAway)
 	if f.outages.Load() > 0 {
 		r.Again, r.Twice = append(r.Again, r.Twice...), nil
 	}
@@ -492,6 +485,7 @@ type opening struct {
 
 type arrival struct {
 	at       int
+	time     time.Time
 	sequence uint64
 	openings int
 }
@@ -513,10 +507,9 @@ func (a *agent) heardSoFar() string {
 	return heard.String()
 }
 
-func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) reading {
+func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening, serversAway []span) reading {
 	t.Helper()
 	places, newest := map[string]arrival{}, map[string]int{}
-	connected, cutOff := map[string]time.Time{}, map[string]time.Time{}
 	var read reading
 	for at, frame := range a.mail() {
 		words := frame.item.PayloadSummary
@@ -541,32 +534,33 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) re
 			read.Twice = append(read.Twice, twice)
 			continue
 		}
-		places[words] = arrival{at: at, sequence: sequence}
+		places[words] = arrival{at: at, time: frame.cameAt, sequence: sequence}
 		sender, number, _ := strings.Cut(words, ": ")
 		n, err := strconv.Atoi(number)
 		require.NoError(t, err)
 		if n < newest[sender] {
 			stored, err := time.Parse(time.RFC3339Nano, frame.storedAt)
 			require.NoError(t, err)
-			sent, later := time.UnixMilli(frame.item.IssuedAt), false
+			inOrder, overtaken := true, frame.cameAt
 			for over := n + 1; over <= newest[sender]; over++ {
-				place, got := places[fmt.Sprintf("%s: %d", sender, over)]
-				later = later || got && place.sequence < sequence
+				if before, got := places[fmt.Sprintf("%s: %d", sender, over)]; got {
+					inOrder = inOrder && sequence < before.sequence
+					if before.time.Before(overtaken) {
+						overtaken = before.time
+					}
+				}
 			}
+			cutOff := slices.ContainsFunc(serversAway, func(s span) bool { return s.meets(stored, overtaken) })
+			stopped := slices.ContainsFunc(a.stops, func(s span) bool { return s.meets(time.UnixMilli(frame.item.IssuedAt), stored) })
 			late := fmt.Sprintf("%q on %d after %d, stored at %s", words, sequence, newest[sender], stored.Format("05.000"))
-			if back, was := cutOff[words]; was && !later && stored.Before(back) && !a.metAStop(sent, stored) {
+			if inOrder && cutOff && !stopped {
 				read.CutOff = append(read.CutOff, late)
 			} else {
 				read.Late = append(read.Late, late)
 			}
 			continue
 		}
-		if frame.back.After(connected[sender]) {
-			for missed := newest[sender] + 1; missed < n; missed++ {
-				cutOff[fmt.Sprintf("%s: %d", sender, missed)] = frame.back
-			}
-		}
-		newest[sender], connected[sender] = n, frame.back
+		newest[sender] = n
 	}
 	for _, words := range slices.Sorted(maps.Keys(want)) {
 		if _, got := places[words]; !got {
@@ -579,35 +573,38 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) re
 func TestALateMessageFailsWhereAMoveCanHaveAPartInIt(t *testing.T) {
 	t.Parallel()
 	at := func(seconds int) time.Time { return time.Date(2027, time.January, 1, 0, 0, seconds, 0, time.UTC) }
+	away := []span{{from: at(6), until: at(8)}}
 	for name, c := range map[string]struct {
-		lostOn         uint64
-		stored, back   time.Time
-		stops          []stopOfARole
-		late, isCutOff bool
+		lateOn      uint64
+		overtakenAt int
+		serversAway []span
+		stops       []span
+		late        bool
 	}{
-		"its agent's connection broke, and the log kept the order": {lostOn: 11, stored: at(5), back: at(7), isCutOff: true},
-		"no connection broke":                            {lostOn: 11, stored: at(5), late: true},
-		"it was stored once the connection was back":     {lostOn: 11, stored: at(8), back: at(7), late: true},
-		"the log has it behind the one that overtook it": {lostOn: 13, stored: at(5), back: at(7), late: true},
-		"its role was stopped as it was sent":            {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(3), until: at(5)}}, late: true},
-		"its role is stopped still":                      {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(3)}}, late: true},
-		"its role was stopped before it was sent":        {lostOn: 11, stored: at(5), back: at(7), stops: []stopOfARole{{from: at(1), until: at(3)}}, isCutOff: true},
+		"a server stopped before it was overtaken": {lateOn: 11, overtakenAt: 7, serversAway: away},
+		"no server stopped":                        {lateOn: 11, overtakenAt: 7, late: true},
+		"a server stopped once it was overtaken":   {lateOn: 11, overtakenAt: 5, serversAway: away, late: true},
+		"a server was back before it was stored":   {lateOn: 11, overtakenAt: 7, serversAway: []span{{from: at(1), until: at(3)}}, late: true},
+		"the log has it behind what overtook it":   {lateOn: 13, overtakenAt: 7, serversAway: away, late: true},
+		"its role was stopped as it was sent":      {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(2), until: at(4)}}, late: true},
+		"its role is stopped still":                {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(2)}}, late: true},
+		"its role served again before it was sent": {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(1), until: at(2)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := &agent{role: "ACME.reviewer", stops: c.stops}
-			gets := func(n int, sequence uint64, stored, back time.Time) {
+			gets := func(n int, sequence uint64, stored, came int) {
 				a.kept = append(a.kept, relayed{
-					sequence: strconv.FormatUint(sequence, 10), storedAt: stored.Format(time.RFC3339Nano), back: back,
-					item: contracts.Envelope{Topic: contracts.RoleTopicPrefix + a.role, PayloadSummary: fmt.Sprintf("line 0: %d", n), IssuedAt: stored.Add(-time.Second).UnixMilli()},
+					sequence: strconv.FormatUint(sequence, 10), storedAt: at(stored).Format(time.RFC3339Nano), cameAt: at(came),
+					item: contracts.Envelope{Topic: contracts.RoleTopicPrefix + a.role, PayloadSummary: fmt.Sprintf("line 0: %d", n), IssuedAt: at(stored - 1).UnixMilli()},
 				})
 			}
-			gets(0, 10, at(4), time.Time{})
-			gets(2, 12, at(6), c.back)
-			gets(1, c.lostOn, c.stored, c.back)
-			read := a.reads(t, map[string]bool{"line 0: 0": true, "line 0: 1": true, "line 0: 2": true}, nil)
+			gets(0, 10, 3, 3)
+			gets(2, 12, 4, c.overtakenAt)
+			gets(1, c.lateOn, 4, 9)
+			read := a.reads(t, map[string]bool{"line 0: 0": true, "line 0: 1": true, "line 0: 2": true}, nil, c.serversAway)
+			require.Len(t, slices.Concat(read.Late, read.CutOff), 1)
 			require.Equal(t, c.late, len(read.Late) == 1, "%q", read.Late)
-			require.Equal(t, c.isCutOff, len(read.CutOff) == 1, "%q", read.CutOff)
 		})
 	}
 }

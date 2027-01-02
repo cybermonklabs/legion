@@ -101,6 +101,7 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	b := startMoveBench(t, p, smallGroup)
+	b.partIsAServer = true
 	b.outlives(t, b.helper.listeners, func(next rolemove.Action) func() {
 		stream := streamOf(next)
 		leader := testnats.AwaitStreamLeader(t, p.stream, stream, "").Cluster.Leader
@@ -355,12 +356,18 @@ func (b *moveBench) stopsAPart(t *testing.T, stops func() (comesBack func())) {
 	t.Helper()
 	began := time.Now()
 	b.traffic.outages.Add(1)
+	if b.partIsAServer {
+		b.traffic.serversAway = append(b.traffic.serversAway, span{from: began})
+	}
 	comesBack, back := stops(), make(chan struct{})
 	b.back = back
 	go func() {
 		defer close(back)
 		comesBack()
 		b.traffic.outages.Add(1)
+		if b.partIsAServer {
+			b.traffic.serversAway[len(b.traffic.serversAway)-1].until = time.Now()
+		}
 		t.Logf("the part was away for %s until %s", time.Since(began).Round(time.Millisecond), time.Now().UTC().Format("05.000"))
 	}()
 }
