@@ -77,7 +77,7 @@ const (
 	takeOldTextArrives  = 45 * time.Second
 	takeOwnTurnCounted  = 15 * time.Second
 	takeArchitectServed = 30 * time.Second
-	takePausedWatch     = 8 * time.Second
+	takePausedWatch     = 20 * time.Second
 )
 
 type takeRow struct {
