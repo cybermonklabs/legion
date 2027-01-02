@@ -3,11 +3,14 @@
 Not for merging. Everything here supports two changes: the move of the merge window's journal (pull request 20257)
 and the later deletion of its old tables.
 
-- The candidate for the head of the pull request: `4c1ec4f8028b55e7bec0210ad3302390b2928fe6`, branch `scratch/INFRA-10507-journal-answer-2`. Its parent merges `main` at `7d673cb7` into `ed48b3d2`.
-- Its control, with the lock triggers of `ed48b3d2`: `5419d0b336f9a5c73dc236079b02ae4a8475c201`, branch `scratch/INFRA-10507-journal-answer-2-control`. The two stall tests have to fail there.
-- The deletion: `13cdc1edc4bdd8f08c3fb51f9b3bcfd2775b29ad`, branch `scratch/INFRA-10507-w2-journal-5`. Its parent `48255c99335587b37ebd6eb7b85f9df256497f12` merges the candidate with `main` at `008a9629`, which has the lock rule of #22176. So it needs no trial commit.
+- The head of the pull request, which lands: `4c1ec4f8028b55e7bec0210ad3302390b2928fe6`. Every target of its runs passed (`20270102T061252Z-4c1ec4f8028b-beb9`, and four targets that had run out of time in `20270102T070544Z-4c1ec4f8028b-0ea3`).
+- Its control, with the lock triggers of `ed48b3d2`: `5419d0b336f9a5c73dc236079b02ae4a8475c201`, run `20270102T065248Z-5419d0b336f9-001d`. The stall tests fail there, as they have to.
+- The App id change, a pull request of its own once 20257 is on `main`: `5b5ab250bd1eb9507f3baa32f4eaec2e9a463208`, branch `scratch/INFRA-10507-app-id`. Put the difference from `4c1ec4f8` on the new `main`.
+- Its control, the new tests on the code of `4c1ec4f8`: `eef58cb53b55e3cb8762ae807b0f42d4696000ec`, branch `scratch/INFRA-10507-app-id-control`. Two tests have to fail there: `TestARunHasTheAppThatTheSnapshotNames` and `TestAConfirmedRunOfTheReleaseBeforeGetsItsApp`.
+- The deletion, on top of the App id change and `main` at `973174ff`: `6c3cc16191bf7b09e783cb91676062963d72c0cd`, branch `scratch/INFRA-10507-w2-journal-6`. `notes/w5.comment.md` is the comment for the builder of `second-wave`, with the result of its run still open.
 
-To put the deletion on another head: `tools/w4.sh <work directory> <repository> <head>`. It needs `tools/resolve3.py`, `tools/commit.py` and `notes/w2.message` under the work directory.
+Runs, one at a time: `tools/last7.sh <work directory> app|control|deletion`.
+To put the deletion on another head: `tools/w5.sh <work directory> <repository> <head>`. It needs `tools/resolve5.py`, `tools/commit.py` and `notes/w2.message` under the work directory. It stops where a conflict marker is left.
 
 `trial/` holds the measurements of the lock's rule on a PostgreSQL 18 server of its own: `stress.sh` counts transactions and deadlocks, `run2.sh` plays a stall between the two statements of a confirmation.
 

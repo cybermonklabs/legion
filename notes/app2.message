@@ -1,0 +1,7 @@
+test(dispatch): a run found after a lost answer has its App (INFRA-10507)
+
+The case stood in the test that the last commit replaced. No other test of the
+window reads the App of a run that a pass finds again.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

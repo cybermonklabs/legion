@@ -1,0 +1,16 @@
+fix(dispatch): each run of the merge window has its App's id (INFRA-10507)
+
+Where the configuration has the App's client id alone, the window asked
+GitHub for the App before it posted, and stored 0 where that read failed. The
+loader of the snapshot has asked already, and without the id it loads
+nothing. The window takes that id now, so its own read, the stored answer and
+the rule in storeVerdict for a write without an id go.
+
+A run that the release before stored has no App id either. When GitHub shows
+that run and the window confirms it without a post, it stores the id too.
+
+The registry of advisory locks said that the journal's lock guards the posted
+runs. It guards the attempts alone.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
