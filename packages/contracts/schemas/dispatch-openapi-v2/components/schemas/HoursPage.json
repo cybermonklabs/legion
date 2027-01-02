@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "first_hour": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "hour_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "now_from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/components/schemas/HoursTotals"
+    },
+    "through": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "hour_ms",
+    "first_hour",
+    "count",
+    "now_from",
+    "through",
+    "scope"
+  ],
+  "type": "object"
+}
