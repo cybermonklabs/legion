@@ -77,6 +77,7 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   await session.capture("final-native");
   await isUntouched();
   const inTheNew = await Promise.all(all.map(({ from }) => rowsWith(session, fresh, from)));
+  const theSeventh = [await rowsWith(session, old, last), await rowsWith(session, fresh, last)];
   const inTheNewWhole = (await session.rows(fresh)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => all.some(({ from, to }) => card.includes(from) && card.includes(to))).length;
   if (inTheNewWhole < MESSAGES) throw new Refusal(`The new conversation does not hold the six messages whole, so a short card in the old one would show nothing: ${inTheNewWhole}`);
   // A card's own turn is a request that holds it and that no word of the driver and no later message began. A host that starts only with a word has one turn of the driver.
@@ -221,5 +222,6 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   assert(turnsAfterTheLastStart === null || isQuiet(turnsAfterTheLastStart, oneOfTheDriver + 1), `A message that another session has handled starts a turn after one more start: ${JSON.stringify(turnsAfterTheLastStart)}`);
   assert(shownAfterTheLastStart === null || shownAfterTheLastStart === 1, "The message after the last start does not show once");
   assert.deepEqual([found.own, found.first], [1, 1], "Another message does not show once");
+  assert.deepEqual(theSeventh, [0, 1], "The message that came after the six does not show once in the new conversation alone");
   assert.equal(frames, 0, "The relay carried a message");
 }
