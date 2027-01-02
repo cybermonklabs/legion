@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"slices"
 	"testing"
@@ -19,18 +18,6 @@ const (
 	lockFormList      = "lock_form_migrations.txt"
 	lockFormDirectory = "lock_form_migrations.d"
 )
-
-func readLockFormMigrations(t *testing.T) []string {
-	t.Helper()
-	names, faults, err := lockFormMigrations(os.DirFS("testdata"), shippedMigrations(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, fault := range faults {
-		t.Error(fault)
-	}
-	return names
-}
 
 func lockFormMigrations(testdata fs.FS, migrations []pgmigrate.Migration) (names, faults []string, err error) {
 	list, err := fs.ReadFile(testdata, lockFormList)
