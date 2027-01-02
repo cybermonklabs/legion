@@ -492,9 +492,9 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if blocks := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
-	var rows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1::uuid`, heavySpec.Id).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("document_blocks holds %d rows of the heavy spec (%v), want none: its block index is owed", rows, err)
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1::uuid`, heavySpec.Id).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("document_blocks holds %d rows of the heavy spec (%v), want none: its block index is owed", stored, err)
 	}
 	if indexed := apitest.BlockIndexVersion(t, database, heavySpec.Id); indexed != nil {
 		t.Fatalf("the heavy spec's blocks are indexed at version %d, want them owed", *indexed)

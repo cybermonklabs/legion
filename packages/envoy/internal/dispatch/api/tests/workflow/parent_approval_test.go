@@ -525,6 +525,27 @@ func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *te
 	}
 }
 
+func TestAParentApprovalStaysOverAnAnswerToAQuestionOfTheSpec(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewParentApprovalFixture(t)
+	child := f.Child(t, f.ParentRequirementRef())
+	requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
+	const question = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+	apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", requirement+"\n"+question)
+	testserver.AwaitSettled(t, f.Rig.Database, child.PrimaryArtifactID)
+	asks := apitest.IndexedDecisionBlocks(t, f.Rig.Handler, child.Key, child.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
+	apitest.RequireTaken(t, "parent approves the spec", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
+		"spec_version": 2, "divides": map[string]string{"read-title": f.ParentRequirementRef()},
+	}), http.StatusCreated)
+
+	apitest.AnswerDecisionBlock(t, f.Rig.Handler, asks["region"], "alice", []string{"East"}, "", nil)
+	testserver.AwaitSettled(t, f.Rig.Database, child.PrimaryArtifactID)
+	if answered := testserver.VersionMarkdown(t, f.Rig.Handler, child.PrimaryArtifactID, 3); !strings.Contains(answered, ` state="answered" answered_by="alice"`) {
+		t.Fatalf("version 3 reads\n%s\nwant the answer's own version, which holds its state", answered)
+	}
+	requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, child.PrimaryArtifactID, 2, 3)
+}
+
 func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)

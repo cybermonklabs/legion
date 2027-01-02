@@ -610,7 +610,7 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
-func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
+func TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -634,23 +634,15 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\""+answer.At.Format(time.RFC3339Nano)+"\"}\nShip it?\n:::\n")
+	settleCurrentGeneration(t, service, artifactID)
 	var repaired int
 	if err := service.store.Pool.QueryRow(context.Background(), `
 		select count(*) from events where type = 'block.repaired' and payload->>'block_id' = 'ask-block'
 	`).Scan(&repaired); err != nil {
 		t.Fatalf("count repairs: %v", err)
 	}
-	if repaired != 1 {
-		t.Fatalf("repair events = %d, want one", repaired)
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from events where type = 'block.repaired' and payload->>'block_id' = 'ask-block'
-	`).Scan(&repaired); err != nil {
-		t.Fatalf("count idempotent repairs: %v", err)
-	}
-	if repaired != 1 {
-		t.Fatalf("repair events after repeat = %d, want one", repaired)
+	if repaired != 0 {
+		t.Fatalf("repair events = %d, want none: the state is a copy of the ask's own", repaired)
 	}
 }
 

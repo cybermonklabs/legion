@@ -136,9 +136,10 @@ func (s *questionsScene) answer(t *testing.T, p *dispatchProcess, block, option 
 func (s *questionsScene) approve(t *testing.T, p *dispatchProcess, version int) {
 	t.Helper()
 	approveVersion(t, p, dispatchTestLogin, s.documents[0].artifact, version)
+	p.call(t, http.MethodPatch, "/api/v1/issues/"+s.documents[1].issue, jsonBody(t, map[string]string{"parent": s.documents[0].issue}), http.StatusOK)
 	if _, err := s.database.Pool.Exec(testwait.Context(t), `
-		insert into artifact_reviews (artifact_id, version, state, kind, actor, reason, parent_issue_key)
-		values ($1, $2, 'approved', 'parent_owner', '{"kind":"session","id":"session-of-the-architect"}', 'It serves the parent.', $3)`,
+		insert into artifact_reviews (artifact_id, version, state, kind, carries_version, actor, reason, parent_issue_key)
+		values ($1, $2, 'approved', 'parent_owner', null, '{"kind":"session","id":"session-of-the-architect","proven":true}', 'It serves the parent.', $3)`,
 		s.documents[1].artifact, version, s.documents[0].issue); err != nil {
 		t.Fatalf("approve version %d for the parent: %v", version, err)
 	}

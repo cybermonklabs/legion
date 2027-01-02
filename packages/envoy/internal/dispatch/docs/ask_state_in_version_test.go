@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -208,57 +209,6 @@ func TestTheStoredQuestionDecidesWhetherAnOptionMovesOutOfIt(t *testing.T) {
 	}
 }
 
-func TestAParentsApprovalStaysOverTheStateOfAQuestion(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = stagedAhead
-	seedServiceText(t, service, artifactID, askStateSpec)
-	settleCurrentGeneration(t, service, artifactID)
-	approved := latestVersionNumber(t, service, artifactID)
-	if _, err := service.store.Pool.Exec(context.Background(), `
-		insert into artifact_reviews (artifact_id, version, state, kind, actor, reason)
-		values ($1, $2, 'approved', $3, '{"kind":"session","id":"session-0123456789abcdef"}', 'It serves the parent.')`,
-		artifactID, approved, ReviewKindParentOwner); err != nil {
-		t.Fatalf("approve version %d for the parent: %v", approved, err)
-	}
-	requireCarried := func(change string, version int) {
-		t.Helper()
-		var kind string
-		var carries *int
-		if err := service.store.Pool.QueryRow(context.Background(), `
-			select kind, carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'`,
-			artifactID, version).Scan(&kind, &carries); err != nil || kind != ReviewKindParentOwner || carries == nil || *carries != approved {
-			t.Errorf("after %s version %d has an approval of the kind %q that carries %v (%v), want the parent's approval of version %d", change, version, kind, carries, err, approved)
-		}
-	}
-
-	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
-	settleCurrentGeneration(t, service, artifactID)
-	answered := latestVersionNumber(t, service, artifactID)
-	if answered != approved+1 {
-		t.Fatalf("the answer left version %d, want version %d of its own", answered, approved+1)
-	}
-	requireCarried("the answer", answered)
-
-	reopenBlockAsk(t, service, artifactID)
-	settleCurrentGeneration(t, service, artifactID)
-	if reopened := latestVersionNumber(t, service, artifactID); reopened != answered {
-		requireCarried("the reopening", reopened)
-	}
-
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children[0].Children[0].Text = "Another context."
-		return tree
-	})
-	settleCurrentGeneration(t, service, artifactID)
-	edited := latestVersionNumber(t, service, artifactID)
-	var approvals int
-	if err := service.store.Pool.QueryRow(context.Background(),
-		`select count(*) from artifact_reviews where artifact_id = $1 and version = $2`, artifactID, edited).Scan(&approvals); err != nil || approvals != 0 {
-		t.Errorf("version %d, which changes the words, has %d approvals (%v), want none", edited, approvals, err)
-	}
-}
-
 func TestACopyOfAnAnsweredQuestionSavesTheStateItsVersionLacks(t *testing.T) {
 	t.Parallel()
 	service, _, _ := answeredInItsVersion(t)
@@ -286,22 +236,17 @@ func TestACopyOfAnAnsweredQuestionSavesTheStateItsVersionLacks(t *testing.T) {
 
 func TestTheNoticeOfAnEditNamesNoStateOfAQuestion(t *testing.T) {
 	t.Parallel()
-	service, artifactID, before := answeredInItsVersion(t)
+	service, artifactID, _ := answeredInItsVersion(t)
 	service.editNoticeQuiet = time.Hour
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, replaceRun("Context.", "Context, edited."))
 	settleCurrentGeneration(t, service, artifactID)
 	after := latestVersionNumber(t, service, artifactID)
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		withoutStoredAskAttributes(firstAsk(tree))
-		return tree
-	})
-	storeLiveTextAsTheLatestVersion(t, service, artifactID)
 	notice, scheduled, err := service.readEditNotice(context.Background(), service.store.Pool, artifactID)
-	if err != nil || !scheduled || notice.payload.FromVersion != before || notice.payload.ToVersion != after {
-		t.Fatalf("the edit leaves the notice %+v, scheduled %t (%v), want one from version %d to version %d", notice, scheduled, err, before, after)
+	if err != nil || !scheduled || notice.payload.FromVersion != 2 || notice.payload.ToVersion != after {
+		t.Fatalf("the edit leaves the notice %+v, scheduled %t (%v), want one from version 2, which alice answered, to version %d", notice, scheduled, err, after)
 	}
 	const want = "--- previous\n+++ current\n@@ -1,4 +1,4 @@\n-Context.\n+Context, edited.\n"
-	if !strings.HasPrefix(notice.payload.Diff, want) || strings.Contains(notice.payload.Diff, "\n-:::ask") || strings.Contains(notice.payload.Diff, "answered") {
+	if !strings.HasPrefix(notice.payload.Diff, want) || strings.Contains(notice.payload.Diff, "answered") {
 		t.Errorf("the notice shows\n%s\nwant the edit of the words alone", notice.payload.Diff)
 	}
 }

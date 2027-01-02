@@ -3,7 +3,8 @@ package reviewbasis
 const ParentOwner = "parent_owner"
 
 // RecordedParentApprovalSQL is a parent architect's approval, as the parent approval route records
-// it or as Dispatch carries it over an edit of how the child's work runs alone (docs.executionCarryCases).
+// it or as Dispatch carries it over an edit of how the child's work runs or over the state of a question
+// (docs.executionCarryCases).
 const RecordedParentApprovalSQL = `(kind = '` + ParentOwner + `' and actor->>'kind' = 'session' and actor->>'id' <> ''
 	and actor->>'proven' = 'true' and state = 'approved' and parent_issue_key is not null)`
 
