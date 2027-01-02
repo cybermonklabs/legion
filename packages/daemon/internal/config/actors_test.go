@@ -37,7 +37,18 @@ const actorsBlock = `runtime:
       session_store: pooler.internal:6432
       google_apis: [storage.googleapis.com]
       build_endpoints: [build.cluster.internal]
+    workload_identity_provider: //iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc
 `
+
+// actorsProviderName is the workload identity provider that actorsBlock names; actorsProvider is its
+// line, actorsInspected the block's Google API and build endpoint lines before it, and actorsGrade a
+// grade endpoint line.
+const (
+	actorsProviderName = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc"
+	actorsProvider     = "    workload_identity_provider: " + actorsProviderName + "\n"
+	actorsInspected    = "      google_apis: [storage.googleapis.com]\n      build_endpoints: [build.cluster.internal]\n"
+	actorsGrade        = "      grade_endpoints: [grade.cluster.internal]\n"
+)
 
 const actorsIssuers = `    actor_token_issuers:
       - url: https://issuer.staging.example
@@ -98,6 +109,7 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 			GoogleAPIs:     []ActorEndpoint{{"storage.googleapis.com", 443}},
 			BuildEndpoints: []ActorEndpoint{{"build.cluster.internal", 443}},
 		},
+		WorkloadIdentityProvider: actorsProviderName,
 	}
 	if cfg.Runtime.Name != RuntimeActors || cfg.Runtime.Kubernetes != nil || cfg.Runtime.Tmux != nil {
 		t.Fatalf("Runtime = %+v, want actors and no other block", cfg.Runtime)
@@ -242,6 +254,18 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a token route on a passed-through host", "https://model-token.internal", "https://envoy.internal", "token_routes.model_gateway names envoy.internal, which the egress gateway also passes through"},
 		{"a token route on the worker stream", "https://launcher-token.internal", "https://stream.demo.legion.internal", "token_routes.launcher names stream.demo.legion.internal, which the egress gateway also passes through"},
 		{"no egress", actorsBlock[strings.Index(actorsBlock, "    egress:\n"):], "", "runtime.actors.egress is required"},
+		{"no workload identity provider while egress names a Google API and a build endpoint", actorsProvider, "",
+			"runtime.actors.workload_identity_provider is required while runtime.actors.egress names a Google API or a build or grade endpoint"},
+		{"no workload identity provider while egress names a grade endpoint", actorsInspected + actorsProvider, actorsGrade,
+			"runtime.actors.workload_identity_provider is required while runtime.actors.egress names a Google API or a build or grade endpoint"},
+		{"a workload identity provider in the https: form of the actor token's audience", actorsProviderName, "https:" + actorsProviderName,
+			"workload_identity_provider is \"https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc\", which is not a workload identity provider's full resource name"},
+		{"a workload identity provider named by the project's ID", "projects/123456789012/", "projects/theorem-agent-infra/",
+			"which is not a workload identity provider's full resource name"},
+		{"a workload identity pool with no provider", "/providers/oidc", "", "which is not a workload identity provider's full resource name"},
+		{"a workload identity provider of Google's reserved gcp- prefix", "/providers/oidc", "/providers/gcp-oidc",
+			"which is not a workload identity provider's full resource name"},
+		{"an empty workload identity provider", actorsProviderName, `""`, "runtime.actors.workload_identity_provider must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, actorsFile(t, tc.old, tc.new)), noEnv)
@@ -261,6 +285,20 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		if _, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: LoadForValidation = %v, want an error naming %q", name, err, tc.want)
 		}
+	}
+}
+
+// A block whose egress names no Google API and no build or grade endpoint needs no workload identity
+// provider: no rule gets a Google token. The control is the refusal of a block that keeps the Google
+// API and the build endpoint and drops the provider (TestTheActorsBlockRefusesEachMalformedKey).
+func TestTheActorsBlockWithNoGoogleAPIOrClusterEndpointNeedsNoWorkloadIdentityProvider(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, actorsInspected+actorsProvider, "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if a := cfg.Runtime.Actors; a.WorkloadIdentityProvider != "" || len(a.Egress.Inspected()) != 0 {
+		t.Fatalf("Runtime.Actors = %+v, want no provider and no inspected endpoint", a)
 	}
 }
 

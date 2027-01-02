@@ -83,8 +83,13 @@ func testActorsConfig() *config.Actors {
 			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
 			GoogleAPIs: []config.ActorEndpoint{endpoint("storage.googleapis.com")},
 		},
+		WorkloadIdentityProvider: testWorkloadIdentityProvider,
 	}
 }
+
+// testWorkloadIdentityProvider is the workload identity provider of testActorsConfig, in the shape
+// of agent-infra's actor provider: the pool ate-actors and its provider oidc.
+const testWorkloadIdentityProvider = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ate-actors/providers/oidc"
 
 // testIssuer is an actor-token issuer: an HTTPS server that serves its OIDC discovery document and
 // key set, and signs tokens with its one ES256 key.

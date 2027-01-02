@@ -23,10 +23,21 @@ const (
 	tlsPort      = 443
 )
 
+// The token exchange of Google's workload identity federation, as upstream's egress credential
+// injection guide gives it (docs/guides/egress-credential-injection.md, "Google Cloud Workload
+// Identity Federation"): the egress gateway posts the actor token to Google's Security Token
+// Service for an access token with the cloud-platform scope, which STS requires.
+const (
+	googleTokenURL   = "https://sts.googleapis.com/v1/token"
+	googleScope      = "https://www.googleapis.com/auth/cloud-platform"
+	googleAccessType = "urn:ietf:params:oauth:token-type:access_token"
+)
+
 // egressRules is the egress policy of each actor of the configuration: TLS passthrough to the
 // project's worker stream and to each host the roles reach without inspection, an inspected HTTPS
 // rule for each token route that puts the actor token of the route's audience into the request, and
-// an inspected HTTPS rule for each Google API and build and grade endpoint.
+// an inspected HTTPS rule for each Google API and build and grade endpoint that puts the Google
+// token of the actor's own federated identity into the request.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
 	seen := map[string]substrate.Rule{}
@@ -64,8 +75,13 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 			Headers: []substrate.CredentialHeader{{Header: tokenHeader, Prefix: tokenPrefix,
 				ActorJWTAudiences: []string{route.audience}, ActorJWTSeconds: tokenSeconds}}})
 	}
-	for _, endpoint := range cfg.Egress.Inspected() {
-		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)}})
+	inspected := cfg.Egress.Inspected()
+	if len(inspected) > 0 && cfg.WorkloadIdentityProvider == "" {
+		return nil, fmt.Errorf("actor egress: %v get the Google token of an exchange at the workload identity provider, and the configuration names none", inspected)
+	}
+	for _, endpoint := range inspected {
+		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)},
+			Headers: []substrate.CredentialHeader{googleToken(cfg.WorkloadIdentityProvider)}})
 	}
 	if conflict != nil {
 		return nil, conflict
@@ -74,6 +90,20 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 		return nil, fmt.Errorf("actor egress: %d rules, over Agent Substrate's %d", len(rules), maxRules)
 	}
 	return rules, nil
+}
+
+// googleToken has the egress gateway mint the actor token for the audience of the workload
+// identity provider, `https:` and its full resource name (the provider's default allowed audience),
+// exchange it at Google's Security Token Service with the provider's full resource name as the
+// audience, and put the access token of the actor's own federated identity that it returns into
+// the request's Authorization header. The gateway impersonates no service account: a grant names
+// the actor's atespace or the actor. STS ends that token when the actor token expires, so it lives
+// at most tokenSeconds.
+func googleToken(provider string) substrate.CredentialHeader {
+	return substrate.CredentialHeader{Header: tokenHeader, Prefix: tokenPrefix,
+		ActorJWTAudiences: []string{"https:" + provider}, ActorJWTSeconds: tokenSeconds,
+		TokenExchange: &substrate.TokenExchange{URL: googleTokenURL, Audiences: []string{provider},
+			Scopes: []string{googleScope}, RequestedTokenType: googleAccessType}}
 }
 
 // originHost is the host and port of an HTTPS origin: 443 where it names none.

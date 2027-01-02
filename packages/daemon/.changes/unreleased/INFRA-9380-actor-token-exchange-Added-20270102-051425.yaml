@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  `runtime.actors.workload_identity_provider` names the Google workload identity provider that trusts
+  the stack's actor-token issuer, as its full resource name. Each actor's egress policy now has the
+  egress gateway exchange the actor's token at Google's Security Token Service with that provider,
+  and put the access token of the actor's own federated identity into each request to
+  `egress.google_apis`, `egress.build_endpoints` and `egress.grade_endpoints`. A block whose egress
+  names one of those hosts and no provider is refused.
+time: 2027-01-02T05:14:25Z
+custom:
+    Issue: INFRA-9380
