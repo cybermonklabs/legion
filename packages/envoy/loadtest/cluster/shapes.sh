@@ -466,7 +466,7 @@ shape_prewarm_opts() {
 
 shape_run() {
   local prepared=$1 part=$2 delete_after=$3 reuse=$4 name warmup ship=(verbs.json shape.json run.json)
-  SCRATCH_STEPS='[]' REPLAY_VOID="" REPLAY_LATE="" SHAPE_GATE='{}'
+  SCRATCH_STEPS='[]' REPLAY_VOID="" REPLAY_LATE="" SHAPE_GATE='{}' SHAPE_LEFT_OUT='[]'
   (umask 077 && mkdir -p -- "$CLUSTER_ROOT/instances") || die "shape: cannot create $CLUSTER_ROOT/instances"
   SCRATCH_SQL_RECORD=$CLUSTER_ROOT/instances/verbs-$part.json
   printf '[]\n' >"$SCRATCH_SQL_RECORD" || die "shape: writing $SCRATCH_SQL_RECORD failed"
@@ -679,12 +679,12 @@ shape_record() {
     --slurpfile set <(printf '%s' "$SCRATCH_SETTINGS") --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
     --argjson max "$max" --slurpfile r <(printf '%s' "$record") --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
     --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" --argjson sp "$(sql_proxy_record)" \
-    "$ONE_DOCUMENT_JQ"'
+    --argjson out "$SHAPE_LEFT_OUT" "$ONE_DOCUMENT_JQ"'
     ($up | one("shape.json: index_upkeep")) as $up | ($steps | one("shape.json: steps")) as $steps | ($p | one("shape.json: prewarm_steps")) as $p
     | ($set | one("shape.json: settings")) as $set | ($r | one("shape.json: warmup.replay")) as $r | ($g | one("shape.json: prewarm")) as $g | ($rates | one("shape.json: prewarm_rate_exit")) as $rates
     | {dispatch_env: $e, production_env: $pe, index_upkeep: $up, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
-      base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
+      base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, left_out_steps: $out, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,
       warmup: {data_cache: ($cache != ""), end_file: $end, min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
@@ -1393,10 +1393,22 @@ shape_later_steps() {
   REPLAY_GRAPHS_WARM=""
 }
 
+# headroom_left_out STEP is whether the runner holds /work/steps/leave-out-STEP, whose text is the reason. The Job's
+# arguments name its steps before its clone is asked for, and what the day costs shows only in the run.
+headroom_left_out() {
+  local file=/work/steps/leave-out-$1 why
+  kube_read exec "$RUNNER_POD" -c runner -- test -e "$file" 2>/dev/null || return 1
+  why=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$file") && [ -n "$why" ] || why="$file gives no reason"
+  # shellcheck disable=SC2016
+  SHAPE_LEFT_OUT=$(jq -c --arg s "$1" --arg why "$why" '. + [{step: $s, skip_reason: $why}]' <<<"$SHAPE_LEFT_OUT") || die "shape: recording that $1 is left out failed"
+  note "shape: the step $1 is left out: $why"
+}
+
 shape_headroom() {
   local f rate=${OPT[rate-multiple]} sess=${OPT[session-multiple]} duration=${OPT[duration]} mix=${OPT[mix]} merges=${OPT[merges-per-day]:-} edits=${OPT[edit-documents]:-} items=${OPT[mix-items]:-}
   OPT[duration]=$SHAPE_HEADROOM_DURATION
   for f in "$@"; do
+    ! headroom_left_out "headroom-$f" || continue
     if [ -n "${HEADROOM_MIX[$f]:-}" ]; then
       headroom_mix_take "$f" "$edits" "$items"
     else

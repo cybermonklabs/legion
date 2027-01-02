@@ -14142,7 +14142,7 @@ shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-sear
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
   fail "shape did not hold its clone to no private project once before its servers and once before each of its three replays: $(grep -F -- '-check-visibility' "$fake/kubectl.log")"
 shape_prewarm_own "" "shape headroom-1.2 headroom-1.5" '["clone", "set"]' \
-  '([.prewarm_steps[]?] == []) and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
+  '([.prewarm_steps[]?] == []) and .left_out_steps == [] and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
   and .prewarm_rate_exit == {shape: 0, "headroom-1.2": 0, "headroom-1.5": 0}'
 in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VECTOR_ARMS=on DISPATCH_ARMS_NOTE=a=b')" \
   "serves=$(kline 'scale deployment dispatch --replicas 1')"
@@ -14557,6 +14557,7 @@ got=$(
   CMD=shape OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-items]=items.json OPT[mix-hour]=peak OPT[duration]=1h OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
   HEADROOM_LIST=(1-21 1.2) HEADROOM_MIX=([1-21]=$hour_mix [1.2]=$step_mix) SHAPE_HEADROOM_DURATION=1m PREWARM_LIST=() REPLAY_VOID="" REPLAY_LATE=""
   dispatch_start() { :; }
+  kube_read() { return 1; }
   replay_mix_run() { printf '%s %s, ' "$1" "${OPT[mix-items]:-none}"; }
   replay_mix_schedule_check() { printf '%s %s\n' "${OPT[mix]##*/}" "${OPT[mix-items]:-none}"; }
   shape_later_plans_check loadgen copy.json | sort | tr '\n' ' '
@@ -14564,6 +14565,27 @@ got=$(
 ) || fail "the steps after the hour did not run: $got"
 [ "$got" = "$(printf '%s items.json\n%s items.json\n%s none\n' "${agents_mix_file##*/}" "${step_mix##*/}" "${hour_mix##*/}" | sort | tr '\n' ' ')headroom-1-21 none, headroom-1.2 items.json, then items.json" ] ||
   fail "the list of the items that production read in the measured hour goes to a step of another hour, or not to each step of that hour: $got"
+for bad in "the clone took 3 hours|the clone took 3 hours" "|/work/steps/leave-out-headroom-1.2 gives no reason"; do
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    CMD=shape RUNNER_POD=runner OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-hour]=peak OPT[duration]=1h OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
+    HEADROOM_MIX=([1-21]=$hour_mix [1.2]=$step_mix) SHAPE_HEADROOM_DURATION=1m REPLAY_VOID="" REPLAY_LATE="" SHAPE_LEFT_OUT='[]'
+    dispatch_start() { printf 'servers '; }
+    note() { :; }
+    kube_read() {
+      case $* in
+        "exec runner -c runner -- test -e /work/steps/leave-out-headroom-1.2") ;;
+        "exec runner -c runner -- cat /work/steps/leave-out-headroom-1.2") printf '%s' "${bad%%|*}" ;;
+        *) return 1 ;;
+      esac
+    }
+    replay_mix_run() { printf '%s ' "$1"; }
+    shape_headroom 1.2 1-21 && printf '%s' "$SHAPE_LEFT_OUT"
+  ) || fail "with the step at 1.2 times left out the steps after the hour did not run: $got"
+  [ "$got" = "servers headroom-1-21 [{\"step\":\"headroom-1.2\",\"skip_reason\":\"${bad#*|}\"}]" ] ||
+    fail "the step that the runner's file leaves out ran, brought servers up, or is not recorded with its reason: $got"
+done
 for bad in "|headroom 1.2 warm=stall restart headroom 1-07 1-21 warm=stall" "the run yields|headroom 1.2 warm=stall restart"; do
   got=$(
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh

@@ -431,6 +431,19 @@ func TestCampaignStoresWhatARunHandedOver(t *testing.T) {
 	}
 }
 
+func TestCampaignNamesAStepThatItsRunWasToldToLeaveOut(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := writeIndentedJSON(filepath.Join(dir, shapeRecordFile), map[string]any{
+		"left_out_steps": []any{map[string]any{"step": "headroom-1.2", "skip_reason": "the clone took 3 hours"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got := runFilesLackedText(runFilesLacked(&campaignJob{Dir: dir, Args: []string{"--headroom", "1.2,1-07"}}))
+	if want := "not applicable " + shapeStepFile(summaryFileName, "headroom-1.2") + " (the clone took 3 hours)"; !strings.Contains(got, want) {
+		t.Errorf("of the run the campaign says %q, want %q in it", got, want)
+	}
+}
+
 // TestCampaignDryRunFailsWhereARunLacksARestartsEvidence: a dry run needs of each shape one run that
 // holds the record of every restart step, whatever its measured hour's verdict; its result names each file
 // that a run did not keep as missing, or as not applicable and why.
