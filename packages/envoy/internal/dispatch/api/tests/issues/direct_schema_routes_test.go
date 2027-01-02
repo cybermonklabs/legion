@@ -88,6 +88,7 @@ var directSchemaRoutes = []string{
 	"POST /api/v2/artifacts/{id}/reviews",
 	"POST /api/v2/artifacts/{id}/approval-requests",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
+	"POST /api/internal/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/state",
 }
 
