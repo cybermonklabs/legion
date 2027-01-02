@@ -11,16 +11,19 @@ import (
 )
 
 // TestNumberFormsGivesEachNumberAsItIsWritten: a decimal stays whole, a number joined to its unit
-// is its number, the commas between thousands go, and a key, a link, a reference and a date give
-// no number.
+// is its number, the commas between thousands go, and the words of a link are read. A key, an
+// id, the target of a link, a reference, a date and a time give no number.
 func TestNumberFormsGivesEachNumberAsItIsWritten(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string][]string{
-		"| 7.5 days | 9d | 1,200 |":                          {"7.5", "9", "1200"},
-		"P1 has 3 at 10:30":                                  {"1", "3", "10", "30"},
-		"DEMO-7 and INFRA-1588":                              nil,
-		"[3 sailings](1) and [2] at https://ferry.example/7": nil,
-		"3 December, 2026-12-03 and 4 January 2027":          nil,
+		"| 7.5 days | 9d | 1,200 |":                            {"7.5", "9", "1200"},
+		"P1 has 3 at 10:30":                                    {"1", "3"},
+		"DEMO-7 and INFRA-1588":                                nil,
+		"[3 sailings](1) and [2] at https://ferry.example/7":   {"3"},
+		"[3](dispatch://DEMO-7) and [7.5 days](1)":             {"3", "7.5"},
+		"3 December, 2026-12-03 and 4 January 2027":            nil,
+		"0192e4f1-9a2b-7c3d-8e4f-5a6b7c8d9e0f at 4d97fbcf90a7": nil,
+		"2026-11-18T09:35:00Z and 18 November, 09:35 UTC":      nil,
 	} {
 		if got := slices.Collect(going.NumberForms(text)); !slices.Equal(got, want) {
 			t.Errorf("NumberForms(%q) = %q, want %q", text, got, want)
