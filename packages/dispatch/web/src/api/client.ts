@@ -16,10 +16,12 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSummary,
   IssueSummaryPage,
   KnownSession,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  Project,
   RecordResponse,
   StatusChangeEntry,
   Subscriber,
@@ -94,6 +96,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyIssueInOwnSlots, issuePage } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -167,6 +170,9 @@ export function resetPageGoing(): void {
 }
 
 export type ErrorCandidate = IDCandidate | DuplicateCandidate | TargetCandidate;
+
+type IssueListQuery = Query<"/api/v1/issues", "get"> &
+  Pick<Query<"/api/v2/issues", "get">, "route_status">;
 
 interface ErrorPayload {
   code?: string;
@@ -1291,6 +1297,8 @@ export class DispatchApiClient {
     private readonly wait: Sleep = sleep
   ) {}
 
+  #listsFromV2 = false;
+
   #statesRouteAbsent = false;
 
   readonly #lastPartWaits = new Map<string, number>();
@@ -1725,8 +1733,15 @@ export class DispatchApiClient {
     return this.send<Answer<Op<P, "delete">>>(writeRequest("delete", pattern, params), bounds);
   }
 
-  listProjects() {
-    return this.read("/api/v1/projects", {});
+  async listProjects(): Promise<Project[]> {
+    if (!this.#listsFromV2) return this.read("/api/v1/projects", {});
+    const projects = await everyListRow(
+      (page) => this.read("/api/v2/projects", {}, page),
+      (project) => project.key
+    );
+    return projects.map(({ default_repository: repository, ...project }) =>
+      repository === undefined ? project : { ...project, default_repo: repository }
+    );
   }
 
   getProjectAccess(project: string) {
@@ -1838,21 +1853,27 @@ export class DispatchApiClient {
   }
 
   async listIssues(
-    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
-  ) {
-    const answer = await this.read(
-      "/api/v1/issues",
-      {},
-      {
-        ...query,
-        project: query.project === undefined ? undefined : [query.project],
-      }
-    );
+    query: Omit<IssueListQuery, "project"> & { project?: string } = {}
+  ): Promise<IssueSummary[]> {
+    const asked = {
+      ...query,
+      project: query.project === undefined ? undefined : [query.project],
+    };
+    if (this.#listsFromV2) {
+      return everyIssueInOwnSlots((page) => this.listIssuePage({ ...asked, ...page }));
+    }
+    const answer = await this.read("/api/v1/issues", {}, asked);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
+    query: IssueListQuery & { limit: number; offset: number }
   ): Promise<IssueSummaryPage> {
+    if (this.#listsFromV2) {
+      const { closed_before: to, closed_since: from, ...asked } = query;
+      return issuePage(
+        await this.read("/api/v2/issues", {}, { ...asked, closed_from: from, closed_to: to })
+      );
+    }
     const answer = await this.read("/api/v1/issues", {}, query);
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -2809,6 +2830,7 @@ export class DispatchApiClient {
   async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
     const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
+    this.#listsFromV2 = user.member_kind === "restricted";
     return user;
   }
 
