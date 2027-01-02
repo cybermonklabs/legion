@@ -341,7 +341,7 @@ self_test_restart() {
   jq -rn "$restart_judge"'
     def good:
       {chain: [{pid: 40, start: 900, name: "bash", command: "bash -c end=... date +%s.%N >>/tmp/a/turn"},
-          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion worker-shim launcher"},
+          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion pane-host launcher"},
           {pid: 10, start: 100, name: "tmux: server", command: "/usr/bin/tmux -L legion-x new-session"}],
         alive: ["40:900", "30:800", "20:700", "10:100"], daemon: {before: "5:50", after: "6:1071"}, mark: 1061,
         killed: 1000, started: 1060, answered: 1070, lines: [range(0; 141) | 990.5 + .],
