@@ -159,7 +159,7 @@ Times are in Unix seconds.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
   The conversations of other programs cannot be read.
 
-- `messages`: each message about the issue that Dispatch has for the session of the role, as `at`, `text`, and the `state` and the `error` of its last delivery.
+- `comments`: each comment on the issue, replies left out, that names the session of the role or was delivered to it, as `at`, `text`, and the `state` and the `error` of its last delivery.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
