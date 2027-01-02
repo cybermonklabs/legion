@@ -19,7 +19,6 @@ import { ApiError, api } from "../../api/client";
 import { CopyButton } from "../../components/CopyButton";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
-import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityControl, PriorityEditor } from "../../components/list/priority";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { StatusPill } from "../../components/list/status";
@@ -39,6 +38,7 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
+import { issuePriority } from "../issue/issue-priority";
 import { RepoControl } from "../issue/RepoControl";
 import {
   RouteReachUnknownMarker,

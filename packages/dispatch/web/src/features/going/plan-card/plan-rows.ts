@@ -1,5 +1,5 @@
-import { inheritedPriorityWords } from "../../../components/list/issue-priority";
 import { statusText } from "../../../lib/issue-status";
+import { inheritedPriorityWords } from "../../issue/issue-priority";
 import { DELIVERY_WORDS } from "../../issue-page/delivery-words";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { laneLabel } from "../../project/board-model";
