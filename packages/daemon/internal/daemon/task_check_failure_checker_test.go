@@ -463,7 +463,7 @@ func (h unreadableHolder) RoleHolder(ctx context.Context, role string) (notify.H
 
 func TestAnUnplacedFixOnAnotherPullDoesNotTakeTheCheckerNotice(t *testing.T) {
 	t.Parallel()
-	natsURL := workflowNATS(t)
+	natsURL := testnats.StartEndingServiceLogins(t)
 	sessions := &idleWakeRig{t: t, natsURL: natsURL, listener: startIdleRigListener(t, natsURL, "ci-other-pull-"+randomSuffix(t))}
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
 	other := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull + 1, Head: reloadFailureOtherHead, State: "open"}
@@ -530,7 +530,7 @@ func TestAnUnplacedFixOnAnotherPullDoesNotTakeTheCheckerNotice(t *testing.T) {
 
 func TestTaskCheckFailureUsesTheLaunchThatOwnsTheFailure(t *testing.T) {
 	t.Parallel()
-	natsURL := workflowNATS(t)
+	natsURL := testnats.StartEndingServiceLogins(t)
 	sessions := &idleWakeRig{t: t, natsURL: natsURL, listener: startIdleRigListener(t, natsURL, "ci-producer-"+randomSuffix(t))}
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
 	for _, row := range []struct {

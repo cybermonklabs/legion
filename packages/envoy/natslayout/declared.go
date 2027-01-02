@@ -483,7 +483,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.SessionBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
+	return append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

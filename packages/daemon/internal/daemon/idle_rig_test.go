@@ -181,7 +181,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	natsURL := options.natsURL
 	if natsURL == "" {
-		natsURL = testnats.URL(t)
+		natsURL = testnats.StartEndingServiceLogins(t)
 	}
 	listenerName := options.listenerName
 	if listenerName == "" {
