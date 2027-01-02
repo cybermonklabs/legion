@@ -153,22 +153,62 @@ func TestADiffStaysWithinThePagesLimits(t *testing.T) {
 	}
 }
 
-func TestAnUnfinishedCallOfALoadedConversationDoesNotRun(t *testing.T) {
+func TestACallOfALoadedConversationDoesNotRunAndHasNoDurationThatNobodyKnows(t *testing.T) {
+	t.Parallel()
+	const done = `{"sessionUpdate":"tool_call","toolCallId":"at once","name":"edit","status":"completed"}`
+	for name, tc := range map[string]struct {
+		load func(l *launcher, updates ...string)
+		want string
+	}{
+		"each line has its time": {(*launcher).loadTimed, "unfinished incomplete -999999 0, answered incomplete -999998 -999997, at once incomplete -999996 0, now  0 0"},
+		"no line has a time":     {(*launcher).load, "unfinished incomplete 0 0, answered incomplete 0 0, at once incomplete 0 0, now  0 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := startLauncher(t)
+			tc.load(l, person("d1", "Build it."), asked("unfinished"), asked("answered"),
+				`{"sessionUpdate":"tool_call_update","toolCallId":"answered","status":"completed"}`, done)
+			l.say(programSession, asked("now"))
+			shown := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+			since := func(at int64) int64 {
+				if at == 0 || at >= logStart {
+					return 0
+				}
+				return at - logStart
+			}
+			got := map[string]string{}
+			for _, row := range shown.rows {
+				for _, part := range row.Message.Parts {
+					if part.Type == "tool-call" {
+						got[part.ID] = fmt.Sprint(part.ID, " ", part.Status, " ", since(part.StartedAt), " ", since(shown.results[part.ID].Result.EndedAt))
+					}
+				}
+			}
+			if all := strings.Join([]string{got["unfinished"], got["answered"], got["at once"], got["now"]}, ", "); all != tc.want {
+				t.Errorf("the calls are\n%s\nwant\n%s", all, tc.want)
+			}
+		})
+	}
+}
+
+func TestASubagentOfALoadedConversationHasNoTimeOfAnotherLine(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
-	l.load(person("d1", "Build it."), asked("before"))
-	l.say(programSession, turnStarted("t1"), asked("now"))
+	l.loadTimed(person("d1", "Count."))
+	l.load(`{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}}`,
+		`{"sessionUpdate":"subagent_update","sessionId":"kid","state":{"state":"idle","stopReason":"end_turn"}}`)
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"new","title":"Look","state":{"state":"running"}}`)
 	shown := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
-	got := map[string]string{}
-	for _, row := range shown.rows {
-		for _, part := range row.Message.Parts {
-			if part.Type == "tool-call" {
-				got[part.ID] = fmt.Sprint(part.Status, " ", part.StartedAt)
-			}
-		}
+	got := map[string]map[string]any{}
+	for _, kid := range shown.state["subagents"]["subagents"].([]any) {
+		kid := kid.(map[string]any)
+		got[kid["id"].(string)] = kid
 	}
-	if want := fmt.Sprint(" ", logStart+4*10); got["before"] != "incomplete 0" || got["now"] != want {
-		t.Errorf("the calls are %q, want the first one incomplete without a time, and the second one %q", got, want)
+	if kid := got["kid"]; kid["state"] != "completed" || kid["startedAt"] != nil || kid["endedAt"] != nil {
+		t.Errorf("the loaded subagent is %v, want it completed and without a time", kid)
+	}
+	if kid := got["new"]; kid["state"] != "running" || kid["startedAt"] == nil {
+		t.Errorf("the new subagent is %v, want it running since its first line", kid)
 	}
 }
 
