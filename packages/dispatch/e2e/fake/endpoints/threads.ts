@@ -1,4 +1,12 @@
-import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
+import type {
+  Actor,
+  AskRead,
+  AskThreadPage,
+  AskThreadRow,
+  CommentWithTrees,
+  IssueAskRow,
+  MyReplyRow,
+} from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
@@ -31,11 +39,15 @@ function answeredAt(thread: AskThread): string {
   return new Date(Date.parse(thread.at) + 500).toISOString();
 }
 
+function threadLogin(value: string): string {
+  const trimmed = value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu, "");
+  return Array.from(trimmed, (letter) => (letter === "\u0130" ? "i" : letter.toLowerCase())).join(
+    ""
+  );
+}
+
 function isOwnWrite(author: Actor, login: string): boolean {
-  if (author.kind !== "user") return false;
-  const writer = author.id.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu, "");
-  const stored = Array.from(writer, (letter) => (letter === "\u0130" ? "i" : letter.toLowerCase()));
-  return stored.join("") === login;
+  return author.kind === "user" && threadLogin(author.id) === login;
 }
 
 function previewLine(body: string): string {
@@ -301,16 +313,16 @@ function detail(thread: AskThread, world: World): AskRead {
   };
 }
 
-export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+export function issueAskRow(thread: AskThread, world: World, includeThread = false): IssueAskRow {
   const {
-    opened_event_id: _event,
-    referenced_by_count: _count,
-    ...ask
-  } = detail(thread, world).ask;
-  const last = repliesOf(world, thread).at(-1);
+    ask: { opened_event_id: _event, referenced_by_count: _count, ...ask },
+    ...history
+  } = detail(thread, world);
+  const last = history.replies?.at(-1);
   return {
     ...ask,
-    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
+    last_reply: last === undefined ? null : { author: last.author, created_at: last.created_at },
+    ...(includeThread ? { thread: history } : {}),
   };
 }
 
@@ -367,7 +379,7 @@ const THREAD_PAGE_VALUES: Record<string, string> = {
 const POSITION =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-function threadPageProblem(query: URLSearchParams): string | undefined {
+export function threadPageProblem(query: URLSearchParams): string | undefined {
   const invalid = (key: string) => `${key} must be ${THREAD_PAGE_VALUES[key]}`;
   const repeated = THREAD_PAGE_KEYS.find((key) => query.getAll(key).length > 1);
   if (repeated !== undefined) return invalid(repeated);
@@ -385,11 +397,70 @@ function threadPageProblem(query: URLSearchParams): string | undefined {
     return invalid("limit");
   }
   const before = query.get("before");
-  if (before !== null && !POSITION.test(before)) return invalid("before");
+  if (before !== null) {
+    if (!POSITION.test(before)) return invalid("before");
+    const milliseconds = `${before.slice(0, 23)}Z`;
+    const at = new Date(milliseconds);
+    if (Number.isNaN(at.getTime()) || at.toISOString() !== milliseconds) return invalid("before");
+  }
   if (query.get("author") === "") return invalid("author");
   const person = query.get("person");
   if (person !== null && person !== "in" && person !== "none") return invalid("person");
   return undefined;
+}
+
+function wroteInAskThread(row: IssueAskRow, author: string): boolean {
+  const login = threadLogin(author);
+  const matches = (actor: Actor | null | undefined) =>
+    actor?.kind === "session" ? actor.id === author : actor != null && isOwnWrite(actor, login);
+  const answerer = row.answer?.user;
+  return (
+    matches(row.author) ||
+    (row.thread?.replies ?? []).some((reply) => matches(reply.author)) ||
+    (answerer != null && threadLogin(answerer) === login) ||
+    matches(row.resolution?.actor)
+  );
+}
+
+function askActivityAt(row: IssueAskRow): string {
+  const at =
+    [row.last_reply?.created_at, row.answer?.at, row.resolution?.at].reduce<string | null>(
+      laterOf,
+      row.created_at
+    ) ?? row.created_at;
+  const fraction = /\.(\d+)/u.exec(at)?.[1] ?? "";
+  return `${new Date(at).toISOString().slice(0, 19)}.${fraction.padEnd(6, "0").slice(0, 6)}Z`;
+}
+
+function askPosition(row: AskThreadRow): string {
+  return `${row.last_activity_at},${row.id}`;
+}
+
+export function askActivityPage(
+  rows: readonly IssueAskRow[],
+  query: URLSearchParams,
+  includeThread: boolean
+): AskThreadPage {
+  const author = query.get("author");
+  const before = query.get("before");
+  const limit = Number(query.get("limit") ?? 20);
+  const ordered = rows
+    .filter((row) => author === null || wroteInAskThread(row, author))
+    .map((row) => ({ ...row, last_activity_at: askActivityAt(row) }))
+    .filter((row) => before === null || askPosition(row) < before)
+    .sort((left, right) => {
+      const a = askPosition(left);
+      const b = askPosition(right);
+      return a < b ? 1 : a > b ? -1 : 0;
+    });
+  const page = ordered.slice(0, limit);
+  const remaining = ordered.length - page.length;
+  const last = page.at(-1);
+  return {
+    before: remaining > 0 && last !== undefined ? askPosition(last) : null,
+    remaining,
+    threads: includeThread ? page : page.map(({ thread: _thread, ...row }) => row),
+  };
 }
 
 type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
