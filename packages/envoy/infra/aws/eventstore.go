@@ -335,7 +335,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 				logGroup:          v[3].(string),
 				region:            v[4].(string),
 				metricNamespace:   metricNamespace,
-				metricEnvironment: name,
+				metricEnvironment: machine.name,
 				usersXML:          v[5].(string),
 				address:           v[6].(string),
 				keeperHosts:       v[7].([]string),
@@ -390,8 +390,14 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		comp.ReplicaNativeAddress = pulumi.Sprintf("%s:%d", replica.eni.PrivateIp, eventstore.NativePort)
 		comp.ReplicaInstanceId = instance.ID().ToStringOutput()
 	}
-	if err := newEventStoreTokenAlarm(ctx, name, metricNamespace, s.logGroupName, args.AlarmTopicArn, tags, child); err != nil {
-		return nil, err
+	streams := []string{""}
+	if s.replicaCount == 2 {
+		streams = append(streams, "-replica")
+	}
+	for _, stream := range streams {
+		if err := newEventStoreTokenAlarm(ctx, name+stream, stream, metricNamespace, s.logGroupName, args.AlarmTopicArn, tags, child); err != nil {
+			return nil, err
+		}
 	}
 
 	comp.HttpUrl = pulumi.Sprintf("http://%s:%d", primary.eni.PrivateIp, eventstore.HTTPPort)
@@ -474,8 +480,13 @@ func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, i
 }
 
 func checkEventStoreRoles(primary, replica string) error {
-	if primary == replica {
-		return core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must differ from instanceRoleArn: the primary's role writes the backups, and the copy's role must not")
+	primaryName, primaryErr := roleNameFromArn("instanceRoleArn", primary)
+	replicaName, replicaErr := roleNameFromArn("replicaInstanceRoleArn", replica)
+	if err := cmp.Or(primaryErr, replicaErr); err != nil {
+		return err
+	}
+	if primaryName == replicaName {
+		return core.InputErrorf("replicaInstanceRoleArn", "replicaInstanceRoleArn must name another role than instanceRoleArn: an instance profile takes a role by its name alone, the primary's role writes the backups, and the copy's role must not")
 	}
 	return nil
 }
@@ -514,11 +525,11 @@ func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleA
 	return role, profile, []pulumi.Resource{profile, read, logs, mint}, nil
 }
 
-func newEventStoreTokenAlarm(ctx *pulumi.Context, name, namespace, logGroup string, topic pulumi.StringInput, tags pulumi.StringMap,
+func newEventStoreTokenAlarm(ctx *pulumi.Context, name, stream, namespace, logGroup string, topic pulumi.StringInput, tags pulumi.StringMap,
 	child []pulumi.ResourceOption,
 ) error {
 	alarm := &cloudwatch.MetricAlarmArgs{
-		AlarmDescription: pulumi.String("A host of the event store " + name + " lacks a current AWS role token for NATS, or no token monitor reports, so its reader cannot sign in to NATS again. Read the event-store-nats-token and event-store-nats-token-monitor streams, with -replica on the copy, in " +
+		AlarmDescription: pulumi.String("The event store host " + name + " lacks a current AWS role token for NATS, or its token monitor does not report, so its reader cannot sign in to NATS again. Read the event-store-nats-token" + stream + " and event-store-nats-token-monitor" + stream + " streams in " +
 			logGroup + " for STS or file errors."),
 		Namespace:          pulumi.String(namespace),
 		MetricName:         pulumi.String(roleTokenFreshMetric),

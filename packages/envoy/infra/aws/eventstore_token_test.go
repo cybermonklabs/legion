@@ -57,7 +57,7 @@ func TestEventStoreReaderSignsInWithARoleToken(t *testing.T) {
 				"\nExecStart=/etc/event-store/restart-reader-on-renewal "+storeTokenFile+" "+storeReaderNATSEnv+" event-store-reader.service\n")
 
 			monitor := files[storeUnitDir+"event-store-nats-token-monitor.service"]
-			require.Contains(t, monitor, ` -e "ROLE_TOKEN_METRIC_NAMESPACE=\"Envoy/example-store\"" -e "ROLE_TOKEN_METRIC_ENVIRONMENT=\"example-store\"" `)
+			require.Contains(t, monitor, ` -e "ROLE_TOKEN_METRIC_NAMESPACE=\"Envoy/example-store\"" -e "ROLE_TOKEN_METRIC_ENVIRONMENT=\"`+tc.machine+`\"" `)
 			require.Contains(t, monitor, " --entrypoint /bin/sh "+exampleStoreArgs().EnvoyImage+" -e /etc/event-store/nats-token-monitor "+storeTokenFile+"\n")
 
 			reader := files[storeUnitDir+"event-store-reader.service"]
@@ -76,20 +76,27 @@ func TestEventStoreReaderSignsInWithARoleToken(t *testing.T) {
 }
 
 func TestEventStoreAlarmsWhenAHostLacksACurrentToken(t *testing.T) {
-	args := exampleStoreArgs()
+	args := replicatedStoreArgs()
 	args.AlarmTopicArn = pulumi.String("arn:aws:sns:example-region-1:000000000000:example-alarms")
-	children, _ := mustRunStore(t, args)
-	alarm := inputsOf(t, children, "example-store-nats-token-stale")
-	require.Equal(t, metricAlarmType, children["example-store-nats-token-stale"].Type)
-	require.Equal(t, "Envoy/example-store", alarm["namespace"])
-	require.Equal(t, "RoleTokenFresh", alarm["metricName"])
-	require.Equal(t, map[string]any{"Environment": "example-store"}, alarm["dimensions"])
-	require.Equal(t, "breaching", alarm["treatMissingData"], "a host whose monitor stops reporting alarms too")
-	require.Equal(t, "LessThanThreshold", alarm["comparisonOperator"])
-	require.Equal(t, []any{"arn:aws:sns:example-region-1:000000000000:example-alarms"}, alarm["alarmActions"])
+	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+	require.NoError(t, err)
+	for _, host := range []string{"example-store", "example-store-replica"} {
+		files, _ := eventStoreHostFiles(t, children, host)
+		require.Contains(t, files[storeUnitDir+"event-store-nats-token-monitor.service"], ` -e "ROLE_TOKEN_METRIC_ENVIRONMENT=\"`+host+`\"" `,
+			"each host reports under its own name, so a healthy host cannot fill the periods of a silent one")
+		alarm := inputsOf(t, children, host+"-nats-token-stale")
+		require.Equal(t, metricAlarmType, children[host+"-nats-token-stale"].Type)
+		require.Equal(t, "Envoy/example-store", alarm["namespace"])
+		require.Equal(t, "RoleTokenFresh", alarm["metricName"])
+		require.Equal(t, map[string]any{"Environment": host}, alarm["dimensions"], host)
+		require.Equal(t, "breaching", alarm["treatMissingData"], "a host whose monitor stops reporting alarms too")
+		require.Equal(t, "LessThanThreshold", alarm["comparisonOperator"])
+		require.Equal(t, []any{"arn:aws:sns:example-region-1:000000000000:example-alarms"}, alarm["alarmActions"])
+	}
 
 	children, _ = mustRunStore(t, exampleStoreArgs())
 	require.NotContains(t, inputsOf(t, children, "example-store-nats-token-stale"), "alarmActions")
+	require.NotContains(t, children, "example-store-replica-nats-token-stale", "a store without a copy has one alarm")
 }
 
 type storeTokenRig struct {
