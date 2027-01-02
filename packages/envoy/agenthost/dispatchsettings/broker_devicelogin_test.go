@@ -17,9 +17,10 @@ import (
 )
 
 type bunDeviceLoginText struct {
-	Files     []testFile `json:"files"`
-	BrokerURL string     `json:"brokerUrl"`
-	Message   string     `json:"message"`
+	Files     []testFile      `json:"files"`
+	BrokerURL string          `json:"brokerUrl"`
+	Answer    json.RawMessage `json:"answer"`
+	Message   string          `json:"message"`
 }
 
 type bunDeviceLoginCaseFile struct {
@@ -147,6 +148,31 @@ func TestDeviceLoginTextsMatchTheBunRecording(t *testing.T) {
 			}
 			if err == nil || err.Error() != c.Message {
 				t.Errorf("got  %v\nwant %s", err, c.Message)
+			}
+		})
+	}
+}
+
+func TestARefreshAnswerTheLoginCannotKeepIsRefusedAndTheFileStays(t *testing.T) {
+	cases := bunDeviceLoginCases(t)
+	for _, name := range []string{"droppedScopes", "droppedScopesNone", "strippedBad", "noCredential", "badExpiry", "bearer", "controlChar"} {
+		c := cases.Texts[name]
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json;charset=utf-8")
+				_, _ = w.Write(c.Answer)
+			}))
+			defer server.Close()
+			root := testRoot(t)
+			path := filepath.Join(root, "login", "device-login.json")
+			writeTestFiles(t, root, withBroker(c.Files, server.URL))
+			before := readText(path)
+			err := newDeviceLoginIdentity(path, server.URL, nil).spend(context.Background(), 0, spendNothing)
+			if want := strings.ReplaceAll(c.Message, "${BROKER}", server.URL); err == nil || err.Error() != want {
+				t.Errorf("got  %v\nwant %s", err, want)
+			}
+			if after := readText(path); after != before {
+				t.Errorf("the file changed to %s", after)
 			}
 		})
 	}

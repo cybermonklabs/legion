@@ -561,7 +561,7 @@
     },
     {
      "path": "login/device-login.json",
-     "text": "{\"key\":\"MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBQljvGtTy08q+0sn5dYyullSG5bD1obFj4VB8qo3MH2N9ydZdeSaPjAyoGZVb/W7KhZANiAAQ4rlRC+CWAF7mI6wJf5+iSiZWa6yujAuQj6gkJJPg43F1KC1W2WPTIpMP+nKEVBwICwy3YpaolhwqgQgE8ESxPBhz85E7CtftIOsHNwViSjmBAUbXlAz6G9yDlTkMWjBk=\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "text": "{\"key\":\"MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDB6zTMN5UNxhoxbxs8/qLN0qICH+XPGMCWe8KG7NxPAan0p1tsOZXEJEcfvu7xqXT6hZANiAARL2jx+c7YoqsM6l5mWZszkCernH8crJGTkVdhba4uH0ElZZhv6qUeWfcOGScGe6a+V4viPlGm+7BBmjeHE9H2XLqCcYC5HV3UYaujH8NZpwVRBHrRpLge7xOfSWWnYTDE=\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
      "mode": "600"
     }
    ],
@@ -580,7 +580,7 @@
     },
     {
      "path": "login/device-login.json",
-     "text": "{\"key\":\"MC4CAQAwBQYDK2VwBCIEIG+Rs8F7U+dZCjrdu7wEluWIDQhwQm3HuSSVpalmLu7l\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "text": "{\"key\":\"MC4CAQAwBQYDK2VwBCIEIJoEcSTUROz95VejhDQmgoHaZu+YDugkYkDDYxnXUzr1\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
      "mode": "600"
     }
    ],
@@ -1043,7 +1043,7 @@
     },
     {
      "path": "login/device-login.json",
-     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSNmTCs2jGgjtjcvp/swbl7gVmLT6SI5lPMKaEZ4zRyehRANCAARZceBLKiLUXdLIaDoApu55lIfj8ubNyuUp2Ya0nbC4BAxmnQtDbzsi0Aig/ilONwxjtZUtR+aS0jgYUn7XagqD\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/9aeMCefBrMiP75+TcbY6Rn5R2DxuK61pku8QXq8RZahRANCAATUJiLX2bCxOjx08eNFaFM73PBKElOMLvZGZVUCU8vvVVxiBL7nBy8mqbH/M9bSOXKXx+ByDRiwHZfFG5JQk941\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"http://127.0.0.1:1\",\"access_token\":\"device-access-token-0001\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
      "mode": "600"
     }
    ],
@@ -1109,6 +1109,171 @@
     }
    ],
    "message": "the secrets broker no longer honours this machine's device login (the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json)): it was revoked or ran out; run: dispatch login --device --scope person,p0"
+  },
+  "droppedScopes": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900,\"dispatch_scopes\":[\"person\"]}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred-device-1",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (person). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: dispatch login --device --scope person"
+  },
+  "droppedScopesNone": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900,\"dispatch_scopes\":[]}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred-device-1",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z",
+    "scope": "machine"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (none). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: dispatch login --device --scope none"
+  },
+  "strippedBad": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred-device-1",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z",
+    "scope": "dispatch",
+    "dispatch_scopes": [
+     "approve"
+    ]
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json) names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: dispatch login --device --scope <the scopes to approve>"
+  },
+  "noCredential": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token"
+  },
+  "badExpiry": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred-device-1",
+    "credential_expires_at": "soon"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token"
+  },
+  "bearer": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "Bearer",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred-device-1",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token"
+  },
+  "controlChar": {
+   "files": [
+    {
+     "path": "login",
+     "dir": true,
+     "mode": "700"
+    },
+    {
+     "path": "login/device-login.json",
+     "text": "{\"key\":\"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGM9Wvw+tQXOzaVM97PD+LVCIB7wB78SaIfS6bsGREJahRANCAAQWpEyxYrKC2BRu/uiyIWZoH+746DWOU6ajxFly1tF3AJqIsi2DfGhJVcccLRQLIdqnjWtcGfOIpVDnYmpuhbJQ\",\"credential_id\":\"cred-device-1\",\"refresh_token\":\"device-refresh-token-0001\",\"expires_at\":\"2027-02-01T00:00:00.000Z\",\"broker\":\"${BROKER}\",\"access_expires_at\":\"2027-01-03T00:00:00.000Z\",\"access_life_seconds\":900}",
+     "mode": "600"
+    }
+   ],
+   "answer": {
+    "access_token": "device-access-token-0002",
+    "token_type": "DPoP",
+    "expires_in": 900,
+    "refresh_token": "device-refresh-token-0002",
+    "credential_id": "cred\u001b]52",
+    "credential_expires_at": "2027-02-01T00:00:00.000Z"
+   },
+   "message": "the secrets broker at ${BROKER}/v1/oauth/token answered a credential_id holding a control or format character, which this machine does not print"
   }
  },
  "sessionName": "device-login-abcdefghijkl",
