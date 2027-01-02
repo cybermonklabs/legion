@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -880,7 +881,18 @@ func TestARepeatedStartDoesNotSayThatNobodyWasToldOnceTheRecordIsGone(t *testing
 	if !first.Known || len(first.EventIDs) == 0 {
 		t.Fatalf("the start does not say whom its events told: %#v", first)
 	}
-	storetest.ForgetRecipients(t, f.db, first.EventIDs...)
+	if again := start(); !again.Known || !slices.Equal(again.EventIDs, first.EventIDs) {
+		t.Errorf("the repeated start answers %#v while the record stands, want the first answer %#v", again, first)
+	}
+	for _, statement := range []string{
+		`update events set created_at = now() - interval '2 days' where id = any($1)`,
+		`update event_delivery_state set published_at = now() - interval '2 days' where id = any($1)`,
+	} {
+		if _, err := f.db.Pool.Exec(t.Context(), statement, first.EventIDs); err != nil {
+			t.Fatalf("date the start's events two days back: %v", err)
+		}
+	}
+	usecases.DeleteUnlistedRecipientsForTest(t.Context(), f.db.Pool)
 	if again := start(); again.Known || !slices.Equal(again.EventIDs, first.EventIDs) {
 		t.Errorf("the repeated start answers %#v, want its own events %v and that it is unknown whom they told", again, first.EventIDs)
 	}
