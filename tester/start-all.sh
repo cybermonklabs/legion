@@ -12,6 +12,7 @@ TAGS='${TAGS:-}'
 DIRECT='${DIRECT:-}'
 BASE='${BASE:-}'
 SKIP_PRUNE='${SKIP_PRUNE:-}'
+ONLY_KEPT='${ONLY_KEPT:-}'
 $(cat "$d/$script")"
 }
 case $3 in

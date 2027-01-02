@@ -180,14 +180,23 @@ func TestZZWritesKept(t *testing.T) {
 
 	for _, s := range sides {
 		empty := makeTypedDocument(t, s.p, builds.buildName(s.p), issue, "Removed through "+s.word+".md")
+		stands := func(when string, rows, status int) {
+			var n int
+			if err := db.QueryRow(ctx, `select count(*) from artifacts where id = $1`, empty.id).Scan(&n); err != nil || n != rows {
+				t.Errorf("%s the document that %s removes has %d rows, want %d: %v", when, s.name, n, rows, err)
+			}
+			for _, reader := range sides {
+				if read := reader.p.send(t, http.MethodGet, "/api/v1/artifacts/"+empty.id+"/text", "", asUser(dispatchTestLogin)); read.status != status {
+					t.Errorf("%s %s answers the read of the document that %s removes %s, want %d", when, reader.name, s.name, read, status)
+				}
+			}
+		}
+		stands("before the removal", 1, http.StatusOK)
 		if removed := s.p.send(t, http.MethodDelete, "/api/v1/artifacts/"+empty.id, "", asUser(dispatchTestLogin)); removed.status != http.StatusNoContent {
 			t.Errorf("%s answered the removal of a document %s, want 204", s.name, removed)
 		}
-		var gone bool
-		if err := db.QueryRow(ctx, `select deleted_at is not null from artifacts where id = $1`, empty.id).Scan(&gone); err != nil || !gone {
-			t.Errorf("the document that %s removed still stands: %v, %v", s.name, gone, err)
-		}
-		t.Logf("%s removed a document as the request role", s.name)
+		stands("after the removal", 0, http.StatusNotFound)
+		t.Logf("%s removed a document as the request role, and neither build reads it after that", s.name)
 	}
 
 	current.createProject(t, servedFenceA, "A fence beside an older build")

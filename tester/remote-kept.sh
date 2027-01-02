@@ -25,7 +25,7 @@ for tag in ${TAGS:-$FLOOR $NEWEST}; do
   PATTERN='^TestZZWritesKept$'; export PATTERN
   run kept-$tag ZZ_ROLLBACK=$back DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   PATTERN='^TestZZReadToken$'
-  run token-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
+  [ -n "${ONLY_KEPT:-}" ] || run token-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag
   PATTERN='^TestZZWritesKept$'
   run control-$tag DISPATCH_PREVIOUS_BUILD=/work/tmp/builds/$tag ZZ_CONTROL=facts
 done
