@@ -492,7 +492,7 @@ export function useTextareaHistory({
     if (box !== null && box.draft !== draft) attach(box.node);
   }, [attach, draft]);
   useLayoutEffect(() => {
-    bound.current?.look(undefined, value);
+    bound.current?.look(undefined, value.replace(/\r\n?/g, "\n"));
   }, [value]);
   return attach;
 }

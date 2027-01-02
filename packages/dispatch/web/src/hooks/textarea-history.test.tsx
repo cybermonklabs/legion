@@ -474,6 +474,30 @@ test("a file's reference the host writes undoes to the selection a script set be
   expect([field.value, ...directedSelection(field)]).toEqual(["Notes", 1, 3, "backward"]);
 });
 
+test("a file put into a text stored with Windows line ends, before anything is typed, is taken out by one Ctrl+Z", async () => {
+  const stored = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+  if (stored?.get === undefined) throw new Error("a text box has no value to read");
+  const { get } = stored;
+  Object.defineProperty(HTMLTextAreaElement.prototype, "value", {
+    ...stored,
+    get(this: HTMLTextAreaElement) {
+      return String(get.call(this)).replace(/\r\n?/g, "\n");
+    },
+  });
+  try {
+    const user = userEvent.setup();
+    const { unmount } = render(<Page initial={"First line\r\nsecond line"} />);
+    await user.click(screen.getByRole("button", { name: "Attach" }));
+    expect(box().value).toBe(`First line\nsecond line ${REFERENCE}`);
+    await user.click(box());
+    await user.keyboard(UNDO);
+    expect(box().value).toBe("First line\nsecond line");
+    unmount();
+  } finally {
+    Object.defineProperty(HTMLTextAreaElement.prototype, "value", stored);
+  }
+});
+
 test("text typed over Select All comes back selected on Ctrl+Z", async () => {
   const user = userEvent.setup();
   render(<Page />);
