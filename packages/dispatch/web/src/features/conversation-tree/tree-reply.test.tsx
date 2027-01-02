@@ -8,13 +8,14 @@ import type { ReactNode } from "react";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { type TreeReply, useTreeReply } from "../issue-page/tree-reply-reach";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import { conversationPage, KEY, READER, sampleAsks, treeNode } from "./tree-fixtures";
 import { forgetTreeLineStores } from "./tree-line-store";
-import { type TreeReply, TreeReplyProvider, useTreeReply } from "./tree-reply";
+import { TreeReplyProvider } from "./tree-reply";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {

@@ -4,7 +4,6 @@ import { act, renderHook } from "@testing-library/react";
 import {
   bringOnScreen,
   CLEARANCE,
-  FOOT_HEIGHT_PROPERTY,
   HEADER_SCROLLS_QUERY,
   IDENTITY_HEIGHT_PROPERTY,
   useIdentityBlock,
@@ -105,10 +104,10 @@ test("the header draws no shadow where it scrolls away", () => {
   }
 });
 
-test("an item brought on screen from below or from above stands whole between the band and the foot, whatever room it leaves", () => {
+test("an item brought on screen from below or from above stands whole between the band and the window's foot, whatever room it leaves", () => {
   const published = document.documentElement.style;
-  const [band, foot] = [50, 60];
-  const room = window.innerHeight - band - foot;
+  const band = 50;
+  const room = window.innerHeight - band;
   const item = document.createElement("div");
   let top = 0;
   let height = 0;
@@ -119,7 +118,6 @@ test("an item brought on screen from below or from above stands whole between th
     top -= by;
   }) as typeof window.scrollBy);
   published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
-  published.setProperty(FOOT_HEIGHT_PROPERTY, `${foot}px`);
   try {
     for (const [spare, under] of [
       [100, CLEARANCE],
@@ -132,19 +130,18 @@ test("an item brought on screen from below or from above stands whole between th
       top = window.innerHeight + 400;
       bringOnScreen(item);
       expect(
-        [top - band, window.innerHeight - foot - (top + height)],
+        [top - band, window.innerHeight - (top + height)],
         `the room over and under an item from below that leaves ${spare} px`
       ).toEqual([spare - under, under]);
       top = -400 - height;
       bringOnScreen(item);
       expect(
-        [top - band, window.innerHeight - foot - (top + height)],
+        [top - band, window.innerHeight - (top + height)],
         `the room over and under an item from above that leaves ${spare} px`
       ).toEqual([under, spare - under]);
     }
   } finally {
     published.removeProperty(IDENTITY_HEIGHT_PROPERTY);
-    published.removeProperty(FOOT_HEIGHT_PROPERTY);
     scrolled.mockRestore();
     box.mockRestore();
   }

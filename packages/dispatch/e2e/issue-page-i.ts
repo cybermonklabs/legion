@@ -1,6 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import {
@@ -233,35 +232,27 @@ export async function focusInside(scope: Locator): Promise<boolean> {
 
 export async function onScreen(scope: Locator): Promise<boolean> {
   if ((await scope.count()) === 0) return false;
-  return await scope.first().evaluate(
-    (element, { footHeight, selectors }) => {
-      const rect = element.getBoundingClientRect();
-      let sticky = 0;
-      let foot = 0;
-      if (element.closest('[data-testid="desktop-margin-shell"]') === null) {
-        for (const start of [selectors.identityBand, selectors.presetRow]) {
-          for (let at = document.querySelector(start); at !== null; at = at.parentElement) {
-            if (getComputedStyle(at).position !== "sticky") continue;
-            const band = at.getBoundingClientRect();
-            if (band.top <= 1) sticky = Math.max(sticky, band.bottom);
-            break;
-          }
+  return await scope.first().evaluate((element, selectors) => {
+    const rect = element.getBoundingClientRect();
+    let sticky = 0;
+    if (element.closest('[data-testid="desktop-margin-shell"]') === null) {
+      for (const start of [selectors.identityBand, selectors.presetRow]) {
+        for (let at = document.querySelector(start); at !== null; at = at.parentElement) {
+          if (getComputedStyle(at).position !== "sticky") continue;
+          const band = at.getBoundingClientRect();
+          if (band.top <= 1) sticky = Math.max(sticky, band.bottom);
+          break;
         }
-        foot =
-          Number.parseFloat(
-            getComputedStyle(document.documentElement).getPropertyValue(footHeight)
-          ) || 0;
       }
-      return (
-        rect.height > 0 &&
-        rect.top >= sticky - 1 &&
-        rect.bottom <= window.innerHeight - foot + 1 &&
-        rect.left >= -1 &&
-        rect.right <= window.innerWidth + 1
-      );
-    },
-    { footHeight: FOOT_HEIGHT_PROPERTY, selectors: SELECTORS }
-  );
+    }
+    return (
+      rect.height > 0 &&
+      rect.top >= sticky - 1 &&
+      rect.bottom <= window.innerHeight + 1 &&
+      rect.left >= -1 &&
+      rect.right <= window.innerWidth + 1
+    );
+  }, SELECTORS);
 }
 
 export const SHAPE_CONTRAST = 3;
@@ -453,29 +444,6 @@ export function activePreset(page: Page): Promise<string | null> {
 
 export async function openPreset(page: Page, key: string, preset: Preset): Promise<void> {
   await gotoIssue(page, presetPath(key, preset));
-}
-
-export async function standInFootBox(page: Page, height: number): Promise<() => Promise<void>> {
-  const drawn = await page.evaluate(
-    ({ footHeight, height, stage }) => {
-      const column = document.querySelector(stage);
-      if (column === null) return false;
-      const box = document.createElement("div");
-      box.setAttribute("data-foot-stand-in", "");
-      box.style.cssText = `position: sticky; bottom: 0; flex: none; height: ${height}px;`;
-      column.append(box);
-      document.documentElement.style.setProperty(footHeight, `${height}px`);
-      return true;
-    },
-    { footHeight: FOOT_HEIGHT_PROPERTY, height, stage: SELECTORS.stage }
-  );
-  expect(drawn, "the page draws no stage column to stand a box at the foot of").toBe(true);
-  return async () => {
-    await page.evaluate((footHeight) => {
-      document.querySelector("[data-foot-stand-in]")?.remove();
-      document.documentElement.style.removeProperty(footHeight);
-    }, FOOT_HEIGHT_PROPERTY);
-  };
 }
 
 export async function standInControlBelow(page: Page): Promise<{

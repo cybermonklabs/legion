@@ -5,7 +5,7 @@ import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
-import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
+import { ASK_RESOLUTION_WORDS } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
@@ -489,10 +489,6 @@ export type AuthorKind = "agent" | "person" | "unknown";
 export function authorKind(actor: Actor | undefined): AuthorKind {
   if (actor === undefined) return "unknown";
   return actor.kind === "user" ? "person" : "agent";
-}
-
-export function isReader(actor: Actor | undefined, reader: string | undefined): boolean {
-  return actor !== undefined && isViewer(actor, reader) && (actor.act?.session ?? "") === "";
 }
 
 export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {

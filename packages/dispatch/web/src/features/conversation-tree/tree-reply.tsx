@@ -10,15 +10,9 @@ import {
   useState,
 } from "react";
 
+import { type ReplyPlace, type TreeReply, TreeReplyReach } from "../issue-page/tree-reply-reach";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
-
-export type ReplyPlace = "history" | "tree";
-
-export interface TreeReply {
-  readonly placeOf: (comment: string) => ReplyPlace | undefined;
-  readonly replyTo: (comment: string) => void;
-}
 
 export interface TreeReplyPending {
   readonly comment: string | null;
@@ -93,10 +87,14 @@ export function TreeReplyProvider({
     }),
     [comment, offered, take, threads, writes]
   );
-  return <TreeReplyContext.Provider value={registry}>{children}</TreeReplyContext.Provider>;
+  return (
+    <TreeReplyContext.Provider value={registry}>
+      <TreeReplyReach value={useTreeReplyRead}>{children}</TreeReplyReach>
+    </TreeReplyContext.Provider>
+  );
 }
 
-export function useTreeReply(issueKey: string): TreeReply | undefined {
+function useTreeReplyRead(issueKey: string): TreeReply | undefined {
   const registry = useContext(TreeReplyContext);
   const placed = useQuery({
     ...conversationTreeQuery(issueKey),

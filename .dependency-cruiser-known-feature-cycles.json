@@ -404,12 +404,6 @@
   {
     "rule": "feature-cycle",
     "from": "dashboard",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "dashboard",
     "to": "ask-body",
     "owner": "INFRA-7732"
   },

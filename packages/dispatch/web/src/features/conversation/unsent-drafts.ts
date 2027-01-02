@@ -99,8 +99,7 @@ export interface UnsentDrafts {
   readAway(
     name: string,
     replyTo: ReplyTarget | null,
-    anchor?: ComposerAnchor,
-    statement?: StatementAnchor
+    anchor?: ComposerAnchor
   ): AwayDraft | undefined;
   useAway(name: string): readonly AwayDraft[];
   keepAway(name: string, away: AwayDraft): void;
@@ -170,10 +169,8 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
       forgetAway: (name, at) => writeAway(name, at, undefined),
       keepAway: (name, away) => writeAway(name, awayAddressOf(away), away),
       read: (name) => parseSent(store.read(name)),
-      readAway: (name, replyTo, anchor, statement) =>
-        parseAway(awayStore.read(name)).find((away) =>
-          sameAway(away, { anchor, replyTo, statement })
-        ),
+      readAway: (name, replyTo, anchor) =>
+        parseAway(awayStore.read(name)).find((away) => sameAway(away, { anchor, replyTo })),
       signedIn: (login) => {
         store.signedIn(login);
         awayStore.signedIn(login);

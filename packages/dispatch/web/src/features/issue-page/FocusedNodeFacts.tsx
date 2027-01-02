@@ -12,7 +12,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery } from "../../api/queries";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
 import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
@@ -51,7 +51,6 @@ import { conversationItemId, isPinnedConversation, stateForIssue } from "../issu
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
-import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead } from "./details-error";
@@ -60,19 +59,16 @@ import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";
 import { PAGE_WORDS } from "./NoTooltips";
 import { NodeReferences } from "./node-references/NodeReferences";
-import { useOutlineWriter } from "./outline-writer";
 import { PageButton } from "./PageButton";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
   DELIVERY_STATE_WORDS,
-  isReader,
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
-import { useThreadsOpen } from "./threads-open";
 
 export function FocusedNodeFacts({
   isClosed,
@@ -283,9 +279,6 @@ function ItemControls({
   state: UserState | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const writer = useOutlineWriter();
-  const threads = useThreadsOpen();
-  const viewer = useQuery(whoAmIQuery()).data?.login;
   const comments = useQuery({
     enabled: item.kind === "comment",
     queryFn: () => api.listComments(issueKey),
@@ -347,8 +340,6 @@ function ItemControls({
   const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
-  const own = isReader(comment?.author, viewer);
-  const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
@@ -467,16 +458,6 @@ function ItemControls({
               {CONTROL_LABELS.reject}
             </PageButton>
           </>
-        ) : null}
-        {!isClosed &&
-        own &&
-        !deleted &&
-        comment !== undefined &&
-        writer !== undefined &&
-        !threads ? (
-          <PageButton onClick={() => writer.edit(comment.id, comment.body)}>
-            {CONTROL_LABELS.edit}
-          </PageButton>
         ) : null}
       </p>
       {}

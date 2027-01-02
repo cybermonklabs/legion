@@ -4,10 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { SCROLLER_LABELS } from "../web/src/components/scroller-labels";
 import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
-import {
-  FOOT_HEIGHT_PROPERTY,
-  IDENTITY_HEIGHT_PROPERTY,
-} from "../web/src/features/issue-page/identity-block";
+import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -195,17 +192,10 @@ async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
     box?.y ?? -1,
     `after ${after} the focused row sits under the sticky header`
   ).toBeGreaterThanOrEqual(header - 1);
-  const floor = await page.evaluate(
-    (property) =>
-      window.innerHeight -
-      (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
-        0),
-    FOOT_HEIGHT_PROPERTY
-  );
   expect(
     (box?.y ?? 0) + (box?.height ?? 0),
-    `after ${after} the focused row is below the viewport or under the box at its foot`
-  ).toBeLessThanOrEqual(floor);
+    `after ${after} the focused row is below the viewport`
+  ).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight));
 }
 
 async function expectFocusedRowOnScreen(page: Page, after: string, failure: string): Promise<void> {
@@ -1088,17 +1078,13 @@ test("an open question is unfolded and on the first screen @phone", async ({ bro
   const inView = (page: Page, id: string): Promise<boolean> =>
     nodeRow(page, id)
       .first()
-      .evaluate(
-        (row, properties) => {
-          const style = getComputedStyle(document.documentElement);
-          const band = Number.parseFloat(style.getPropertyValue(properties.band)) || 0;
-          const foot = Number.parseFloat(style.getPropertyValue(properties.foot)) || 0;
-          const card = row.querySelector("[data-node-card]") ?? row;
-          const box = card.getBoundingClientRect();
-          return box.top >= band - 1 && box.top < window.innerHeight - foot;
-        },
-        { band: IDENTITY_HEIGHT_PROPERTY, foot: FOOT_HEIGHT_PROPERTY }
-      );
+      .evaluate((row, band) => {
+        const style = getComputedStyle(document.documentElement);
+        const clear = Number.parseFloat(style.getPropertyValue(band)) || 0;
+        const card = row.querySelector("[data-node-card]") ?? row;
+        const box = card.getBoundingClientRect();
+        return box.top >= clear - 1 && box.top < window.innerHeight;
+      }, IDENTITY_HEIGHT_PROPERTY);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const first = blockNodeId(await primarySlug(seeded.key), OPEN_QUESTION_BLOCK_ID);
     for (let older = 1; older <= 40; older += 1) {
