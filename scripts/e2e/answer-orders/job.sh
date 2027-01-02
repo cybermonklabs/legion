@@ -2,7 +2,7 @@
 # usage: scripts/e2e/answer-orders/job.sh OUT
 #   The body of the cluster Job of the INFRA-204 held orders (scripts/e2e/docs/answer-orders.md). It
 #   runs in the worker image, as its user, from a checkout of ACCEPTANCE_HEAD. Settings, from the Job:
-#     ACCEPTANCE_HEAD  the commit of this script's branch (the runner cbcba8a6 and these files)
+#     ACCEPTANCE_HEAD  the commit of this script's branch (the runner d5caf4f3 merged, and these files)
 #     MERGE_HEADS      commits merged over it in this order, with spaces between (the Dispatch, engine
 #                      port and transfer-evidence heads); empty for MODE route
 #     SUCCESSOR_HEAD   PR #22620's commit, for TestMessageTurnRepliesAtTheOrigin; empty for MODE route
