@@ -270,6 +270,7 @@ go_test(
         "deploy_attribution_unreadable_test.go",
         "deploy_current_test.go",
         "deploy_fan_out_test.go",
+        "reviewer_deploy_probe_test.go",
         "deploy_lock_test.go",
         "deploy_payload_test.go",
         "deploy_receipts_contract_test.go",
