@@ -1633,6 +1633,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Production's access log of the last 24 hours names the programs to check.
   A person's own computer or Sandbox, an open page and a call that somebody types hold no route: each gets the `410`, which says what to do instead.
   The route's file then moves from `internal/dispatch/routes/v2/going/` to `ended/` beside it, where each route that its line names must be served already, or from `testdata/v1-routes/` to `testdata/v1-ended/`, where it stays empty.
+  The same pull request takes its rows out of `internal/dispatch/api/testdata/caller_answers/`, because no test judges the rows of a route that is gone.
 
 - Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
