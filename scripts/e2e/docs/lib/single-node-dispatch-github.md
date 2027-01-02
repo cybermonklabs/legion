@@ -1,6 +1,6 @@
 # lib/single-node-dispatch-github.ts
 
-Gives scratch Dispatch's normal delivery intake an App endpoint for the `two-merges` acceptance run, without requiring a live GitHub App private key on the runner.
+Gives scratch Dispatch's normal delivery intake an App endpoint for the `two-merges` acceptance run and for [`multi-task-release.sh`](../multi-task-release.md), without requiring a live GitHub App private key on the runner.
 Only the local App identity, installation lookup and token exchanges are fixtures.
 The GitHub repository, pull requests, merge commits, check results and agent writes are real.
 

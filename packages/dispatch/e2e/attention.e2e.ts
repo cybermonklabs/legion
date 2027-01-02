@@ -1,7 +1,7 @@
 /** @stack real the new card arrives over the live socket; a read-mark write moves under the
  *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
-import { holdFirstRequest } from "./editor";
+import { holdFirstRequest, openedTurnThread } from "./editor";
 import { focusLabel, frameAndTask } from "./focus";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -102,6 +102,8 @@ test("Jump to latest stays away while any part of a tall newest card is on the s
     await expect(page.getByText("Line 89 of the tall card.")).toBeVisible();
     const pill = page.getByTestId("jump-to-latest");
     const card = page.locator("[data-turn]").first();
+    const thread = await openedTurnThread(page, card);
+    await expect(thread.getByText("Line 89 of the tall card.", { exact: true })).toBeVisible();
     const box = await card.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       return { bottom: rect.bottom + window.scrollY, top: rect.top + window.scrollY };

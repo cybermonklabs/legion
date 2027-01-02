@@ -1,4 +1,4 @@
-import type { Actor } from "../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {

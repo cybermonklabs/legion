@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch unfollow --comment <id>` says that every reply that is written while the session holds the
+  issue's claim, or while the issue's route names it, still reaches it, and that a release of the claim
+  ends that for later replies.
+time: 2026-12-31T23:20:00Z
+custom:
+  Issue: INFRA-7344

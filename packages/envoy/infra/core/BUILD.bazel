@@ -14,6 +14,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
 # gazelle:exclude layout_native_live_test.go
+# gazelle:exclude layout_program_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
@@ -149,6 +150,7 @@ go_test(
         "layout_helpers_test.go",
         "layout_native_file_live_test.go",
         "listener_env_test.go",
+        "login_judge_native_live_test.go",
         "login_level_test.go",
         "machine_id_test.go",
         "main_test.go",
@@ -201,15 +203,12 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/fanout/service",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
@@ -222,6 +221,7 @@ go_test(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -278,7 +278,7 @@ go_tagged_test(
         ]),
         "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
     },
-    services = ["postgres_dispatch"],
+    services = ["postgres"],
     tag = "natslive",
     tags = ["resources:memory:2100"],
 )
@@ -320,9 +320,11 @@ _LAYOUTLIVE_PARTS = {
     ],
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
     "layoutlive_native_test": [
+        "TestAProgramAloneHearsItsMailAndAnswersAtNative",
         "TestAReportNamesWhoMadeTheChange",
         "TestASessionHearsOnlyItsMailAtNative",
         "TestEachProgramReachesItsStoresAtNative",
+        "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
@@ -356,6 +358,7 @@ go_test(
         "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
         "layout_native_live_test.go",
+        "layout_program_live_test.go",
         "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
@@ -412,7 +415,6 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/sessionmove/sessionmovetest",

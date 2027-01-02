@@ -1,9 +1,17 @@
-import type { Actor, AskRead, IssueAskRow } from "../../api/types";
+import type { Actor, AskRead, IssueAskRow } from "@legion/contracts";
+import { http, type RequestHandler } from "msw";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";
 export const READER: Actor = { id: "alice", kind: "user" };
 export const AGENT: Actor = { id: "7d3f9a52-1c4e-4b8a-9f61-2e5d8c0a4b17", kind: "session" };
+
+export const READ_MARK_ANSWERS: readonly RequestHandler[] = [
+  http.get("/api/v1/me/state", () => Response.json({})),
+  http.get("/api/v2/issues/:key/events", () =>
+    Response.json({ items: [], limit: 1, offset: 0, total: 0 })
+  ),
+];
 
 export const IDS = {
   c1: "5b2f6c1d-8a47-4e93-b1c0-7d6e9f3a2b58",
