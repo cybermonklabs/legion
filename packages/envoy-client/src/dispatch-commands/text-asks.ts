@@ -48,18 +48,19 @@ export async function versionAskLines(
   );
   if (unrecorded.size === 0) return [];
   const when = cut?.asOf === undefined ? "now" : `at ${cut.asOf}`;
-  const unnamed = `Version ${version.number} does not record which of its questions are answered.`;
+  const questions = [...unrecorded].map(oneLineJson).join(", ");
+  const unnamed = `Version ${version.number} records no answer to ${questions}.`;
   let asks: readonly TextAsk[];
   try {
     asks = await asksOfBlocks(client, artifactId, unrecorded, cut);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
-    return [`${unnamed} Their answers ${when} could not be read: ${error.message}`];
+    return [`${unnamed} The answers ${when} could not be read: ${error.message}`];
   }
   const settled = settledAskLines(asks);
   return settled.length === 0
-    ? [`${unnamed} None of them is answered ${when}.`]
-    : [`${unnamed} Their answers ${when}:`, ...settled];
+    ? [`${unnamed} Answers ${when}: none.`]
+    : [`${unnamed} Answers ${when}:`, ...settled];
 }
 
 async function asksOfBlocks(

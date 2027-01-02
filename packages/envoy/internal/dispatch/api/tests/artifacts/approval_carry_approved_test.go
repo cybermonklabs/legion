@@ -3,14 +3,12 @@
 package artifacts_test
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWithoutIt(t *testing.T) {
@@ -84,46 +82,4 @@ func TestAnApprovedVersionShowingADecidedBlockUnderOtherWordingCarriesNothing(t 
 	documents.SettleNow(issue.PrimaryArtifactID)
 	testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 4, 1)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
-}
-
-func TestAnApprovedVersionWithoutTheStateOfItsQuestionHoldsTheLiveText(t *testing.T) {
-	t.Parallel()
-	handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A version with no state", "Context\n\n"+regionAsk)
-	asks := apitest.SettledDecisionBlocks(t, handler, documents, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	apitest.AnswerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-	apitest.SettledVersion(t, handler, documents, issue.PrimaryArtifactID, 2)
-	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 2)
-	withState := testserver.VersionMarkdown(t, handler, issue.PrimaryArtifactID, 2)
-	apitest.StoreAsTheLatestVersion(t, database, issue.PrimaryArtifactID, pmdoc.WithoutAskState(withState))
-
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
-	text := apitest.DecodeBody[struct {
-		Markdown  string `json:"markdown"`
-		Version   int    `json:"version"`
-		Unsettled bool   `json:"unsettled"`
-	}](t, read)
-	if text.Version != 2 || text.Unsettled || !strings.Contains(text.Markdown, ` state="answered"`) {
-		t.Errorf("GET the text: version %d, unsettled %t:\n%s\nwant the text with its state to be the one of version 2, which holds none", text.Version, text.Unsettled, text.Markdown)
-	}
-	if state := apitest.ApprovalStateOf(t, handler, issue.PrimaryArtifactID); state != "approved" {
-		t.Errorf("the document reads as %s, want it approved", state)
-	}
-
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":     []map[string]string{{"op": "replace", "find": "Context", "with": "Another context"}},
-		"summary": "Change the opening",
-		"actor":   apitest.SessionActor(),
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit the words: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	var diff string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select payload->>'diff' from events where issue_key = $1 and type = 'artifact.version' order by seq desc limit 1`, issue.Key).Scan(&diff); err != nil {
-		t.Fatalf("read the event of the named version: %v", err)
-	}
-	if !strings.Contains(diff, "-Context\n+Another context\n") || strings.Contains(diff, "answered") {
-		t.Errorf("the event of the named version shows\n%s\nwant the edit of the words alone", diff)
-	}
 }

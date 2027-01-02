@@ -11012,12 +11012,26 @@ describe("executeDispatchTool", () => {
           markdown,
           "",
           [
-            "Version 3 does not record which of its questions are answered. Their answers now:",
+            'Version 3 records no answer to "q-drive", "q-open", "q-removed". Answers now:',
             'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: chose "REST"',
             'Answered "q-removed" by carol at 2026-11-18T12:06:00Z: "Me."',
             "Approval: v3 was not approved",
           ].join("\n"),
         ].join("\n")
+      );
+    });
+
+    test("and a version that records some answers names those of its other questions alone", async () => {
+      const recorded =
+        ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z"}\nWhich transport?\n:::';
+      const open = ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::';
+      const result = await readDocument(
+        answersOfNow,
+        { version: 3 },
+        { markdown: `${recorded}\n\n${open}` }
+      );
+      expect(result.text.split("\n").at(-2)).toBe(
+        'Version 3 records no answer to "q-open". Answers now: none.'
       );
     });
 
@@ -11028,7 +11042,7 @@ describe("executeDispatchTool", () => {
         { markdown: ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::' }
       );
       expect(result.text.split("\n").at(-2)).toBe(
-        "Version 3 does not record which of its questions are answered. None of them is answered now."
+        'Version 3 records no answer to "q-open". Answers now: none.'
       );
     });
 
@@ -11041,7 +11055,7 @@ describe("executeDispatchTool", () => {
       );
       expect(result.text).toStartWith(markdown);
       expect(result.text.split("\n").at(-2)).toStartWith(
-        "Version 3 does not record which of its questions are answered. Their answers now could not be read: "
+        'Version 3 records no answer to "q-open". The answers now could not be read: '
       );
       expect(result.text.split("\n").at(-2)).toContain("a newer build wrote it");
     });

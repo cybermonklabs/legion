@@ -188,8 +188,8 @@ func (w *sightWalk) documents(writer sightCaller) {
 			settled(choices)
 			sum := ""
 			read := apitest.DispatchRequest(w.t, w.f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+visible+"/decisions", nil, "alice")
-			for _, held := range apitest.DecodeBody[apiissues.IssueDecisionsForTest](w.t, read).Decisions {
-				if held.BlockID == "keep-"+short {
+			for _, held := range apitest.DecodeBody[apiissues.IssueDecisionsForTest](w.t, read).Entries {
+				if held.Document != nil && held.Document.BlockID == "keep-"+short {
 					sum = held.TextSHA256
 				}
 			}

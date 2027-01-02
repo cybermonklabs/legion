@@ -3,19 +3,26 @@
 package workflow_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -525,25 +532,122 @@ func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *te
 	}
 }
 
+const parentApprovalQuestion = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+
 func TestAParentApprovalStaysOverAnAnswerToAQuestionOfTheSpec(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
-	child := f.Child(t, f.ParentRequirementRef())
-	requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
-	const question = ":::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
-	apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", requirement+"\n"+question)
-	testserver.AwaitSettled(t, f.Rig.Database, child.PrimaryArtifactID)
-	asks := apitest.IndexedDecisionBlocks(t, f.Rig.Handler, child.Key, child.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	apitest.RequireTaken(t, "parent approves the spec", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
-		"spec_version": 2, "divides": map[string]string{"read-title": f.ParentRequirementRef()},
-	}), http.StatusCreated)
+	child, region := f.ChildWithAQuestion(t, parentApprovalQuestion)
+	f.ApproveSpec(t, child.Key, 2)
 
-	apitest.AnswerDecisionBlock(t, f.Rig.Handler, asks["region"], "alice", []string{"East"}, "", nil)
+	apitest.AnswerDecisionBlock(t, f.Rig.Handler, region, "alice", []string{"East"}, "", nil)
 	testserver.AwaitSettled(t, f.Rig.Database, child.PrimaryArtifactID)
 	if answered := testserver.VersionMarkdown(t, f.Rig.Handler, child.PrimaryArtifactID, 3); !strings.Contains(answered, ` state="answered" answered_by="alice"`) {
 		t.Fatalf("version 3 reads\n%s\nwant the answer's own version, which holds its state", answered)
 	}
 	requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, child.PrimaryArtifactID, 2, 3)
+}
+
+func TestADocumentKeepsItsVersionAndApprovalWhereATextLacksTheStateOfItsQuestion(t *testing.T) {
+	t.Parallel()
+	for _, approver := range []string{"a person", "the architect of the parent"} {
+		for _, place := range []string{"the live text", "the newest version"} {
+			t.Run(approver+" approved it, and "+place+" lacks the state", func(t *testing.T) {
+				t.Parallel()
+				f := testserver.NewParentApprovalFixture(t)
+				handler, database := f.Rig.Handler, f.Rig.Database
+				child, region := f.ChildWithAQuestion(t, parentApprovalQuestion)
+				document := child.PrimaryArtifactID
+				apitest.AnswerDecisionBlock(t, handler, region, "alice", []string{"East"}, "", nil)
+				testserver.AwaitSettled(t, database, document)
+				if approver == "a person" {
+					apitest.ApproveVersion(t, handler, document, "alice", 3)
+				} else {
+					f.ApproveSpec(t, child.Key, 3)
+				}
+				withState := testserver.VersionMarkdown(t, handler, document, 3)
+				if place == "the live text" {
+					takeQuestionStatesOffTheStoredText(t, f.Rig, document)
+				} else {
+					apitest.StoreAsTheLatestVersion(t, database, document, pmdoc.WithoutAskState(withState))
+					if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set created_at = now() + interval '5 minutes' where artifact_id = $1 and number = 3`, document); err != nil {
+						t.Fatalf("store version 3 as one saved long after the answer: %v", err)
+					}
+				}
+				requireHeld := func(when string) {
+					t.Helper()
+					text := apitest.DecodeBody[documentkit.ArtifactText](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice"))
+					version := 0
+					if text.Version != nil {
+						version = *text.Version
+					}
+					if version != 3 || text.Unsettled {
+						t.Errorf("%s the text is read as version %d, unsettled %t, want version 3, unchanged since:\n%s", when, version, text.Unsettled, text.Markdown)
+					}
+					approval := apitest.ReadApproval(t, handler, document).Approval
+					if approval == nil || approval.State != "approved" || approval.LatestVersion != 3 {
+						t.Errorf("%s the approval reads as %+v, want version 3 approved, the latest", when, approval)
+					}
+					if repairs := apitest.IssueEventsOfType(t, handler, child.Key, "block.repaired"); len(repairs) > 0 {
+						t.Errorf("%s the issue holds the events %+v, want no repair of a question", when, repairs)
+					}
+				}
+				requireHeld("before a save")
+				commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/comments",
+					map[string]any{"body": "Its mark is the only change.", "anchor": map[string]string{"artifact": "spec", "quote": "Read the title of an archive entry."}}, "alice")
+				apitest.RequireTaken(t, "comment on the spec", commented, http.StatusCreated)
+				testserver.AwaitSettled(t, database, document)
+				requireHeld("after a save of the same words")
+
+				edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
+					"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": "One more paragraph.\n"}},
+					"actor": apitest.SessionActor(), "summary": "Add a paragraph",
+				})
+				apitest.RequireTaken(t, "edit the spec", edited, http.StatusOK)
+				testserver.AwaitSettled(t, database, document)
+				var changed []string
+				var diff string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select coalesce((select array_agg(block_id) from document_blocks where artifact_id = $1 and type = 'ask' and changed_version > 3), '{}'),
+						(select payload->>'diff' from events where issue_key = $2 and type = 'artifact.version' order by seq desc limit 1)`,
+					document, child.Key).Scan(&changed, &diff); err != nil {
+					t.Fatalf("read what the edit changed: %v", err)
+				}
+				if len(changed) > 0 {
+					t.Errorf("after the edit the questions %v count as changed, want none", changed)
+				}
+				if !strings.Contains(diff, "+One more paragraph.") || strings.Contains(diff, "answered") {
+					t.Errorf("the event of the named version shows\n%s\nwant the new paragraph alone", diff)
+				}
+			})
+		}
+	}
+}
+
+func takeQuestionStatesOffTheStoredText(t *testing.T, rig *testserver.BrokerTokenRig, document string) {
+	t.Helper()
+	testserver.CorruptDocument(t, rig.Database, rig.Deps, document, func(ctx context.Context, database *store.Store, artifactID string) error {
+		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+			tree, err := pmdoc.ReadInTransaction(transaction, fragment)
+			if err != nil {
+				return err
+			}
+			taken := 0
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
+					if _, held := node.Attrs.Block[name]; held {
+						delete(node.Attrs.Block, name)
+						taken++
+					}
+				}
+				return true
+			})
+			if taken == 0 {
+				return errors.New("the stored text holds no state of a question to take off")
+			}
+			return pmdoc.Update(transaction, fragment, tree)
+		})
+	})
 }
 
 func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {

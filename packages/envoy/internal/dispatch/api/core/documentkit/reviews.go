@@ -35,35 +35,46 @@ func SettledVersionNumber(ctx context.Context, q core.Queryer, artifactID string
 }
 
 func (s *Server) versionOfText(ctx context.Context, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	version, unsettled, err = scanVersionOfText(s.Deps.Store.Pool.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+	found, err := scanVersionsOfText(s.Deps.Store.Pool.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
 	if err != nil {
 		return nil, false, err
 	}
-	unsettled, err = s.textIsUnsettled(ctx, artifactID, markdown, version, unsettled)
-	return version, unsettled, err
+	return s.versionHolding(ctx, artifactID, markdown, found)
 }
 
-// textIsUnsettled asks the documents about a text with a question that no version matches word for word: the text and
-// the newest version can differ in the state of their questions alone.
-func (s *Server) textIsUnsettled(ctx context.Context, artifactID, markdown string, version *int, unsettled bool) (bool, error) {
-	if !unsettled || version == nil || !pmdoc.HoldsWaitingOpener(markdown) {
-		return unsettled, nil
+// versionHolding asks the documents about a text with a question that the newest version does not match word for word:
+// the two can differ in the state of their questions alone, where an older version matches the text or none does.
+func (s *Server) versionHolding(ctx context.Context, artifactID, markdown string, found versionsOfText) (version *int, unsettled bool, err error) {
+	if found.newest == nil {
+		return nil, true, nil
 	}
-	held, err := s.Deps.Docs.NewestVersionHolds(ctx, artifactID, markdown)
-	return !held, err
+	if found.same != nil && *found.same == *found.newest {
+		return found.same, false, nil
+	}
+	if pmdoc.HoldsWaitingOpener(markdown) {
+		held, err := s.Deps.Docs.NewestVersionHolds(ctx, artifactID, markdown)
+		if err != nil {
+			return nil, false, err
+		}
+		if held {
+			return found.newest, false, nil
+		}
+	}
+	if found.same != nil {
+		return found.same, false, nil
+	}
+	return found.newest, true, nil
 }
 
 const versionOfTextStatement = versions.MatchStatement
 
-func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := row.Scan(&matched, &latest); err != nil {
-		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
+type versionsOfText struct{ same, newest *int }
+
+func scanVersionsOfText(row pgx.Row) (found versionsOfText, err error) {
+	if err := row.Scan(&found.same, &found.newest); err != nil {
+		return versionsOfText{}, fmt.Errorf("read the version of the document's text: %w", err)
 	}
-	if matched != nil {
-		return matched, false, nil
-	}
-	return latest, true, nil
+	return found, nil
 }
 
 func (s *Server) QueueApprovalReviews(

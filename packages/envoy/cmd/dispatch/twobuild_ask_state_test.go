@@ -204,9 +204,11 @@ func (s *questionsScene) requireAnswered(t *testing.T, when string, document *qu
 		}
 		states := map[string]string{}
 		for block, id := range document.asks {
-			var ask model.Ask
-			getJSON(t, reader, "/api/v1/asks/"+id, &ask)
-			states[block] = ask.State
+			var read struct {
+				Ask model.Ask `json:"ask"`
+			}
+			getJSON(t, reader, "/api/v1/asks/"+id, &read)
+			states[block] = read.Ask.State
 		}
 		if !maps.Equal(states, document.states) {
 			t.Errorf("%s the %s reads the questions of %s as %v, want %v", when, name, document.issue, states, document.states)
@@ -222,8 +224,8 @@ func (s *questionsScene) requireAnswered(t *testing.T, when string, document *qu
 	}
 }
 
-// edit types one paragraph on side and requires that the version, the comparison of it with the one before, the notice
-// of the edit and the event of a named version name that paragraph and no question.
+// edit types one paragraph on side and requires that the notice of the edit and the event of a named version name that
+// paragraph, and that neither they nor the comparison with the version before name a question.
 func (s *questionsScene) edit(t *testing.T, side documentSide, document *questionsDocument, before int) int {
 	t.Helper()
 	paragraph := "Typed on the " + side.name + "."
@@ -238,8 +240,14 @@ func (s *questionsScene) edit(t *testing.T, side documentSide, document *questio
 	}
 	waitForSettlementOwed(t, s.database, document.artifact, false)
 	for _, reader := range []*dispatchProcess{s.previous(), s.current()} {
-		changes := string(getJSON(t, reader, "/api/v1/artifacts/"+document.artifact+"/changes?from="+strconv.Itoa(before)+"&to="+strconv.Itoa(version), nil))
-		requireNamesTheEditAlone(t, "the "+s.buildName(reader)+"'s comparison of the versions", changes, paragraph)
+		var changes struct {
+			Unchanged bool              `json:"unchanged"`
+			Blocks    []json.RawMessage `json:"blocks"`
+		}
+		answer := getJSON(t, reader, "/api/v1/artifacts/"+document.artifact+"/changes?from="+strconv.Itoa(before)+"&to="+strconv.Itoa(version), &changes)
+		if changes.Unchanged || len(changes.Blocks) > 0 {
+			t.Errorf("the %s's comparison of the versions reads\n%s\nwant a change, and none of a question", s.buildName(reader), answer)
+		}
 	}
 	if typed {
 		requireNamesTheEditAlone(t, "the notice of the edit on the "+side.name, s.awaitDiff(t, document, model.ArtifactHumanEdited.Type(), version), paragraph)
