@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A topic that a session ended while it moved back from another message path came back with the move. The
+  listener now answers `POST /v1/interests/unsubscribe` with 503 `path_elsewhere` ("try again") for as long
+  as such a move is open, and removes nothing. A role's topic can still be ended. A session that comes back
+  also keeps the notice lane of a controller role that it holds, and the letter about its return points to a
+  time only where it names one.
+
+  Five rare cases after such a return are repaired:
+
+  - A letter that the listener could not send no longer hides a later loss.
+  - A topic that a session ends while the listener starts stays ended.
+  - Topics that a session ended stay ended where its record in `envoy_known_sessions` lost a piece.
+  - A listener that missed a whole move there and back deletes no newer consumer.
+  - A consumer that is planned while the return becomes known does not skip the mail between.
+time: 2027-01-01T16:00:00Z
+custom:
+    Issue: INFRA-8537

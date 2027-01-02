@@ -1,9 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import {
-  type CommentWriteResponse,
-  type EditArtifactResponse,
-  IDEMPOTENCY_KEY_IN_FLIGHT,
-} from "@legion/contracts";
+import { type CommentWriteResponse, IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
+import type { EditArtifactResponseV2 } from "@legion/contracts/dispatch-api-v2";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -272,7 +269,7 @@ test.each([
     const { retry, stall, elapsed } = fakePacing();
     const keys: string[] = [];
     let ended = false;
-    const edited = routeAnswer<EditArtifactResponse>("POST /api/v1/artifacts/{id}/edits", {
+    const edited = routeAnswer<EditArtifactResponseV2>("POST /api/v2/artifacts/{id}/edits", {
       applied: 1,
     });
     const fetchImpl = keyedLayer(async (_input, init) => {
