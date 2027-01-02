@@ -266,6 +266,7 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/cirecord",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",

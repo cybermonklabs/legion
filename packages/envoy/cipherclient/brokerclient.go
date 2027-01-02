@@ -15,6 +15,7 @@ type (
 	Token                  = internal.Token
 	Source                 = internal.Source
 	RefusedError           = internal.RefusedError
+	RequestDeniedError     = internal.RequestDeniedError
 	LifetimeBoundError     = internal.LifetimeBoundError
 	GrantNeverEndsError    = internal.GrantNeverEndsError
 	SuccessorNotLaterError = internal.SuccessorNotLaterError

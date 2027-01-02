@@ -192,6 +192,21 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 	return s.release(ctx, session, *answer.GrantID)
 }
 
+// RequestDeniedError is the broker's denial of a request: its policy refused a name the request
+// asked for, and asking for that name again will not help. State and Detail are the broker's words
+// as the client prints them; Detail, the secret and the rule that refused it, is "" where the broker
+// named none.
+type RequestDeniedError struct {
+	State, Detail string
+}
+
+func (e *RequestDeniedError) Error() string {
+	if e.Detail == "" {
+		return "the request is " + e.State
+	}
+	return "the request is " + e.State + ": " + e.Detail
+}
+
 func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, error) {
 	if s.current == nil {
 		return s.register(ctx)

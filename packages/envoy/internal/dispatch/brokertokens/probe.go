@@ -65,6 +65,13 @@ func Unanswered(err error) bool {
 	return cipherclient.Unanswered(err)
 }
 
+// Denied reports a Grant the broker denied: its policy refused the profile, and asking again will
+// not help. Every other failure, a refused session, a request held for an approver and an outage
+// included, can end otherwise at a later ask.
+func Denied(err error) bool {
+	return errors.As(err, new(*cipherclient.RequestDeniedError))
+}
+
 func readRepository(ctx context.Context, client *http.Client, apiBase, repo, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()

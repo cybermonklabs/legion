@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -66,6 +68,27 @@ func endReason(t *testing.T, r *stagingRig, staging uuid.UUID) string {
 	return *reason
 }
 
+func grantFailure(cause error) error {
+	return fmt.Errorf("the broker at https://broker.test released no grant of GITHUB_MERGE_BOT_STAGE_WORKFLOWS: %w", cause)
+}
+
+func workflowsDenial() error {
+	return grantFailure(&cipherclient.RequestDeniedError{State: "denied", Detail: "GITHUB_MERGE_BOT_STAGE_WORKFLOWS: requester-not-listed"})
+}
+
+type grantOutcome struct {
+	name string
+	err  error
+}
+
+func undecidedGrants() []grantOutcome {
+	return []grantOutcome{
+		{"the broker does not answer", &brokertokens.TunnelRefused{Status: http.StatusServiceUnavailable}},
+		{"the broker refuses the bot's session", grantFailure(errors.New("the secrets broker refused this machine's identity: HTTP 401 PROOF_INVALID: proof invalid: not live"))},
+		{"the broker holds the request for an approver", grantFailure(errors.New("the broker held the request for an approver, so it was cancelled"))},
+	}
+}
+
 // TestMergeBotStagingPushOnABaseBehindMainsWorkflowsTakesTheWorkflowsProfile: a staging on a base
 // that main left by a change under .github/workflows holds other workflow files than main's head,
 // though no member changes one, and GitHub refuses its push without the workflows permission. The
@@ -74,6 +97,7 @@ func endReason(t *testing.T, r *stagingRig, staging uuid.UUID) string {
 //
 // It fails where the bot sends the push of a base behind main's workflows with the plain profile.
 func TestMergeBotStagingPushOnABaseBehindMainsWorkflowsTakesTheWorkflowsProfile(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		main  string
@@ -85,6 +109,7 @@ func TestMergeBotStagingPushOnABaseBehindMainsWorkflowsTakesTheWorkflowsProfile(
 		{"main at the base", "", nil, "test-token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := workflowsRig(t)
 			r.g.mainHead, r.g.workflowsTrees = row.main, row.trees
 			if row.want == "test-token-workflows" {
@@ -112,6 +137,7 @@ func TestMergeBotStagingPushOnABaseBehindMainsWorkflowsTakesTheWorkflowsProfile(
 // It fails where such a refusal leaves the push unsent until the staging stalls, or where the
 // second send pushes anything else or through the plain grant's proxy.
 func TestMergeBotStagingPushRefusedWithoutWorkflowsGoesAgainWithThem(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.tokens.workflowsProxy = &conflicts.Proxy{URL: "http://workflows-proxy.test:3128", CA: "workflows-ca"}
 	r.builder.refused = map[string]bool{"test-token": true}
@@ -147,6 +173,7 @@ func TestMergeBotStagingPushRefusedWithoutWorkflowsGoesAgainWithThem(t *testing.
 // It fails where such a failure ends the staging or records the push as sent, or where the next
 // step does not send the push again.
 func TestMergeBotStagingPushWhoseWorkflowsSendFailsGoesOn(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.builder.refused = map[string]bool{"test-token": true}
 	r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker answered 502")}
@@ -192,47 +219,6 @@ func unsentWorkflowsStaging(t *testing.T, r *stagingRig) mergebot.Staging {
 	return s
 }
 
-// TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCooldown: a push can still
-// be unsent when its 30-minute send budget ends, as after a worker outage. Where GitHub then refuses
-// it without the workflows permission and the send with the _WORKFLOWS profile fails for another
-// reason, the staging ends workflows_refused, not stalled. Its end tells no issue, and its reason
-// says first that the push was not sent within its budget, with the failed send, and then GitHub's
-// refusal. Its members wait out the infrastructure cooldown.
-//
-// It fails where the staging ends stalled, tells an issue, reads as GitHub's refusal alone, or
-// leaves no cooldown.
-func TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCooldown(t *testing.T) {
-	r := workflowsRig(t)
-	pending := unsentWorkflowsStaging(t, r)
-	ageUnsentStaging(t, r, pending.ID)
-	r.builder.refused = map[string]bool{"test-token": true}
-	r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker answered 502")}
-	r.step(t)
-	s := r.first(t)
-	if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token-workflows"}) {
-		t.Fatalf("the push went with tokens %q; want the plain one, then the workflows one: %s", got, r.logs.String())
-	}
-	if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || !s.Pushes[0].SentAt.IsZero() {
-		t.Fatalf("staging = %+v; want it ended workflows_refused with its push unsent: %s", s, r.logs.String())
-	}
-	if reason := endReason(t, r, s.ID); !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: the send with the workflows profile failed: the conflict worker answered 502") ||
-		!strings.Contains(reason, stagingWorkflowsRefusal) {
-		t.Fatalf("the end's reason = %q; want the unsent push and the failed send first, then GitHub's refusal", reason)
-	}
-	if told := tellsOf(t, r, s.ID); told != 0 {
-		t.Fatalf("the end told %d issues; want none", told)
-	}
-	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), s.Repo, s.Members)
-	if err != nil || len(cooldowns) != len(s.Members) {
-		t.Fatalf("cooldowns = %v, %v; want one for each of the %d members", cooldowns, err, len(s.Members))
-	}
-	for number, cooldown := range cooldowns {
-		if !cooldown.Active {
-			t.Fatalf("member #%d's cooldown = %+v; want it active", number, cooldown)
-		}
-	}
-}
-
 type unconfirmingStagingWork struct {
 	mergebot.StagingBuilder
 	token string
@@ -246,26 +232,40 @@ func (w unconfirmingStagingWork) Stage(ctx context.Context, req conflicts.StageR
 	return answer, err
 }
 
-// TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend: past the push's send budget,
-// after GitHub refused the plain push, the staging ends workflows_refused, tells no issue and says
-// why, whatever way the send with the _WORKFLOWS profile fails: an error whose text holds a NUL byte
-// and bytes that are not UTF-8, which the database cannot store as they are, or an answer that does
-// not confirm the push.
+// TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend: a push can still be unsent when
+// its 30-minute send budget ends, as after a worker outage. Where GitHub then refuses it without the
+// workflows permission and the send with the _WORKFLOWS profile fails, the staging ends
+// workflows_refused, not stalled, whatever way the send fails: the worker answers 502, its error
+// holds a NUL byte and bytes that are not UTF-8, which the database cannot store as they are, its
+// answer does not confirm the push, or the broker does not answer for the _WORKFLOWS grant. The end
+// tells no issue and its members wait out the infrastructure cooldown. Its reason, valid text, says
+// first that the push was not sent within its budget, with the failure, and then GitHub's refusal.
 //
-// It fails where such a failure leaves the staging in flight or ends it stalled.
+// It fails where such a failure leaves the staging in flight, ends it stalled, tells an issue, reads
+// as GitHub's refusal alone, or leaves no cooldown.
 func TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend(t *testing.T) {
+	t.Parallel()
+	both := []string{"test-token", "test-token-workflows"}
 	for _, row := range []struct {
 		name, want string
+		sent       []string
 		fail       func(r *stagingRig)
 	}{
-		{"an error that is not text", "worker failed", func(r *stagingRig) {
+		{"the worker answers 502", "the send with the workflows profile failed: the conflict worker answered 502", both, func(r *stagingRig) {
+			r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker answered 502")}
+		}},
+		{"an error that is not text", "the send with the workflows profile failed: worker failed", both, func(r *stagingRig) {
 			r.builder.failed = map[string]error{"test-token-workflows": errors.New("worker failed\x00 \xff")}
 		}},
-		{"an answer that confirms no push", "did not confirm", func(r *stagingRig) {
+		{"an answer that confirms no push", "the send with the workflows profile failed: staging worker did not confirm", both, func(r *stagingRig) {
 			r.b.Builder = unconfirmingStagingWork{StagingBuilder: r.builder, token: "test-token-workflows"}
+		}},
+		{"the broker does not answer for the grant", "the broker did not decide on the _WORKFLOWS grant", []string{"test-token"}, func(r *stagingRig) {
+			r.tokens.workflowsErr = &brokertokens.TunnelRefused{Status: http.StatusServiceUnavailable}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := workflowsRig(t)
 			pending := unsentWorkflowsStaging(t, r)
 			ageUnsentStaging(t, r, pending.ID)
@@ -273,85 +273,108 @@ func TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend(t *testing
 			row.fail(r)
 			r.step(t)
 			s := r.first(t)
-			if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token-workflows"}) {
-				t.Fatalf("the push went with tokens %q; want the plain one, then the workflows one: %s", got, r.logs.String())
+			if got := sentTokens(r); !slices.Equal(got, row.sent) {
+				t.Fatalf("the push went with tokens %q; want %q: %s", got, row.sent, r.logs.String())
 			}
-			if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || tellsOf(t, r, s.ID) != 0 {
-				t.Fatalf("staging = %+v; want it ended workflows_refused with no issue told: %s", s, r.logs.String())
+			if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || !s.Pushes[0].SentAt.IsZero() {
+				t.Fatalf("staging = %+v; want it ended workflows_refused with its push unsent: %s", s, r.logs.String())
+			}
+			if told := tellsOf(t, r, s.ID); told != 0 {
+				t.Fatalf("the end told %d issues; want none", told)
 			}
 			reason := endReason(t, r, s.ID)
-			if !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: ") || !strings.Contains(reason, row.want) ||
+			if !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: "+row.want) || !strings.Contains(reason, stagingWorkflowsRefusal) ||
 				strings.ContainsRune(reason, 0) || !utf8.ValidString(reason) {
-				t.Fatalf("the end's reason = %q; want the unsent push and %q, as valid text", reason, row.want)
+				t.Fatalf("the end's reason = %q; want, as valid text, the unsent push and %q first, then GitHub's refusal", reason, row.want)
+			}
+			cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), s.Repo, s.Members)
+			if err != nil || len(cooldowns) != len(s.Members) {
+				t.Fatalf("cooldowns = %v, %v; want one for each of the %d members", cooldowns, err, len(s.Members))
+			}
+			for number, cooldown := range cooldowns {
+				if !cooldown.Active {
+					t.Fatalf("member #%d's cooldown = %+v; want it active", number, cooldown)
+				}
 			}
 		})
 	}
 }
 
-// TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotAnswerGoesOn: the broker can fail to
-// answer for a grant, as in an outage of the airlock proxy, and the same ask can succeed later. Where
-// it does not answer for the _WORKFLOWS grant of a push GitHub refused without the workflows
-// permission, or of a push that needs the _WORKFLOWS profile from the start, the push stays unsent,
-// the staging stays in flight, and its members wait out no cooldown. The next step that gets the
-// grant sends the push with it. Once the push's send budget has ended, such a failure after GitHub's
-// refusal ends the staging workflows_refused and tells no issue.
+// TestMergeBotStagingPushTheRefHoldsPastItsBudgetIsSent: a send can push though its answer is
+// lost, as where the worker pushed and its answer did not come back. Past the push's send budget,
+// after GitHub refused the plain push and the send with the _WORKFLOWS profile failed, the bot first
+// reads the push's ref. Where the ref holds the staged commit, the bot records the push as sent and
+// the staging goes on. A ref at another commit ends the staging workflows_refused, as
+// TestMergeBotStagingPushPastItsBudgetEndsOnAnyFailedWorkflowsSend shows.
 //
-// It fails where a broker that did not answer ends the staging within its budget, or where the
-// next step does not send the push.
-func TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotAnswerGoesOn(t *testing.T) {
-	outage := &brokertokens.TunnelRefused{Status: http.StatusServiceUnavailable}
-	t.Run("after GitHub's refusal", func(t *testing.T) {
-		r := workflowsRig(t)
-		r.builder.refused = map[string]bool{"test-token": true}
-		r.tokens.workflowsErr = outage
-		r.step(t)
-		s := r.first(t)
-		if got := sentTokens(r); !slices.Equal(got, []string{"test-token"}) {
-			t.Fatalf("the push went with tokens %q; want the plain one alone: %s", got, r.logs.String())
-		}
-		if len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !s.EndedAt.IsZero() {
-			t.Fatalf("staging = %+v; want its push unsent and the staging in flight: %s", s, r.logs.String())
-		}
-		r.tokens.workflowsErr = nil
-		r.step(t)
-		if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" {
-			t.Fatalf("staging = %+v; want the next step to send the push: %s", s, r.logs.String())
-		}
-		if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token", "test-token-workflows"}) {
-			t.Fatalf("the push went with tokens %q; want the refused plain one twice, then the workflows one", got)
-		}
-	})
-	t.Run("from the start", func(t *testing.T) {
-		r := workflowsRig(t)
-		unsentWorkflowsStaging(t, r)
-		r.g.mainHead = "main-2"
-		r.g.workflowsTrees = map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
-		r.tokens.workflowsErr = outage
-		r.step(t)
-		if s := r.first(t); len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !s.EndedAt.IsZero() || len(sentTokens(r)) != 0 {
-			t.Fatalf("staging = %+v after sends %q; want its push unsent and the staging in flight: %s", s, sentTokens(r), r.logs.String())
-		}
-		r.tokens.workflowsErr = nil
-		r.step(t)
-		if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !slices.Equal(sentTokens(r), []string{"test-token-workflows"}) {
-			t.Fatalf("staging = %+v after sends %q; want the next step to send the push with the workflows token", s, sentTokens(r))
-		}
-	})
-	t.Run("past the send budget", func(t *testing.T) {
-		r := workflowsRig(t)
-		pending := unsentWorkflowsStaging(t, r)
-		ageUnsentStaging(t, r, pending.ID)
-		r.builder.refused = map[string]bool{"test-token": true}
-		r.tokens.workflowsErr = outage
-		r.step(t)
-		s := r.first(t)
-		if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || tellsOf(t, r, s.ID) != 0 {
-			t.Fatalf("staging = %+v; want it ended workflows_refused with no issue told: %s", s, r.logs.String())
-		}
-		if reason := endReason(t, r, s.ID); !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: the broker did not answer for the _WORKFLOWS grant") {
-			t.Fatalf("the end's reason = %q; want the unsent push and the broker's silence first", reason)
-		}
-	})
+// It fails where the bot ends a staging whose ref holds the commit it staged.
+func TestMergeBotStagingPushTheRefHoldsPastItsBudgetIsSent(t *testing.T) {
+	t.Parallel()
+	r := workflowsRig(t)
+	pending := unsentWorkflowsStaging(t, r)
+	ageUnsentStaging(t, r, pending.ID)
+	r.builder.refused = map[string]bool{"test-token": true}
+	r.builder.failed = map[string]error{"test-token-workflows": errors.New("the conflict worker's answer was lost")}
+	r.g.refHeads = map[string]string{pending.Pushes[0].Ref: "sha"}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != "" || !s.EndedAt.IsZero() || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("staging = %+v; want its push recorded sent and the staging in flight: %s", s, r.logs.String())
+	}
+}
+
+// TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotDecideGoesOn: the broker can fail a
+// grant without deciding it, as where it does not answer in an outage of the airlock proxy, refuses
+// the bot's session with HTTP 401, or holds the request for an approver, and the same ask can succeed
+// later. Where that befalls the _WORKFLOWS grant of a push GitHub refused without the workflows
+// permission, or of a push that needs the _WORKFLOWS profile from the start, the push stays unsent
+// and the staging stays in flight. The next step that gets the grant sends the push with it.
+//
+// It fails where a grant failure that is no denial ends the staging within its send budget, or where
+// the next step does not send the push.
+func TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotDecideGoesOn(t *testing.T) {
+	t.Parallel()
+	for _, failure := range undecidedGrants() {
+		t.Run(failure.name+" after GitHub's refusal", func(t *testing.T) {
+			t.Parallel()
+			r := workflowsRig(t)
+			r.builder.refused = map[string]bool{"test-token": true}
+			r.tokens.workflowsErr = failure.err
+			r.step(t)
+			s := r.first(t)
+			if got := sentTokens(r); !slices.Equal(got, []string{"test-token"}) {
+				t.Fatalf("the push went with tokens %q; want the plain one alone: %s", got, r.logs.String())
+			}
+			if len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !s.EndedAt.IsZero() {
+				t.Fatalf("staging = %+v; want its push unsent and the staging in flight: %s", s, r.logs.String())
+			}
+			r.tokens.workflowsErr = nil
+			r.step(t)
+			if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" {
+				t.Fatalf("staging = %+v; want the next step to send the push: %s", s, r.logs.String())
+			}
+			if got := sentTokens(r); !slices.Equal(got, []string{"test-token", "test-token", "test-token-workflows"}) {
+				t.Fatalf("the push went with tokens %q; want the refused plain one twice, then the workflows one", got)
+			}
+		})
+		t.Run(failure.name+" from the start", func(t *testing.T) {
+			t.Parallel()
+			r := workflowsRig(t)
+			unsentWorkflowsStaging(t, r)
+			r.g.mainHead = "main-2"
+			r.g.workflowsTrees = map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
+			r.tokens.workflowsErr = failure.err
+			r.step(t)
+			if s := r.first(t); len(s.Pushes) != 1 || !s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !s.EndedAt.IsZero() || len(sentTokens(r)) != 0 {
+				t.Fatalf("staging = %+v after sends %q; want its push unsent and the staging in flight: %s", s, sentTokens(r), r.logs.String())
+			}
+			r.tokens.workflowsErr = nil
+			r.step(t)
+			if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" || !slices.Equal(sentTokens(r), []string{"test-token-workflows"}) {
+				t.Fatalf("staging = %+v after sends %q; want the next step to send the push with the workflows token", s, sentTokens(r))
+			}
+		})
+	}
 }
 
 // TestMergeBotStagingPushRefusedWithWorkflowsWaitsOutTheCooldown: where GitHub refuses a staging
@@ -365,6 +388,7 @@ func TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotAnswerGoesOn(t *te
 // It fails where the refusal leaves the staging in flight to stall, where the bot stages the members
 // again before 30 minutes, or where the end tells an issue.
 func TestMergeBotStagingPushRefusedWithWorkflowsWaitsOutTheCooldown(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		trees map[string]string
@@ -374,6 +398,7 @@ func TestMergeBotStagingPushRefusedWithWorkflowsWaitsOutTheCooldown(t *testing.T
 		{"a base behind main's workflows", map[string]string{"base": "workflows-1", "main-2": "workflows-2"}, []string{"test-token-workflows"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := workflowsRig(t)
 			r.g.mainHead, r.g.workflowsTrees = "main-2", row.trees
 			r.builder.refused = map[string]bool{"test-token": true, "test-token-workflows": true}
@@ -437,16 +462,17 @@ func TestMergeBotStagingPushRefusedWithWorkflowsWaitsOutTheCooldown(t *testing.T
 }
 
 // TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce: where GitHub refuses a staging push
-// without the workflows permission and the broker refuses the bot the _WORKFLOWS grant, the bot sends
+// without the workflows permission and the broker denies the bot the _WORKFLOWS grant, the bot sends
 // the push no more and ends the staging workflows_refused in the same step, and says why. It does not
 // leave the push unsent until the staging stalls and its end tells the members' issues.
 //
-// It fails where the staging stays in flight after the broker's refusal, or where the bot says it
+// It fails where the staging stays in flight after the broker's denial, or where the bot says it
 // sent the push again.
 func TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.builder.refused = map[string]bool{"test-token": true}
-	r.tokens.workflowsErr = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE_WORKFLOWS")
+	r.tokens.workflowsErr = workflowsDenial()
 	r.step(t)
 	s := r.first(t)
 	if got := sentTokens(r); !slices.Equal(got, []string{"test-token"}) {
@@ -469,11 +495,12 @@ func TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce(t *testing.T) 
 
 // TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant: a push left unsent can come to need the
 // _WORKFLOWS profile, as where main moves past a workflow change before the bot sends it again.
-// Where the broker then refuses the _WORKFLOWS grant, the staging ends workflows_refused in that
-// step, with the refused grant as its reason, sends nothing and tells no issue.
+// Where the broker then denies the _WORKFLOWS grant, the staging ends workflows_refused in that
+// step, with the denied grant as its reason, sends nothing and tells no issue.
 //
 // It fails where the push waits unsent for the staging to stall.
 func TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, refSuffix: "/1", err: errors.New("worker unavailable")}
 	r.step(t)
@@ -483,7 +510,7 @@ func TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant(t *testing.T) {
 	}
 	r.g.mainHead = "main-2"
 	r.g.workflowsTrees = map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
-	r.tokens.workflowsErr = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE_WORKFLOWS")
+	r.tokens.workflowsErr = workflowsDenial()
 	r.b.Builder = r.builder
 	r.step(t)
 	s := r.first(t)
@@ -492,6 +519,56 @@ func TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant(t *testing.T) {
 	}
 	if len(sentTokens(r)) != 0 || tellsOf(t, r, s.ID) != 0 || !strings.Contains(endReason(t, r, s.ID), "_WORKFLOWS") {
 		t.Fatalf("a missing grant should record its reason without a push or an issue notice: %s", r.logs.String())
+	}
+}
+
+// TestMergeBotStagingBuildWhoseWorkflowsGrantTheBrokerDeniedEndsAtOnce: a staging not yet built can
+// come to need the _WORKFLOWS profile for its build, as where its first build failed and main then
+// moved past a workflow change. Where the broker denies the bot that grant, the staging ends
+// workflows_refused in that step, with the denied grant as its reason, builds nothing and tells no
+// issue. Where the broker fails the grant without deciding it, the staging stays in flight unbuilt,
+// and the next step that gets the grant builds it.
+//
+// It fails where a denied grant leaves the unbuilt staging in flight until it stalls, or where a
+// grant failure that is no denial ends it.
+func TestMergeBotStagingBuildWhoseWorkflowsGrantTheBrokerDeniedEndsAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range append([]grantOutcome{{"the broker denies the grant", workflowsDenial()}}, undecidedGrants()...) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := workflowsRig(t)
+			r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, err: errors.New("worker unavailable")}
+			r.step(t)
+			if pending := r.first(t); pending.SHA != "" || pending.Verdict != "" || len(pending.Pushes) != 0 {
+				t.Fatalf("expected an unbuilt staging in flight, got %+v", pending)
+			}
+			r.b.Builder = r.builder
+			r.g.mainHead = "main-2"
+			r.g.workflowsTrees = map[string]string{"base": "workflows-1", "main-2": "workflows-2"}
+			r.tokens.workflowsErr = row.err
+			r.step(t)
+			s := r.first(t)
+			r.builder.mu.Lock()
+			builds := r.builder.calls
+			r.builder.mu.Unlock()
+			if brokertokens.Denied(row.err) {
+				if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || s.SHA != "" || builds != 0 {
+					t.Fatalf("staging = %+v after %d builds; want it ended workflows_refused unbuilt in the step of the denial: %s", s, builds, r.logs.String())
+				}
+				if tellsOf(t, r, s.ID) != 0 || !strings.Contains(endReason(t, r, s.ID), "_WORKFLOWS") {
+					t.Fatalf("a denied grant should end with its reason and tell no issue: reason %q: %s", endReason(t, r, s.ID), r.logs.String())
+				}
+				return
+			}
+			if s.Verdict != "" || !s.EndedAt.IsZero() || s.SHA != "" || builds != 0 {
+				t.Fatalf("staging = %+v after %d builds; want it unbuilt and in flight: %s", s, builds, r.logs.String())
+			}
+			r.tokens.workflowsErr = nil
+			r.step(t)
+			if s := r.first(t); s.SHA == "" || s.Verdict != "" || !s.EndedAt.IsZero() {
+				t.Fatalf("staging = %+v; want the next step to build it: %s", s, r.logs.String())
+			}
+		})
 	}
 }
 
@@ -510,6 +587,7 @@ func (stagingWorkflowEndFailure) EndWorkflowsRefusedStaging(context.Context, str
 //
 // It fails where a failed write of the refusal lets the staging end stalled.
 func TestMergeBotStagingWorkflowRefusalWriteFailureDoesNotBecomeAStall(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.b.Builder = refusingStagingWork{StagingBuilder: r.builder, refSuffix: "/1", err: conflicts.ErrUnanswered}
 	r.step(t)
@@ -543,6 +621,7 @@ func TestMergeBotStagingWorkflowRefusalWriteFailureDoesNotBecomeAStall(t *testin
 //
 // It fails where a late refusal ends a staging whose push is recorded as sent.
 func TestMergeBotStagingWorkflowsRefusalEndsNoPushAnotherPodSent(t *testing.T) {
+	t.Parallel()
 	r := workflowsRig(t)
 	r.builder.refused = map[string]bool{"test-token": true, "test-token-workflows": true}
 	r.builder.onRefuse = func() {

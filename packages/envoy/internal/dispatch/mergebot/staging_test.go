@@ -68,11 +68,15 @@ type stagingReads struct {
 	attemptFailures map[int]map[int64]mergebot.RunFailures
 	mainHead        string
 	workflowsTrees  map[string]string
+	refHeads        map[string]string
 }
 
-func (g *stagingReads) BranchHead(context.Context, string, string) (string, error) {
+func (g *stagingReads) BranchHead(_ context.Context, _ string, branch string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if head, held := g.refHeads[branch]; held {
+		return head, nil
+	}
 	return cmp.Or(g.mainHead, "base"), nil
 }
 

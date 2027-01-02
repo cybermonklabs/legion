@@ -342,6 +342,44 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 	require.False(t, brokertokens.Unanswered(nil))
 }
 
+// TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure: a Grant can fail where the
+// broker decided nothing about the profile, as where it refuses the caller's session, holds the
+// request for an approver or does not answer, and the same ask can succeed later. Denied reports
+// only a request the broker denied, which asking again will not change.
+//
+// It fails where a refused session, a held request or an outage reads as a denial, or where the
+// broker's denial does not.
+func TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure(t *testing.T) {
+	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS
+	brokerAnswers := func(status int) func(*ciphertest.AccountSessionRig) {
+		return func(rig *ciphertest.AccountSessionRig) {
+			rig.StopAnswering(func(w http.ResponseWriter) { w.WriteHeader(status) })
+		}
+	}
+	for name, tc := range map[string]struct {
+		arrange func(*ciphertest.AccountSessionRig)
+		want    bool
+	}{
+		"the broker denies the profile":                {func(rig *ciphertest.AccountSessionRig) { rig.Refuse(profile, "requester-not-listed") }, true},
+		"the broker holds the request for an approver": {func(rig *ciphertest.AccountSessionRig) { rig.Hold(profile) }, false},
+		"the broker answers 401":                       {brokerAnswers(http.StatusUnauthorized), false},
+		"the broker answers 403":                       {brokerAnswers(http.StatusForbidden), false},
+		"the broker answers 503":                       {brokerAnswers(http.StatusServiceUnavailable), false},
+		"the broker closes the connection": {func(rig *ciphertest.AccountSessionRig) {
+			rig.StopAnswering(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
+			tc.arrange(rig)
+			_, err := newClient(t, rig).Grant(t.Context(), profile)
+			require.Error(t, err)
+			require.Equal(t, tc.want, brokertokens.Denied(err), "%v", err)
+		})
+	}
+	require.False(t, brokertokens.Denied(nil))
+}
+
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)
