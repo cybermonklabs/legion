@@ -133,7 +133,7 @@ type NewReservation struct {
 }
 
 type ReserveAnswer struct {
-	CacheControl string `header:"Cache-Control"`
+	CacheControl string `header:"Cache-Control" doc:"no-store"`
 	Body         Reservation
 }
 
@@ -158,7 +158,7 @@ type MoveRecord struct {
 }
 
 type RecordAnswer struct {
-	CacheControl string `header:"Cache-Control"`
+	CacheControl string `header:"Cache-Control" doc:"no-store"`
 	Body         Move
 }
 
