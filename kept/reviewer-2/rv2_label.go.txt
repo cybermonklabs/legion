@@ -1,0 +1,112 @@
+package daemon
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// S: point 2 on the rig that main has too. An issue with no record, linked below a parent of another project.
+func TestRV2SLabel(t *testing.T) {
+	t.Parallel()
+	for labels, toggles := range map[string][]bool{"label off and on": {false, true}, "no label change": nil, "label off": {false}} {
+		for _, stop := range []bool{true, false} {
+			for _, read := range []string{"events in order", "listing, then events", "boot listing, then events", "only listings"} {
+				name := fmt.Sprintf("stop above=%t, %s, %s", stop, labels, read)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					r := newXPRig(t, xpShape{})
+					for _, sql := range []string{`delete from slots`, `truncate issues cascade`} {
+						if _, err := r.pool.Exec(t.Context(), sql); err != nil {
+							t.Fatal(err)
+						}
+					}
+					r.board.put(xpRoot, "backlog", xpParent, true)
+					hints := []intake.IssueHint{r.todo()}
+					if stop {
+						r.board.setStatus(xpStopped, "backlog")
+						hints = append(hints, r.notice())
+					}
+					for _, on := range toggles {
+						change, set := "removed", []string{}
+						if on {
+							change, set = "added", []string{dispatch.LegionLabel}
+						}
+						r.board.mu.Lock()
+						r.board.issues[xpRoot].labeled = on
+						r.board.mu.Unlock()
+						hint := r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
+							"labels": set, "legion_label_change": change, "resolved_repo": gcRepo, "changed": []string{"labels"}, "parent": xpParent})
+						hint.Lifecycle = !on
+						hints = append(hints, hint)
+					}
+					var failing []string
+					settle := func() {
+						for range 4 {
+							r.settle()
+							if r.w.owesIssueReconcile() {
+								r.w.reconcileOwed(t.Context())
+							} else if r.queue.owesRetry() {
+								r.queue.retry(t.Context())
+							} else {
+								break
+							}
+						}
+						r.settle()
+						if got := readIssue(t, r.pool, xpRoot); got != nil && got.StoppedBy == "" && !r.slotted() && !record.OutOfWorkflow(got.Status) {
+							seedFixtureRank(t, r.pool, "LEGION", nil, []string{xpRoot}, nil)
+							r.pass()
+							r.settle()
+						}
+					}
+					list := func(boot bool) {
+						rows, err := r.board.ListIssues(t.Context(), "LEGION", nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						owe := r.w.wakeIssueReconcile
+						if boot {
+							owe = nil
+						}
+						if err := r.w.reconcileReadTaskAdmission(t.Context(), rows, nil, boot, owe); err != nil {
+							failing = append(failing, err.Error())
+						}
+						settle()
+					}
+					say := func(at string) {
+						state := "no record"
+						if got := readIssue(t, r.pool, xpRoot); got != nil {
+							state = fmt.Sprintf("tree=%s stoppedBy=%q phase=%s status=%s gen=%d slot=%t readmitted=%d", got.Tree, got.StoppedBy, got.Phase, got.Status, got.Generation, r.slotted(), got.ReadmittedSeq)
+						}
+						fmt.Printf("RESULT S %s, %s | %s | failing=%q\n", name, at, state, failing)
+					}
+					switch read {
+					case "listing, then events", "only listings":
+						list(false)
+					case "boot listing, then events":
+						list(true)
+					}
+					say("before the events")
+					if read != "only listings" {
+						for _, hint := range hints {
+							done := make(chan error, 1)
+							if !r.queue.offer(t.Context(), hint, func(err error) { done <- err }) {
+								t.Fatal("refused")
+							}
+							if err := <-done; err != nil {
+								failing = append(failing, fmt.Sprintf("event %d: %v", hint.Revision, err))
+							}
+							settle()
+						}
+					}
+					list(false)
+					list(false)
+					say("after")
+				})
+			}
+		}
+	}
+}

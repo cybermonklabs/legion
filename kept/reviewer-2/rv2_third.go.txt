@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -368,13 +369,16 @@ func TestRV2RNoticeDuringAdmission(t *testing.T) {
 						order = fmt.Sprint(<-take())
 					default:
 						rows := h.rv2Rows()
-						held, err := h.pool.Begin(t.Context())
-						if err != nil {
-							t.Fatal(err)
-						}
-						if _, err := held.Exec(t.Context(), `lock table issues in share mode`); err != nil {
-							t.Fatal(err)
-						}
+						locked, release, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+						go func() {
+							held <- store.Transact(pg.InClass(t.Context(), pg.ClassFacts), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+								_, err := tx.Exec(ctx, `lock table issues in share mode`)
+								close(locked)
+								<-release
+								return err
+							})
+						}()
+						<-locked
 						passed := make(chan error, 1)
 						go func() { passed <- h.w.reconcileTaskAdmission(h.t.Context(), rows, false) }()
 						waits := func(want int) int {
@@ -401,7 +405,8 @@ func TestRV2RNoticeDuringAdmission(t *testing.T) {
 						default:
 						}
 						second := waits(1)
-						if err := held.Rollback(t.Context()); err != nil {
+						close(release)
+						if err := <-held; err != nil {
 							t.Error(err)
 						}
 						order = fmt.Sprintf("waiting %d then %d, %s, pass %v, notice %v", first, second, early, <-passed, <-taken)
