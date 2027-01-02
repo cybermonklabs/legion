@@ -109,6 +109,7 @@ import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
+import { usePasteSteps, useTreeLinePaste } from "./useTreeLinePaste";
 import { useTreeLines } from "./useTreeLines";
 import { rowWordsOf } from "./views/tree-views";
 
@@ -188,13 +189,15 @@ function ReadersTree({
     unsavedWords,
     writeBack,
   });
-  created.current = (key, stored) =>
+  const pastes = usePasteSteps({ acts, lines });
+  created.current = pastes.madeOr((key, stored) =>
     acts.remember({
       addresses: [storedAddress(issueKey, stored)],
       created: { ...stored, line: key },
       kind: "create",
       rows: [storedRowId(stored)],
-    });
+    })
+  );
   const openings = useRef(new Map<string, readonly Opening[]>());
   const untyped = useRef(new Set<string>());
   const typesIn = useRef<(line: Line) => void>(() => undefined);
@@ -1281,6 +1284,18 @@ function ReadersTree({
     if (row === undefined || !onWords || selecting || !wroteBy(row, reader)) return;
     startEdit(row);
   };
+
+  useTreeLinePaste({
+    asks,
+    focusRowSoon,
+    itemOf,
+    kindsAt,
+    lines,
+    list,
+    setSelected,
+    steps: pastes,
+    treeNow,
+  });
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);

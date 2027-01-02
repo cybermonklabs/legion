@@ -159,16 +159,14 @@ test("a question refused by a closed issue is sent when the page is opened after
   });
 });
 
-test("a line that stands after a question of a closed issue waits with it and is sent after it", async () => {
+test("a post that stands after a question of a closed issue is sent at once, and the question once when the issue is reopened", async () => {
   const after = keptLine("post", { after: "line:question", text: "The photo of the log." });
   await withIssue([keptLine("question"), after], async ({ line, sent, setClosed }) => {
-    await waitFor(() => expect(noteOf(line("line:post"))).toBe(WAITS));
+    await waitFor(() => expect(sent.map(({ path }) => path)).toContain("comments"));
     expect(noteOf(line("line:question"))).toBe(WAITS);
     const before = sent.length;
     await setClosed(false);
-    await waitFor(() =>
-      expect(sent.slice(before).map(({ path }) => path)).toEqual(["asks", "comments"])
-    );
+    await waitFor(() => expect(sent.slice(before).map(({ path }) => path)).toEqual(["asks"]));
   });
 });
 

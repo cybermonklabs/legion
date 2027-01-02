@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
+import { readAskBlocks } from "./dispatch-block-reader";
 import {
   askOpenerAttributes,
   askOpenerBlockId,
@@ -19,6 +20,7 @@ import {
   parseBlockPointerValue,
   parseCanonicalBlockReference,
   typedBlockIdAttribute,
+  typedBlockOpening,
 } from "./dispatch-block-ref";
 
 const atBound = "x".repeat(MAX_BLOCK_ID_BYTES);
@@ -287,6 +289,50 @@ test.each([...SCANNER_CORPUS])("askOpenerLines: $name", ({ lines, ids, why }) =>
     openers.flatMap((line) => askOpenerBlockId(line) ?? []),
     why
   ).toEqual([...ids]);
+});
+
+test.each([
+  { name: "a comment", html: ["<!--", opener("a"), "-->"] },
+  { name: "a comment that closes on its own line", html: ["<!-- one line -->"] },
+  { name: "a raw element, up to its closing tag", html: ["<pre>", "", opener("a"), "</pre>"] },
+  { name: "a block element, up to a blank line", html: ["<div>", opener("a"), ""] },
+  { name: "a lone tag, up to a blank line", html: ["<span>", opener("a"), ""] },
+  { name: "a comment in a quote", html: ["> <!--", `> ${opener("a")}`, "> -->"] },
+  { name: "a lone tag in a paragraph, which opens none", html: ["Text", "<span>"] },
+])("askOpenerLines reads past a block of HTML: $name", ({ html }) => {
+  expect(askOpenerLines([...html, opener("b")].join("\n"))).toEqual([opener("b")]);
+});
+
+test("readAskBlocks gives each block's opening and closing line, and whether a quote or item holds it", () => {
+  const lines = [
+    "---",
+    "title: Plan",
+    "---",
+    "> :::ask{#quoted}",
+    "> :::",
+    "::::ask{#outer}",
+    ":::ask{#inner}",
+    ":::",
+    "::::",
+    "- :::ask{#listed}",
+    ":::ask{#unclosed}",
+  ];
+  const blocks = readAskBlocks(lines, {
+    frontMatter: true,
+    wholeText: true,
+    bodies: false,
+    typedOpener: (text) => {
+      const opening = typedBlockOpening(text);
+      return opening && { colons: opening.colons, name: "ask" };
+    },
+  });
+  expect(blocks.map(({ line, end, contained }) => ({ line, end, contained }))).toEqual([
+    { line: 3, end: 4, contained: true },
+    { line: 5, end: 8, contained: false },
+    { line: 6, end: 7, contained: false },
+    { line: 9, end: undefined, contained: true },
+    { line: 10, end: undefined, contained: false },
+  ]);
 });
 
 test("askOpenerLines reads lines that end in a carriage return and a line feed", () => {

@@ -17,6 +17,7 @@ import {
   saysNeedsFailsWhen,
 } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
+import { UnsavedOptions } from "./tree-unsaved-options";
 import { TREE_WORDS } from "./tree-words";
 
 const WRITING = dispatchWritingBox("conversation-composer", "comment");
@@ -228,6 +229,7 @@ function TreeLineView({
             value={line.negative ?? ""}
           />
         )}
+        <UnsavedOptions options={line.options} />
         {!saysNeedsFailsWhen(line) ? null : (
           <span
             className="basis-full pt-1 text-xs font-semibold text-page-waiting-text"

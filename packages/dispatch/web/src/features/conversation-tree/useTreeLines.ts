@@ -42,6 +42,8 @@ export interface TreeLines {
   readonly sending: ReadonlySet<string>;
   readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
+  paste(lines: readonly Line[], over?: string): void;
+  takeOut(keys: readonly string[]): void;
   reopen(key: string): void;
   type(key: string, text: string): void;
   write(line: Line, text: string): void;
@@ -79,7 +81,7 @@ export function useTreeLines({
       .snapshot()
       .lines.filter((line) =>
         line.stored === undefined
-          ? line.create === undefined || saysMore(line, line.create)
+          ? line.pasted === undefined && (line.create === undefined || saysMore(line, line.create))
           : line.savedText !== undefined &&
             line.edit === undefined &&
             line.failed === undefined &&
@@ -131,6 +133,14 @@ export function useTreeLines({
     [showLive, store]
   );
 
+  const paste = useCallback(
+    (lines: readonly Line[], over?: string) => {
+      showLive((now) => (now === over ? null : now));
+      store.paste(lines, over);
+    },
+    [showLive, store]
+  );
+
   const reopen = useCallback((key: string) => showLive(() => key), [showLive]);
 
   const holdDatePicker = useCallback(
@@ -178,15 +188,17 @@ export function useTreeLines({
       lines: shown.lines,
       move: store.move,
       open,
+      paste,
       remove,
       reopen,
       sending: shown.sending,
       setKind: store.setKind,
       setNegative: store.setNegative,
       store,
+      takeOut: store.takeOut,
       type: store.type,
       write,
     }),
-    [holdDatePicker, leave, live, open, remove, reopen, shown, store, write]
+    [holdDatePicker, leave, live, open, paste, remove, reopen, shown, store, write]
   );
 }

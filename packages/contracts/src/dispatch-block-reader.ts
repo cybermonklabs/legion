@@ -18,7 +18,12 @@ export interface AskBlockLines<F extends TypedOpenerFrame> {
   readonly opener: string;
   readonly frame: F;
   readonly body: readonly string[];
+  readonly line: number;
+  readonly end: number | undefined;
+  readonly contained: boolean;
 }
+
+type ReadAskBlock<F extends TypedOpenerFrame> = AskBlockLines<F> & { end: number | undefined };
 
 export function readAskBlocks<F extends TypedOpenerFrame>(
   lines: readonly string[],
@@ -28,6 +33,7 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
   const frontMatter = reading.frontMatter ? frontMatterEnd(text) : { end: 0, unclosed: false };
   const scan: BlockScan<F> = {
     lines: text.slice(frontMatter.end),
+    offset: frontMatter.end,
     index: 0,
     opened: [],
     typedOpener: reading.typedOpener,
@@ -66,11 +72,12 @@ function frontMatterEnd(lines: readonly string[]): { end: number; unclosed: bool
 
 interface BlockScan<F extends TypedOpenerFrame = TypedOpenerFrame> {
   readonly lines: readonly string[];
+  readonly offset: number;
   index: number;
   readonly opened: ScanBlock[];
   readonly typedOpener: (text: string) => F | undefined;
   readonly bodies: boolean;
-  readonly asks: AskBlockLines<F>[];
+  readonly asks: ReadAskBlock<F>[];
   emptyItemWithBlankLines: boolean;
   skipList: boolean;
   readonly unclosedFrontMatter: boolean;
@@ -105,8 +112,10 @@ type ScanBlock =
       readonly fence: number;
       readonly indent: number;
       readonly body: string[] | undefined;
+      readonly ask: { end: number | undefined } | undefined;
     })
-  | (ScanBlockBase & { readonly kind: "fence"; readonly char: string; readonly length: number });
+  | (ScanBlockBase & { readonly kind: "fence"; readonly char: string; readonly length: number })
+  | (ScanBlockBase & { readonly kind: "html"; readonly closes: Closes });
 
 type Continuation = "close" | "continue" | "children";
 
@@ -174,6 +183,11 @@ class ScanLine {
     this.#start = this.#column;
   }
 
+  tabbedBefore(index: number): boolean {
+    const from = this.#column > this.#start ? this.#pos + 1 : this.#pos;
+    return this.text.slice(from, Math.max(from, index)).includes("\t");
+  }
+
   rest(): string {
     if (this.#pos < this.text.length && this.#start < this.#column) {
       return (
@@ -224,7 +238,7 @@ function openScanBlocks(
       if (parser.triggers !== undefined && !parser.triggers.includes(char)) continue;
       if (interrupting && !parser.interrupts) continue;
       if (width > 3 && !parser.indented) continue;
-      opened = parser.open(scan, into, line, width, at);
+      opened = parser.open(scan, into, line, width, at, interrupting);
       if (opened !== undefined) break;
     }
     if (opened === undefined) break;
@@ -253,7 +267,8 @@ interface ScanParser {
     parent: ScanBlock,
     line: ScanLine,
     width: number,
-    at: number
+    at: number,
+    interrupting: boolean
   ): { block: ScanBlock; children: boolean } | undefined;
 }
 
@@ -268,6 +283,62 @@ function leafAt(parent: ScanBlock, line: ScanLine): { block: ScanBlock; children
 
 function frontMatterHolds(scan: BlockScan, parent: ScanBlock): boolean {
   return scan.unclosedFrontMatter && parent.kind === "document";
+}
+
+function contained(block: ScanBlock | undefined): boolean {
+  for (let node = block; node !== undefined; node = node.parent) {
+    if (node.kind === "quote" || node.kind === "item" || node.kind === "footnote") return true;
+  }
+  return false;
+}
+
+type Closes = (line: string) => boolean;
+
+const holding =
+  (mark: string): Closes =>
+  (line) =>
+    line.includes(mark);
+
+const blankCloses: Closes = (line) => /^[ \t\r\n]*$/.test(line);
+
+const rawElementCloses: Closes = (line) => /<\/(?:script|pre|style|textarea)>/i.test(line);
+
+const RAW_ELEMENT_OPENS = /^<(?:script|pre|style|textarea)(?:[\t\n\f\r ].*|>.*|\/>.*|)$/is;
+
+const HTML_ATTRIBUTES =
+  "(?:[\\r \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r \\t]*=[\\r \\t]*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?)*";
+
+const LONE_TAG_OPENS = new RegExp(`^<(/ *)?([a-zA-Z]+[a-zA-Z0-9\\-]*)(${HTML_ATTRIBUTES}) */?> *$`);
+
+const ELEMENT_OPENS = /^<(?:\/ *)?([a-zA-Z]+[a-zA-Z0-9-]*)(?: .*|>.*|\/>.*|)$/s;
+
+const HTML_BLOCK_ELEMENTS = new Set(
+  (
+    "address article aside base basefont blockquote body caption center col colgroup dd details " +
+    "dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 " +
+    "head header hr html iframe legend li link main menu menuitem meta nav noframes ol optgroup " +
+    "option p param search section summary table tbody td tfoot th thead title tr track ul"
+  ).split(" ")
+);
+
+function htmlBlockCloses(text: string, inParagraph: boolean): Closes | undefined {
+  const line = text.endsWith("\r") ? text.slice(0, -1) : text;
+  if (line.length < 2 || !line.startsWith("<")) return undefined;
+  if (RAW_ELEMENT_OPENS.test(line)) return rawElementCloses;
+  if (line.startsWith("<!--")) return holding("-->");
+  if (line[1] === "?") return holding("?>");
+  if (line.startsWith("<![CDATA[")) return holding("]]>");
+  if (line[1] === "!") return /^[A-Za-z]/.test(line.charAt(2)) ? holding(">") : undefined;
+  const element = ELEMENT_OPENS.exec(line)?.[1]?.toLowerCase();
+  if (element !== undefined && HTML_BLOCK_ELEMENTS.has(element)) return blankCloses;
+  const tag = LONE_TAG_OPENS.exec(line);
+  if (tag === null) return undefined;
+  const [, slash, written = "", attributes] = tag;
+  const name = written.toLowerCase();
+  if (HTML_BLOCK_ELEMENTS.has(name)) return blankCloses;
+  const closingWithAttributes = slash === "/" && attributes !== "";
+  if (inParagraph || name === "script" || name === "style" || name === "pre") return undefined;
+  return closingWithAttributes ? undefined : blankCloses;
 }
 
 const SCAN_PARSERS: readonly ScanParser[] = [
@@ -389,9 +460,18 @@ const SCAN_PARSERS: readonly ScanParser[] = [
       const frame = scan.typedOpener(text);
       if (frame === undefined || frontMatterHolds(scan, parent)) return undefined;
       let body: string[] | undefined;
+      let ask: ReadAskBlock<TypedOpenerFrame> | undefined;
       if (frame.name === "ask") {
         body = scan.bodies ? [] : undefined;
-        scan.asks.push({ opener: text, frame, body: body ?? [] });
+        ask = {
+          opener: text,
+          frame,
+          body: body ?? [],
+          line: scan.offset + scan.index,
+          end: undefined,
+          contained: contained(parent),
+        };
+        scan.asks.push(ask);
       }
       line.takeAll();
       const block: ScanBlock = {
@@ -399,6 +479,7 @@ const SCAN_PARSERS: readonly ScanParser[] = [
         fence: frame.colons,
         indent: width,
         body,
+        ask,
         ...under(parent),
       };
       return { block, children: true };
@@ -414,6 +495,20 @@ const SCAN_PARSERS: readonly ScanParser[] = [
       const content = line.text.slice(label).search(/[^ \t]/);
       line.advanceTo(content < 0 ? label : label + content);
       return { block: { kind: "footnote", ...under(parent) }, children: true };
+    },
+  },
+  {
+    triggers: "<",
+    interrupts: true,
+    indented: false,
+    open(_scan, parent, line, _width, at, interrupting) {
+      if (line.tabbedBefore(at)) return undefined;
+      const text = line.text.slice(at);
+      const closes = htmlBlockCloses(text, interrupting);
+      if (closes === undefined) return undefined;
+      if (closes(text)) return leafAt(parent, line);
+      line.takeAll();
+      return { block: { kind: "html", closes, ...under(parent) }, children: false };
     },
   },
   {
@@ -472,6 +567,7 @@ function continueScanBlock(scan: BlockScan, block: ScanBlock, line: ScanLine): C
     case "typed": {
       const { width, at } = line.indent();
       if (width < 4 && at < line.text.length && fenceColons(line.text.slice(at)) >= block.fence) {
+        if (block.ask !== undefined) block.ask.end = scan.offset + scan.index;
         line.takeAll();
         return "close";
       }
@@ -490,6 +586,11 @@ function continueScanBlock(scan: BlockScan, block: ScanBlock, line: ScanLine): C
       }
       line.takeAll();
       return "continue";
+    }
+    case "html": {
+      const closes = block.closes(line.rest());
+      line.takeAll();
+      return closes ? "close" : "continue";
     }
     case "code": {
       if (line.blank()) return "continue";

@@ -1,4 +1,4 @@
-import { BLANK_LINE, closingFenceAfter, codeFenceEnd } from "./document-blocks";
+import { BLANK_LINE, closingFenceAfter, codeFenceEnd } from "../../lib/document-blocks";
 
 export function cutDecisionBlocks(markdown: string): string {
   const endsWithNewline = markdown.endsWith("\n");
