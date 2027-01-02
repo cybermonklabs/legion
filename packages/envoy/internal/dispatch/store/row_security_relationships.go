@@ -18,7 +18,7 @@ var relationshipRelations = []string{
 	"pull_request_heads", "pull_request_link_reads", "pull_request_reviews",
 	"pull_request_serving_window_checks", "pull_request_texts", "pull_request_window_check_first_reads",
 	"pull_request_window_checks", "pull_request_window_facts",
-	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
+	"pull_request_window_files", "refs", "workflow_nodes", "workflow_tuples",
 }
 
 func init() {

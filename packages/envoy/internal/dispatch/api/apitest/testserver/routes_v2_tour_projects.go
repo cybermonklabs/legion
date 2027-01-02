@@ -410,14 +410,3 @@ func (tour *RouteTour) NearCopyCheck(t *testing.T) (project, id string) {
 	}
 	return project, id
 }
-
-func (tour *RouteTour) repository(t *testing.T) (project, repo string) {
-	t.Helper()
-	project, repo = tour.Project(t), "tour/mapped-"+uuid.NewString()[:8]
-	if _, err := tour.Database.Pool.Exec(t.Context(), `
-		insert into repo_projects (repo, project, is_default, created_by) values ($1, $2, false, '{"kind":"user","id":"alice"}')
-	`, repo, project); err != nil {
-		t.Fatalf("store the mapping of %s to %s: %v", repo, project, err)
-	}
-	return project, repo
-}

@@ -356,31 +356,6 @@ func markRows() []markRow {
 			marked: []string{"ACME-2"}, unmarked: []string{"ACME-1"},
 		},
 		{
-			name: "with repo_projects dropped, an attributed and a linked head move each mark their issue", issues: 2,
-			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.Exec(t, `drop table repo_projects`)
-			},
-			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `update pull_request_heads set head_sha = $1`, apitest.NewHeadCommit)
-			},
-			marked: []string{"ACME-1", "ACME-2"},
-		},
-		{
-			name: "with repo_projects dropped, check_states_owe_pull_request marks the issues holding the open pull request", issues: 2,
-			seed: func(t *testing.T, r *testserver.MarksRig) {
-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
-				r.Exec(t, `drop table repo_projects`)
-			},
-			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
-			},
-			marked: []string{"ACME-1", "ACME-2"},
-		},
-		{
 			name: "check_states_owe_pull_request of an open pull request marks its issue and the issue linking it, " +
 				"and leaves another repository's pull request of that number alone", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {

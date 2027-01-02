@@ -65,7 +65,6 @@ const tables = [
   "ci_repair_passes",
   "ci_repair_turns",
   "ci_loss_recovery",
-  "ci_loss_interior_scan",
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "pull_request_window_check_first_reads",
@@ -297,10 +296,6 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
-  "merge_bot_runner_event_failures",
-  "merge_bot_runner_events_parked",
-  "merge_bot_runner_events",
-  "merge_bot_runner_event_positions",
   "pull_request_commit_read_heads",
 ];
 
