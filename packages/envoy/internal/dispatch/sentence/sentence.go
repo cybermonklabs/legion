@@ -222,7 +222,7 @@ func cut(codeMasked string, within span) []span {
 			if word < 0 {
 				word = index
 			}
-			if start < 0 {
+			if start < 0 && !text.Unseen(char) {
 				start = index
 			}
 			letters = letters || unicode.IsLetter(char)
@@ -242,7 +242,7 @@ func cut(codeMasked string, within span) []span {
 	case start < 0:
 	case !letters && len(found) > 0:
 		found[len(found)-1].to = last
-	case seen(codeMasked[start:last]):
+	default:
 		found = append(found, span{start, last})
 	}
 	return found

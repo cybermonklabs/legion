@@ -46,7 +46,7 @@
     "text": ["Bo reads. ", "\u200b", " Ana rests."],
     "with": "",
     "card": ["Bo reads. ", " Ana rests."],
-    "command": "Ana rests."
+    "command": "Bo reads.  Ana rests."
   },
   {
     "name": "a zero-width space stands behind the full stop of the changed sentence",
@@ -54,6 +54,13 @@
     "with": "New",
     "card": ["", ".\u200b"],
     "command": "New.\u200b"
+  },
+  {
+    "name": "a sentence goes and leaves a zero-width space behind",
+    "text": ["", "One.", "\u200b Two. Three."],
+    "with": "",
+    "card": ["", "\u200b"],
+    "command": ""
   },
   {
     "name": "a space between two sentences was inserted",
