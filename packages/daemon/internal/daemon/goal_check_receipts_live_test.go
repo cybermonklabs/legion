@@ -94,7 +94,7 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 				if op.HasError || op.Error != "" || len(taskCalls) == 0 {
 					continue
 				}
-				if !yield(goalLiveToolEvent{call: taskCalls[0]}) {
+				if !yield(goalLiveToolEvent{call: taskCalls[0], launched: true}) {
 					return false
 				}
 				taskCalls = taskCalls[1:]
@@ -104,7 +104,7 @@ func goalLiveEvalEvents(cells []goalLiveEvalCell, yield func(goalLiveToolEvent) 
 				}
 				agents[op.ID] = true
 				call := sessionsCall{name: "task", args: map[string]any{"name": op.ID, "agent": op.Agent}}
-				if !yield(goalLiveToolEvent{call: call}) {
+				if !yield(goalLiveToolEvent{call: call, launched: true}) {
 					return false
 				}
 			case "run":
@@ -180,7 +180,7 @@ func goalLiveWaitRead(call sessionsCall, result, displayed string) (goalLiveTool
 		return goalLiveToolEvent{}, false
 	}
 	result = strings.TrimSuffix(result, "\n\nRan in a copy of the busy session shell; changes here won't persist.")
-	if body := strings.TrimRight(result, "\n"); body == "" || !strings.Contains(displayed, body) {
+	if body := strings.TrimRight(result, "\n"); body == "" || !goalLiveShown(displayed, body) {
 		return goalLiveToolEvent{}, false
 	}
 	return goalLiveToolEvent{call: call, argv: strings.Fields(command), result: result, answered: true}, true
@@ -921,6 +921,27 @@ func TestGoalLiveWaitReadsOnlyCompletedBashJobs(t *testing.T) {
 	}
 	if reads != 1 {
 		t.Fatalf("found %d completed reads, want the child plan read alone", reads)
+	}
+}
+
+func TestGoalLiveWaitReadNeedsWholeResultLines(t *testing.T) {
+	t.Parallel()
+	call := sessionsCall{name: "bash", args: map[string]any{"command": "git show 4f1c2e9:report_export.py"}}
+	const result = "first line\nlast line\n"
+	for _, tc := range []struct {
+		name, displayed string
+		want            bool
+	}{
+		{"the result, then the next job", "first line\nlast line\nnext job", true},
+		{"the result at the end", "# bg_3\nfirst line\nlast line", true},
+		{"the last line goes on", "first line\nlast line altered", false},
+		{"the first line follows other text", "altered first line\nlast line\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := goalLiveWaitRead(call, result, tc.displayed); ok != tc.want {
+				t.Fatalf("wait read counted %t, want %t", ok, tc.want)
+			}
+		})
 	}
 }
 
