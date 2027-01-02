@@ -65,7 +65,9 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, key := testnats.User(t)
+	at(t, "after: seed, key := testnats.User(t)")
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", Target: "../../internal/testnats/cmd/hubprocess"})
+	at(t, "line 4")
 	hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, address string) string { return address },
 		testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s := &reachStand{
@@ -73,26 +75,37 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 		makers:    map[string]*nats.Conn{}, passes: make(chan native.RolePassRequest, 8),
 		transports: map[string]string{"TCP": hubs[0].URL(), "WebSocket": hubs[0].WebSocketURL()},
 	}
+	at(t, "after: }")
 	for _, hub := range hubs {
 		s.todays = append(s.todays, hub.URL())
 	}
+	at(t, "after: }")
 	s.sessions = s.todays
+	at(t, "after: s.sessions = s.todays")
 	s.signsInMaker(t, "", hubs[0].URL(), seed)
+	at(t, "line 16")
 	settings := []string{offersNative, startsOnNative}
 	if onNewServers {
 		s.startsNewServers(t, keys)
 		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
 	}
+	at(t, "after: }")
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
+	at(t, "line 22")
 	s.env = append(s.env, fmt.Sprintf("BROKER_NATS_SERVICES=fanout/-/*=%[1]s fanout-answer/-/*=%[1]s catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s role-service/-/*=%[2]s",
 		programAccount(config.NATSFanout), programAccount(config.NATSRoleService)))
 	s.token = filepath.Join(t.TempDir(), "token")
+	at(t, "line 25")
 	if err := os.WriteFile(s.token, []byte(s.platformToken(t, programAccount(config.NATSFanout))), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	at(t, "after: }")
 	s.makesReachStores(t)
+	at(t, "after: s.makesReachStores(t)")
 	s.start(t, settings)
+	at(t, "after: s.start(t, settings)")
 	s.startsPrograms(t)
+	at(t, "after: s.startsPrograms(t)")
 	return s
 }
 
@@ -167,35 +180,45 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		}
 		made = append(made, declared)
 	}
+	at(t, "makesReachStores line 19")
 	for _, stream := range made {
 		stream.MaxBytes = -1
 		testnats.CreateStreamOn(t, s.maker(stream.Name), stream)
 	}
+	at(t, "makesReachStores line 23")
 
 	log, err := bus.ConnectOwningStream(s.todays, bus.WithReplicas(3), bus.WithCredential(testnats.SeedOption(t, s.makerSeed), nil))
 	if err != nil {
 		t.Fatalf("make the log as the listener does: %v", err)
 	}
+	at(t, "makesReachStores line 28")
 	log.Close()
+	at(t, "makesReachStores line 29")
 	ctx, todays := testwait.Context(t), jetStreamOf(t, s.makers[""])
 	info, err := todays.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, "makesReachStores line 34")
 	logged := fanouttest.LogStream(info.Config)
 	testnats.UpdateStream(t, todays, logged)
+	at(t, "makesReachStores line 36")
 	for _, reader := range topology.FanoutReaders() {
 		if _, err := jetStreamOf(t, s.maker(reader.Stream)).AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
 			t.Fatalf("make the reader %s: %v", reader.Consumer.Config.Durable, err)
 		}
 	}
+	at(t, "makesReachStores line 41")
 	now := time.Now()
 	record, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, "makesReachStores line 46")
 	s.puts(t, native.PresenceBucket, native.ReadServiceKey, record)
+	at(t, "makesReachStores line 47")
 	s.puts(t, topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(now.UTC().Format(time.RFC3339)))
+	at(t, "makesReachStores line 48")
 }
 
 func (s *reachStand) puts(t *testing.T, bucket, key string, value []byte) {
@@ -224,11 +247,16 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 	if s.native != nil {
 		values.NativeURLs, reads.NativeNATSURLs = s.sessions, s.sessions
 	}
+	at(t, "startsPrograms line 13")
 	fanout := service.New(values, logger, clock.Real(), service.Copying(values))
 	fanout.Hook(service.Hooks{})
+	at(t, "startsPrograms line 15")
 	runs(t, "fan-out", fanout)
+	at(t, "startsPrograms line 16")
 	s.comparesLists(t)
+	at(t, "startsPrograms line 17")
 	runs(t, "the read service", catchup.New(reads, logger, clock.Real()))
+	at(t, "startsPrograms line 18")
 
 	roles := s.requireIn(t, s.sessions[0], program{kind: config.NATSRoleService, user: natscred.RoleServiceUser, inbox: natsgrant.RoleServiceInbox})
 	sends := server.NewSends(metrics.New())
@@ -236,12 +264,14 @@ func (s *reachStand) startsPrograms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	at(t, "startsPrograms line 25")
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
 		defer cancel()
 		_ = endpoint.Stop(ctx)
 	})
 	s.takesPasses(t)
+	at(t, "startsPrograms line 31")
 	flushAll(t, roles)
 }
 
@@ -411,6 +441,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 	}
 	t.Cleanup(p.library.Close)
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
+	at(t, "joined "+name)
 	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
 	return p
 }
@@ -483,3 +514,7 @@ func (p *reachSession) asksReadService(t *testing.T, verb, requestID string, bod
 	}
 	return p.asks(t, subject, replies, requestID, body)
 }
+
+var began = time.Now()
+
+func at(t *testing.T, what string) { t.Logf("AT %6.2f %s", time.Since(began).Seconds(), what) }

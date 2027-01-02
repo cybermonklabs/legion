@@ -107,6 +107,7 @@ func TestASessionReachesItsOwnMailAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newReachStand(t, onNewServers)
+			t.Error("AT the end")
 			for transport, address := range s.transports {
 				t.Run(transport, func(t *testing.T) { s.requireOwnMailAlone(t, strings.ToLower(transport), address) })
 			}
