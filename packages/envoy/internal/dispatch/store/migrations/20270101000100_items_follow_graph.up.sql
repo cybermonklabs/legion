@@ -24,7 +24,7 @@ create trigger item_fill before insert on public.comments
   for each row when (new.author is null or new.created_at is null)
   execute function public.comments_fill();
 create constraint trigger item_guard_insert after insert on public.comments
-  deferrable initially deferred for each row
+  deferrable initially immediate for each row
   execute function public.comments_guard();
 create constraint trigger item_guard_update after update on public.comments
   deferrable initially deferred for each row
