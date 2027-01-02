@@ -15,7 +15,7 @@
   "Approval": ["GET /api/v2/artifacts/{id}"],
   "ApprovedVersionBefore": ["GET /api/v2/artifacts/{id}/reviews"],
   "Artifacts": ["GET /api/v2/issues/{key}/artifacts"],
-  "IssuePullRequests": ["GET /api/v2/issues/{key}/pull-requests"],
+  "IssuePullRequests": ["GET /api/v2/issues/{key}"],
   "Ask": ["GET /api/v2/asks/{id}"],
   "AskThread": ["GET /api/v2/asks/{id}"],
   "CheckProjectRead": ["GET /api/v2/projects/{key}/legion/daemon"],

@@ -744,8 +744,9 @@ var fieldExceptions = map[exception]map[string][]string{
 		},
 	},
 	brought: {
-		"blocks": {"ArtifactVersionText blocks"},
-		"thread": {"AskReadV2 thread"},
+		"blocks":        {"ArtifactVersionText blocks"},
+		"pull_requests": {"IssueReadV2 pull_requests"},
+		"thread":        {"AskReadV2 thread"},
 	},
 	leftOut: {
 		"Dispatch leaves out an empty value": {
@@ -887,6 +888,7 @@ var ownStructs = map[string][]string{
 		"unnamed CreateCommentInput",
 		"unnamed DirectReplyInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
+		"unnamed IssueReadV2",
 		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
@@ -908,6 +910,7 @@ var ownStructs = map[string][]string{
 	besideActor: {
 		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
+		"dispatch.IssuePullRequest",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
 		"dispatch.RoleHolder",
@@ -958,7 +961,6 @@ var ownStructs = map[string][]string{
 		"dispatch.CloseState",
 		"dispatch.CloseVerification",
 		"dispatch.CloseVerificationDelivery",
-		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
 		"dispatch.PreparedPullAnswer",
@@ -973,7 +975,6 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskWorkflowImport",
 		"dispatch.TaskWorkflowImportReceipt",
 		"dispatch.WorkflowNotice",
-		"dispatch.issuePullRequestPage",
 		"dispatch.outageAnswer",
 		"dispatch.outageBody",
 		"dispatch.projectResponse",

@@ -85,46 +85,29 @@ func TestAWholeListThatMovesBetweenItsPagesMissesNoRow(t *testing.T) {
 	}
 }
 
-// TestIssuePullRequestsReadsOneRevisionOfTheList reads an issue's pull requests from pages that each
-// name the revision of the whole list they were cut from. A page of another revision than the first
-// page's makes the client read the list again, so it never joins a pull request's old state on one
-// page to a newer list on the next.
-func TestIssuePullRequestsReadsOneRevisionOfTheList(t *testing.T) {
-	closed := []IssuePullRequest{{Repo: "acme/widgets", Number: 1, State: "closed"}, {Repo: "acme/widgets", Number: 2, State: "closed"},
-		{Repo: "acme/widgets", Number: 3, State: "closed"}}
-	reopened := slices.Clone(closed)
-	reopened[0].State = "open"
+// TestIssuePullRequestsTakesNoAnswerWithoutTheList keeps an answer that names no list apart from one
+// that names an empty list, because the withdrawal of a defect goes through where nothing is open.
+func TestIssuePullRequestsTakesNoAnswerWithoutTheList(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		list     func(request int) ([]IssuePullRequest, string)
-		requests int
-		want     []IssuePullRequest
+		name, member string
+		want         []IssuePullRequest
 	}{
-		{name: "a list that stands still", requests: 2, want: closed, list: func(int) ([]IssuePullRequest, string) { return closed, "1" }},
-		{name: "a pull request on the first page reopened before the second page", requests: 4, want: reopened,
-			list: func(request int) ([]IssuePullRequest, string) {
-				if request == 1 {
-					return closed, "1"
-				}
-				return reopened, "2"
-			}},
-		{name: "a list whose revision moves before every page", requests: 2 * listWalks,
-			list: func(request int) ([]IssuePullRequest, string) { return closed, strconv.Itoa(request) }},
+		{name: "no list", member: ``},
+		{name: "null", member: `, "pull_requests": null`},
+		{name: "an empty list", member: `, "pull_requests": []`, want: []IssuePullRequest{}},
+		{name: "one open and one closed", want: []IssuePullRequest{{Repo: "acme/widgets", Number: 1, State: "open"}, {Repo: "acme/gears", Number: 2, State: "closed"}},
+			member: `, "pull_requests": [{"repo": "acme/widgets", "number": 1, "state": "open"}, {"repo": "acme/gears", "number": 2, "state": "closed"}]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requests := 0
+			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
-				rows, revision := tc.list(requests)
-				offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-				from := min(offset, len(rows))
-				writeJSON(t, w, map[string]any{"items": rows[from:min(from+2, len(rows))], "total": len(rows), "limit": 2, "offset": offset,
-					"revision": revision})
+				asked = append(asked, r.Method+" "+r.URL.String())
+				_, _ = w.Write([]byte(`{"key": "ACME-1"` + tc.member + `}`))
 			}))
 			defer server.Close()
 			read, err := New(server.URL, dispatchtest.Contract, nil).IssuePullRequests(context.Background(), "ACME-1")
-			if requests != tc.requests {
-				t.Errorf("the client sent %d requests, want %d", requests, tc.requests)
+			if want := []string{"GET /api/v2/issues/ACME-1?exclude=artifacts&include=pull_requests"}; !slices.Equal(asked, want) {
+				t.Errorf("the client asked %q, want %q", asked, want)
 			}
 			var failure *readFailure
 			switch {
@@ -132,8 +115,8 @@ func TestIssuePullRequestsReadsOneRevisionOfTheList(t *testing.T) {
 				if !errors.As(err, &failure) || read != nil {
 					t.Errorf("the list is %+v, %v; want a failed read", read, err)
 				}
-			case err != nil || !slices.Equal(read, tc.want):
-				t.Errorf("the list is %+v, %v; want %+v, one revision of it", read, err, tc.want)
+			case err != nil || read == nil || !slices.Equal(read, tc.want):
+				t.Errorf("the list is %+v, %v; want %+v", read, err, tc.want)
 			}
 		})
 	}

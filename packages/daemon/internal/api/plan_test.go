@@ -116,9 +116,9 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	issue, operation, _ := strings.Cut(path, "/")
 	id, plans := strings.CutPrefix(operation, "plans/")
 	act := r.Method + " " + version + " " + operation
-	reads, lists := act == "GET internal workflow", act == "GET v2 pull-requests"
+	reads, lists := act == "GET internal workflow", act == "GET v2 " && r.URL.Query().Get("include") == "pull_requests"
 	if !reads && !lists && (!plans || r.Method != http.MethodPut || version != "v2") {
-		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL)
 	}
 	var answer any
 	var err error
@@ -131,7 +131,7 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 		snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Plan = issue, claim.ProjectOfKey(issue), shown.Status, d.recorder.taskPlans[issue]
 		answer = snapshot
 	case lists:
-		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
+		answer = map[string]any{"pull_requests": append([]dispatch.IssuePullRequest{}, d.recorder.creditedPulls(issue)...)}
 	default:
 		var write dispatch.TaskPlanWrite
 		defer r.Body.Close()

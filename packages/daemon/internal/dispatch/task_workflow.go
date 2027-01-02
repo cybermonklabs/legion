@@ -609,18 +609,21 @@ type IssuePullRequest struct {
 
 // IssuePullRequests reads every pull request Dispatch credits to the issue, closed ones included.
 // It names a pull request attributed to the issue that no task names yet, which the workflow
-// snapshot leaves out. Each page names the revision of the whole list it was cut from, and the
-// read starts again when a page names another revision than the first page did.
+// snapshot leaves out. An answer without the list is a failed read: as an empty list it would say
+// that nothing of the issue is open.
 func (c *HTTPClient) IssuePullRequests(ctx context.Context, issue string) ([]IssuePullRequest, error) {
-	path := workflowIssuePath(issue) + "/pull-requests"
-	for range listWalks {
-		pulls, whole, err := c.issuePullRequestPages(ctx, path)
-		if err != nil || whole {
-			return pulls, err
-		}
+	path := IssueRowPath(issue) + "&include=pull_requests"
+	var response struct {
+		PullRequests []IssuePullRequest `json:"pull_requests"`
 	}
-	return nil, failedRead(path, "the list changed while its pages were read",
-		fmt.Errorf("read the Dispatch list %s: its revision changed between two of its pages in each of %d reads", path, listWalks))
+	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
+		return nil, err
+	}
+	if response.PullRequests == nil {
+		return nil, failedRead(path, "the response holds no pull_requests",
+			fmt.Errorf("Dispatch's answer of GET %s holds no pull_requests", path))
+	}
+	return response.PullRequests, nil
 }
 
 type legacyTaskTakeKey struct{}

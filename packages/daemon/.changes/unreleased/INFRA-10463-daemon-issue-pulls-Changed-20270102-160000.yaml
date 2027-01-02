@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon reads the pull requests of an issue with `GET /api/v2/issues/{key}?exclude=artifacts&include=pull_requests`, in one answer, where it read the pages of a list before.
+  It needs a Dispatch that answers `include=pull_requests`.
+  At an older Dispatch the withdrawal of an `unmerged_head` reason is refused with `DISPATCH_READ_FAILED`, and nothing is withdrawn.
+time: 2027-01-02T16:00:00Z
+custom:
+  Issue: INFRA-10463
