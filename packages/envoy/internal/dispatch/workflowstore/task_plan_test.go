@@ -436,8 +436,9 @@ func heldOrNone[T any](value *T) any {
 // TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked checks the attempts that
 // a selected plan version replaces. A change of a task's role, type or model gives its current
 // attempt, where no launch bound a session, a new attempt under the new definition after it, and
-// the replaced attempt keeps its launch. A change of the text alone, an attempt whose launch bound a
-// session, a replay of the version and a first selection keep the attempt.
+// the replaced attempt keeps its launch, whose later confirmation Dispatch refuses, so the daemon
+// that confirms it right before its process starts starts none. A change of the text alone, an
+// attempt whose launch bound a session, a replay of the version and a first selection keep the attempt.
 func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -485,6 +486,7 @@ func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t
 	}
 	v1 := selectVersion(nil, 1, first)
 	refused := make(map[string]string, len(cases))
+	bindings := make(map[string]string, len(cases))
 	for i, tc := range cases {
 		var run string
 		if err := tx.QueryRow(ctx, `with attempt as (
@@ -496,6 +498,7 @@ func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t
 			t.Fatal(err)
 		}
 		refused[tc.id] = run
+		bindings[tc.id] = uuid.NewString()
 		if !tc.launched {
 			continue
 		}
@@ -505,7 +508,7 @@ func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t
 		}
 		if _, err := tx.Exec(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, gen_random_uuid())`, issue, run, session); err != nil {
+			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, $4::uuid)`, issue, run, session, bindings[tc.id]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -554,10 +557,18 @@ func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t
 				tc.id, got, refused[tc.id], second[i].Role, second[i].Model, second[i].Type)
 			continue
 		}
-		if old, next := w.Attempt(refused[tc.id]), w.Attempt(got.attempt); old == nil || old.Current || next == nil || !next.Current ||
+		old, next := w.Attempt(refused[tc.id]), w.Attempt(got.attempt)
+		if old == nil || old.Current || next == nil || !next.Current ||
 			next.Previous != old.ID || len(next.Launches) != 0 || next.PlanVersion != 2 {
 			t.Errorf("%s: the workflow shows the first attempt %+v and the new attempt %+v, want the new one current with no launch under version 2",
 				tc.id, old, next)
+			continue
+		}
+		if tc.launched {
+			late := RunLaunch{Run: old.ID, Number: 1, Session: "late-session", BindingID: bindings[tc.id]}
+			if _, err := w.ConfirmTaskLaunch(ctx, tx, old, late, LaunchTurn{Number: 1, First: true}, nil, false); !errors.Is(err, ErrTaskStale) {
+				t.Errorf("%s: the confirmation of the replaced attempt's unbound launch answered %v, want %v", tc.id, err, ErrTaskStale)
+			}
 		}
 	}
 	selectVersion(v2, 2, second)
