@@ -90,6 +90,15 @@ export async function withAnimationFramesHeld(
   }
 }
 
+export async function armScrollEnd(scroller: Locator): Promise<() => Promise<void>> {
+  const armed = await scroller.evaluateHandle((element) => {
+    const ended = Promise.withResolvers<void>();
+    element.addEventListener("scrollend", () => ended.resolve(), { once: true });
+    return { ended: ended.promise };
+  });
+  return () => armed.evaluate((scroll) => scroll.ended);
+}
+
 export function settledScrollTop(target: Locator | Page, stillFrames = 10): Promise<number> {
   return settledScrollProperty(target, "scrollTop", stillFrames);
 }

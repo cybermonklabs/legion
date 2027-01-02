@@ -34,7 +34,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
-import { nextFrames } from "./frames";
+import { armScrollEnd, nextFrames } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
@@ -1016,8 +1016,10 @@ test.describe("margin ask reads", () => {
     await margin.getByRole("heading", { name: "Needs you" }).click();
     await capture.expectNoWholeRead("paging the desktop list read the issue's asks", async () => {
       await expect(page.locator("body")).toBeFocused();
+      const ended = await armScrollEnd(margin);
       await page.keyboard.press("PageDown");
       await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+      await ended();
     });
     await margin.evaluate((box) => {
       box.scrollTop = 0;
