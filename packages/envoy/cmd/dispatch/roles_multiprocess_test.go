@@ -576,6 +576,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobTextLinksCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null from table_copies where copy = 'text_links'`)},
 	{job: jobTextEditionsCopy, check: workerAloneSQL(`select copied_at is not null and compared_at is not null from table_copies where copy = 'text_editions'`)},
+	{job: jobLinkFactsDeletion, check: workerAloneSQL(`select copied_at is not null from table_copies where copy = 'link_facts_deletion'`)},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
 	{job: jobAccessLosses, seed: (*workerAloneRig).seedAccessLoss, check: (*workerAloneRig).checkAccessLoss},

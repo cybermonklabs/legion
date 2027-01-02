@@ -171,6 +171,9 @@ func (startup *startupState) startStoreLoops() {
 	startup.startTableCopy(jobTextEditionsCopy, func() {
 		database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
 	})
+	startup.startTableCopy(jobLinkFactsDeletion, func() {
+		refs.NewLinkFacts(database, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
+	})
 	runner.startJob(jobRecipientsCatchUp, func() {
 		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 	})

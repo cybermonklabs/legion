@@ -86,6 +86,7 @@ const (
 	jobRefsFormsReconciliation
 	jobTextLinksCopy
 	jobTextEditionsCopy
+	jobLinkFactsDeletion
 	jobIssueAskRepair
 	jobGitHubReadsCopy
 	jobWebhookRedelivery
@@ -193,6 +194,7 @@ var jobs = [...]struct {
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobTextLinksCopy:                  {"text links copy", workerRole, nil, nil},
 	jobTextEditionsCopy:               {"text editions copy", workerRole, nil, nil},
+	jobLinkFactsDeletion:              {"link facts deletion", workerRole, nil, nil},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
