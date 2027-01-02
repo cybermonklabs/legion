@@ -57,13 +57,15 @@ func TestARequestsWriteReachesAClosedTableThroughAFunctionOfItsOwner(t *testing.
 				queueExec(t, tx, "reset role")
 				var changed []string
 				after := owed(tx)
-				for _, row := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(before, after)))) {
-					switch {
-					case !slices.Contains(before, row):
-						changed = append(changed, "+"+row)
-					case !slices.Contains(after, row):
+				for _, row := range before {
+					if kept := slices.Index(after, row); kept >= 0 {
+						after = slices.Delete(after, kept, kept+1)
+					} else {
 						changed = append(changed, "-"+row)
 					}
+				}
+				for _, row := range after {
+					changed = append(changed, "+"+row)
 				}
 				if !slices.Equal(changed, []string{test.stored}) {
 					t.Errorf("the write changes %q in the closed tables, want %q", changed, test.stored)
