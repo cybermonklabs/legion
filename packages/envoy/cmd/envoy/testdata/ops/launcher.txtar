@@ -33,8 +33,8 @@ stderr 'not now'
 fake-expect socket socket-expect.json
 
 # The whole send line, with the message on stdin. The body names the socket's session as
-# source_session, and the request carries that session's login. A 200 answer exits 0; a 202
-# (stored, not taken) exits 1 (spec 376, session-send.txtar).
+# source_session, and the request carries that session's login. A 200 answer exits 0, and so
+# does a 202 (stored, not taken; session-send.txtar).
 fake-mark listener
 stdin question.txt
 exec $CLI_BINARY session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file - --in-reply-to m1 --urgency high --expects-reply false --idempotency-key k1

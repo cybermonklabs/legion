@@ -29,10 +29,9 @@ fake-request-gaps failed POST /v1/messages/send 125 300
 
 fake-start timeout ENVOY_URL
 fake-route timeout POST /v1/messages/send timeout.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-408 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-408 --json
+cmp stdout kept.json
+! stderr '(?s).'
 fake-count timeout POST /v1/messages/send 2
 fake-field timeout POST /v1/messages/send /idempotency_key same
 fake-request-gaps timeout POST /v1/messages/send 125 300
@@ -55,7 +54,7 @@ fake-request-gaps publish POST /v1/messages/publish 125 300
 -- timeout.json --
 {"error":"request timeout"}
 -- kept.json --
-{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+{"event_id":"e-4","source":"agent","source_event_id":"","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","dedupe_key":"agent-send:7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0:key-408","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","kept":true,"kept_until":1798894800000}
 -- published-dropped.route --
 [{"drop":true},{"body_file":"published.json"}]
 -- body.txt --

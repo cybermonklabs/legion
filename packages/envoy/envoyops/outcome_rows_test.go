@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func writeJSON(t *testing.T, path string, value any) {
@@ -29,7 +30,32 @@ func writeJSON(t *testing.T, path string, value any) {
 }
 
 func keptFor(recipient string) listenerclienttest.Answer {
-	return listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{"event_id":"e-kept","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"` + recipient + `","kept":true,"kept_until":1}`}
+	body, _ := json.Marshal(listenerwire.KeptSendResponse{Envelope: listenerwire.Envelope{EventID: "e-kept-" + recipient, Source: "agent"}, Recipient: recipient, Kept: true, KeptUntil: 1})
+	return listenerclienttest.Answer{Status: http.StatusAccepted, Body: string(body)}
+}
+
+func wantBroadcastSteps(t *testing.T, c *run, want map[string][]string) {
+	t.Helper()
+	data, err := json.Marshal(c.value)
+	var steps map[string][]struct {
+		Session string          `json:"session_id"`
+		Answer  json.RawMessage `json:"answer"`
+	}
+	if err != nil || json.Unmarshal(data, &steps) != nil {
+		t.Fatalf("result %s (%v) is no broadcast result", data, err)
+	}
+	for _, list := range []string{"sent", "stored", "failed"} {
+		var got []string
+		for _, step := range steps[list] {
+			got = append(got, step.Session)
+			if list == "stored" && string(step.Answer) != keptFor(step.Session).Body {
+				t.Errorf("stored step %s answer %s; want the listener's bytes %s", step.Session, step.Answer, keptFor(step.Session).Body)
+			}
+		}
+		if !slices.Equal(got, want[list]) {
+			t.Errorf("%s steps %v; want %v (result %s)", list, got, want[list], data)
+		}
+	}
 }
 
 func standalone(c *run) { c.r.Env["ENVOY_TOKEN"] = "tok-standalone" }
@@ -95,6 +121,27 @@ func outcomeRows() []permitRow {
 					t.Errorf("steps %+v; want yes, no, yes", p.Steps)
 				}
 				wantWords(t, p.Detail, recipientX, "stored", recipientY, "failed", recipientZ, "sent")
+				wantBroadcastSteps(t, c, map[string][]string{"sent": {recipientZ}, "stored": {recipientX}, "failed": {recipientY}})
+			},
+		},
+		{id: "A42/all-stored", kind: kindNone,
+			setup: func(c *run) {
+				standalone(c)
+				c.r.Listener.Script(http.MethodPost, "/v1/messages/send", keptFor(recipientX), keptFor(recipientY), keptFor(recipientZ))
+			},
+			do: broadcastAll, want: permitWant{exit: 0, sends: 3},
+			check: func(t *testing.T, c *run) {
+				wantBroadcastSteps(t, c, map[string][]string{"stored": {recipientX, recipientY, recipientZ}})
+			},
+		},
+		{id: "A42/sent-and-stored", kind: kindNone,
+			setup: func(c *run) {
+				standalone(c)
+				c.r.Listener.Script(http.MethodPost, "/v1/messages/send", keptFor(recipientX), listenerclienttest.Answer{Receipt: true}, keptFor(recipientZ))
+			},
+			do: broadcastAll, want: permitWant{exit: 0, sends: 3},
+			check: func(t *testing.T, c *run) {
+				wantBroadcastSteps(t, c, map[string][]string{"sent": {recipientY}, "stored": {recipientX, recipientZ}})
 			},
 		},
 		{id: "A42/all-accepted", kind: kindNone, setup: standalone, do: broadcastAll, want: permitWant{exit: 0, sends: 3}},

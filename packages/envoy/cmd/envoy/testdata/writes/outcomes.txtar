@@ -1,6 +1,6 @@
-# c-writes part (6) on the standalone path and on each socket kind: a 202 answer exits 1 and says
-# that the message is stored (KEPT, applied yes); a refusal before storage exits 1 and says that
-# nothing is stored (applied no); a key-taken 409 exits 1, and so does a 2xx answer that names the
+# c-writes part (6) on the standalone path and on each socket kind: a 202 answer exits 0 and says
+# that the message is stored and that no live session took it; a refusal before storage exits 1
+# and says that nothing is stored (applied no); a key-taken 409 exits 1, and so does a 2xx answer that names the
 # key's other message; role view of a role with no live holder says so.
 [socket] env ENVOY_TEST_ANCESTRY=omp
 [!socket] env ENVOY_TEST_ANCESTRY=timer
@@ -12,10 +12,9 @@ env ENVOY_MACHINE_ID=machine-1
 
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send kept.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
-! stdout '(?s).'
-stderr '^KEPT: '
-stderr 'Applied: yes'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
+stdout '^Stored e-4 for 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: no live session took it, and the listener keeps it until 2027-01-02T13:00:00Z$'
+! stderr '(?s).'
 
 fake-route listener POST /v1/messages/send refused.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2
@@ -44,7 +43,7 @@ stderr 'The role example-lead has no live holder'
 -- kept.route --
 [{"status":202,"body_file":"kept.json"}]
 -- kept.json --
-{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+{"event_id":"e-4","source":"agent","source_event_id":"","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","dedupe_key":"agent-send:7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0:key-1","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","kept":true,"kept_until":1798894800000}
 -- refused.route --
 [{"status":400,"body_file":"refused.json"}]
 -- refused.json --

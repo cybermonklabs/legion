@@ -834,9 +834,9 @@ func TestAKeptOrTakenWriteReturnsTheListenersAnswer(t *testing.T) {
 		name, route, code, answer string
 		status                    int
 	}{
-		{"send kept", "/v1/messages/send", "KEPT", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"kept","kept_until":99}`, http.StatusAccepted},
+		{"send kept", "/v1/messages/send", "KEPT", `{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","issued_at":1,"payload_summary":"","trace_id":"","recipient":"` + sessionB + `","kept":true,"kept_until":99}`, http.StatusAccepted},
 		{"send key taken", "/v1/messages/send", "KEY_TAKEN", taken, http.StatusOK},
-		{"publish kept", "/v1/messages/publish", "KEPT", `{"event_id":"e-1","holder":"` + sessionB + `","recipients":0}`, http.StatusAccepted},
+		{"publish kept", "/v1/messages/publish", "KEPT", `{"event_id":"e-1","source":"agent","source_event_id":"","topic":"notifications.role.example","dedupe_key":"","issued_at":1,"payload_summary":"","trace_id":"","kept":true,"kept_reason":"unclaimed","kept_until":99}`, http.StatusAccepted},
 		{"publish key taken", "/v1/messages/publish", "KEY_TAKEN", taken, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,8 +2,9 @@
 # whole matching array (no limit, no page token, no total); a send keys each recipient
 # from the invocation id and sends the bytes the file held at the start; a failed step exits 1
 # with every step in the problem; an unknown step exits 75 and names each unknown step's key and
-# the session send that recovers it; a step whose 2xx answer names no event_id (answer_lost) exits
-# 1 and names its key and the session send that recovers it; the invocation id refusal;
+# the session send that recovers it; a step answered 202 is stored, not failed: each step sent or
+# stored exits 0 and the text counts the stored steps apart, and a stored step beside a failed one
+# still exits 1; the invocation id refusal;
 # --idempotency-key is no flag here; an empty --machine is refused before any request;
 # --subagents is a flag of session list alone; an inline body in an agent session is refused
 # before the dry run reads anything.
@@ -61,13 +62,26 @@ stderr '^Step 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: applied unknown \(key 549848
 stderr 'envoy session send 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f --idempotency-key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d'
 stderr 'envoy session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --idempotency-key 54984824-4698-58c1-8211-4f252df87bac'
 
-fake-route listener POST /v1/messages/send no-receipt-then-sent.route
+fake-route listener POST /v1/messages/send kept-then-sent.route
+envoy-exit 0 session broadcast --message hello --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e
+stdout '^Stored for 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f \(key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d\): no live session took it$'
+stdout '^Sent to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 '
+stdout '^Sent 1 and stored 1 of 2 sessions\.$'
+! stderr '(?s).'
+
+fake-route listener POST /v1/messages/send kept.route
+envoy-exit 0 session broadcast --message hello --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e --json
+stdout '"sent":\[\]'
+stdout '"stored":\[\{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","answer":\{"event_id":"e-4",'
+stdout '"failed":\[\]'
+! stderr '(?s).'
+
+fake-route listener POST /v1/messages/send kept-then-refused.route
 envoy-exit 1 session broadcast --message hello --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e
 ! stdout '(?s).'
-! stderr 'Applied: unknown'
-stderr '^Step 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: applied yes \(key 54984824-4698-58c1-8211-4f252df87bac\)$'
 stderr '^Step 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f: applied yes \(key 0d5db34e-498b-5c79-90c5-d05ccd69cf5d\)$'
-stderr '5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f: stored, not delivered yet \(KEPT\)'
+stderr '^Step 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: applied no \(key 54984824-4698-58c1-8211-4f252df87bac\)$'
+stderr '5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f: stored, not delivered yet'
 ! stderr 'envoy session send'
 
 envoy-exit 2 session broadcast --message hello --invocation-id not-a-uuid
@@ -121,10 +135,14 @@ the bytes at the start
 [{"status":503,"body_file":"busy.json"}]
 -- busy.json --
 {"error":"busy"}
--- no-receipt-then-sent.route --
-[{"status":202,"body_file":"no-receipt.json"},{"body_file":"sent.json"}]
--- no-receipt.json --
-{}
+-- kept-then-sent.route --
+[{"status":202,"body_file":"kept.json"},{"body_file":"sent.json"}]
+-- kept.route --
+[{"status":202,"body_file":"kept.json"}]
+-- kept-then-refused.route --
+[{"status":202,"body_file":"kept.json"},{"status":400,"body_file":"refused.json"}]
+-- kept.json --
+{"event_id":"e-4","source":"agent","source_event_id":"","topic":"notifications.agent.5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","dedupe_key":"agent-send:5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f:0d5db34e-498b-5c79-90c5-d05ccd69cf5d","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","recipient":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","kept":true,"kept_until":1798894800000}
 -- expect.json --
 [
   {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
@@ -140,6 +158,12 @@ the bytes at the start
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"54984824-4698-58c1-8211-4f252df87bac","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"GET","path":"/v1/sessions","query":{"machine":["machine-1"],"subagents":["false"],"untitled":["false"]}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"0d5db34e-498b-5c79-90c5-d05ccd69cf5d","target_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"}},

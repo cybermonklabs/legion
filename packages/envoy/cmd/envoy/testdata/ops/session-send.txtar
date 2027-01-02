@@ -1,6 +1,6 @@
-# session send: success in text, as the answer's bytes and with --fields; a kept message; an
-# unknown outcome; answers that are no receipt; the body and key refusals; --message inside an
-# agent session; and an agent session of unknown identity, which sends nothing.
+# session send: success in text, as the answer's bytes and with --fields; a stored message (202,
+# exit 0); an unknown outcome; answers that are no receipt; the body and key refusals; --message
+# inside an agent session; and an agent session of unknown identity, which sends nothing.
 env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send sent.route
@@ -29,14 +29,20 @@ envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello -
 stderr 'Available fields: format, event_id, '
 fake-idle listener
 
-# leaf: session send stderr
+# A 202 answer: the listener stored the message and no live session took it. The command exits 0,
+# --json prints the listener's bytes as they came, and the text says that the message is stored.
 fake-route listener POST /v1/messages/send kept.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-4 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-4"'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-4 --json
+cmp stdout kept.json
+! stderr '(?s).'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-12
+stdout '^Stored e-4 for 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0: no live session took it, and the listener keeps it until 2027-01-02T13:00:00Z$'
+! stderr '(?s).'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-13 --fields kept,kept_until
+stdout '^kept: true$'
+stdout '^kept_until: 1798894800000$'
 
+# leaf: session send stderr
 fake-route listener POST /v1/messages/send busy.route
 envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-5
 ! stdout '(?s).'
@@ -46,7 +52,7 @@ stderr 'Send it again with the same idempotency key'
 
 # A 200 answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
 # read does: the listener may hold the message and its answer was lost, and the key is named.
-# A 202 answer means the listener stored the message, whatever its body.
+# A 202 answer means the listener stored the message, whatever its body: exit 0 with its bytes.
 fake-route listener POST /v1/messages/send unreadable.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-7 --json
 ! stdout '(?s).'
@@ -55,20 +61,14 @@ stderr '"applied":"answer_lost"'
 stderr '"idempotency_key":"key-7"'
 
 fake-route listener POST /v1/messages/send empty-kept.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-8 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-8"'
-stderr '"status":202'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-8 --json
+cmp stdout empty.json
+! stderr '(?s).'
 
 fake-route listener POST /v1/messages/send null-kept.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-9 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-9"'
-stderr '"status":202'
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-9 --json
+cmp stdout null.json
+! stderr '(?s).'
 
 fake-route listener POST /v1/messages/send empty-sent.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-10 --json
@@ -112,7 +112,7 @@ second line
 -- kept.route --
 [{"status":202,"body_file":"kept.json"}]
 -- kept.json --
-{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+{"event_id":"e-4","source":"agent","source_event_id":"","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","dedupe_key":"agent-send:7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0:key-4","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","kept":true,"kept_until":1798894800000}
 -- busy.route --
 [{"status":503,"body_file":"busy.json"}]
 -- busy.json --
@@ -137,6 +137,8 @@ null
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-3","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-4","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-12","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-13","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
   {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-7","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},

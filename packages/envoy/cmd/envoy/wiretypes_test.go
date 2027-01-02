@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -605,4 +609,76 @@ func TestEnvoyBodiesAreWireTypes(t *testing.T) {
 			t.Errorf("go list -deps lists %s", dep)
 		}
 	}
+}
+
+// TestEachStoredAnswerOfTheScriptsIsTheListenersBytes: every 202 answer with an event_id that a
+// script's fake listener gives is the bytes the listener writes for a
+// listenerwire.KeptSendResponse or a listenerwire.PublishResponse, so none has a state member. A
+// 202 with no event_id is a broken answer on purpose and is left out.
+func TestEachStoredAnswerOfTheScriptsIsTheListenersBytes(t *testing.T) {
+	scripts, err := filepath.Glob(filepath.Join("testdata", "*", "*.txtar"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("scripts %v (%v): UNKNOWN", scripts, err)
+	}
+	found := 0
+	for _, script := range scripts {
+		files := scriptFiles(t, script)
+		for name, data := range files {
+			var answers []struct {
+				Status   int    `json:"status"`
+				BodyFile string `json:"body_file"`
+			}
+			if !strings.HasSuffix(name, ".route") || json.Unmarshal(data, &answers) != nil {
+				continue
+			}
+			for _, answer := range answers {
+				body := bytes.TrimSpace(files[answer.BodyFile])
+				var probe struct {
+					EventID string          `json:"event_id"`
+					State   json.RawMessage `json:"state"`
+				}
+				if answer.Status != http.StatusAccepted || json.Unmarshal(body, &probe) != nil || probe.EventID == "" {
+					continue
+				}
+				found++
+				if probe.State != nil || !listenerBytes[listenerwire.KeptSendResponse](body) && !listenerBytes[listenerwire.PublishResponse](body) {
+					t.Errorf("%s: the 202 answer %s of %s is not the listener's bytes of a KeptSendResponse or a PublishResponse", script, answer.BodyFile, name)
+				}
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no script answers 202 with an event_id: UNKNOWN")
+	}
+}
+
+func scriptFiles(t *testing.T, script string) map[string][]byte {
+	t.Helper()
+	data, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	name := ""
+	for line := range strings.Lines(string(data)) {
+		if rest, ok := strings.CutPrefix(line, "-- "); ok && strings.HasSuffix(strings.TrimSpace(rest), " --") {
+			name = strings.TrimSuffix(strings.TrimSpace(rest), " --")
+			continue
+		}
+		if name != "" {
+			files[name] = append(files[name], line...)
+		}
+	}
+	return files
+}
+
+func listenerBytes[T any](body []byte) bool {
+	var value T
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&value) != nil {
+		return false
+	}
+	again, err := json.Marshal(value)
+	return err == nil && bytes.Equal(again, body)
 }

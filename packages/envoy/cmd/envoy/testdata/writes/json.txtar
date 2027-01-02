@@ -1,6 +1,6 @@
-# c-writes part (8) on the standalone path and on each socket kind: on a success with --json,
-# stdout holds the listener's answer bytes; on each failure, stdout is empty and stderr holds one
-# RFC 9457 object.
+# c-writes part (8) on the standalone path and on each socket kind: on a success with --json, a
+# stored message's 202 included, stdout holds the listener's answer bytes; on each failure,
+# stdout is empty and stderr holds one RFC 9457 object.
 [socket] env ENVOY_TEST_ANCESTRY=omp
 [!socket] env ENVOY_TEST_ANCESTRY=timer
 env ENVOY_TEST_SOCKET_TIMEOUT=2s
@@ -19,8 +19,8 @@ envoy-exit 0 topic publish notifications.team.example --message-file body.txt --
 cmp stdout published.json
 
 fake-route listener POST /v1/messages/send kept.route
-envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
-problem-only
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+cmp stdout kept.json
 fake-route listener POST /v1/messages/send refused.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
 problem-only
@@ -33,7 +33,7 @@ problem-only
 -- kept.route --
 [{"status":202,"body_file":"kept.json"}]
 -- kept.json --
-{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+{"event_id":"e-4","source":"agent","source_event_id":"","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","dedupe_key":"agent-send:7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0:key-1","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","kept":true,"kept_until":1798894800000}
 -- refused.route --
 [{"status":400,"body_file":"refused.json"}]
 -- refused.json --

@@ -45,7 +45,8 @@ stderr '"idempotency_key":"key-4"'
 
 # A 200 answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
 # read does: the listener may hold the message and its answer was lost, and the key is named.
-# A 202 answer means the listener stored the message, whatever its body.
+# A 202 answer means the listener stored the message, whatever its body: exit 0, --json prints
+# the listener's bytes as they came, and the text says that the message is stored.
 fake-route listener POST /v1/messages/publish empty-sent.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-5 --json
 ! stdout '(?s).'
@@ -54,12 +55,9 @@ stderr '"applied":"answer_lost"'
 stderr '"idempotency_key":"key-5"'
 
 fake-route listener POST /v1/messages/publish empty-kept.route
-envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-6 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-6"'
-stderr '"status":202'
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-6 --json
+cmp stdout empty.json
+! stderr '(?s).'
 
 fake-route listener POST /v1/messages/publish null-sent.route
 envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-7 --json
@@ -69,20 +67,25 @@ stderr '"applied":"answer_lost"'
 stderr '"idempotency_key":"key-7"'
 
 fake-route listener POST /v1/messages/publish null-kept.route
-envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-8 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-8"'
-stderr '"status":202'
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-8 --json
+cmp stdout null.json
+! stderr '(?s).'
 
 fake-route listener POST /v1/messages/publish unkeyed-kept.route
-envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-9 --json
-! stdout '(?s).'
-stderr '"code":"KEPT"'
-stderr '"applied":"yes"'
-stderr '"idempotency_key":"key-9"'
-stderr '"status":202'
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-9 --json
+cmp stdout no-event.json
+! stderr '(?s).'
+
+fake-route listener POST /v1/messages/publish kept.route
+envoy-exit 0 topic publish notifications.role.example-lead --message hello --idempotency-key key-12 --json
+cmp stdout kept.json
+! stderr '(?s).'
+envoy-exit 0 topic publish notifications.role.example-lead --message hello --idempotency-key key-13
+stdout '^Stored e-5 for notifications.role.example-lead: no live session took it, and the listener keeps it until 2027-01-02T14:00:00Z$'
+! stderr '(?s).'
+fake-route listener POST /v1/messages/publish unkeyed-kept.route
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-14
+stdout '^Stored the message for notifications.team.example: no live session took it, and the listener keeps it$'
 
 envoy-exit 2 topic publish notifications.team.example --message hello --payload-json '{bad'
 stderr 'payload-json must contain valid JSON'
@@ -109,6 +112,10 @@ fake-expect listener expect.json
 [{"status":202,"body_file":"null.json"}]
 -- unkeyed-kept.route --
 [{"status":202,"body_file":"no-event.json"}]
+-- kept.route --
+[{"status":202,"body_file":"kept.json"}]
+-- kept.json --
+{"event_id":"e-5","source":"agent","source_event_id":"","topic":"notifications.role.example-lead","dedupe_key":"publish:key-12","issued_at":1798891200000,"payload_summary":"hello","trace_id":"","kept":true,"kept_reason":"unclaimed","kept_until":1798898400000}
 -- empty.json --
 {}
 -- null.json --
@@ -127,5 +134,8 @@ null
   {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-6","topic":"notifications.team.example"}},
   {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-7","topic":"notifications.team.example"}},
   {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-8","topic":"notifications.team.example"}},
-  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-9","topic":"notifications.team.example"}}
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-9","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-12","topic":"notifications.role.example-lead"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-13","topic":"notifications.role.example-lead"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-14","topic":"notifications.team.example"}}
 ]
