@@ -1233,7 +1233,8 @@ Each later file drops the objects of one busy table, and asks the catalog first,
 The last one drops the tables and the functions that are left, and `search_upkeep_enqueues`.
 
 **A database with content.**
-Where one of the older tables, columns or functions stands there, `refuseOlderUpkeep` (`older_upkeep.go`) refuses the run before its first migration, and names `legion-envoy-v102.0.0`.
+Where one of the older tables, columns or functions stands there, `refuseOlderUpkeep` (`older_upkeep.go`) refuses the run before its first migration.
+The message names the step of the upgrade to begin with: step 5, with `legion-envoy-v91.0.0`, where `search_upkeep_state.activated_at` holds no time, and otherwise step 6, with `legion-envoy-v102.0.0`, until both queries of step 6 answer true.
 The servers of that release remove the objects in the background, once search upkeep has taken over each waiting text and each failure, which some of the objects can hold alone.
 The guide says what to do ([The switch to search upkeep](../../../../../docs/site/src/content/docs/dispatch/server/search.md#the-switch-to-search-upkeep)).
 The refusal stands before the run and not in a file, because the migrations that wait before that file would already be applied.

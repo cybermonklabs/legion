@@ -90,7 +90,7 @@ else
   done
   if [[ -n "$upgrade_case" ]]; then
     [[ ("$cases" == upgrade || "$cases" == readers,upgrade) && -z "$control$history_input$archives" && "$seed" == writers ]] ||
-      refuse_input 'upgrade runs alone or after readers, with its two pinned writers'
+      refuse_input 'upgrade runs alone or beside readers, with its two pinned writers'
   fi
 fi
 if [[ -n "$history_input" && -z "$capture_early" ]]; then
@@ -158,8 +158,13 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
   combined_status=0
+  combined_runs=()
   for combined in readers upgrade; do
-    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
+    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" &
+    combined_runs+=("$!")
+  done
+  for combined_run in "${combined_runs[@]}"; do
+    wait "$combined_run" || combined_status=$?
   done
   exit "$combined_status"
 fi

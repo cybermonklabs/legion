@@ -110,16 +110,33 @@ func (s *processSlots) releaseLater(t testing.TB, forget func(), n int) func() {
 	return release
 }
 
+func (s *processSlots) holding(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holding := 0
+	for _, slots := range s.lineOf(name) {
+		holding += slots.reserved + slots.held
+	}
+	return holding
+}
+
+func (s *processSlots) refuseHeld(t testing.TB) {
+	t.Helper()
+	holding := s.holding(t.Name())
+	if holding == 0 {
+		return
+	}
+	if refused := requireRunsAlone(t); refused != nil {
+		t.Fatalf("%s opens a template that a Dispatch process builds while it, or a test above it, holds %d process slots, "+
+			"and other tests can run beside it (%v). The test that builds the template waits for a slot, so open it "+
+			"before the slots are reserved (dispatchSlots.reserve)", t.Name(), holding, refused)
+	}
+}
+
 func (s *processSlots) reserve(t testing.TB, n int) {
 	t.Helper()
 	name := t.Name()
-	s.mu.Lock()
-	line := s.lineOf(name)
-	holding := 0
-	for _, slots := range line {
-		holding += slots.reserved + slots.held
-	}
-	s.mu.Unlock()
+	holding := s.holding(name)
 	if holding > 0 {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
@@ -134,8 +151,8 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 			"lowered testlimits.MaxProcessesAtOnce's %d to %d: testlimits.FewestProcesses must cover "+
 			"these %d", name, n, err, testlimits.MaxProcessesAtOnce, s.pool.size, n)
 	}
-	own := line[0]
 	s.mu.Lock()
+	own := s.slotsOf(name)
 	own.reserved += n
 	s.mu.Unlock()
 	t.Cleanup(func() {
