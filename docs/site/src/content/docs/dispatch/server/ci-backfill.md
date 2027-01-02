@@ -42,15 +42,17 @@ As long as Dispatch does not answer from its record, `--needed` reads nothing an
 
 The run reads the installations of the GitHub App side by side, each at its own [pace](#the-pace).
 One that waits for its limit does not stop the other.
-In each installation a full run reads in this order, in each group from new to old:
+In each installation a full run reads four groups in this order:
 
 1. the heads of the open pull requests;
 
 2. for each open issue, the newest commit that it merged in each repository, which is the one that the issue's checks read: a pull request that the issue only links counts too;
 
-3. the heads of the other merged pull requests;
+3. the heads of the other merged pull requests, first those of open issues and then the rest;
 
 4. the former heads of the open pull requests.
+
+It reads each group from new to old, and in the third group each of its two parts.
 
 Once the first two groups are read in every installation, the run waits until the CI intake has applied the answers.
 Then it records the full backfill of the activation, which [`ci-lane serve`](/legion/dispatch/server/ci-lane/) asks for, and prints:
@@ -64,6 +66,8 @@ ci-backfill: head still not whole: <owner/name> <sha>: <reason> (needed by <KEY>
 
 `<m>` counts the commits that the record does not hold whole although the run read them.
 A check there reads unread after the switch, so the last line names each of them, why it is not whole, and the open issues that need it.
+An open issue needs the newest commit that it merged in each repository, and the head of each of its open pull requests.
+A commit that an open issue needs and for which GitHub holds no CI counts in `<m>` too, and has a line of its own: `ci-backfill: GitHub holds no CI for: <owner/name> <sha> (needed by <KEY>)`.
 To read one such commit again, or one that no group holds, use [`--head`](#reading-one-commit).
 
 An installation goes on with its other groups without waiting for that, and nothing that happens there takes the record back.
@@ -75,7 +79,7 @@ Run it again.
 
 These do not prevent it, and the run names each commit:
 
-- GitHub answers 404 for the repository or the commit, or 422 with `No commit found for SHA` for the commit (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
+- GitHub answers 404 for the repository or the commit, or its first answer for the commit is 422 with `No commit found for SHA: <sha>` (`ci-backfill: GitHub answers not found: <owner/name> <sha>: …`); any other 422 is a read that failed;
 
 - the head is still not whole after the read (`ci-backfill: head still not whole: <owner/name> <sha>: <reason>`), also where GitHub answers 404;
 
@@ -225,6 +229,7 @@ The hub delivers a message to the event store again and again until the event st
 Only a message that the stream has not acknowledged can still come in during a pause, and the run has counted it.
 The flags `--pause-at N` and `--resume-below N` set the two numbers of messages, 300 and 150 where they are not given, and no flag sets the two ages.
 `--resume-below` takes 10 or more, because a paused run also counts its own next message and each message that an installation gave up, and `--pause-at` must be greater than it.
+With a low value, live traffic alone can keep a run paused for long: the event store takes messages in batches of 100, and can hold up to two batches unacknowledged while nothing waits.
 The run names its limits in its first line, and then writes one line when it pauses and one when it goes on:
 
 ```
@@ -305,7 +310,7 @@ ci-backfill: difference: <owner/name> #<number> <sha> status "<context>": GitHub
 ci-backfill: head not read: <owner/name> #<number> <sha>: <why>
 ```
 
-A head is not read if GitHub does not answer for it.
+A head is not read if GitHub does not answer for it, or if one of its pages leads back to a page that the run asked for before.
 The same holds if GitHub's list is not whole: it holds more or fewer results than GitHub counts for the head, or one of them twice.
 CI that goes on can change the list between two pages, so the run reads such a head once more from its first page before it says so:
 

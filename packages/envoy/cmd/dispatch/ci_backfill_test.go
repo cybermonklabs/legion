@@ -232,7 +232,6 @@ func TestTheBackfillReadsNoWholeHeadThatABackfillCovered(t *testing.T) {
 // answers are not the first run's duplicates. Then a third gap makes two of the heads incomplete
 // again, and the full run reads them and the head with no row, and never the merge-group head,
 // which is no pull request's head.
-// Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -245,6 +244,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig.formerHead(1, former)
 	for i, sha := range []string{s1, s2, s3, former, group} {
 		rig.storeRun(sha, int64(100+i), int64(10+i), "build", false)
+		rig.cover(sha)
 	}
 	rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
 			run_started_at, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
@@ -346,8 +346,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 // The backfill publishes each context's newest status alone, the first status of it the list
 // names. A held context seen on page 1 of a 2-page list stops the read there; a list read to its
 // end, whose ci/a has three statuses (900 the newest, then 899, then 100 on page 2), still
-// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head. Mutant: every
-// status of a context published (more than four; fails).
+// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head.
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -438,6 +437,7 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 			sha := backfillSHA(1)
 			rig.openPR(1, sha)
 			rig.storeStatus(sha, "ci/deep", "pending")
+			rig.cover(sha)
 			rig.recordGap()
 			head := &fakeHead{statuses: statusContexts(250, func(n int) string {
 				if n == 240 {
@@ -846,8 +846,6 @@ func TestTheBackfillsStatusAnswerKeepsItsBytes(t *testing.T) {
 // ci-backfill reads its NATS credential through Dispatch's settings table: an empty seed file gets
 // the table's refusal, which names no path, and a blank seed, seed file or token file setting is set
 // but empty, each before the backfill asks GitHub anything.
-// Mutants: the connection reads the environment's credential (the refusal names the file's path;
-// fails); a blank setting read as unset (the backfill connects and reads; fails).
 func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 	empty := writeFile(t, "empty.seed", "")
 	for name, row := range map[string]struct{ variable, value, want string }{

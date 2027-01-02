@@ -309,6 +309,9 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 					t.Errorf("%s seq %d lists no caller %s", key, seq, caller)
 				}
 			}
+			if listed[ciCompareCaller] {
+				t.Errorf("%s seq %d lists the caller %s, and no server compares", key, seq, ciCompareCaller)
+			}
 			want := map[string]int{}
 			switch {
 			case key == "installation/101" && seq <= 3:

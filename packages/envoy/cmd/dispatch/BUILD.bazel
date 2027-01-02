@@ -443,6 +443,12 @@ _BOOT_READS_TESTS = {
 }
 
 # keep
+_BOOT_READS_DATA = [
+    "testdata/production-github-loops.env",
+    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+]
+
+# keep
 _RESULTS_READS_PARTS = {
     "dispatch_merge_bot_results_event_test": "event",
     "dispatch_merge_bot_results_records_test": "records",
@@ -1100,10 +1106,7 @@ _DISPATCH_TEST_PARTS = [
             name = name,
             of = "deploys_test",
             check = "//packages/envoy/scripts:require_each_go_test_pass",
-            data = [
-                "testdata/production-github-loops.env",
-                "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-            ],
+            data = _BOOT_READS_DATA,
             shared = True,
             tools = [
                 "bun",
@@ -1927,6 +1930,49 @@ go_test_part(
         "dispatch_save_after_small_document_edits_test": "TestASaveAfter100EditsOfASmallDocumentStoresNoSecondBody",
     }.items()
 ]
+
+# keep
+go_test_part(
+    name = "ci_staged_cutover_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback"]),
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = _LIVE_DATA + _BOOT_READS_DATA,
+    deadline = 60,
+    env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES)},
+    gotags = ["e2e"],
+    local_test_tags = ["e2e"],
+    shared_inner = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:2400",
+    ],
+    tools = [
+        "bun",
+        "jq",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "keyless_login_settles_test",
+    of = "ci_staged_cutover_test",
+    args = [
+        "-test.run",
+        anchored(["TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires"]),
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    shared = True,
+    tools = [
+        "bun",
+        "jq",
+    ],
+)
 
 # keep
 _EVENT_WAKES_LOAD = ["TestAHundredEventsReachEachActingReaderWithinASecond"]

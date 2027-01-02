@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
 const backfillPausedAt = 40
@@ -18,6 +20,13 @@ const backfillPausedAt = 40
 const backfillNeededHeadsPausedAt = 50
 
 const backfillStreamCeiling = 55
+
+func belowCeiling(stream bus.NotificationStreamState) error {
+	if fill := (lanerepair.StreamFill{Bytes: stream.Bytes, Limit: stream.MaxBytes}); fill.Reached(backfillStreamCeiling) {
+		return fmt.Errorf("the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%", fill.Bytes, fill.Limit, backfillStreamCeiling)
+	}
+	return nil
+}
 
 type backfillWindow struct {
 	start, end int

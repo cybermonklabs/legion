@@ -40,7 +40,8 @@
 //     answers is full.
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
-//     selection (cichecks.Select), and a name a gap touches unread.
+//     selection (cichecks.Select), and a name a gap touches unread, but a name that still runs as
+//     running where its gaps are suites that run (GapSuiteRunning).
 //
 // Facts keep the stream position of the message whose state they hold, as an (epoch, sequence)
 // pair. A stub row holds the facts of a read about an object the record lacks.

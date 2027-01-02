@@ -143,13 +143,6 @@ func (r *ciBackfillRun) awaitRoom(ctx context.Context, inst *backfillInstallatio
 	return inst.stopped()
 }
 
-func belowCeiling(stream bus.NotificationStreamState) error {
-	if fill := (lanerepair.StreamFill{Bytes: stream.Bytes, Limit: stream.MaxBytes}); fill.Reached(backfillStreamCeiling) {
-		return fmt.Errorf("the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%", fill.Bytes, fill.Limit, backfillStreamCeiling)
-	}
-	return nil
-}
-
 func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error) {
 	g, asked := &r.gate, r.pace.clock.Now()
 	if g.running && asked.Sub(g.readAt) < eventStoreReadEvery && g.lag.allows(g.limits, true, g.sentSince+more, asked) {

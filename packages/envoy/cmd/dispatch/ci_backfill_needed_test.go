@@ -49,7 +49,6 @@ func (r *backfillRig) forgetRequests() {
 
 func TestTheNeededRunReadsOnlyCommitsThatNoEventCompletes(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	empty, unfinished, noCI, refused, open, complete := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
@@ -124,7 +123,6 @@ func TestABackfillReadsAnOldCommitWhoseRecordHoldsOnlyANewSuite(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
-			rig.activatedElevenMinutesAgo()
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			rig.openIssues(1)
@@ -155,7 +153,6 @@ func TestABackfillReadsAnOldCommitWhoseRecordHoldsOnlyANewSuite(t *testing.T) {
 
 func TestTheNeededRunOfAllIssuesReadsTheClosedOnes(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	proven, byHand := backfillSHA(1), backfillSHA(2)
@@ -191,7 +188,6 @@ func TestTheNeededRunOfAllIssuesReadsTheClosedOnes(t *testing.T) {
 
 func TestASecondBackfillIsRefused(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	sha := backfillSHA(1)

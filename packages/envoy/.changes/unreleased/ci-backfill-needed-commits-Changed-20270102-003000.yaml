@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A full run of `envoy-dispatch ci-backfill` names the open issues that need a commit which is still
+  not whole also where the commit is the head of an open pull request. A commit that an open issue
+  needs and for which GitHub holds no CI now counts as not whole, and the run names it. A 422 answer
+  counts as not found only where it is GitHub's first answer for the commit and names that commit,
+  so any other 422 keeps the run from permitting `ci-lane serve`. With `--hours`, no request goes out
+  after the hours end because NATS answered late. `--compare` stops at a page that GitHub has led
+  back to, and names the head as not read.
+time: 2027-01-02T00:30:00Z
+custom:
+  Issue: ci-backfill-needed-commits

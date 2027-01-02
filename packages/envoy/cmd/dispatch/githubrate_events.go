@@ -47,7 +47,6 @@ var dispatchGitHubCallers = []string{
 	mergecancel.GitHubCaller,
 	rateReadingCaller,
 	mergeStateCaller,
-	ciCompareCaller,
 	githubrate.Other,
 }
 

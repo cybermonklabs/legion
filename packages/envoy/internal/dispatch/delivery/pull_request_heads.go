@@ -1333,6 +1333,18 @@ type AttributedHead struct {
 	CIReadWholeAsks int64
 }
 
+// NewestMergedHead is the index in heads of the pull request that merged last, and -1 where none is
+// merged.
+func NewestMergedHead(heads []AttributedHead) int {
+	newest := -1
+	for index, head := range heads {
+		if !head.Open && (newest < 0 || head.MergeRank < heads[newest].MergeRank) {
+			newest = index
+		}
+	}
+	return newest
+}
+
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
 func (head AttributedHead) ApplicabilityBranch() string {
 	if !head.InRepo {

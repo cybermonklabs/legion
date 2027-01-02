@@ -141,16 +141,6 @@ func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.At
 	return own
 }
 
-func newestMergedHead(heads []delivery.AttributedHead) int {
-	newest := -1
-	for index, head := range heads {
-		if !head.Open && (newest < 0 || head.MergeRank < heads[newest].MergeRank) {
-			newest = index
-		}
-	}
-	return newest
-}
-
 func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
 	var subjects []headSubject
@@ -162,7 +152,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		}
 	}
 	if !open && ordered {
-		if newest := newestMergedHead(heads); newest >= 0 {
+		if newest := delivery.NewestMergedHead(heads); newest >= 0 {
 			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
 		}
 	}

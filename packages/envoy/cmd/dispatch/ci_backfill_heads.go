@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,14 +29,15 @@ const (
 	backfillNeededByAll
 )
 
+// newestMerge says that the commit is the newest one that an issue merged in its repository.
 type backfillHead struct {
-	repo, sha string
-	open      bool
-	issues    []string
-	mergedAt  *time.Time
+	repo, sha         string
+	open, newestMerge bool
+	issues            []string
+	mergedAt          *time.Time
 }
 
-func (h backfillHead) needed() bool { return h.open || len(h.issues) > 0 }
+func (h backfillHead) needed() bool { return h.open || h.newestMerge }
 
 func (h backfillHead) neededBy() string {
 	if len(h.issues) == 0 {
@@ -82,11 +84,11 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScop
 	if err != nil {
 		return nil, nil, fmt.Errorf("list the heads: %w", err)
 	}
+	needed, openHeads, err := headsIssuesNeed(ctx, pool, backfillOpenIssues)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list the commits that open issues need: %w", err)
+	}
 	if scope != backfillStatuses {
-		needed, err := headsIssuesNeed(ctx, pool, backfillOpenIssues)
-		if err != nil {
-			return nil, nil, fmt.Errorf("list the merged commits that open issues need: %w", err)
-		}
 		later := slices.IndexFunc(candidates, func(h backfillHead) bool { return !h.open })
 		if later < 0 {
 			later = len(candidates)
@@ -94,7 +96,7 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScop
 		candidates = slices.Insert(candidates, later, needed...)
 	}
 	if scope == backfillNeededByAll {
-		needed, err := headsIssuesNeed(ctx, pool, backfillClosedIssues)
+		needed, _, err := headsIssuesNeed(ctx, pool, backfillClosedIssues)
 		if err != nil {
 			return nil, nil, fmt.Errorf("list the merged commits that closed issues need: %w", err)
 		}
@@ -104,11 +106,20 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScop
 	for _, h := range candidates {
 		if place, held := places[h.key()]; held {
 			listed[place].issues = append(listed[place].issues, h.issues...)
+			listed[place].newestMerge = listed[place].newestMerge || h.newestMerge
 			listed[place].mergedAt = h.mergedAt
 			continue
 		}
 		places[h.key()] = len(listed)
 		listed = append(listed, h)
+	}
+	for i := range listed {
+		h := &listed[i]
+		for _, issue := range openHeads[h.key()] {
+			if h.open && !slices.Contains(h.issues, issue) {
+				h.issues = append(h.issues, issue)
+			}
+		}
 	}
 	for _, h := range listed {
 		owes, _, err := backfillOwed(ctx, pool, h, scope)
@@ -134,42 +145,45 @@ func storedHeads(ctx context.Context, pool *store.Pool, query string, args ...an
 }
 
 // headsIssuesNeed asks the reader that an issue's results ask, so a pull request that is an issue's
-// by a link alone counts here as it does there.
-func headsIssuesNeed(ctx context.Context, pool *store.Pool, issues string) ([]backfillHead, error) {
+// by a link alone counts here as it does there. It gives the newest commit that each issue merged in each
+// repository, and for each head of an open pull request, by its key, the issues that it is of.
+func headsIssuesNeed(ctx context.Context, pool *store.Pool, issues string) (merged []backfillHead, open map[string][]string, err error) {
 	rows, err := pool.Query(ctx, issues)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	attributor := delivery.NewAttributor()
-	var heads []backfillHead
+	open = map[string][]string{}
 	for _, key := range keys {
 		attributed, err := attributor.HeadsAttributedTo(ctx, pool, key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		slices.SortFunc(attributed, func(a, b delivery.AttributedHead) int { return a.MergeRank - b.MergeRank })
-		read := map[string]bool{}
+		inRepo := map[string][]delivery.AttributedHead{}
 		for _, h := range attributed {
-			if repo := strings.ToLower(h.Repo); !h.Open && !read[repo] {
-				read[repo] = true
-				heads = append(heads, backfillHead{repo: h.Repo, sha: h.HeadSHA, issues: []string{key}, mergedAt: cmp.Or(h.MergedAt, h.EventAt)})
+			if h.Open {
+				head := backfillHead{repo: h.RowRepo(), sha: h.HeadSHA}
+				open[head.key()] = append(open[head.key()], key)
+			}
+			repo := strings.ToLower(h.Repo)
+			inRepo[repo] = append(inRepo[repo], h)
+		}
+		for _, repo := range slices.Sorted(maps.Keys(inRepo)) {
+			if newest := delivery.NewestMergedHead(inRepo[repo]); newest >= 0 {
+				h := inRepo[repo][newest]
+				merged = append(merged, backfillHead{repo: h.Repo, sha: h.HeadSHA, newestMerge: true, issues: []string{key}, mergedAt: cmp.Or(h.MergedAt, h.EventAt)})
 			}
 		}
 	}
-	slices.SortStableFunc(heads, func(a, b backfillHead) int {
+	slices.SortStableFunc(merged, func(a, b backfillHead) int {
 		return cmp.Or(b.mergedAt, &time.Time{}).Compare(*cmp.Or(a.mergedAt, &time.Time{}))
 	})
-	return heads, nil
+	return merged, open, nil
 }
-
-const backfillCover = `with latest as (
-		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
-	select exists (select 1 from ci_lane_covers join latest using (generation) where repo = lower($1) and head_sha = $2),
-		coalesce($3 <= (select recorded_at from latest), true)`
 
 // An old commit can read whole although only a suite that started after the activation is in its
 // record: nothing tells the record of the older ones. A backfill's cover is the one proof.
@@ -181,18 +195,15 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, scope b
 	if scope == backfillStatuses {
 		return head.Known && !head.Whole(), head, nil
 	}
-	var covered, mergedBefore bool
-	if err := pool.QueryRow(ctx, backfillCover, h.repo, h.sha, h.mergedAt).Scan(&covered, &mergedBefore); err != nil {
-		return false, cievents.Head{}, fmt.Errorf("read whether a backfill covered %s@%s: %w", h.repo, h.sha, err)
-	}
 	switch scope {
 	case backfillNeededByAll:
-		return !covered, head, nil
+		return !head.Covered, head, nil
 	case backfillNeededByOpen:
 		// It runs every hour, and the events bring all of a commit that began after the activation.
-		return !covered && (!head.Known || mergedBefore || waitsForCover(head)), head, nil
+		mergedBefore := h.mergedAt == nil || head.ActivatedAt == nil || !h.mergedAt.After(*head.ActivatedAt)
+		return !head.Covered && (!head.Known || mergedBefore || waitsForCover(head)), head, nil
 	}
-	return !covered || !head.Whole(), head, nil
+	return !head.Covered || !head.Whole(), head, nil
 }
 
 func waitsForCover(head cievents.Head) bool {

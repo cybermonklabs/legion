@@ -18,7 +18,7 @@ import (
 func newCompareRig(t *testing.T) *backfillRig {
 	t.Helper()
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(backfillStart)}
-	r.activateLongAgo()
+	r.activateElevenMinutesAgo()
 	r.clock.MoveAtEachArm(t)
 	r.github = newBackfillGitHub(t, r.clock)
 	_, pemText := githubtest.Key(t)
@@ -45,6 +45,7 @@ func (r *backfillRig) everyRow() string {
 func TestTheComparisonNamesEachDifference(t *testing.T) {
 	t.Parallel()
 	rig := newCompareRig(t)
+	rig.moveLaneControl(1, 24*time.Hour)
 	rig.github.installation("acme", 7, 15000)
 	rig.github.installation("beta", 8, 15000)
 	equal, wrong, long, extra, late := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
@@ -52,6 +53,7 @@ func TestTheComparisonNamesEachDifference(t *testing.T) {
 	rig.openPR(1, equal)
 	rig.storeRun(equal, 101, 11, "build", false)
 	rig.storeStatus(equal, "ci/a", "success")
+	rig.cover(equal)
 	rig.exec(`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
 			check_suite_created_at, status, conclusion, html_url, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 		values (102, 1, $1, $2, 'test', 15368, 'github-actions', 12, now(), 'in_progress', '', 'https://github.com/x', now(), now(), 1, 1, 'seeded-102')`,
@@ -85,6 +87,7 @@ func TestTheComparisonNamesEachDifference(t *testing.T) {
 	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses"} {
 		rig.exec(`update `+table+` set repo = 'beta/gadgets', repository_id = 2 where head_sha = $1`, extra)
 	}
+	rig.exec(coverHead, "beta/gadgets", extra)
 	rig.github.head(extra, &fakeHead{runs: []map[string]any{fakeCheckRun(401, 41, extra, "build", "completed", "success")}})
 
 	rig.openPR(5, late)
@@ -94,8 +97,10 @@ func TestTheComparisonNamesEachDifference(t *testing.T) {
 	rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
 		values ($1, 1, $2, 'check_run', 601, '', 1, 'old', 1, 5, now() - interval '3 hours'),
 			($1, 1, $2, 'check_run', 602, '', 1, 'young', 1, 6, now()),
-			($1, 1, $2, 'check_run', 603, '', 1, 'before', 1, 4, '1999-12-31')`, backfillRepo, lost)
-	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values (1, 2, 9, '2001-01-01', '2001-01-02')`)
+			($1, 1, $2, 'check_run', 603, '', 1, 'before', 1, 4, now() - interval '2 days')`, backfillRepo, lost)
+	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values (1, 2, 9, now() - interval '3 hours', now() - interval '2 hours')`)
+	// The rig stores a status at its own clock's time, which is before the gap.
+	rig.exec(`update ci_commit_statuses set newer_at = now()`)
 	rig.exec(`insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch, behind_since)
 		values ('dispatch-ci-receipts', 0, 4, now() - interval '3 hours', now(), 1, now() - interval '3 hours')`)
 
@@ -214,6 +219,10 @@ func TestTheComparisonFailsOnlyWhereItNamesSomething(t *testing.T) {
 		{
 			"a second page that repeats the first one's last result", built, &fakeHead{runs: twoPages, movedPage: true}, atRest,
 			`head not read: acme/widgets #2 ` + built + `: GitHub's list is not whole: one of its 101 results is listed twice`,
+		},
+		{
+			"a second page that leads back to the first", built, &fakeHead{runs: twoPages, turnsBack: 1}, atRest,
+			`head not read: acme/widgets #2 ` + built + `: GitHub answered the same page twice`,
 		},
 		{"a suite that waits at GitHub with no check run", waiting, &fakeHead{suites: suite("waiting")}, atRest, ""},
 		{

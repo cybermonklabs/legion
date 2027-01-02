@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,8 +66,8 @@ type fakeHead struct {
 	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
-	refusal                    string
-	shortReads                 int
+	refusal, refusedList       string
+	shortReads, turnsBack      int
 	nullPage, movedPage        bool
 }
 
@@ -181,7 +182,7 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if head == nil {
 			head = &fakeHead{}
 		}
-		if head.refusal != "" {
+		if head.refusal != "" && cmp.Or(head.refusedList, parts[5]) == parts[5] {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_ = json.NewEncoder(w).Encode(map[string]any{"message": head.refusal, "documentation_url": "https://docs.github.com/rest", "status": "422"})
 			return
@@ -361,8 +362,13 @@ func (h *fakeHead) rollup(first int, after string) any {
 	if after != "" && h.movedPage {
 		page = nodes[begin-1 : end-1]
 	}
+	more, next := end < len(nodes), strconv.Itoa(end)
+	if !more && h.turnsBack > 0 {
+		h.turnsBack--
+		more, next = true, "0"
+	}
 	return map[string]any{"contexts": map[string]any{
-		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": end < len(nodes), "endCursor": strconv.Itoa(end)}, "nodes": page,
+		"totalCount": total, "pageInfo": map[string]any{"hasNextPage": more, "endCursor": next}, "nodes": page,
 	}}
 }
 
@@ -446,7 +452,7 @@ func startBackfillHub(t *testing.T) (js nats.JetStreamContext, url string, epoch
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start), network: http.DefaultTransport.(*http.Transport).Clone(), natsLog: envoybustest.Logger(t)}
-	r.activateLongAgo()
+	r.activateElevenMinutesAgo()
 	r.clock.MoveAtEachArm(t)
 	js, url, epoch := startBackfillHub(t)
 	r.js, r.natsURL = js, url
@@ -486,11 +492,13 @@ func (r *backfillRig) startIntake() {
 	})
 }
 
-func (r *backfillRig) activateLongAgo() {
+// Production starts its full backfill right after the activation, so nothing that a commit's record
+// holds yet proves it whole.
+func (r *backfillRig) activateElevenMinutesAgo() {
 	r.t.Helper()
 	if _, err := r.db.Pool.Exec(context.Background(), `insert into ci_lane_controls
 		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}')`); err != nil {
+		values (1, 'activate', 'rig-activation', 'rig', clock_timestamp() - interval '11 minutes', 0, 0, 'lane-control:1:rig-activation', '{}')`); err != nil {
 		r.t.Fatalf("record the lane's activation: %v", err)
 	}
 }
@@ -626,7 +634,7 @@ func githubTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
 func (r *backfillRig) forgetActivation() {
 	r.t.Helper()
-	r.exec(`delete from ci_lane_controls where id = 'rig-long-ago'`)
+	r.exec(`delete from ci_lane_controls where id = 'rig-activation'`)
 }
 
 func (r *backfillRig) laneControl(op string, generation int64, id string) time.Time {

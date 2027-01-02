@@ -39,7 +39,15 @@ const compareGraphQLTimePerMinute = 10 * time.Second
 
 const compareReceiptDue = 10 * time.Minute
 
-type compareLimits struct{ *ratelimit.Store }
+type limitReads interface {
+	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
+	SharedWait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
+	// githubapp finds this one by a type assertion, so a comparison without it would compile, and send
+	// its queries beside the server's.
+	TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error)
+}
+
+type compareLimits struct{ limitReads }
 
 func (compareLimits) Record(_ context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait, Cause: cause}, nil
@@ -298,9 +306,11 @@ func (r *ciCompareRun) page(ctx context.Context, h compareHead, after string) he
 }
 
 func (r *ciCompareRun) furtherPages(ctx context.Context, h compareHead, read headResults) headResults {
+	asked := map[string]bool{}
 	for read.err == nil && read.next != "" {
+		asked[read.next] = true
 		page := r.page(ctx, h, read.next)
-		if page.err == nil && page.next == read.next {
+		if page.err == nil && asked[page.next] {
 			page.err = errors.New("GitHub answered the same page twice")
 		}
 		page.results, page.counted = append(read.results, page.results...), max(read.counted, page.counted)

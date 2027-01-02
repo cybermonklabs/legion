@@ -1095,24 +1095,17 @@ func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
 	}
 }
 
-// A read whose start the pass's deadline would pass is not started, and its receipt waits for the
-// next pass. acme may read 20 objects a pass at one read a second, and the pass ends 2.5 s after it
-// starts, so it reads one at once, one at 1 s and one at 2 s, and leaves the rest owed. The next pass,
-// paced at a millisecond, reads every object the first left, and no object is read twice. The control:
-// a pass that started its reads past the deadline would read more than 4.
+// At a pace of an hour the second turn is after the deadline, however slow the machine is.
 func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 20, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
-	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Second
-	rig.step.Run(t.Context(), time.Now().Add(2500*time.Millisecond))
-	first := rig.github.taken()["acme"].reads
-	if first < CIRepairReadsAtOnce || first > CIRepairReadsAtOnce+3 {
-		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadsAtOnce)
-	}
-	if owed := rig.owed("acme", 0); owed != acme.objects-first {
-		t.Errorf("acme owes %d receipts after the first pass, want %d: the objects it did not read", owed, acme.objects-first)
+	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Hour
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if first, owed := rig.github.taken()["acme"].reads, rig.owed("acme", 0); first != CIRepairReadsAtOnce || owed != acme.objects-first {
+		t.Errorf("the pass whose second turn is after its deadline read %d objects and left %d receipts owed, want %d read and the other %d owed",
+			first, owed, CIRepairReadsAtOnce, acme.objects-CIRepairReadsAtOnce)
 	}
 	rig.step.ReadPace = time.Millisecond
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
@@ -2518,6 +2511,24 @@ func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
 		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
 			used, gitHubLimit, err)
 	}
+}
+
+func TestATurnPastTheDeadlineIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		r := &installationReads{pass: &repairPass{}, last: began, pace: time.Second, deadline: began.Add(2500 * time.Millisecond)}
+		for _, turn := range []struct {
+			at  time.Duration
+			err error
+		}{{time.Second, nil}, {2 * time.Second, nil}, {2 * time.Second, errPastDeadline}} {
+			err := r.awaitTurn(t.Context(), func() error { return nil }, false, githubrate.Core)
+			if waited := time.Since(began); !errors.Is(err, turn.err) || waited != turn.at {
+				t.Errorf("a turn answered %v after %v, want %v after %v", err, waited, turn.err, turn.at)
+			}
+			r.last = time.Now()
+		}
+	})
 }
 
 func TestAWaitForATurnEndsWithItsContext(t *testing.T) {

@@ -120,7 +120,7 @@ func (r *ciBackfillRun) countNeeded(h backfillHead, count func(*neededCount)) {
 	if h.open {
 		count(&r.open)
 	}
-	if len(h.issues) > 0 {
+	if h.newestMerge {
 		count(&r.merged)
 	}
 }
@@ -340,6 +340,7 @@ func (r *ciBackfillRun) settle(ctx context.Context) error {
 		case backfillNoCI:
 			r.noCI++
 			if len(h.issues) > 0 {
+				r.countNeeded(h, func(n *neededCount) { n.notWhole++ })
 				r.unnamed = append(r.unnamed, fmt.Sprintf("ci-backfill: GitHub holds no CI for: %s %s", h.repo, h.sha)+h.neededBy())
 			}
 		}
@@ -377,17 +378,37 @@ func (r *ciBackfillRun) sent(messages int, seq uint64, epoch int64) error {
 	return nil
 }
 
-func answeredNotFound(err error) bool {
+// GitHub also answers 422 to a read that it throttles or finds invalid, so a 422 counts only where it
+// names the commit, and not after GitHub has answered a list of that commit.
+func answeredNotFound(err error, sha string, listed bool) bool {
 	status, answered := errors.AsType[*githubapp.StatusError](err)
 	return errors.Is(err, githubapp.ErrNoInstallation) || answered && (status.Status == http.StatusNotFound ||
-		status.Status == http.StatusUnprocessableEntity && strings.HasPrefix(status.Message(), "No commit found for SHA"))
+		!listed && status.Status == http.StatusUnprocessableEntity && status.Message() == "No commit found for SHA: "+sha)
+}
+
+func (r *ciBackfillRun) ready(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
+	for {
+		if err := r.pace.ready(ctx, inst, h); err != nil {
+			return err
+		}
+		waited, err := r.streamRoom(ctx, inst)
+		if err != nil {
+			return err
+		}
+		// The window can close while the stream answers, and a form that does not pause never says that
+		// it waited.
+		if !waited && r.pace.window.open(r.pace.clock.Now()) {
+			return nil
+		}
+	}
 }
 
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead, known bool) backfillRead {
 	read := backfillRead{head: h}
 	var components []string
+	listed := false
 	fail := func(what string, err error) backfillRead {
-		if answeredNotFound(err) {
+		if answeredNotFound(err, h.sha, listed) {
 			fmt.Fprintf(r.out, "ci-backfill: GitHub answers not found: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 			read.notFound = true
 			return read
@@ -434,17 +455,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return publishAnswers(object, []lanerepair.Answer{{Kind: object.Kind, ID: object.ID, Status: http.StatusOK, Body: body}})
 	}
 	ready := func() error {
-		for {
-			if err := r.pace.ready(ctx, inst, h); err != nil {
-				return err
-			}
-			waited, err := r.streamRoom(ctx, inst)
-			if err != nil {
-				return err
-			}
-			if !waited {
-				break
-			}
+		if err := r.ready(ctx, inst, h); err != nil {
+			return err
 		}
 		// The lists below ask each page with the head's first token, which can expire during a wait.
 		renewed, err := r.github.RepositoryToken(ctx, owner, name)
@@ -460,6 +472,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		for _, list := range backfillLists {
 			err := r.github.ReadListPages(ctx, token, list.path(owner, name, h.sha), backfillPerPage, 0, githubapp.PollResponseLimit, ready,
 				func(page []byte) (bool, error) {
+					listed = true
 					objects, err := listedObjects(page, list.member)
 					if err != nil {
 						return false, err
@@ -499,6 +512,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, ready)
+	listed = listed || len(statuses) > 0
 	seen := map[string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()

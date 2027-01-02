@@ -96,11 +96,11 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 
 func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	open, owed, newer, older, former, gone := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
 	missing, refused, earlier, linked, long := backfillSHA(7), backfillSHA(8), backfillSHA(9), backfillSHA(10), backfillSHA(11)
+	misnamed, contradicted := backfillSHA(12), backfillSHA(13)
 	rig.openIssues(3)
 	rig.openPR(1, open)
 	rig.formerHead(1, former)
@@ -166,11 +166,14 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	for _, want := range []string{
 		"ci-backfill: GitHub answers not found: gone/tools " + gone, "ci-backfill: GitHub answers not found: acme/widgets " + missing,
 		"ci-backfill: open heads: 2 read, 1 not whole, 0 with a suite running now",
-		"ci-backfill: needed by open issues: 3 merged commits, 0 not whole, 0 with a suite running now",
+		"ci-backfill: needed by open issues: 3 merged commits, 3 not whole, 0 with a suite running now",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the run did not write %q", want)
 		}
+	}
+	if line := lastLine(t, out); line.noCI != 7 || line.notWhole != 2 {
+		t.Errorf("the last line counts %d heads with no CI and %d not whole, want the 7 whose lists are empty and the 2 that GitHub does not find", line.noCI, line.notWhole)
 	}
 	var served bytes.Buffer
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 0 {
@@ -185,21 +188,18 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.github.onRequest = nil
 	rig.openPR(7, refused)
 	rig.github.head(refused, &fakeHead{refusal: "Validation Failed"})
+	rig.openPR(11, misnamed)
+	rig.github.head(misnamed, &fakeHead{refusal: "No commit found for SHA: " + missing})
+	rig.openPR(12, contradicted)
+	rig.github.head(contradicted, &fakeHead{refusal: "No commit found for SHA: " + contradicted, refusedList: "check-suites"})
 	code, again := rig.run()
 	if code != 1 || strings.Contains(again, "ci-backfill: complete:") ||
-		!strings.Contains(again, "ci-backfill: not complete: 1 heads of open pull requests were not read, 0 merged commits that open issues need were not read") {
-		t.Errorf("with a head that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
+		!strings.Contains(again, "ci-backfill: not complete: 3 heads of open pull requests were not read, 0 merged commits that open issues need were not read") {
+		t.Errorf("with three heads that GitHub refuses for another reason the run exited %d, want 1 and no full backfill:\n%s", code, again)
 	}
 	if t.Failed() {
 		t.Logf("the backfill wrote:\n%s", out)
 	}
-}
-
-// Production starts its full backfill right after the activation, so nothing that a commit's record
-// holds yet proves it whole.
-func (r *backfillRig) activatedElevenMinutesAgo() {
-	r.t.Helper()
-	r.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '11 minutes'`)
 }
 
 func (r *backfillRig) openIssues(n int) {
@@ -214,7 +214,6 @@ func (r *backfillRig) openIssues(n int) {
 // and then passed would prove nothing for good.
 func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	sha := backfillSHA(1)
@@ -256,7 +255,6 @@ func TestARefusedReadOfAnEarlierAttemptLeavesTheFullRunIncomplete(t *testing.T) 
 	} {
 		t.Run(what, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
-			rig.activatedElevenMinutesAgo()
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			sha, head := backfillSHA(1), startedAgainHead(backfillSHA(1))
@@ -282,9 +280,25 @@ func TestARefusedReadOfAnEarlierAttemptLeavesTheFullRunIncomplete(t *testing.T) 
 	}
 }
 
+func TestACommitWhoseEarlierAttemptGitHubNoLongerHasCountsAsRead(t *testing.T) {
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	rig.github.installation("acme", 7, 15000)
+	sha, head := backfillSHA(1), startedAgainHead(backfillSHA(1))
+	head.attemptStatus = http.StatusNotFound
+	rig.github.head(sha, head)
+	rig.openPR(1, sha)
+
+	code, out := rig.run()
+
+	if line := lastLine(t, out); code != 0 || line.covered != 1 || !strings.Contains(out, "ci-backfill: complete: ") || len(rig.record(sha).Runs) != 2 {
+		t.Errorf("the run exited %d, covered %d commits and holds the runs %+v, want 0, one commit, a full backfill and both runs:\n%s",
+			code, line.covered, rig.record(sha).Runs, out)
+	}
+}
+
 func TestAFullRunMakesACommitWholeWhoseRecordWasEmpty(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	sha := backfillSHA(1)
@@ -303,44 +317,53 @@ func TestAFullRunMakesACommitWholeWhoseRecordWasEmpty(t *testing.T) {
 
 func TestTheRunNamesEachIssueWhoseCommitIsNotWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
-	gone, short, running := backfillSHA(1), backfillSHA(2), backfillSHA(3)
-	rig.openIssues(3)
-	for number, sha := range map[int]string{1: gone, 2: short, 3: running} {
+	gone, short, running, noCI, open := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
+	rig.openIssues(5)
+	for number, sha := range map[int]string{1: gone, 2: short, 3: running, 4: noCI} {
 		rig.mergedPR(number, sha, backfillStart.Add(-time.Duration(number)*time.Hour))
-		rig.exec(`update pull_request_heads set issue_key = 'ACME-' || number where number = $1`, number)
 	}
+	rig.openPR(5, open)
+	rig.exec(`update pull_request_heads set issue_key = 'ACME-' || number`)
 	rig.exec(`update pull_request_heads set repo = 'gone/tools' where number = 1`)
 	run := func(id, suite int64, sha string) []map[string]any {
 		return []map[string]any{fakeCheckRun(id, suite, sha, "build", "completed", "success")}
 	}
 	rig.github.head(short, &fakeHead{runs: run(201, 21, short), suites: []map[string]any{fakeCheckSuite(21, short, 2)},
 		workflowRuns: []map[string]any{fakeWorkflowRun(902, 21, short)}})
+	rig.github.head(open, &fakeHead{runs: run(501, 51, open), suites: []map[string]any{fakeCheckSuite(51, open, 2)},
+		workflowRuns: []map[string]any{fakeWorkflowRun(905, 51, open)}})
 	suite, goesOn := fakeCheckSuite(31, running, 1), fakeWorkflowRun(903, 31, running)
 	for _, object := range []map[string]any{suite, goesOn} {
 		object["status"], object["conclusion"] = "in_progress", nil
 	}
 	rig.github.head(running, &fakeHead{runs: run(301, 31, running), suites: []map[string]any{suite}, workflowRuns: []map[string]any{goesOn}})
 
+	openLine := "ci-backfill: head still not whole: acme/widgets " + open + ": suite_short at check suite 51 (needed by ACME-5)"
+
 	code, out := rig.run()
 
 	for _, want := range []string{
 		"ci-backfill: complete: every head of an open pull request is read",
-		"ci-backfill: needed by open issues: 3 merged commits, 2 not whole, 1 with a suite running now",
+		"ci-backfill: open heads: 1 read, 1 not whole, 0 with a suite running now",
+		"ci-backfill: needed by open issues: 4 merged commits, 3 not whole, 1 with a suite running now",
 		"ci-backfill: head still not whole: gone/tools " + gone + ": GitHub answers not found (needed by ACME-1)",
 		"ci-backfill: head still not whole: acme/widgets " + short + ": suite_short at check suite 21 (needed by ACME-2)",
+		"ci-backfill: GitHub holds no CI for: acme/widgets " + noCI + " (needed by ACME-4)",
+		openLine,
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Errorf("the run exited %d, want 0 and the line %q:\n%s", code, want, out)
 		}
 	}
+	if code, out := rig.run("--statuses-only"); code != 0 || !strings.Contains(out, openLine) {
+		t.Errorf("--statuses-only exited %d, want 0 and the line %q:\n%s", code, openLine, out)
+	}
 }
 
 func TestOneCommitIsReadByHand(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	named, open, long := backfillSHA(1), backfillSHA(2), fmt.Sprintf("%064x", 3)

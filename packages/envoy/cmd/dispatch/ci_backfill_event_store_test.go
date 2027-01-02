@@ -212,10 +212,13 @@ func TestTheLimitsOfThePauseComeFromTheFlags(t *testing.T) {
 	} {
 		t.Run(test.args, func(t *testing.T) {
 			t.Parallel()
-			rig := newBackfillRig(t, backfillStart)
-			rig.recordGap()
-			rig.serve(true)
-			startFakeEventStore(t, rig.js)
+			rig := &backfillRig{t: t, clock: clocktest.New(backfillStart), github: &backfillGitHub{}}
+			if test.code == 0 {
+				rig = newBackfillRig(t, backfillStart)
+				rig.recordGap()
+				rig.serve(true)
+				startFakeEventStore(t, rig.js)
+			}
 
 			code, out := rig.runWith(t.Context(), func(string) {}, strings.Fields(test.args)...)
 
@@ -230,7 +233,6 @@ func TestTheLimitsOfThePauseComeFromTheFlags(t *testing.T) {
 // pages.
 func TestAPausedRunAsksForNothingAndPublishesNothing(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	rig.github.installation("beta", 8, 15000)
@@ -327,7 +329,6 @@ func TestThePageAfterALongWaitIsAskedForWithANewToken(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
-			rig.activatedElevenMinutesAgo()
 			rig.startIntake()
 			acme := rig.github.installation("acme", 7, 15000)
 			acme.tokensExpireAtOnce = true
@@ -574,6 +575,24 @@ func TestAFormThatDoesNotPauseAsksASlowStreamOnce(t *testing.T) {
 
 	if err != nil || waited || reads != 1 || out.Len() != 0 {
 		t.Errorf("the request has room after %d reads of a second and says that it waited %t (%v), want one, false and no line:\n%s", reads, waited, err, out)
+	}
+}
+
+func TestAPageWaitsForTheWindowThatClosedWhileTheStreamAnswered(t *testing.T) {
+	run, _, clk := pausingRun(t, nil)
+	run.noEventStore, run.pace.window = true, backfillWindow{start: 9, end: 11}
+	clk.Advance(time.Hour - time.Second)
+	reads := 0
+	run.lane.stream = func(context.Context) (bus.NotificationStreamState, error) {
+		reads++
+		clk.Advance(2 * time.Second)
+		return bus.NotificationStreamState{}, nil
+	}
+
+	err := run.ready(t.Context(), &backfillInstallation{owner: "acme"}, backfillHead{})
+
+	if now := clk.Now(); err != nil || reads != 2 || !run.pace.window.open(now) {
+		t.Errorf("the page may go out at %s after %d reads of the stream (%v), want it in the next hours of %s, after a second read", now, reads, err, run.pace.window)
 	}
 }
 

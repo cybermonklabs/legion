@@ -99,8 +99,10 @@ type Gap struct {
 // Statuses, the newest status of each context the record holds a status of, in any state, with no
 // creator, by context;
 // Known, whether the record holds any row of the head; StatusOnly, whether its only rows are
-// commit statuses; Missing, its gaps; and Generation, the stream sequence of the newest stream
-// position among its rows, epoch first.
+// commit statuses; Missing, its gaps; Generation, the stream sequence of the newest stream
+// position among its rows, epoch first; Covered, whether a complete backfill read made after the
+// latest activation covered the head (ci_lane_covers); and ActivatedAt, the time of that
+// activation, nil before the first.
 type Head struct {
 	Runs        []cievidence.CheckRun
 	Suites      []Suite
@@ -111,6 +113,8 @@ type Head struct {
 	Missing     []Gap
 	Generation  uint64
 	StreamEpoch int64
+	Covered     bool
+	ActivatedAt *time.Time
 }
 
 // Suite is one check suite as the record holds it: the fields check_suite owns; its
@@ -493,6 +497,7 @@ func (r *headRecord) finish() Head {
 		r.Missing = append(r.Missing, gap)
 	}
 	r.Generation, r.StreamEpoch = uint64(r.newest.seq), r.newest.epoch
+	r.Covered, r.ActivatedAt = r.lane.covered, r.lane.activatedAt
 	return r.Head
 }
 
