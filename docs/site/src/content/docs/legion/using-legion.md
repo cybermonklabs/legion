@@ -28,13 +28,9 @@ questions, approve the spec, and review the pull request. Everything happens in
 2. For a new issue (status `triage`) with no parent or a parent of another project, that is the
    whole handover: your label is queued by the daemon, and the issue moves to `todo` itself. A new
    child under a parent of its own project needs the label and an explicit move to **`todo`** as
-   well. For a parked issue (`backlog` or `icebox`), set
-   its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent or a parent of another project. An approval that Dispatch carries in your
-   name from an earlier one does
-   not queue it. An approval that Legion applies after the issue's status changed again (it reached
-   Legion late, or the operator replayed it) does not queue the issue either: set its status to
-   `todo` instead.
+   well. To start an issue in `backlog` or `icebox`, set its status to **`todo`**.
+   When Legion has no stop recorded for a labelled root, your approval of its primary spec can
+   also [hand it over](/legion/legion/concepts/#admission-and-the-legion-label).
 
 When a slot is free the daemon admits the issue and the status changes to `in_progress`; when
 every slot is taken, the issue waits in `todo` for a free slot, in the order the line gives it ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
@@ -167,16 +163,12 @@ An issue can keep its pod past verified close while its retro or a previously ta
   The stop reaches every issue beneath the stopped one that Dispatch shows open, at every depth and
   in every project, a child that runs as a tree of its own included; an issue Dispatch shows `done`
   is passed over. Each issue it reaches stays stopped and holds no slot until its own move to
-  `todo`: yours, the controller's on a stopped child that is not a tree root, or the daemon's `todo`
-  when you approve a stopped root's current primary spec. A stop that arrives late, or again, does
-  not stop an issue that its own `todo` already resumed.
-- **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
-  approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
-  Dispatch carries in your name from
-  an earlier one does not queue it. An approval that Legion applies after the issue's status
-  changed again (it reached Legion late, or the operator replayed it) does not queue the issue
-  either: set it to `todo`. The tree starts over as a new generation, from its architect, whether
+  `todo`: yours, or the controller's on a stopped child that is not a tree root.
+  A stop that arrives late, or again, does not stop an issue that its own `todo` already resumed.
+- **To run it again**, set it back to `todo` yourself with the label on.
+  Dispatch keeps any approval or answer you give while the root is stopped.
+  That decision leaves the issue parked for you to move, and the next architect reads it.
+  The tree starts over as a new generation, from its architect, whether
   or not its work merged; Legion reads no merge from GitHub to decide it. The exceptions are a root
   that Dispatch closed as verified, where your `todo`, also one after `backlog` or `icebox`, starts
   one [next change](/legion/legion/concepts/#the-next-change) of it, and a root whose verification
