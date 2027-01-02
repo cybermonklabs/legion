@@ -1,5 +1,6 @@
-import { isRemoved, rowIdOf } from "./assemble";
+import { isRemoved } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 
 function rowOf(node: ConversationNode): string {
   return rowIdOf(node.kind, node.id);

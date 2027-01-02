@@ -21,12 +21,12 @@ import (
 const copiesQuestion = "CopiesOutOfSight"
 
 type copiesQuestions struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	fail bool
 }
 
 func (q *copiesQuestions) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = q.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = q.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !q.fail || !strings.Contains(data.SQL, copiesQuestion) {
 		return ctx
 	}
@@ -158,7 +158,7 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
-			if asked := len(questions.matching(copiesQuestion)); asked != test.questions {
+			if asked := len(questions.Matching(copiesQuestion)); asked != test.questions {
 				t.Errorf("the batch asked %d times whose person may see the project, want %d", asked, test.questions)
 			}
 			want := without(all, test.left...)
@@ -324,7 +324,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			comments := map[int64]string{}
 			write := func(recorded ...string) int64 {
 				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
-				event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", alice, model.Comment{ID: comment}).ID
+				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
 				var rows []storetest.RecipientRow
 				for index, session := range recorded {
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,
@@ -390,7 +390,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 				want  []string
 			}{{"alice", []string{"TT"}, []string{comments[both], comments[outsiderAlone]}}, {"outsider", nil, nil}} {
 				items, err := sessionanswers.List(t.Context(), database.Pool, model.Viewer{Person: reader.login, Open: true, AnyPrivate: true, Sees: reader.sees},
-					outsider, time.Now().Add(-time.Hour), false)
+					outsider, time.Now().Add(-time.Hour), false, false)
 				if err != nil {
 					t.Fatalf("%s reads the answers of %s: %v", reader.login, outsider, err)
 				}

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -406,7 +405,7 @@ func TestWebhookRepeatValidatesBeforeClaimAndSeparatesProvidersAndAppStatus(t *t
 	}
 }
 
-func TestWebhookRepeatKeepsReadinessFromTheTargetedCheckRun(t *testing.T) {
+func TestACheckRunOfTwoWebhooksIsCopiedAndRecordedOnce(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	rig := newCILaneRigOn(t, url, nil)
@@ -420,47 +419,11 @@ func TestWebhookRepeatKeepsReadinessFromTheTargetedCheckRun(t *testing.T) {
 	if publisher.ordinary != 0 || publisher.copies != 1 || len(recorder.calls) != 1 {
 		t.Fatalf("first hook: CI copies=%d records=%d notifications=%d, want 1, 1, 0", publisher.copies, len(recorder.calls), publisher.ordinary)
 	}
-	for i := range 2 {
-		req := repeatGitHubRequest("check_run", delivery, "s", body)
-		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
-		expectRepeatHandledAnswer(t, handler, req, i == 1)
-	}
-	want := contracts.GithubSubject("scrubbed-login-2", "Hello-World", contracts.GithubReadinessKind)
-	if subjects := rig.notificationSubjects(t); len(subjects) != 1 || subjects[0] != want {
-		t.Fatalf("notifications %v, want %s once", subjects, want)
-	}
-	if publisher.ordinary != 1 || publisher.copies != 1 || len(recorder.calls) != 1 {
-		t.Fatalf("across hooks: CI copies=%d records=%d notifications=%d, want 1, 1, 1", publisher.copies, len(recorder.calls), publisher.ordinary)
-	}
-}
-
-func TestWebhookRepeatKeepsLegacyCheckRunReadinessClaim(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	rig := newCILaneRigOn(t, url, nil)
-	epoch := addCopyStream(t, rig.js, 12*time.Hour)
-	open := newRepeatTestBucket(t, rig.client)
-	kv, err := open(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, delivery := githubFixtureBody(t, "recorded/check_run-created.json"), uuid.NewString()
-	for _, scope := range []string{"github", "github.readiness"} {
-		if _, err := kv.UpdateWithin(t.Context(), repeatKey(scope, delivery), []byte("handled"), 0); err != nil {
-			t.Fatalf("seed legacy %s claim: %v", scope, err)
-		}
-	}
-	publisher, recorder := &repeatCIEffects{Client: rig.client}, &mockRecorder{}
-	handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithGitHubRepeatGuard(NewRepeatGuard(open)), WithStatusApp(ciCopyStatusApp),
-		WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)))
 	req := repeatGitHubRequest("check_run", delivery, "s", body)
 	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
 	expectRepeatHandledAnswer(t, handler, req, true)
-	if publisher.ordinary != 0 || publisher.copies != 0 || len(recorder.calls) != 0 {
-		t.Fatalf("after legacy claims: readiness publications=%d CI copies=%d CI records=%d, want all zero",
-			publisher.ordinary, publisher.copies, len(recorder.calls))
+	if publisher.ordinary != 0 || publisher.copies != 1 || len(recorder.calls) != 1 {
+		t.Fatalf("across hooks: CI copies=%d records=%d notifications=%d, want 1, 1, 0", publisher.copies, len(recorder.calls), publisher.ordinary)
 	}
 }

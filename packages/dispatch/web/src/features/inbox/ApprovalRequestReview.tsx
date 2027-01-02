@@ -4,7 +4,6 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
@@ -55,6 +54,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { useDrawnThroughOwnAnswer } from "./own-send-forms";
 import { ownerReadKeys } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 

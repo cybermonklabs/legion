@@ -99,7 +99,7 @@ It also goes when a run finds the index built and its set holds no file of the m
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
 A database migrated from empty starts from the set's newest baseline, which covers all four landed marked builds whose indexes later migrations drop, and those drops: none of the four builds runs there.
 The step writes no row for an index that the set retires (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
-A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migration guardrails](README.md#migration-guardrails)).
+A database that still owes the build of a version that the baseline names, and whose file is gone from the set, is refused before a run changes anything ([Migrations](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations)).
 
 **Search and meaning-vector builds record their first try.**
 The row has version zero, and `owed_since` is the time of that first try.
@@ -184,6 +184,7 @@ A later migration names an index of such a build only through `if exists`, and t
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
 A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
 The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
+A change that drops such a table names the index in `indexesOfDroppedTables` ([`retired_indexes.go`](retired_indexes.go)), which retires it.
 On a second database the step builds everything, and the owed set has to be empty, so a drop of the index of a build that the baseline does not cover, without its retirement, fails there.
 The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](README.md#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
 In a deployment, a build whose table or column a later migration took away writes the failed line (above).

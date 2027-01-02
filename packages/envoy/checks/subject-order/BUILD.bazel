@@ -4,6 +4,16 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 all_files()
 
+# depguard.yml names each package of Dispatch by its path below packages/envoy/internal/dispatch. A package of the module
+# dispatch/internal keeps its import path, so each test judges it there, in the copy that source_tree makes.
+# A folder such as api can stand at both places, and mv does not join two folders.
+_AT_INTERNAL_DISPATCH = [
+    "bash",
+    "-c",
+    "'set -e; module=\"$${LEGION_TEST_CHECKOUT}/dispatch/internal\"; mkdir -p internal/dispatch; cp -R \"$$module\"/. internal/dispatch/; rm internal/dispatch/go.mod internal/dispatch/go.sum; find \"$$module\" -mindepth 1 -maxdepth 1 ! -name go.mod ! -name go.sum -exec rm -rf {} +; exec \"$$@\"'",
+    "at-internal-dispatch",
+]
+
 # keep
 [with_tools_test(
     name = name,
@@ -12,7 +22,7 @@ all_files()
         "--in",
         "packages/envoy",
         "--",
-    ] + wrapper + [
+    ] + _AT_INTERNAL_DISPATCH + wrapper + [
         "env",
         "CGO_ENABLED=1",
         "GOCACHE=$${TEST_TMPDIR}/go-cache",
@@ -30,6 +40,7 @@ all_files()
     data = [
         "depguard.yml",
         "//:go_work",
+        "//dispatch/internal:go_tree",
         "//packages/envoy:go_tree",
     ] + data,
     test = "//bazel/sh:checkout.sh",
@@ -78,7 +89,10 @@ all_files()
         ],
         # The whole tree, for the testdata that test files embed: where a go:embed pattern finds no
         # file, golangci-lint reports that alone and no wrong import.
-        ["//packages/envoy:tree"],
+        [
+            "//dispatch/internal:tree",
+            "//packages/envoy:tree",
+        ],
     ),
     # Test support that ships in no build, in the variants that the runs above leave out.
     (

@@ -76,14 +76,22 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 	if err != nil {
 		return nil, err
 	}
-	newest := make(map[string]FirstStepRecords, len(past))
+	history := make(map[string]workflowstore.IssueFirstRuns, len(past))
 	for _, key := range past {
-		history, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
+		steps, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
 		if err != nil {
 			return nil, err
 		}
-		records := make([]model.StepRecord, 0, len(history)+len(native[key]))
-		for _, read := range history {
+		history[key] = workflowstore.IssueFirstRuns{Steps: steps, Runs: len(steps)}
+	}
+	if err := nativeReader.WithEnds(ctx, q, history); err != nil {
+		return nil, err
+	}
+	newest := make(map[string]FirstStepRecords, len(past))
+	for _, key := range past {
+		steps := history[key].Steps
+		records := make([]model.StepRecord, 0, len(steps)+len(native[key]))
+		for _, read := range steps {
 			records = append(records, read.Record())
 		}
 		records = append(records, native[key]...)
@@ -146,8 +154,13 @@ func timelineFoldedSpans(runs []timelineRun, limit int) ([]timelineAgentSpan, in
 		alone       int
 	}
 	groups := map[spanGroup][]timelineAgentSpan{}
+	unended := 0
 	for i, run := range runs {
 		if run.StartedAt == nil {
+			continue
+		}
+		if run.Result != nil && run.EndedAt == nil {
+			unended++
 			continue
 		}
 		key := spanGroup{agent: cmp.Or(run.SessionID, run.Agent), role: run.Role}
@@ -175,7 +188,7 @@ func timelineFoldedSpans(runs []timelineRun, limit int) ([]timelineAgentSpan, in
 	slices.SortFunc(spans, compareTimelineAgentSpans)
 	omitted := max(len(spans)-limit, 0)
 	spans = spans[omitted:]
-	return spans, omitted
+	return spans, omitted + unended
 }
 
 func compareTimelineAgentSpans(a, b timelineAgentSpan) int {

@@ -118,7 +118,8 @@ The agent host entries describe calls from the TypeScript plugins.
   Where `role_service` is set in its `legion.yaml`, it sends its messages to roles over NATS to the role service instead of the listener, and asks that service who holds a role.
   The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the [Listener API](packages/envoy/docs/architecture.md#listener-api).
 
-- `packages/daemon` and `packages/envoy` are two Go modules.
+- `packages/daemon` and `packages/envoy` are two Go modules, and `dispatch/internal` is a third, to which Dispatch's packages move from `packages/envoy/internal/dispatch`.
+  Its module path stands below Envoy's `internal`, so Go lets Envoy's packages and its own import them and no others.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
 - `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` and `packages/dispatch-client` depends on it for its tests alone.
@@ -126,7 +127,7 @@ The agent host entries describe calls from the TypeScript plugins.
 ## How it is built and run
 
 - The TypeScript packages are one Bun workspace.
-  The root `go.work` binds the Go modules (`packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The root `go.work` binds the Go modules (`dispatch/internal`, `packages/atefake`, `packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
   `packages/atefake` is a test-only module: no shipped program links it.
   The daemon's go.mod requires the Agent Substrate fork for the Control API stubs, so the fork's go.mod sets the least version of each library that it shares with a shipped program, as it does for viper, cast and logrus.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
@@ -155,7 +156,7 @@ The agent host entries describe calls from the TypeScript plugins.
   A credential-free build packs each platform's archive and npm package, and the ship check runs both copies on a native runner.
   The build lists the shipped commands in the release notes and passes that text to the publisher.
   The worker publisher attests the assets, publishes the platform packages through npm trusted publishing, then creates the GitHub release with their `SHA256SUMS`.
-  An empty `binaries` object in `.github/legion-cli.json` skips this release family and omits the commands from the worker image and plugins.
+  An empty `binaries` object in `.github/legion-cli.json` skips the release family and leaves the worker image and plugins on their own build paths.
   A listed command with `plugins: []` ships in the release with no plugin launcher.
   A command with `image: true` is on the worker image's `PATH`; with `image: false` the image holds it only in its platform package.
   The planner verifies the published `SHA256SUMS` attestation from `worker-image.yaml` on `main` before reusing the checksums.

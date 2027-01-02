@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,7 +84,7 @@ func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string
 	if vector != "" {
 		filter += "\n     and " + searchBM25Condition(p, vector)
 	}
-	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
 func searchBM25WrittenIn(p searchBM25Params, written string) string {
@@ -130,15 +131,12 @@ func searchBM25OwnerTest(projects searchProjectScope, viewer, kind string) strin
 		return `exists (select from comments c
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
+	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + core.SearchCommentOwned("c") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
 	case "ask":
 		return `exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
 	    left join issues i on i.key = k.issue_key
 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
 	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
-	case "message":
-		return `exists (select from messages m join issues i on i.key = m.issue_key
-	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
 	}
 	return "false"
 }
@@ -245,7 +243,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
                               where c.body%[4]s) v`,
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
 	}
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		index := searchBM25Index
 		if allKindMissing {
 			index = searchBM25KindIndex("comment")

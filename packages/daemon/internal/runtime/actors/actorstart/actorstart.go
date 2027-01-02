@@ -221,6 +221,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+	}
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {

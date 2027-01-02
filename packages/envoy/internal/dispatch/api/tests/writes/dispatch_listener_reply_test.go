@@ -122,7 +122,7 @@ func (rig *dispatchListenerReplyRig) message(t *testing.T, target, text string) 
 	})
 	apitest.RequireTaken(t, "post the issue message", created, http.StatusCreated)
 	message := decodeRigBody[rigMessage](t, created)
-	try := rig.awaitTry(t, "the original attempt to settle", messageTry, settled, message.ID)
+	try := rig.awaitTry(t, "the original attempt to settle", settled, message.ID, target)
 	if try.attempt.Error != nil || try.attempt.SessionID == nil {
 		t.Fatalf("original message attempt: %s, want a settled send", try.String())
 	}
@@ -130,7 +130,7 @@ func (rig *dispatchListenerReplyRig) message(t *testing.T, target, text string) 
 	var receipt int64
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		select state, receipt_event_id from delivery_intents
-		where post_kind = 'message' and post_id = $1 and target = $2 and attempt = 1
+		where post_kind = 'comment' and post_id = $1 and target = $2 and attempt = 1
 	`, message.ID, target).Scan(&state, &receipt); err != nil || receipt <= 0 {
 		t.Fatalf("the settled delivery of %s has receipt %d state %q: %v", message.ID, receipt, state, err)
 	}
@@ -162,7 +162,7 @@ func (rig *dispatchListenerReplyRig) requireReply(t *testing.T, message, id stri
 	}
 	var held *string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select reply_id::text from message_deliveries where message_id = $1 and attempt = 1
+		select reply_id::text from comment_deliveries where comment_id = $1 and attempt = 1
 	`, message).Scan(&held); err != nil || held == nil || *held != reply.ID {
 		t.Fatalf("original attempt reply = %v, %v, want %s", held, err, reply.ID)
 	}

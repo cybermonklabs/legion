@@ -50,6 +50,10 @@ The reconcile pass reads them through the same reader, but only to time the firs
 The reader keeps the ETag of its last read for each installation and sends it with the next read; GitHub answers an unchanged read with 304, which does not count against the primary rate limit.
 GitHub gives each token its own ETag for the same rules, so the first read after the installation's token is renewed is a whole 200 again; the ETag only validates a read, and the hash of the rules themselves is their version.
 A read that fails decides nothing: every pull request of the repository stays not judged (`unread` in the decision journal), and the pass stores its next try as its retry time, so the pass at that time, on any replica, reads again.
+A rule of the answer that requires checks, reviews or code scanning tools and lacks the parameter that says which (`required_status_checks`, `required_approving_review_count` or `code_scanning_tools`), or lists a check with no context or a tool with no name, fails the read, since it cannot say what it requires.
+Such a rule closes the window for the whole repository, since the window reads the rules of the default branch only: no pull request outside the merge queue is judged, and the merge bot starts and lands nothing.
+The log line `dispatch: merge window decides nothing: the rules of the default branch could not be read` names the repository and the branch, and its `error` names what the rule lacks.
+To open the window again, give that rule on GitHub the parameter it lacks, remove the check or tool with no name, or remove the rule; the pass reads the rules again at its retry time.
 A pull request whose GitHub facts were read under rules that require other checks, other check Apps or other reviews than the rules read now stays not judged for its effective rules (`review_rules`) until a readiness read reads its facts again: GitHub's review decision and the check runs that a read kept answer the rules read with them.
 Only rulesets apply: GitHub's endpoint returns the active rules of every ruleset that targets the branch, of the repository or of its organization, and no branch protection rule.
 A `repository_ruleset` delivery of the webhook of the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`), for the repository or for its organization, carries no rules: it starts a decision of each window repository the ruleset can reach, and owes a readiness read of each of their pull requests that has GitHub facts.
@@ -261,8 +265,8 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 When the last queue read names a pull request whose move still awaits a read, the cap counts it as settled for the stack above it only if its head has a confirmed `success` and no unresolved check write.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
-While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
-A posted `Not judged` means a fact it names stayed unread for 15 minutes.
+While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, except a confirmed give-way (below), and a head with none gets none.
+A posted `Not judged` means a fact it names stayed unread for 15 minutes, except where it replaced a give-way.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
@@ -272,6 +276,9 @@ That is so where the hold is the same for each value that the missing facts coul
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
 A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
+A give-way (`Could not judge: GitHub not read since ...`) that the window's journal holds confirmed does not stay: a head waits for facts only in a pass that does not give way, so the give-way no longer says why the window does not judge the head, and the pass writes the head's verdict over it within the check-write budget, as `action_required` while the head waits, so that a failure (a wait for the queue cap or for a layer beside the missing fact) still waits for the facts; that write is a patch of the title and summary, which creates no run and uses at most half of each limit (below).
+A give-way the journal holds unconfirmed stays, since a later write at that head, such as a success whose answer was lost, may already stand on GitHub.
+A queue stay does not keep a confirmed give-way either: where the head's verdict is a pass outside the queue, the pass writes `Not judged: #N waits for its place in the merge queue` over it, as it does over a success from before the give-way title changed (`Could not judge, holds nothing: `), and else the head's verdict.
 The wait is the same where a ruleset requires the window's check (`merge-window`, or `Legion merge order`), so for up to 15 minutes GitHub could merge on a success that the wait leaves standing; the merge bot judges from the window's verdict and not from the posted run, so it takes and merges no pull request on a check kept so.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
@@ -286,6 +293,15 @@ The check reports `action_required` for the unread judgment, which the queue cap
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
 A conflict with a pull request of higher rank that holds nothing, such as one that is not ready, a draft, one the merge bot does not take at its head while its required checks run, or one that no read can make a holder, such as a fork that the merge bot does not take, is information only, and does not hold.
+The conflict verdict does not wait for unread facts of a higher-ranked pull request that no read can make a holder.
+Such a pull request is one that the merge bot refuses on its own facts, whose head the bot excluded, or that the bot answered it does not take, or a stack layer above one of those, since the bot takes the layers of a stack from the lowest one up.
+The merge queue still lands such a pull request, and so does a group that the bot tests or merges: where the queue holds it or may hold it, or it is in such a group, the verdict still waits.
+The window can still ask about a conflict with such a pull request for the check's information section.
+While the bot's answer for a lower layer is unread, or the bot was not asked about that layer because a read of its readiness or of its queue place is out, a layer above it may still hold, so a verdict that such a layer decides waits for that fact, also where the bot has not answered for that upper layer yet; the replay of unread facts tries the bot's answer for the lower layer beside the upper layer's.
+A lower layer that the merge queue holds, or that is in a group that the bot tests or merges, lands whatever the bot answers, so it adds no such wait, also where the bot's last answer for it refused it.
+A lower layer that the bot leaves out but whose queue place is unread may still land through the queue, so the layers above it wait on that queue place, and the replay tries it in the queue and outside it; where the queue has that layer at an older commit, the replay cannot try that place, so the line keeps naming it, with the layer above as the pull request it may make hold this one.
+Where only the queue can land a lower layer, as where GitHub's facts as read refuse it outside the queue whatever answer GitHub still owes, the replay tries only its queue place for it, and no answer of the bot.
+A layer stacked on the pull request that the window judges lends it no rank where no read can let that layer land, alone or through a layer above it, so its unread facts do not keep a confirmed hold from publishing.
 A landing with no recorded commit gives no information question.
 A pull request in the merge queue, or one that is no draft in a group that the merge bot tests, shows no such conflict, since its line says that it is queued or in its group.
 In a stack, the information is of the landing run that the window judges; where the window does not judge the run, as where the layers show different stacks, the check shows none.

@@ -11,7 +11,7 @@ import (
 )
 
 func (d *decider) wholeBody(ctx context.Context, e event, v *version) error {
-	read := d.rules.posts[v.Kind]
+	read := d.rules.post
 	body, found, err := presentBody(ctx, d.tx, read, e, v.Kind, v.ID)
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func (d *decider) wholeBody(ctx context.Context, e event, v *version) error {
 }
 
 const presentBodyQuery = `
-	select p.body from public.%s p
+	select p.body from public.comments p
 	 where p.id = $1::text::uuid
 	   and not exists (
 	         select from public.events l
@@ -53,9 +53,9 @@ const presentBodyQuery = `
 
 const historyBodyQuery = `
 	with post as (
-	       select coalesce(min(t.event_seq), $7::integer) as created
+	       select coalesce(min(t.event_seq), $6::integer) as created
 	         from public.search_text_versions t
-	        where t.kind = $6 and t.id = $1),
+	        where t.kind in ('comment', 'message') and t.id = $1),
 	     changes as (
 	       select count(*) filter (where l.seq <= $4) as before,
 	              count(*) filter (where l.seq > $4) as after,
@@ -68,7 +68,7 @@ const historyBodyQuery = `
 	  from changes c,
 	       lateral (select k.body, row_number() over (order by k.id) as n, count(*) over () as kept
 	                  from public.post_body_history k
-	                 where k.%s = $1::text::uuid) h
+	                 where k.comment_id = $1::text::uuid) h
 	 where c.after > 0 and h.kept = c.changes and h.n = c.before + 1`
 
 type postBodyRead struct {
@@ -76,25 +76,18 @@ type postBodyRead struct {
 	laterTypes       []string
 }
 
-var postBodyReads = map[string]postBodyRead{
-	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited", "comment.deleted"),
-	kindMessage: postBodyReadOf("messages", "message_id", "message.edited", "message.deleted"),
-}
+var postBody = postBodyReadOf("comment.deleted", "comment.edited", "message.deleted", "message.edited")
 
-func postBodyReadOf(table, column string, laterTypes ...string) postBodyRead {
-	return postBodyRead{
-		present:    fmt.Sprintf(presentBodyQuery, table),
-		history:    fmt.Sprintf(historyBodyQuery, column),
-		laterTypes: laterTypes,
-	}
+func postBodyReadOf(laterTypes ...string) postBodyRead {
+	return postBodyRead{present: presentBodyQuery, history: historyBodyQuery, laterTypes: laterTypes}
 }
 
 func (r postBodyRead) arguments(e event, id string) []any {
 	return []any{id, e.IssueKey, e.ArtifactID, e.Seq, r.laterTypes}
 }
 
-func (r postBodyRead) historyArguments(e event, kind, id string, first int32) []any {
-	return append(r.arguments(e, id), kind, first)
+func (r postBodyRead) historyArguments(e event, id string, first int32) []any {
+	return append(r.arguments(e, id), first)
 }
 
 func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string) (string, bool, error) {
@@ -106,7 +99,7 @@ func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kin
 }
 
 func historyBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string, first int32) (string, bool, error) {
-	body, found, err := readBody(ctx, tx, read.history, read.historyArguments(e, kind, id, first))
+	body, found, err := readBody(ctx, tx, read.history, read.historyArguments(e, id, first))
 	if err != nil {
 		return "", false, fmt.Errorf("read the body history of %s %s: %w", kind, id, err)
 	}

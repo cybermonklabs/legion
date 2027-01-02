@@ -1,9 +1,9 @@
+import type { AskOptionWithTrees } from "@legion/contracts";
 import { ChoiceMark, Icon, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
-
-import type { AskOptionWithTrees } from "../../api/types";
 import { heldChoice } from "../../components/held-press";
 import {
+  askAnswerBand,
   cardHoverBorder,
   pageHairBorder,
   pageInkBorder,
@@ -14,7 +14,14 @@ import {
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  linkText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
@@ -24,20 +31,18 @@ const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 t
 
 const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
 
-const BARE_RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
-
 const BARE_TONES = {
   main: {
     choice: `cursor-pointer ${surfaceMutedHoverBg}`,
     chosen: `cursor-pointer ${selectedCardBg}`,
-    tick: textPrimaryOnSurface,
   },
   page: {
     choice: `cursor-pointer ${pageRowHoverBg}`,
     chosen: `cursor-pointer ${pageMarkBg}`,
-    tick: pageInkText,
   },
 } as const;
+
+export const settledInk = { main: textMutedOnSurface, page: pageQuietText } as const;
 
 const TONES = {
   main: {
@@ -257,20 +262,39 @@ export function AskRecordRow({
     );
   }
   if (bare) {
+    const quietInk = selected ? askAnswerBand[palette].quiet : settledInk[palette];
+    const described = option.description !== undefined && option.description !== "";
     return (
-      <li className={BARE_RECORD_SHAPE} data-selected={selected}>
-        {selected ? (
+      <li
+        className="col-span-full grid grid-cols-subgrid items-start text-sm"
+        data-selected={selected}
+      >
+        <span
+          className={`col-start-1 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? askAnswerBand[palette].ink : quietInk}${described ? "" : " -col-end-1"}`}
+          data-ask-option-label=""
+        >
+          {renderText({
+            markdown: option.label,
+            source,
+            surface: "ask-option-text",
+            tree: option.label_tree,
+            variant: "inline",
+          })}
+        </span>
+        {described ? (
           <span
-            aria-label={ASK_RECORD_WORDS.option_selected}
-            className={`flex h-5 w-5 shrink-0 items-center justify-center ${BARE_TONES[palette].tick}`}
-            role="img"
+            className={`col-start-1 row-start-2 min-w-0 wrap-break-word ${quietInk} @min-[30rem]/ask-options:col-start-2 @min-[30rem]/ask-options:row-start-1`}
+            data-ask-option-description=""
           >
-            <Icon name="check" />
+            {renderText({
+              markdown: option.description ?? "",
+              source,
+              surface: "ask-option-text",
+              tree: option.description_tree,
+              variant: "inline",
+            })}
           </span>
-        ) : (
-          <span aria-hidden className="w-5 shrink-0" />
-        )}
-        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+        ) : null}
       </li>
     );
   }

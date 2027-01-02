@@ -267,3 +267,62 @@ func TestAProjectedIssueOrPullRequestBodySendsNoGitHubRequest(t *testing.T) {
 		}
 	})
 }
+
+const relayKeyMarker = "\n\n<!-- legion-key: 0123456789abcdef -->"
+
+var relayKeyCommentDeliveries = []struct{ event, fixture, topic string }{
+	{event: "issue_comment", fixture: "issue-comment-created", topic: "notifications.github.example-org.example-repo.issue.7.comment"},
+	{event: "pull_request_review_comment", fixture: "pull-request-review-comment-created", topic: "notifications.github.example-org.example-repo.pr.42.comment"},
+}
+
+func relayKeyCommentBody(t *testing.T, fixture string) map[string]any {
+	t.Helper()
+	body := githubFixture(t, fixture)
+	body["comment"].(map[string]any)["body"] = strings.Repeat("a", 65536-len(relayKeyMarker)) + relayKeyMarker
+	return body
+}
+
+// A created comment past the envelope's body cap whose body ends with a relay key marker is
+// published with the marker as its body's end and sends no GitHub request, as on main. Control: a
+// request planted in the route fails the count.
+//
+//nolint:paralleltest // it replaces http.DefaultTransport, which every test of the process shares.
+func TestACutCommentWithARelayKeySendsNoGitHubRequest(t *testing.T) {
+	const mainRequests = 0
+	for _, tc := range relayKeyCommentDeliveries {
+		for _, bodies := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, bodies %t", tc.event, bodies), func(t *testing.T) {
+				requests, published := githubRequestsAndEnvelopes(t, tc.event, relayKeyCommentBody(t, tc.fixture), nil, WithBodies(bodies))
+				t.Logf("%d GitHub requests, %d envelopes published", len(requests), len(published))
+				if err := requestsPastMain(mainRequests, requests); err != nil {
+					t.Fatal(err)
+				}
+				at := slices.IndexFunc(published, func(item contracts.Envelope) bool { return item.Topic == tc.topic })
+				if at < 0 {
+					t.Fatalf("published %d envelopes, none on %s", len(published), tc.topic)
+				}
+				var payload struct {
+					Body string `json:"body"`
+				}
+				if err := json.Unmarshal([]byte(published[at].Payload), &payload); err != nil || !strings.HasSuffix(payload.Body, relayKeyMarker) {
+					t.Fatalf("the envelope on %s has a body of %d bytes that does not end with the relay key marker (%v)", tc.topic, len(payload.Body), err)
+				}
+			})
+		}
+	}
+	t.Run("a request planted in the route fails the count", func(t *testing.T) {
+		for _, tc := range relayKeyCommentDeliveries {
+			t.Run(tc.event, func(t *testing.T) {
+				requests, _ := githubRequestsAndEnvelopes(t, tc.event, relayKeyCommentBody(t, tc.fixture), func() {
+					response, err := http.Get("https://api.github.com/repos/example-org/example-repo/issues/comments/1")
+					if err == nil {
+						_ = response.Body.Close()
+					}
+				})
+				if err := requestsPastMain(mainRequests, requests); err == nil {
+					t.Errorf("a delivery that sent %d GitHub requests passed the count", len(requests))
+				}
+			})
+		}
+	})
+}

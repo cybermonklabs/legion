@@ -8,7 +8,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -100,12 +99,6 @@ func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTi
 		return duty.TickAtStart
 	}
 	return tick
-}
-
-func (s bootTestSettings) beforeArchitectureImport(ctx context.Context, importer *architecture.Importer, leases duty.Leases, interval time.Duration) {
-	if s.ArchitectureImportAtStart || interval > 0 {
-		architecture.RunFirstPass(ctx, importer, leases, interval)
-	}
 }
 
 func (s bootTestSettings) ciRepairWaits() cievents.Waits {

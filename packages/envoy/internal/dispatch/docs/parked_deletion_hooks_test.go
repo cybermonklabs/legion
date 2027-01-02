@@ -27,7 +27,7 @@ func TestAParkedDeletionSettlesItsAskAfterTheRoomCatchesUp(t *testing.T) {
 	parkQuestionDeletion(t, pair, page)
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
 	catchUpParkedQuestion(t, pair, release)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 1)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
 	if ask := blockAskOn(t, pair.taskA, pair.artifactID, "parked-question"); ask.Question != "Can we ship?" {
 		t.Fatalf("the resumed settlement left the ask's question %q, want %q", ask.Question, "Can we ship?")
 	}
@@ -67,7 +67,7 @@ func TestAParkedDeletionRepairsAnAnsweredBlockAfterTheCloseSweepEnds(t *testing.
 	}
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
 	before := latestEventID(t, pair.database)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 2)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
 	if markdown := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(markdown, "\n"+parkedQuestion+"\n") {
 		t.Fatalf("the resumed settlement left the closed issue's answered block reading %q, want its decided question %q", markdown, parkedQuestion)
 	}
@@ -119,7 +119,7 @@ func TestAParkedDeletionOwesItsSettlementOnceItsTextArrives(t *testing.T) {
 	testwait.Eventually(t, "the deletion's text to be stored", func() bool { return storedHead(t, pair.database, pair.artifactID) > before })
 	stopEditTimerBeforeResumption(pair.taskA, pair.artifactID)
 	requireParkedDeletionDebt(t, pair.taskA, pair.artifactID)
-	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles, 1)
+	resumeParkedDeletion(t, pair.taskA, pair.artifactID, settles)
 	if _, saved, _ := latestDocumentVersion(t, pair.database, pair.artifactID); !strings.Contains(saved, "that comes later.") || strings.Contains(saved, "Text that") {
 		t.Fatalf("the version after the text came reads %q, want the text without its deleted word", saved)
 	}
@@ -202,14 +202,17 @@ func catchUpParkedQuestion(t *testing.T, pair processPair, release func()) {
 	}
 }
 
-func resumeParkedDeletion(t *testing.T, service *Service, artifactID string, settles *clocktest.Fake, tries int) {
+func resumeParkedDeletion(t *testing.T, service *Service, artifactID string, settles *clocktest.Fake) {
 	t.Helper()
 	if err := service.resumeOwedSettlements(testwait.Context(t), 0); err != nil {
 		t.Fatal(err)
 	}
-	for range tries {
-		settles.AwaitArmedAt(t, "the parked deletion's resumed settlement", settles.Now().Add(service.settle))
+	testwait.Eventually(t, "the parked deletion's debt to settle", func() bool {
 		settles.Advance(service.settle)
-	}
-	waitForNoPendingSettlement(t, service, artifactID, "the parked deletion's debt to settle")
+		owed, err := settlementPending(testwait.Context(t), service.store.Pool, artifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !owed
+	})
 }

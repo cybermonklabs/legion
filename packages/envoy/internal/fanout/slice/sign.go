@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
@@ -39,6 +40,14 @@ func signStands(ctx context.Context, signs Signs, stores Stores) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// renamed says whether a store has another identity than stores name. A note names a store as it was, so a slice that
+// stands at one would never see the new name. A store that does not answer says nothing here.
+func renamed(ctx context.Context, log, mailboxes jetstream.JetStream, stores Stores) bool {
+	logNow, logErr := storeOf(ctx, log, bus.Stream)
+	mailboxesNow, mailboxesErr := storeOf(ctx, mailboxes, native.MailboxStream)
+	return logErr == nil && logNow.id != stores.Log.Now.Stream || mailboxesErr == nil && mailboxesNow.id != stores.Mailboxes.Now.Stream
 }
 
 func olderNoted(ctx context.Context, signs Signs, sign native.FanoutSign) (bool, error) {
@@ -116,6 +125,9 @@ func placeOf(p native.FanoutPlace) look.Place {
 }
 
 func (c *core) lookAgain(ctx context.Context, placed native.FanoutPlace, stood *route.Message, own readMessage, wrong *native.FanoutPlace) lookedAt {
+	if renamed(ctx, c.d.Log, c.d.Mailboxes, c.stores) {
+		return lookedAt{err: ErrStoreChanged}
+	}
 	stands, err := signStands(ctx, c.d.State, c.stores)
 	if err != nil || stands {
 		return lookedAt{signs: stands, err: err}
@@ -393,7 +405,7 @@ func (c *core) markAged(s *session, unread look.Range) {
 			}
 		})
 	}
-	if b.mark.NewSession == nil || s.servedIn(b.mark.Change) {
+	if b.mark.NewSession == nil || c.servedIn(s, b.mark.Change) {
 		c.ask(s, b.owedSince(), unread.Last, goOn)
 		return
 	}
@@ -431,7 +443,7 @@ func (s *Start) mayStop(ctx context.Context, cfg Config, d Takeover) (bool, erro
 		return false, nil
 	}
 	id, _ := look.ParseIdentity(s.Place.LogID)
-	judge, start := d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}), lookStart(s.Place)
+	judge, start := d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}), look.StartOf(s.Place)
 	for _, place := range []look.Place{placeOf(s.Place), {Known: start}} {
 		if at, err := judge.Place(ctx, place); err != nil || at.Verdict != look.NoLoss {
 			return false, err
@@ -489,9 +501,33 @@ func (s *Start) awaitSettings(ctx context.Context, cfg Config, d Takeover) (stor
 	}
 }
 
+func (s *Start) awaitLosses(ctx context.Context, cfg Config, d Takeover) (err error) {
+	for {
+		var lost *logLoss
+		if s.Stores, err = settleLosses(ctx, cfg, d); !errors.As(err, &lost) {
+			return err
+		}
+		if lost.sign != nil {
+			lost.sign.Bucket = s.bucket
+			err = noteSign(ctx, d.Kept, cfg.Slice, *lost.sign, s.Owner)
+		}
+		if errors.Is(err, ErrClaimLost) || errors.Is(err, state.ErrOwnerNumberLowered) {
+			return err
+		}
+		slog.WarnContext(ctx, "fanout: the mailboxes are new and the log lost messages too, so the slice waits for the log's new identity",
+			"slice", cfg.Slice, "error", err)
+		if err := s.await(ctx, cfg, d, native.FanoutStopSignNote); err != nil {
+			return errors.Join(ErrLossSign, err)
+		}
+	}
+}
+
 func (s *Start) awaitLook(ctx context.Context, cfg Config, d Takeover) error {
 	judge := d.Look(s.Stores)
 	for {
+		if renamed(ctx, d.Log, d.Mailboxes, s.Stores) {
+			return ErrStoreChanged
+		}
 		cause := native.FanoutStopSignNote
 		var sign *native.FanoutSign
 		stands, err := signStands(ctx, d.Kept, s.Stores)
@@ -563,13 +599,7 @@ func signOfPlace(p native.FanoutPlace, log look.Bounds, m *route.Message) *nativ
 }
 
 func signAt(known look.Known, digest string) *native.FanoutSign {
-	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, StoredAt: millis(known.StoredAt)}
-}
-
-func signOfList(known look.Known, write string) *native.FanoutSign {
-	sign := signAt(known, "")
-	sign.WriteID = write
-	return sign
+	return &native.FanoutSign{Store: known.LogID, Seq: known.Seq, PublicationDigest: digest, WriteID: known.Write, StoredAt: millis(known.StoredAt)}
 }
 
 func millis(at int64) uint64 { return uint64(at / 1e6) }

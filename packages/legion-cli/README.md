@@ -21,7 +21,7 @@ Each command has five fields:
 
 - `floating`: `false` holds every plugin that carries the command from floating updates, as [Floating updates](#floating-updates) says.
 
-With no command listed, no release run builds or publishes anything of this family, no plugin carries a launcher, and the worker image holds no command and no platform package.
+With no command listed, the workflow skips this release family, the plugins omit its launchers, and the worker image omits the platform package.
 
 `legion-cli-release check-list` reads the list as every other subcommand does.
 It refuses a key that no subcommand reads, a key given twice or in another case, and a string with a character outside printable ASCII.

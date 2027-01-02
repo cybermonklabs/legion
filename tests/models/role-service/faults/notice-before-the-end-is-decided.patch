@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -87,7 +87,7 @@
+@@ -67,7 +67,7 @@
    pure val SEND_WRITES = [COPY, STORED]
    /// A receipt, a refusal and the pass each decide the end of a copy. The writes after DECIDE finish the
    /// end that stands, as far as it needs them.

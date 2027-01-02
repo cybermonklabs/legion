@@ -27,7 +27,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
+		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -47,6 +48,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
+		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -84,7 +86,7 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		files = os.DirFS(".")
 	}
 	var held []string
-	for _, step := range []string{"content_row_security", contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+	for _, step := range []string{contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
 		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
 		if err != nil {
 			t.Fatal(err)
@@ -118,7 +120,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
-			from messages m join comments c using (body) where body = $1`, body).Scan(&held); err != nil {
+			from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held

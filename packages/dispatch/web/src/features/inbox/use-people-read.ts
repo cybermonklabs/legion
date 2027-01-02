@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useEffect } from "react";
 
+import { canReadAgain } from "../../api/client";
 import { usersQuery } from "../../api/queries";
 import type { PeopleRead } from "../../components/people-read";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
@@ -18,6 +19,6 @@ export function usePeopleRead(wanted: boolean): PeopleRead {
   return {
     failed: people.isError,
     logins: people.data?.map(({ login }) => login),
-    retry: () => void refetch(),
+    retry: canReadAgain(people.error) ? () => void refetch() : undefined,
   };
 }

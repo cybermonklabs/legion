@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -16,6 +17,7 @@ import (
 
 func DrainSearchItems(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
+	storetest.MakeVersionWords(t, database)
 	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
 		t.Fatalf("drain the search items queue: %v", err)
 	}

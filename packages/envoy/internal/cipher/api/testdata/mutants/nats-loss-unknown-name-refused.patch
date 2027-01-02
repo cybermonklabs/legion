@@ -3,9 +3,9 @@
 # must fail: TestAnOddNoteHoldsUpNoOther
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -91,10 +91,11 @@
- // before ends nothing again. One that names nobody and nothing is left out: with an empty person it
- // would read as everybody.
+@@ -97,10 +97,11 @@
+ // connections (UnwrittenEnds). A loss that was told before ends nothing again. One that names nobody and
+ // nothing is left out: with an empty person it would read as everybody.
  func (s *Store) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
 -	losses = namedLosses(losses)
 -	if len(losses) == 0 {

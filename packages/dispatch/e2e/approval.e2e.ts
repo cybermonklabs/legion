@@ -2,9 +2,8 @@
  *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { WriteAdvice } from "@legion/contracts";
+import type { Artifact, WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
-import type { Artifact } from "../web/src/api/types";
 import { COPY_REF_SELECTOR } from "../web/src/features/refs/CopyRefButton";
 
 import { setLiveSessions } from "./agents";
@@ -38,7 +37,7 @@ import { bodyOf } from "./bodies";
 import { coveredPresses } from "./design-audits";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -1232,7 +1231,10 @@ test("the five approval states of an issue", async ({ browser }) => {
       "Awaiting approval"
     );
     await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(1);
-    await expect(head.locator("[data-ask-more-menu] [data-ask-reviews]")).toHaveCount(1);
+    await expect(
+      (await openCardMore(head)).getByRole("menuitem", { exact: true, name: "Reviews" })
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
 
     await expect(markOf(page, again.row)).toHaveText("Awaiting approval");
     head = await askControls(page, againRequest.ask.id);

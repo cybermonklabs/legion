@@ -37,7 +37,6 @@ type (
 	QuerySort           = routing.QuerySort
 	Read                = routing.Read
 	ReadWrites          = routing.ReadWrites
-	RefusalForm         = routing.RefusalForm
 	RequestBody         = routing.RequestBody
 	RequestPart         = routing.RequestPart
 	ResourceKind        = routing.ResourceKind
@@ -114,6 +113,7 @@ const (
 	ControllerRule                = routing.ControllerRule
 	DefaultListLimit              = routing.DefaultListLimit
 	DelegationCommentReply        = routing.DelegationCommentReply
+	DelegationDirectReply         = routing.DelegationDirectReply
 	DelegationDocumentComment     = routing.DelegationDocumentComment
 	DelegationIssueComment        = routing.DelegationIssueComment
 	DelegationIssueMessage        = routing.DelegationIssueMessage
@@ -163,7 +163,6 @@ const (
 	ReadWritesState      = routing.ReadWritesState
 	ReadWritesUnset      = routing.ReadWritesUnset
 	RecipientPreference  = routing.RecipientPreference
-	RefusalProblem       = routing.RefusalProblem
 	ScopeDeployment      = routing.ScopeDeployment
 	ScopeNoWrite         = routing.ScopeNoWrite
 	ScopeProject         = routing.ScopeProject
