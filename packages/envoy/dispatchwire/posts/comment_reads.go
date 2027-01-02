@@ -6,9 +6,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
-// CommentRead is the answer of GET /api/v1/comments/{id}: the comment that the id names.
-type CommentRead struct {
-	Comment Comment `json:"comment"`
+// CommentThread is the answer of GET /api/v2/comments/{id}: the comment that the id names, its
+// members at the top level, and its replies.
+type CommentThread struct {
+	Comment
+	Replies []Comment `json:"replies,omitempty"`
 }
 
 // Comment is a comment as Dispatch answers a read or a write of it. IssueKey names the issue that
@@ -16,33 +18,28 @@ type CommentRead struct {
 // conversation. Lost, on an accepted suggestion, is true when a change made at the same time took
 // the replacement out of the live document, and null when Dispatch could not confirm it.
 type Comment struct {
-	ID              string           `json:"id"`
-	IssueKey        *string          `json:"issue_key"`
-	ArtifactID      *string          `json:"artifact_id,omitempty"`
-	Anchor          *CommentAnchor   `json:"anchor,omitempty"`
-	BlockArtifact   *CommentArtifact `json:"block_artifact,omitempty"`
-	DirectSessionID *string          `json:"direct_session_id,omitempty"`
-	ReplyTo         *string          `json:"reply_to,omitempty"`
-	Answers         *string          `json:"answers,omitempty"`
-	Body            string           `json:"body"`
-	Author          *issues.Actor    `json:"author,omitempty"`
-	Deliveries      []Delivery       `json:"deliveries,omitempty"`
-	Under           *string          `json:"under,omitempty"`
-	JoinedThread    *string          `json:"joined_thread,omitempty"`
-	AskID           *string          `json:"ask_id,omitempty"`
-	AskWaitingOn    *string          `json:"ask_waiting_on,omitempty"`
-	Duplicate       *bool            `json:"duplicate,omitempty"`
-	Lost            json.RawMessage  `json:"lost,omitempty"`
+	ID              string          `json:"id"`
+	IssueKey        *string         `json:"issue_key"`
+	ArtifactID      *string         `json:"artifact_id,omitempty"`
+	Anchor          *CommentAnchor  `json:"anchor,omitempty"`
+	DirectSessionID *string         `json:"direct_session_id,omitempty"`
+	ReplyTo         *string         `json:"reply_to,omitempty"`
+	Answers         *string         `json:"answers,omitempty"`
+	Body            string          `json:"body"`
+	Author          *issues.Actor   `json:"author,omitempty"`
+	DeletedAt       *string         `json:"deleted_at,omitempty"`
+	Deliveries      []Delivery      `json:"deliveries,omitempty"`
+	Under           *string         `json:"under,omitempty"`
+	JoinedThread    *string         `json:"joined_thread,omitempty"`
+	AskID           *string         `json:"ask_id,omitempty"`
+	AskWaitingOn    *string         `json:"ask_waiting_on,omitempty"`
+	Duplicate       *bool           `json:"duplicate,omitempty"`
+	Lost            json.RawMessage `json:"lost,omitempty"`
 }
 
 // CommentAnchor is the document passage that a comment marks.
 type CommentAnchor struct {
 	ArtifactID string `json:"artifact_id"`
-}
-
-// CommentArtifact names the document of the block that a comment answers.
-type CommentArtifact struct {
-	ID string `json:"id"`
 }
 
 // Delivery is one attempt to deliver a post to a session.
@@ -57,10 +54,10 @@ type Delivery struct {
 	WithdrawnAt *string `json:"withdrawn_at,omitempty"`
 }
 
-// MessageRead is the answer of GET /api/v1/messages/{id}, and one item of GET
-// /api/v1/issues/{key}/messages: a message and its replies.
-type MessageRead struct {
-	Message Message   `json:"message"`
+// MessageThread is the answer of GET /api/v2/messages/{id}, and one item of GET
+// /api/v2/issues/{key}/messages: a message, its members at the top level, and its replies.
+type MessageThread struct {
+	Message
 	Replies []Message `json:"replies,omitempty"`
 }
 
@@ -74,13 +71,4 @@ type Message struct {
 	Author     *issues.Actor `json:"author,omitempty"`
 	Deliveries []Delivery    `json:"deliveries,omitempty"`
 	Duplicate  *bool         `json:"duplicate,omitempty"`
-}
-
-// CommentDocument is the part of GET /api/v2/artifacts/{id} that names a comment's document: its
-// project and slug, and the issue that owns it, or nil for a project document.
-type CommentDocument struct {
-	ID       string  `json:"id"`
-	Project  string  `json:"project"`
-	Slug     string  `json:"slug"`
-	IssueKey *string `json:"issue_key,omitempty"`
 }
