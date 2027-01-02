@@ -583,7 +583,7 @@ export default function PlanPanel({
         <p
           className={`py-1 text-sm ${textMutedOnCanvas}`}
           tabIndex={-1}
-          {...{ [PLAN_EMPTY]: "" }}
+          {...{ [PLAN_EMPTY]: "", elementtiming: "issue-panel-empty" }}
           {...pageChrome}
         >
           {EMPTY_STATE_LINES.plan}

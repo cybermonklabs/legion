@@ -42,10 +42,11 @@ function fakeDrawer(answerAtOnce?: (source: string) => MermaidDrawing | undefine
   return { drawMermaid, requests };
 }
 
-function diagram(document: Document, id: string): MermaidDrawing {
+function diagram(document: Document, id: string, width?: string): MermaidDrawing {
+  const sized = width === undefined ? "" : ` width="${width}"`;
   return {
     svg: mermaidSvgElement(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect id="${id}" width="4" height="4"/></svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg"${sized} viewBox="0 0 10 10"><rect id="${id}" width="4" height="4"/></svg>`,
       document
     ),
   };
@@ -55,6 +56,7 @@ interface BlockParts {
   readonly frame: HTMLElement;
   readonly pre: HTMLElement;
   readonly code: HTMLElement;
+  readonly reserved: HTMLElement | null;
   readonly preview: HTMLElement | null;
   readonly status: HTMLElement | null;
 }
@@ -64,12 +66,14 @@ function blocks(view: EditorView): BlockParts[] {
     const pre = frame.querySelector<HTMLElement>("pre.proof-code-block-pre");
     const code = pre?.querySelector<HTMLElement>(":scope > code");
     if (!pre || !code) throw new Error("a code block has no pre > code");
+    const reserved = frame.querySelector<HTMLElement>(":scope > div.proof-mermaid-frame");
     return {
       code,
       frame,
       pre,
-      preview: frame.querySelector<HTMLElement>(":scope > div.proof-mermaid-preview"),
-      status: frame.querySelector<HTMLElement>(":scope > div.proof-mermaid-status"),
+      preview: reserved?.querySelector<HTMLElement>(":scope > div.proof-mermaid-preview") ?? null,
+      reserved,
+      status: reserved?.querySelector<HTMLElement>(":scope > div.proof-mermaid-status") ?? null,
     };
   });
 }
@@ -173,6 +177,9 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       if (!first || !second) throw new Error("the document draws two code blocks");
       expectSourceShown(first);
       expectSourceShown(second);
+      expect(first.frame.firstElementChild).toBe(first.reserved);
+      expect(first.reserved?.hidden).toBe(false);
+      expect(first.reserved?.dataset.state).toBe("drawing");
       expect(first.code.textContent).toBe(FIRST);
 
       const details = first.pre.parentElement;
@@ -182,7 +189,14 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       const observer = new Observer((records) => {
         for (const record of records) {
           for (const node of [...record.addedNodes, ...record.removedNodes]) {
-            if (node === first.pre || node === first.code || node === details) moved.push(node);
+            if (
+              node === first.pre ||
+              node === first.code ||
+              node === details ||
+              node === first.reserved
+            ) {
+              moved.push(node);
+            }
           }
         }
       });
@@ -195,6 +209,13 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       expect(shownDiagram(first)).toBe("first");
       expect(first.preview?.hidden).toBe(false);
       expect(first.status?.hidden).toBe(true);
+      expect(first.reserved?.dataset.state).toBe("drawn");
+      expect(second.reserved?.dataset.state).toBe("drawing");
+      expect(
+        first.preview?.shadowRoot
+          ?.querySelector("svg")
+          ?.style.getPropertyValue("--proof-mermaid-width")
+      ).toBe("10px");
       expect(after?.pre).toBe(first.pre);
       expect(after?.code).toBe(first.code);
       expect(first.pre.parentElement).toBe(details);
@@ -204,7 +225,7 @@ test("at open each mermaid block asks once and shows its source; a late answer d
     { drawMermaid }
   );
 
-  const atOnce = fakeDrawer(() => diagram(document, "cached"));
+  const atOnce = fakeDrawer(() => diagram(document, "cached", "138"));
   await withMarksEditor(
     ONE_DIAGRAM,
     ({ view }) => {
@@ -213,6 +234,12 @@ test("at open each mermaid block asks once and shows its source; a late answer d
       expect(atOnce.requests).toHaveLength(1);
       expect(shownDiagram(block)).toBe("cached");
       expect(block.preview?.hidden).toBe(false);
+      expect(block.reserved?.dataset.state).toBe("drawn");
+      expect(
+        block.preview?.shadowRoot
+          ?.querySelector("svg")
+          ?.style.getPropertyValue("--proof-mermaid-width")
+      ).toBe("138px");
       expect(block.pre.parentElement?.matches("details.proof-mermaid-source[open]")).toBe(true);
     },
     { drawMermaid: atOnce.drawMermaid }
@@ -283,6 +310,7 @@ test("with no drawer a mermaid block asks nothing and shows its source", async (
       const [block] = blocks(view);
       if (!block) throw new Error("the document draws a code block");
       expectSourceShown(block);
+      expect(block.reserved?.hidden).toBe(true);
       typeInto(view, 0, "\n  B --> C");
       pendingRedraw(redraws).fire();
       const [after] = blocks(view);
@@ -315,6 +343,8 @@ test("a code block in another language keeps upstream's plain layout and asks no
       setLanguage("mermaid");
       expect(requests.map((request) => request.source)).toEqual([FIRST, FIRST]);
       expectSourceShown(mermaid);
+      expect(mermaid.frame.firstElementChild).toBe(mermaid.reserved);
+      expect(mermaid.reserved?.dataset.state).toBe("drawing");
     },
     { drawMermaid }
   );
@@ -337,6 +367,7 @@ test("a mermaid block that drew, changed language and changed back shows no draw
       expect(requests.map((request) => request.source)).toEqual([FIRST, FIRST]);
       expect(shownDiagram(block)).toBeNull();
       expectSourceShown(block);
+      expect(block.reserved?.dataset.state).toBe("drawing");
     },
     { drawMermaid }
   );
@@ -361,6 +392,7 @@ test("a mermaid block the renderer refused, changed language and changed back sh
       expect(requests.map((request) => request.source)).toEqual([FIRST, FIRST]);
       expect(block.status?.textContent).toBe("");
       expectSourceShown(block);
+      expect(block.reserved?.dataset.state).toBe("drawing");
     },
     { drawMermaid }
   );
@@ -383,6 +415,7 @@ test("a refusal shows its text in the status line and hides the preview", async 
         const error = "Unable to render Mermaid diagram: Dangling Mermaid edge";
         requests[1]?.answer({ error });
 
+        expect(block.reserved?.dataset.state).toBe("refused");
         expect(block.status?.hidden).toBe(false);
         expect(block.status?.textContent).toBe(error);
         expect(block.preview?.hidden).toBe(true);
@@ -414,6 +447,7 @@ test("an edit answered unavailable (no renderer can draw it) clears the earlier 
         expect(block.status?.hidden).toBe(true);
         expect(block.status?.textContent).toBe("");
         expectSourceShown(block);
+        expect(block.reserved?.dataset.state).toBe("unavailable");
         expect(block.code.textContent).toBe(`${FIRST}\n  B --> C`);
       }),
     { drawMermaid }

@@ -518,6 +518,7 @@ function Checks({
   Unreadable,
   When,
   active,
+  documentSettled,
   issueKey,
   markEmpty,
   useLanding,
@@ -526,6 +527,7 @@ function Checks({
   Unreadable: ComponentType<UnreadableProps>;
   When: ComponentType<WhenProps>;
   active: boolean;
+  documentSettled: boolean;
   issueKey: string;
   markEmpty: boolean;
   useLanding: (place: ChecksPlace) => void;
@@ -538,6 +540,7 @@ function Checks({
   const rows = useRef<HTMLUListElement>(null);
   useLanding({ active, pending: results.isPending, rows });
 
+  if (!documentSettled) return null;
   const unreadable = results.isError || (results.isPending && results.errorUpdateCount > 0);
   if (results.isPending && !unreadable) return <LoadingChecks />;
   const read = results.data;
@@ -589,6 +592,7 @@ export function VerificationTab({
   artifact,
   children,
   documentHasWords,
+  documentSettled,
   issueKey,
   useLanding = useNoLanding,
 }: RoleDocumentTabProps & VerificationParts): ReactNode {
@@ -615,6 +619,7 @@ export function VerificationTab({
         Unreadable={Unreadable}
         When={When}
         active={active}
+        documentSettled={documentSettled}
         issueKey={issueKey}
         markEmpty={documentHasWords === false}
         useLanding={useLanding}

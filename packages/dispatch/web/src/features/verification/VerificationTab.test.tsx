@@ -124,7 +124,8 @@ function renderTab(
   checks: CheckBlock[],
   history: CheckBlock[] = [],
   firstRefusal?: ApiError,
-  Tab: typeof VerificationTab = VerificationTab
+  Tab: typeof VerificationTab = VerificationTab,
+  settled = true
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -135,21 +136,62 @@ function renderTab(
   );
   if (firstRefusal !== undefined) getIssueResults.mockRejectedValueOnce(firstRefusal);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let documentSettled = settled;
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Tab active={active} artifact={artifact} issueKey="CORE-1" />
+        <Tab
+          active={active}
+          artifact={artifact}
+          documentSettled={documentSettled}
+          issueKey="CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { client, getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return {
+    client,
+    getIssueResults,
+    settle: () => {
+      documentSettled = true;
+      view.rerender(tab(true));
+    },
+    show: (active: boolean) => view.rerender(tab(active)),
+    view,
+  };
 }
 
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("the checks wait below a document that has not settled, and show read when it does", async () => {
+  const { client, getIssueResults, settle, view } = renderTab(
+    verification,
+    [check("c1", [result({ observed: "Evidence read early" })])],
+    [],
+    undefined,
+    VerificationTab,
+    false
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  await waitFor(() => expect(getIssueResults).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(screen.queryByText("Evidence read early")).toBeNull();
+
+  act(() => settle());
+  expect(screen.queryByTestId("verification-loading")).toBeNull();
+  expect(screen.getByTestId("verification-checks")).toBeTruthy();
+  expect(screen.getByText("Evidence read early")).toBeTruthy();
 });
 
 test("the check reads only its own history when an older server returns all checks", async () => {
@@ -1321,6 +1363,41 @@ test("a parent on the one page draws each child's checks after its own, under a 
   expect(within(third as HTMLElement).getAllByTestId("verification-check")).toHaveLength(2);
   expect(within(second as HTMLElement).getAllByTestId("verification-check")).toHaveLength(1);
   expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-4");
+});
+
+test("a parent on the one page draws its children's checks only once the document above them has settled", async () => {
+  const own = [check("c1", [result()])];
+  const { client, getIssueResults, settle, view } = renderTab(
+    verification,
+    own,
+    [],
+    undefined,
+    ONE_PAGE,
+    false
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  getIssueResults.mockImplementation(
+    childResults({ "CORE-1": own, "CORE-2": [childCheck("CORE-2", "k1", "The check of CORE-2")] })
+  );
+  act(() => client.setQueryData(issueQuery("CORE-1").queryKey, parentOf(["CORE-2"])));
+  await waitFor(() =>
+    expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-2")
+  );
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(
+    screen.queryByTestId("verification-child"),
+    "drawn before the document settled"
+  ).toBeNull();
+
+  act(() => settle());
+  expect(screen.getByTestId("verification-checks")).toBeTruthy();
+  expect(screen.getByTestId("verification-child").textContent).toContain("The check of CORE-2");
 });
 
 test("a parent on the one page with no Verification document draws its children's checks under its empty state, and a child's failed read its line with Retry", async () => {
