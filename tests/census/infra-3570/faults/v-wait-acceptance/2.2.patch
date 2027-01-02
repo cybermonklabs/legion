@@ -1,0 +1,14 @@
+Fault: the wait route refuses again the wait of a parallel retro beside the merge, so the retro gets no deadline
+Expect: the retro\'s wait until .* = 409 \{"code":"WAIT_NOT_OPEN_PHASE"
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -55,2 +55,8 @@
+ 	}
++	for _, slot := range snapshot.Tasks {
++		if slot.Key == current.Task && slot.Role == "retro" && slot.Serves != nil {
++			s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "a retro beside the merge works no open phase; nothing was recorded")
++			return true
++		}
++	}
+ 	ok, err := store.TaskDeliveryHeld(ctx, s.pool, current.TaskLaunch, current.TaskLaunchProof, held.Token, held.Generation, held.Session)

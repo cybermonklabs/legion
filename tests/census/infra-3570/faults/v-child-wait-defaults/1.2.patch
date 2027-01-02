@@ -1,0 +1,23 @@
+Fault: an open child holds the start of every not-yet-started task of its parent once any task of the parent has started, so the independent task of a later selected plan waits on the child although it takes no input of it
+Expect: the independent task of the selected later plan of [A-Z]+-1 did not start within 15s while an open child holds no input of it
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4225,6 +4225,8 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		}
+ 	}
+ 	slots := make(map[string]dispatch.WorkflowTaskSlot, len(taskSlots))
++	started := slices.ContainsFunc(taskSlots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Attempt != "" })
++	childOpen := slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool { return child.Open })
+ 	for _, slot := range taskSlots {
+ 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+ 		if found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+@@ -4236,7 +4238,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		continuing := found && attempt.Current && attempt.Report == nil && attempt.TaskKey == slot.Key && attempt.TeamRun == slot.TeamRun
+ 		facts.Slots = append(facts.Slots, taskgraph.Slot{
+ 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
+-			Ready: !legacyProduction && slot.Ready && !bound, Cancelled: slot.Cancelled,
++			Ready: !legacyProduction && slot.Ready && !bound && !(started && childOpen && slot.Attempt == ""), Cancelled: slot.Cancelled,
+ 			LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt] &&
+ 				(!legacyProduction || continuing && (!closed || local.verifiedClose)),
+ 			Releasing:          slot.ClosedAt != nil || slot.ReleaseRequired,
