@@ -67,11 +67,8 @@ func replacedPersonPageShown(hides bool) string {
 	sight := ""
 	if hides {
 		sight = `
-		  and (case tie.from_kind
-		    when '` + graphstore.KindComment + `'
-		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
-		    when '` + graphstore.KindMessage + `'
-		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		  and (case when tie.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `')
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.PostClause("c", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
 		      and ` + access.StoreNodeClause("n", "$3") + `
 		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
@@ -237,6 +234,7 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 			&stored.State, &stored.Visibility, &row.EditedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return graph.PersonNodeForTest{}, err
 		}
+		row.Kind = graphstore.StoredLinkKind(row.Kind)
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, graph.PersonNodeTitleRunesForTest)
 		row.CreatedAt = row.CreatedAt.UTC()
@@ -703,7 +701,7 @@ func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"kind " + graphstore.KindComment, "kind " + graphstore.KindInteraction, "kind " + graphstore.KindLens, "kind " + graphstore.KindLensBlock,
+		"kind " + graphstore.KindComment, "kind " + graphstore.KindInteraction, "kind " + graphstore.KindLens, "kind block",
 		"kind " + graphstore.KindRisk, "kind " + graphstore.KindConstraint, "state " + graphstore.StateLive, "state " + graphstore.StateProposed,
 		"visibility " + graphstore.VisibilityProject, "visibility " + graphstore.VisibilityAuthor,
 		"relations authored_by", "relations delivered_to", "relations authored_by delivered_to",

@@ -43,29 +43,12 @@ func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 	requireFirstBatch(t, "the block batch", gotBlocks, walkKeys(t, pool, `
 		select node_id from document_blocks where node_kind is null order by node_id limit $1`))
 
-	refs, err := readBlockRefRows(ctx, database, []any{"", "", "", ""})
-	if err != nil {
-		t.Fatalf("read the first block reference batch: %v", err)
-	}
-	gotRefs := make([]string, 0, len(refs))
-	for _, row := range refs {
-		gotRefs = append(gotRefs, row.address+" "+row.kind+" "+row.toKind+" "+row.toID)
-	}
-	requireFirstBatch(t, "the block reference batch", gotRefs, walkKeys(t, pool, `
-		select from_node || ' ' || kind || ' ' || to_kind || ' ' || to_id from block_refs where node_kind is null
-		order by from_node, kind, to_kind, to_id limit $1`))
-
 	keys := explaintest.NewIndexKeys(pool)
 	for _, walk := range []walkPlanRead{{
 		name:      "the block batch",
 		table:     "document_blocks",
 		index:     "document_blocks_naming_no_node",
 		statement: explaintest.Statement{SQL: BlockRowsStatement, Args: []any{"", backfillBatch, graphstore.NoEvent}},
-	}, {
-		name:      "the block reference batch",
-		table:     "block_refs",
-		index:     "block_refs_naming_no_node",
-		statement: explaintest.Statement{SQL: BlockRefRowsStatement, Args: []any{"", "", "", "", backfillBatch, graphstore.NoEvent}},
 	}} {
 		t.Run(walk.index, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -93,66 +76,6 @@ func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-const heldBlockRefGuardAsItStood = `exists (select 1 from graph_nodes block
-		where block.kind = 'block' and block.id = r.from_node
-			and block.state <> 'gone')`
-
-func TestTheHeldBlockRefReadProbesEachRowsBlockNode(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	pool := database.Pool
-	seedWalkPlan(t, pool, 4)
-	if _, err := pool.Exec(ctx, `alter table graph_nodes set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("keep autovacuum from analyzing graph_nodes during the test: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes`); err != nil {
-		t.Fatalf("analyze graph_nodes before the block nodes: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select 'block', d.node_id, 'block', 'project', 'live', '{}'::jsonb, now(), '{"kind":"system","id":"walk-plan"}'::jsonb, 0
-		from document_blocks d join artifacts a on a.id = d.artifact_id where a.project_key = 'BWK'
-	`); err != nil {
-		t.Fatalf("write a node for every block: %v", err)
-	}
-	batch, err := readBlockRefRows(ctx, database, []any{"", "", "", ""})
-	if err != nil || len(batch) != backfillBatch {
-		t.Fatalf("read the first block reference batch: %d rows, %v", len(batch), err)
-	}
-	keys := make([][]string, 5)
-	for _, row := range batch {
-		for i, value := range []string{row.artifactID, row.blockID, row.kind, row.toKind, row.toID} {
-			keys[i] = append(keys[i], value)
-		}
-	}
-	args := []any{keys[0], keys[1], keys[2], keys[3], keys[4]}
-	control := strings.Replace(HeldBlockRefRowsStatement, blockNodeStands("r"), heldBlockRefGuardAsItStood, 1)
-	if control == HeldBlockRefRowsStatement {
-		t.Fatalf("the control is the statement itself: the guard was not found in it")
-	}
-	indexKeys := explaintest.NewIndexKeys(pool)
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: HeldBlockRefRowsStatement, Args: args}, mode, "json")
-		answered := explaintest.Nodes(t, plan)[0].Rows
-		nodes := relationReads(t, indexKeys, plan, "graph_nodes", "graph_nodes_pkey")
-		refs := relationReads(t, indexKeys, plan, "block_refs", "block_refs_pkey")
-		if answered != backfillBatch || nodes.rows > backfillBatch || refs.rows > backfillBatch {
-			t.Errorf("the held read under %s answered %.0f rows and read %.0f of graph_nodes and %.0f of block_refs, want %d, at most %d and at most %d:\n%s",
-				mode, answered, nodes.rows, refs.rows, backfillBatch, backfillBatch, backfillBatch,
-				explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: HeldBlockRefRowsStatement, Args: args}, mode, "text"))
-		} else {
-			t.Logf("the held read under %s reads %.0f rows of graph_nodes and %.0f of block_refs", mode, nodes.rows, refs.rows)
-		}
-		stood := relationReads(t, indexKeys, explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: control, Args: args}, mode, "json"), "graph_nodes", "graph_nodes_pkey")
-		if stood.rows <= backfillBatch {
-			t.Errorf("the held read with its guard as it stood, the control, reads %.0f rows of graph_nodes under %s, so this test cannot tell a read of every block node from one per row:\n%s",
-				stood.rows, mode, explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: control, Args: args}, mode, "text"))
-		} else {
-			t.Logf("the held read with its guard as it stood under %s reads %.0f rows of graph_nodes, as the control must", mode, stood.rows)
-		}
 	}
 }
 
@@ -231,13 +154,7 @@ func TestAStepOfTheOrphanWalkProbesTheRowOfEachOfItsNodes(t *testing.T) {
 func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	document := seedPreStoreDocument(t, database, "only")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'only', $2, 'issue', 'CORE-' || 1, 'mentions', 1)
-	`, document.artifactID, document.refKey+"#only"); err != nil {
-		t.Fatalf("write a block reference naming no node: %v", err)
-	}
+	seedPreStoreDocument(t, database, "only")
 	facts.LetRowsDiffer(t, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body)
@@ -250,20 +167,20 @@ func TestTheBackfillAnalyzesTheColumnsItsWalksReadBy(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from pg_stats
 			where schemaname = current_schema() and attname = 'node_kind'
-			  and tablename in ('document_blocks', 'block_refs', 'comments')
+			  and tablename in ('document_blocks', 'comments')
 		`).Scan(&count); err != nil {
 			t.Fatalf("read the statistics of node_kind: %v", err)
 		}
 		return count
 	}
 	if before := analyzed(); before != 0 {
-		t.Fatalf("node_kind has statistics on %d of the three tables before the backfill, so this test cannot tell the backfill's analysis from another's", before)
+		t.Fatalf("node_kind has statistics on %d of the two tables before the backfill, so this test cannot tell the backfill's analysis from another's", before)
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if after := analyzed(); after != 3 {
-		t.Errorf("node_kind has statistics on %d of the three tables after the backfill, want 3", after)
+	if after := analyzed(); after != 2 {
+		t.Errorf("node_kind has statistics on %d of the two tables after the backfill, want 2", after)
 	}
 }
 
@@ -288,17 +205,12 @@ func seedWalkPlan(t *testing.T, pool *store.Pool, documents int) {
 			select a.id, 'b' || k, a.ref_key || '#b' || k, 'paragraph', '', 'Block ' || k, 1, now()
 			from artifacts a cross join generate_series(1, $1::int) k
 			where a.project_key = 'BWK'`, []any{walkPlanBlocksPerDocument}},
-		{"write a block reference naming no node out of each block", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select d.artifact_id, d.block_id, d.node_id, 'issue', a.issue_key, 'mentions', 1
-			from document_blocks d join artifacts a on a.id = d.artifact_id
-			where a.project_key = 'BWK'`, nil},
 	} {
 		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze document_blocks, block_refs, artifacts, issues`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze document_blocks, artifacts, issues`); err != nil {
 		t.Fatalf("analyze the walked tables: %v", err)
 	}
 }

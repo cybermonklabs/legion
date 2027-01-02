@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -31,16 +30,16 @@ func settleOneSourceAsTheReleaseBeforeDoes(t *testing.T, tx pgx.Tx, kind, id str
 }
 
 // The release before edits a comment and indexes it by its own rule: the key the comment writes
-// bare in a code span is an edge of the comment and of the block holding it, beside the address it
-// writes in prose. Its edit owes the forms queue the comment, and its settle clears every forms
+// bare in a code span is a link of the block holding it, beside the address it writes in prose.
+// Its edit owes the forms queue the comment, and its settle clears every forms
 // queue it knows. Only the one source queue keeps the comment owed, through the relay of the
 // forms queue's delete. A write of this build and that queue's drain
 // each index the comment again by this build's rule (text.Indexed), which deletes the code key's
-// edge and its block's, keeps the address's, and leaves every queue empty.
+// link, keeps the address's, and leaves every queue empty.
 //
 // The control takes the relay away, as a database that never ran its migration has it: the
 // release before's settle then leaves the comment owed nowhere, so nothing this build runs on its
-// own reads it, and the code key's edges stay.
+// own reads it, and the code key's link stays.
 func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -61,7 +60,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 			}
 			blockKept := func(by string) {
 				t.Helper()
-				edges := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment)
+				edges := blockLinksOf(t, tx, "comment", comment)
 				if len(edges) != 1 || !slices.ContainsFunc(edges, func(edge string) bool { return edgeTo(edge, "issue CORE-1") }) {
 					t.Fatalf("%s left the comment's block edges %v, want the address's alone", by, edges)
 				}
@@ -82,9 +81,8 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 				edited := fmt.Sprintf("%s Edit %d.", body, edits)
 				execAll(t, tx, []any{comment, edited}, `update comments set body = $2 where id = $1::uuid`)
 				execAll(t, tx, []any{comment},
-					`insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-2')`,
-					`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
-					 select comment_id, block_id, node_id, 'issue', 'CORE-2' from comment_blocks
+					`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+					 select 'comment', comment_id, block_id, 'mentions', 'issue', 'CORE-2', now() from comment_blocks
 					 where comment_id = $1::uuid and position is not null`)
 				if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"comment " + comment}) {
 					t.Fatalf("the release before's edit owes the forms queue %v, want the comment", owed)
@@ -124,14 +122,9 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 				}
 				return
 			}
-			writeAsThisBuildDoes := func() {
-				t.Helper()
-				execAll(t, tx, []any{comment, body}, `update comments set body = $2 where id = $1::uuid`)
-				indexItemAsAWriteDoes(t, tx, ItemComment, comment, body, testOrigins, time.Now())
-			}
 
 			indexAsTheReleaseBeforeDoes()
-			writeAsThisBuildDoes()
+			writeCommentAsThisBuildDoes(t, tx, comment, body)
 			restored("a write of this build")
 
 			indexAsTheReleaseBeforeDoes()
@@ -141,7 +134,7 @@ func TestAnOlderBuildsSettleLeavesTheTextOwedInTheOneSourceQueue(t *testing.T) {
 	}
 }
 
-// edgeTo reports whether a block edge, "<block> <kind> <id>" (blockEdgesOf), points at target,
+// edgeTo reports whether a block edge, "<block> <kind> <id>" (blockLinksOf), points at target,
 // "<kind> <id>", whatever its block.
 func edgeTo(edge, target string) bool {
 	_, to, found := strings.Cut(edge, " ")

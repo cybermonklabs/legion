@@ -114,13 +114,13 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 	})
 }
 
-// documentRefsTo is how many rows of refs the document writes to the issue key: the document's
+// documentRefsTo is how many links the document's text holds to the issue key: the document's
 // own edges, which refs.RebuildAll reconciles from its stored latest version.
 func documentRefsTo(t *testing.T, database *store.Store, artifactID, key string) int {
 	t.Helper()
 	var edges int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*)::int from refs
+		select count(*)::int from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
 	`, artifactID, key).Scan(&edges); err != nil {
 		t.Fatalf("count the edges of document %s to %s: %v", artifactID, key, err)

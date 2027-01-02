@@ -4,11 +4,32 @@ package refs
 
 import (
 	"context"
+	"os"
+	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// GateKeepsKindsEnvForTest names node kinds, with a space between them, that the gate (gateKeeps)
+// keeps the predicate of, as if the store admitted `author` on them too. Statements are rendered
+// once for a process, so a test sets it for a child process.
+const GateKeepsKindsEnvForTest = "DISPATCH_TEST_GATE_KEEPS_KINDS"
+
+func init() {
+	named := strings.Fields(os.Getenv(GateKeepsKindsEnvForTest))
+	if len(named) == 0 {
+		return
+	}
+	storeAdmitsAuthor = sync.OnceValues(func() ([]string, string) {
+		kinds := append(graphstore.AuthorOnlyKinds(), named...)
+		return kinds, store.QuoteLiterals(kinds)
+	})
+}
 
 type keptCountHooks struct {
 	// BeforeCommit runs inside a unit that counted asks, after it wrote their counts and deleted
@@ -22,46 +43,10 @@ func (h keptCountHooks) runBeforeCommit(asks []string) {
 	}
 }
 
-type staleExcerptsSeams struct {
-	batch   int
-	locked  func(tx pgx.Tx, documents []string)
-	between func(documents []string)
-}
-
-type staleExcerptsSeamsKey struct{}
-
-func withStaleExcerptsSeams(ctx context.Context, seams staleExcerptsSeams) context.Context {
-	return context.WithValue(ctx, staleExcerptsSeamsKey{}, seams)
-}
-
-func staleExcerptsSeamsOf(ctx context.Context) staleExcerptsSeams {
-	seams, _ := ctx.Value(staleExcerptsSeamsKey{}).(staleExcerptsSeams)
-	return seams
-}
-
-func (s staleExcerptsSeams) runBeforeFirstBatch(size *int) {
-	if s.batch > 0 {
-		*size = s.batch
-	}
-}
-
-func (s staleExcerptsSeams) runAfterOwnersLocked(tx pgx.Tx, documents []string) {
-	if s.locked != nil {
-		s.locked(tx, documents)
-	}
-}
-
-func (s staleExcerptsSeams) runAfterBatch(documents []string) {
-	if len(documents) > 0 && s.between != nil {
-		s.between(documents)
-	}
-}
-
 // CountStatement is a test's rewrite of a count's statement: given the statement this build sends
 // for toKind's addresses (backlinkCountSQL), with the kinds it excludes and whether it binds one
 // address as itself, it answers the statement to send in its place, which binds the same
-// parameters. Tests compare route answers against frozen statements from main at 16d6d3e2 and
-// 1c54deae, and use the frozen statements as slow controls for count plan checks.
+// parameters.
 type CountStatement func(statement, toKind string, excludeKinds []string, one bool) string
 
 // countStatementKey is the context key WithCountStatement stores a rewrite under.

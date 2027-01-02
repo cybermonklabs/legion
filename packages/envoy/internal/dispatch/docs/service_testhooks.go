@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"sync/atomic"
-	"time"
 
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -96,8 +94,6 @@ var newServiceHook func(*Service)
 
 type serviceSeams struct {
 	leaveOwedOnStop             bool
-	excerptWaiting              func(at time.Time, ok bool)
-	excerptIdle                 func()
 	beforeSettleStart           func(room string)
 	afterSettleLock             func(room string)
 	afterSettleVersionWrite     func(room string) error
@@ -125,8 +121,6 @@ type serviceSeams struct {
 	afterSettleReconcile        func(room string)
 	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
-	afterExcerptRead            func(artifactID string)
-	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
 	afterDocumentRead           func(artifactID string)
@@ -189,10 +183,6 @@ func (s *Service) LeaveOwedSettlementsAtStopForTest() { s.leaveOwedOnStop = true
 // test measures. A room that closes still folds its updates.
 func (s *Service) ShutCompactionQueueForTest() { s.compactions.shutDown() }
 
-func (h *serviceSeams) excerptHooks() duty.WokenHooks {
-	return duty.WokenHooks{Waiting: h.excerptWaiting, Idle: h.excerptIdle}
-}
-
 func (h *serviceSeams) runBeforeSettleStart(room string) { runHook(h.beforeSettleStart, room) }
 
 func (h *serviceSeams) runAfterSettleLock(room string) { runHook(h.afterSettleLock, room) }
@@ -242,14 +232,6 @@ func (h *serviceSeams) runAfterSettleItemsCounted() {
 	if h.afterSettleItemsCounted != nil {
 		h.afterSettleItemsCounted()
 	}
-}
-
-func (h *serviceSeams) runAfterExcerptRead(artifactID string) {
-	runHook(h.afterExcerptRead, artifactID)
-}
-
-func (h *serviceSeams) runAfterExcerptLock(artifactID string) {
-	runHook(h.afterExcerptLock, artifactID)
 }
 
 func (h *serviceSeams) runBeforeIndexCheck(owner string) { runHook(h.beforeIndexCheck, owner) }
@@ -472,11 +454,6 @@ func (s *Service) SettleNow(artifactID string) {
 	state := s.lockState(artifactID)
 	defer s.unlockState(artifactID, state)
 	s.scheduleSettleAfterLocked(artifactID, state, 0)
-}
-
-func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int, full bool, err error) {
-	documents, full, _, _, err = s.reconcileReferenceExcerpts(ctx, referenceExcerptSchedule.retryBase)
-	return documents, full, err
 }
 
 func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {

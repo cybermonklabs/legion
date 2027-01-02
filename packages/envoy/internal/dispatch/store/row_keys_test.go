@@ -185,6 +185,43 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	})
 }
 
+func TestTheFactsOfAWorkRecordFollowItsNodeInTheGraph(t *testing.T) {
+	t.Parallel()
+	database, classes := openKeyedStore(t, "graph_nodes", "graph_tuples")
+	maker := map[string]any{"kind": "session", "id": "maker"}
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk", "p1": "priority"} {
+		plant(t, database, "graph_nodes", map[string]any{"kind": kind, "id": id, "made_by": maker})
+		plant(t, database, "graph_tuples", map[string]any{"from_kind": kind, "from_id": id, "kind": "of-" + id, "to_kind": "value", "to_id": "v", "who": maker})
+	}
+	plant(t, database, "graph_tuples", map[string]any{"from_kind": "issue", "from_id": "ALPHA-1", "kind": "advances", "to_kind": "priority", "to_id": "p1", "who": maker, "asserted": true})
+	keyRows(t, database, classes, "graph_nodes", "graph_tuples")
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_nodes where id = 's1'":          "- session:maker {} {} false {}",
+		"graph_nodes where id = 'p1'":          "- deployment {} {} false {}",
+		"graph_nodes where id = 'm1'":          "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-s1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-m1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-r1'":    "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'":    "- deployment {} {} false {}",
+		"graph_tuples where kind = 'advances'": "ALPHA - - {} true {}",
+	})
+
+	for id, kind := range map[string]string{"s1": "step", "m1": "milestone", "r1": "risk"} {
+		changeRow(t, database, `update graph_nodes set project_key = 'ALPHA', subject_project = 'ALPHA', owner = null where id = $1`, id)
+		if err := classes.copyKeys(context.Background(), database.Pool, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
+			t.Fatalf("give the facts of %s its new place: %v", id, err)
+		}
+	}
+	wantBelongings(t, database, classes, map[string]string{
+		"graph_tuples where kind = 'of-s1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-m1'": "ALPHA - - {} false {}",
+		"graph_tuples where kind = 'of-r1'": "- session:maker {} {} false {}",
+		"graph_tuples where kind = 'of-p1'": "- deployment {} {} false {}",
+	})
+}
+
 func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t, "text_links", "graph_nodes")
@@ -212,10 +249,10 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 	plant(t, database, "graph_nodes", map[string]any{"kind": "block", "id": "agent/ses/note#b1"})
 	keyRows(t, database, classes, "artifact_versions", "artifacts", "document_blocks", "document_block_texts", "comments", "text_links", "graph_nodes")
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":    "- session:ses {}",
-		"document_blocks where block_id = 'b1'": "- session:ses {}",
-		"text_links where from_kind = 'comment'":      "BETA - - {} true {}",
-		"graph_nodes where kind = 'block'":      "- session:ses {} {} false {}",
+		"artifacts where session_id = 'ses'":     "- session:ses {}",
+		"document_blocks where block_id = 'b1'":  "- session:ses {}",
+		"text_links where from_kind = 'comment'": "BETA - - {} true {}",
+		"graph_nodes where kind = 'block'":       "- session:ses {} {} false {}",
 	})
 
 	changeRow(t, database, `update artifact_versions set authors = '[{"kind":"session","id":"ses","project":"ALPHA"}]' where number = 2`)
@@ -226,13 +263,13 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's derived rows its newest key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":     "ALPHA - -",
-		"document_blocks where block_id = 'b1'":  "ALPHA - -",
-		"graph_nodes where kind = 'block'":       "ALPHA - - {} false {}",
-		"text_links where from_kind = 'artifact'":      "ALPHA - - {BETA} false {}",
-		"text_links where from_kind = 'comment'":       "BETA - - {ALPHA} false {}",
-		"artifact_versions where number = 1":     "- session:ses {}",
-		"document_block_texts where version = 1": "- session:ses {}",
+		"artifacts where session_id = 'ses'":      "ALPHA - -",
+		"document_blocks where block_id = 'b1'":   "ALPHA - -",
+		"graph_nodes where kind = 'block'":        "ALPHA - - {} false {}",
+		"text_links where from_kind = 'artifact'": "ALPHA - - {BETA} false {}",
+		"text_links where from_kind = 'comment'":  "BETA - - {ALPHA} false {}",
+		"artifact_versions where number = 1":      "- session:ses {}",
+		"document_block_texts where version = 1":  "- session:ses {}",
 	})
 
 	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "project_key": "ALPHA"})
@@ -243,14 +280,14 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's rows the next writer's key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":     "- session:ses {}",
-		"document_blocks where block_id = 'b1'":  "- session:ses {}",
-		"graph_nodes where kind = 'block'":       "- session:ses {} {} false {}",
-		"text_links where from_kind = 'artifact'":      "- session:ses {} {BETA} false {}",
-		"text_links where from_kind = 'comment'":       "BETA - - {} true {}",
-		"artifact_versions where number = 2":     "ALPHA - -",
-		"document_block_texts where version = 2": "ALPHA - -",
-		"doc_snapshots where name = 'private'":   "ALPHA - -",
+		"artifacts where session_id = 'ses'":      "- session:ses {}",
+		"document_blocks where block_id = 'b1'":   "- session:ses {}",
+		"graph_nodes where kind = 'block'":        "- session:ses {} {} false {}",
+		"text_links where from_kind = 'artifact'": "- session:ses {} {BETA} false {}",
+		"text_links where from_kind = 'comment'":  "BETA - - {} true {}",
+		"artifact_versions where number = 2":      "ALPHA - -",
+		"document_block_texts where version = 2":  "ALPHA - -",
+		"doc_snapshots where name = 'private'":    "ALPHA - -",
 	})
 }
 
@@ -322,10 +359,10 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	plant(t, database, "events", map[string]any{"type": "message.created", "payload": map[string]any{"id": quoting}, "actor": author})
 	keyRows(t, database, classes, "message_deliveries", "events")
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
+		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
+		"text_links where from_kind = 'message'": "BETA - - {ALPHA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
@@ -333,10 +370,10 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		t.Fatalf("copy the quoted message's new key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
+		"text_links where from_kind = 'message'": "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update text_links set to_id = $1 where from_kind = 'message'`, other)
@@ -345,8 +382,8 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		t.Fatalf("copy the quoted message's owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'":  "BETA - - {ALPHA} false {}",
+		"text_links where from_kind = 'message'": "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
@@ -354,9 +391,9 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		t.Fatalf("copy the quoting message's writer key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"text_links where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
+		"messages where id = '" + quoting + "'":  "GAMMA - - {ALPHA} false {}",
+		"message_deliveries where attempt = 1":   "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'":  "BETA - - {ALPHA} false {}",
+		"text_links where from_kind = 'message'": "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
 }

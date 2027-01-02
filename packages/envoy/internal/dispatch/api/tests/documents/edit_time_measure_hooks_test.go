@@ -825,7 +825,7 @@ func oftenOperation(t *testing.T, rig *editRig, document editedDocument) (op mod
 }
 
 var indexStatement = regexp.MustCompile(
-	`(?i)\b(?:insert into|update|delete from)\s+(?:document_block(?:s|_texts|_versions)|document_indexed_versions|block_refs|graph_nodes|graph_tuples)\b`)
+	`(?i)\b(?:insert into|update|delete from)\s+(?:document_block(?:s|_texts|_versions)|document_indexed_versions|text_links|graph_nodes|graph_tuples)\b`)
 
 func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()

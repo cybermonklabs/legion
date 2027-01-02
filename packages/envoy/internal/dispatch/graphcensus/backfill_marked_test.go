@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -38,9 +37,6 @@ func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
 	rows, err := database.Pool.Query(ctx, `
 		select 'document_blocks', d.artifact_id::text || ' ' || d.block_id, d.node_kind is not null, d.xmin::text
 		from document_blocks d
-		union all
-		select 'block_refs', r.from_node || ' ' || r.kind || ' ' || r.to_kind || ' ' || r.to_id, r.node_kind is not null, r.xmin::text
-		from block_refs r
 		union all
 		select 'comments', c.id::text, c.node_kind is not null, c.xmin::text
 		from comments c
@@ -80,13 +76,6 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	document := seedPreStoreDocument(t, database, "first", "second", "third")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'second', $2, 'issue', 'CORE-1', 'mentions', 1),
-		       ($1::uuid, 'third', $3, 'block', $4, 'serves', 1)
-	`, document.artifactID, document.refKey+"#second", document.refKey+"#third", document.refKey+"#first"); err != nil {
-		t.Fatalf("write the blocks' references: %v", err)
-	}
 	var owned string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (artifact_id, author, body)
@@ -115,13 +104,13 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill the store: %v", err)
 	}
-	for _, kind := range []string{refs.BlockNodeKind, "block_ref", graphstore.KindComment, graphstore.KindRole} {
+	for _, kind := range []string{refs.BlockNodeKind, graphstore.KindComment, graphstore.KindRole} {
 		if done := reportedKind(t, first, kind); done.Rows == 0 || !done.Complete {
 			t.Fatalf("the first run reports %#v for %s, want rows written and none remaining: the corpus holds no row of it to run over again", done, kind)
 		}
 	}
 	before := takeMarkedSnapshot(t, database)
-	for _, table := range []string{"document_blocks", "block_refs", "comments"} {
+	for _, table := range []string{"document_blocks", "comments"} {
 		if before.marked[table] == 0 {
 			t.Fatalf("the first run marked no row of %s, so a second run over it would prove nothing: %v", table, before.marked)
 		}
@@ -153,81 +142,6 @@ func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
 		if _, held := before.versions[row]; !held {
 			t.Errorf("the second run wrote the row %s, which the first run left without", row)
 		}
-	}
-}
-
-func TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := seedPreStoreDocument(t, database, "target", "dropped", "rewritten")
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the blocks before their references exist: %v", err)
-	}
-	dropped, rewritten, target := document.refKey+"#dropped", document.refKey+"#rewritten", document.refKey+"#target"
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the drop: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Type: graphstore.TypeBlock, ID: dropped,
-		Visibility: graphstore.VisibilityProject, State: graphstore.StateGone,
-		MadeAt: time.Now(), MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
-		t.Fatalf("state the dropped block gone: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the drop: %v", err)
-	}
-	if tag, err := database.Pool.Exec(ctx, `
-		update document_blocks set node_kind = null, node_address = null
-		where artifact_id = $1::uuid and block_id = 'rewritten'
-	`, document.artifactID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write the rewritten block's row again with no node: %d rows, %v", tag.RowsAffected(), err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'dropped', $2, 'block', $4, 'serves', 1),
-		       ($1::uuid, 'rewritten', $3, 'block', $4, 'serves', 1)
-	`, document.artifactID, dropped, rewritten, target); err != nil {
-		t.Fatalf("write the two pointers: %v", err)
-	}
-	var droppedRow, droppedNode string
-	if err := database.Pool.QueryRow(ctx, `
-		select d.node_kind || ' ' || d.node_address, n.state
-		from document_blocks d join graph_nodes n on n.kind = d.node_kind and n.id = d.node_address
-		where d.artifact_id = $1::uuid and d.block_id = 'dropped'
-	`, document.artifactID).Scan(&droppedRow, &droppedNode); err != nil || droppedNode != graphstore.StateGone {
-		t.Fatalf("the dropped block's row names %q, whose node is %q (%v); want a row naming a gone node", droppedRow, droppedNode, err)
-	}
-	_, tuplesBefore := storeSize(t, database)
-
-	done, err := backfillBlockRefs(ctx, database)
-	if err != nil {
-		t.Fatalf("run the pointer pass: %v", err)
-	}
-	_, tuplesAfter := storeSize(t, database)
-	stamped := func(from string) bool {
-		var marked bool
-		if err := database.Pool.QueryRow(ctx, `
-			select node_kind is not null from block_refs where from_node = $1 and kind = 'serves'
-		`, from).Scan(&marked); err != nil {
-			t.Fatalf("read the pointer out of %s: %v", from, err)
-		}
-		return marked
-	}
-	if stamped(dropped) {
-		t.Errorf("the pointer pass stamped the pointer out of %s, whose node the store holds gone: neither arm of graph_edges answers it now", dropped)
-	}
-	if current, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, dropped, []string{"serves"}); err != nil || len(current) != 0 {
-		t.Errorf("the store holds %v out of the gone block %s (%v), want no pointer", current, dropped, err)
-	}
-	if !stamped(rewritten) {
-		t.Errorf("the pointer pass left the pointer out of %s owed, whose node stands though its row names none: the guard reads the store, not the row", rewritten)
-	}
-	if done.Rows != 1 || done.Tuples != 1 || done.Skipped != 1 || tuplesAfter-tuplesBefore != 1 {
-		t.Errorf("the pointer pass reports %#v and appended %d tuples, want the one pointer stamped, its one tuple and the one refused counted skipped",
-			done, tuplesAfter-tuplesBefore)
 	}
 }
 

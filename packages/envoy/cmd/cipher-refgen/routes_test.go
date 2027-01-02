@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -444,18 +445,42 @@ func answers(outs []outcome) []answer {
 	return out
 }
 
-func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+type printedRefusals struct {
+	Routes map[string][]string            `json:"routes"`
+	Bodies map[string]map[string][]string `json:"bodies"`
+}
+
+func refusalsOf(t *testing.T, a *api) (printed printedRefusals) {
+	t.Helper()
 	var out bytes.Buffer
-	if err := writeRefusals(&out, readBroker(t)); err != nil {
+	if err := writeRefusals(&out, a); err != nil {
 		t.Fatalf("write refusals: %v", err)
-	}
-	var printed struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
 		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
 	}
+	return printed
+}
+
+// TestABodysMembersStandWithTheirRoute is one code that two routes answer in different bodies.
+func TestABodysMembersStandWithTheirRoute(t *testing.T) {
+	a := readBroker(t)
+	settings := routeIndex(t, a, "GET", "/v1/settings")
+	a.outcomes[settings] = append(a.outcomes[settings], outcome{Status: 400, Code: "GRANT_REQUIRES_LIFETIME"})
+	printed := refusalsOf(t, a)
+	if got := printed.Routes["GET /v1/settings"]; !slices.Equal(got, []string{"400 GRANT_REQUIRES_LIFETIME"}) {
+		t.Errorf("GET /v1/settings answers %q, want the plain refusal", got)
+	}
+	if got, ok := printed.Bodies["GET /v1/settings"]; ok {
+		t.Errorf("GET /v1/settings has the bodies %q, want none: its refusal carries the code and the error alone", got)
+	}
+	if got := printed.Bodies["POST /v1/requests"]["GRANT_REQUIRES_LIFETIME"]; !slices.Contains(got, "max_lifetime_seconds") {
+		t.Errorf("POST /v1/requests answers the refusal with %q, want its max_lifetime_seconds", got)
+	}
+}
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	printed := refusalsOf(t, readBroker(t))
 	want := map[string][]string{
 		"GET /v1/settings":                 {},
 		"POST /v1/enrollments/carried":     {"400 INVALID_REQUEST", "400 INVALID_SESSION_IDS", "401 LAUNCHER_INVALID", "403 MEMBERSHIP_HELD", "403 SERVICE_LOGIN_REQUIRED", "503 HOLD_UNCHECKABLE"},
@@ -469,11 +494,11 @@ func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
 	if !maps.EqualFunc(printed.Routes, want, slices.Equal) {
 		t.Errorf("routes = %q, want %q", printed.Routes, want)
 	}
-	wantBodies := map[string][]string{
-		"DECIDE_ON_BROKER_PAGE":   {"approve_url", "code", "error"},
-		"GRANT_REQUIRES_LIFETIME": {"code", "error", "max_lifetime_seconds"},
+	wantBodies := map[string]map[string][]string{
+		"POST /v1/records/{record}/decide": {"DECIDE_ON_BROKER_PAGE": {"approve_url", "code", "error"}},
+		"POST /v1/requests":                {"GRANT_REQUIRES_LIFETIME": {"code", "error", "max_lifetime_seconds"}},
 	}
-	if !maps.EqualFunc(printed.Bodies, wantBodies, slices.Equal) {
+	if !reflect.DeepEqual(printed.Bodies, wantBodies) {
 		t.Errorf("bodies = %q, want %q", printed.Bodies, wantBodies)
 	}
 }

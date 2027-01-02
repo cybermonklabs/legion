@@ -217,7 +217,7 @@ func comparedTextsStatement(tables itemTables) string {
 	edits := `'ask.opened', 'ask.edited'`
 	history := `null`
 	if tables.kind == ItemComment {
-		item = `i.body, i.created_at, i.edited_at, i.deleted_at, exists (select from messages m where m.id = i.id) as moved`
+		item = `i.body, i.created_at, i.edited_at, i.deleted_at, i.moved`
 		event = `v.payload -> 'body' as body, v.payload -> 'body_truncated' as body_truncated`
 		edits = `'comment.created', 'comment.edited'`
 		history = `(select json_agg(json_build_object('id', h.id, 'edited_by', h.edited_by, 'edited_at', h.edited_at,
@@ -648,7 +648,7 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 		switch {
 		case newest != nil && newest.Text != nil:
 			made, changed, texts[index] = t.texts[id][0].Revision, newest.Revision, newest.Text
-			if block.MadeAt == nil && !t.Item.Moved {
+			if block.MadeAt == nil {
 				made = 0
 			}
 		case newest != nil || !known || !t.Item.Moved:

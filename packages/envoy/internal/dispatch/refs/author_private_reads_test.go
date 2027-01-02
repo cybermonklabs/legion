@@ -400,13 +400,9 @@ func TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testi
 	privateDocument, privateDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "private-md")
 	publicDocument, publicDocumentKey := createReferenceArtifact(t, tx, "", "CORE", "public-md")
 	for _, citing := range []string{privateDocument, publicDocument} {
-		if _, err := tx.Exec(ctx, `
-			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
-			values ('artifact', $1, 'issue', 'CORE-1', 'b1', 'An excerpt naming CORE-1.', 1)
-		`, citing); err != nil {
-			t.Fatalf("record the excerpt of %s: %v", citing, err)
-		}
+		linkFromBlock(t, tx, citing, "b1", 1, "An excerpt naming CORE-1.", "issue", "CORE-1")
 	}
+
 	reserveForAuthor(t, tx, "artifact", privateDocumentKey)
 	reserveForAuthor(t, tx, "block", publicDocumentKey+"#b1")
 

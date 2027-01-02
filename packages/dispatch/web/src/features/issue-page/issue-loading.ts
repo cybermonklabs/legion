@@ -1,23 +1,13 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { LOADING_HOLD_MS } from "../../lib/loading-hold";
+import { valueStore } from "../../lib/value-store";
 
 let heldSince: number | undefined;
-let frameShown = false;
-const readers = new Set<() => void>();
-
-function showFrame(shown: boolean): void {
-  frameShown = shown;
-  for (const read of readers) read();
-}
-
-function onFrameShown(read: () => void): () => void {
-  readers.add(read);
-  return () => void readers.delete(read);
-}
+const frameShown = valueStore(false);
 
 export function useFrameShown(): boolean {
-  return useSyncExternalStore(onFrameShown, () => frameShown);
+  return useSyncExternalStore(frameShown.subscribe, frameShown.get);
 }
 
 export function useLoadingHold(): boolean {
@@ -33,8 +23,8 @@ export function useLoadingHold(): boolean {
   }, [since]);
   useLayoutEffect(() => {
     if (!over) return;
-    showFrame(true);
-    return () => showFrame(false);
+    frameShown.set(true);
+    return () => frameShown.set(false);
   }, [over]);
   return over;
 }

@@ -94,7 +94,7 @@ func TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike(t *testing.T) {
 	}
 	long.WriteString(":::decision{#d1}\nThe long document takes the node store.\n:::\n")
 	stores.step(t, "a document longer than one request indexes is written", func(held *tupleStore) {
-		held.release = holdExcerptWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
+		held.release = holdIndexWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
 		held.upload(t, held.issues[1], "long.md", long.String())
 	})
 	stores.settledStep(t, "its blocks join it later", func(held *tupleStore) { held.release() })
@@ -111,7 +111,7 @@ func TestTwoBuildsAnswerBlocksThatABackfillGivesTheirNodesAlike(t *testing.T) {
 		held.upload(t, held.issues[1], "older.md", ":::requirement{#o1}\nA block that a build before the store wrote.\n:::\n")
 	})
 	stores.step(t, "each build fills the blocks of a document that it finds without nodes", func(held *tupleStore) {
-		held.release = holdExcerptWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
+		held.release = holdIndexWorkerLeases(t, "the store of the "+held.name, held.builds.database, held.process)
 		for _, statement := range []string{
 			`delete from graph_tuples t using artifacts a where a.id = $1::uuid and t.from_kind = 'block' and split_part(t.from_id, '#', 1) = a.ref_key`,
 			`delete from graph_tuples t using artifacts a where a.id = $1::uuid and t.to_kind = 'block' and split_part(t.to_id, '#', 1) = a.ref_key`,

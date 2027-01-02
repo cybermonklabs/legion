@@ -842,7 +842,9 @@ func (s *referencesAccessSeeder) citingBlock(document string) string {
 	s.t.Helper()
 	var node string
 	if err := s.database.QueryRow(s.t.Context(), `
-		select string_agg(distinct from_node, ' ') from block_refs where artifact_id = $1::uuid`, s.world.documents[document]).Scan(&node); err != nil {
+		select string_agg(distinct d.node_id, ' ') from document_blocks d
+		join text_links l on l.from_kind = 'artifact' and l.from_id = d.artifact_id and l.block_id = d.block_id
+		where d.artifact_id = $1::uuid`, s.world.documents[document]).Scan(&node); err != nil {
 		s.t.Fatalf("read the block of %s that links: %v", document, err)
 	}
 	if node == "" || strings.Contains(node, " ") {
@@ -874,10 +876,8 @@ func (s *referencesAccessSeeder) labelBlocks() {
 	for label, address := range s.world.addresses {
 		id := address[strings.LastIndex(address, "/")+1:]
 		switch {
-		case strings.Contains(address, "/comment/"):
+		case strings.Contains(address, "/comment/"), strings.Contains(address, "/message/"):
 			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from comment_blocks where comment_id = $1::uuid order by position nulls last, block_id`, id)
-		case strings.Contains(address, "/message/"):
-			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from message_blocks where message_id = $1::uuid order by position nulls last, block_id`, id)
 		case strings.Contains(address, "/ask/"):
 			s.labelRows(tx, label, `select block_id, coalesce(position, -1) from ask_blocks where ask_id = $1::uuid order by position nulls last, block_id`, id)
 		}

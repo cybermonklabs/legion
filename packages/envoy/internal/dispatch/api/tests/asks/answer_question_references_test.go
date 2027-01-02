@@ -78,14 +78,14 @@ var askReferenceQueues = []string{
 func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select r::text from refs r where r.from_kind = 'ask' and r.from_id = $1 order by r.to_kind, r.to_id
+		select l::text from text_links l where l.from_kind = 'ask' and l.from_id = $1 order by l.block_id, l.kind, l.to_kind, l.to_id
 	`, askID)
 	if err != nil {
-		t.Fatalf("read the refs rows of ask %s: %v", askID, err)
+		t.Fatalf("read the links of ask %s: %v", askID, err)
 	}
 	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the refs rows of ask %s: %v", askID, err)
+		t.Fatalf("read the links of ask %s: %v", askID, err)
 	}
 	return written
 }

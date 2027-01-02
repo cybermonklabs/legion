@@ -25,10 +25,9 @@ var earlierBuildRemovalStatements = []string{
 	`delete from doc_compaction_owed where artifact_id = $1`,
 	`delete from search_term_queue where artifact_id = $1`,
 	`delete from user_threads where artifact_id = $1`,
-	`delete from refs where from_kind = 'artifact' and from_id = $1::text`,
+	`delete from text_links where from_kind = 'artifact' and from_id = $1`,
 	`with grammar as (delete from refs_grammar_owed where id = $1::uuid)
 	 delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`,
-	`delete from reference_excerpt_backoff where artifact_id = $1`,
 	`delete from artifacts where id = $1`,
 }
 

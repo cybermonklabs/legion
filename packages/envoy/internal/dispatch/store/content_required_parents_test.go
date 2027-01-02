@@ -109,16 +109,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{messageSource},
 		},
 		{
-			table: "reference_excerpt_freshness", project: "SEEDA",
-			insert:  `insert into reference_excerpt_freshness (artifact_id, version) values ($1, 1)`,
-			sources: []source{documentSource},
-		},
-		{
-			table: "reference_excerpt_owed", project: "SEEDA",
-			insert:  `insert into reference_excerpt_owed (artifact_id, version) values ($1, 1)`,
-			sources: []source{documentSource},
-		},
-		{
 			table: "user_agent_thread_dismissed", project: "SEEDA",
 			insert:  `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
 			sources: []source{messageSource},

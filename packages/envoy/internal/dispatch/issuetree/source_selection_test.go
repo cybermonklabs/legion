@@ -95,6 +95,8 @@ func selectionServes(t *testing.T, tx pgx.Tx, doc selectionDocument, block, targ
 	t.Helper()
 	selectionExec(t, tx, `insert into block_refs (artifact_id,block_id,from_node,to_kind,to_id,kind,created_version,to_types)
 		values ($1,$2,$3,'block',$4,'serves',1,array['requirement'])`, doc.id, block, doc.ref+"#"+block, target)
+	selectionExec(t, tx, `insert into text_links (from_kind,from_id,block_id,kind,to_kind,to_id,created_at,created_version)
+		values ('artifact',$1::uuid,$2,'serves','block',$3,now(),1)`, doc.id, block, target)
 }
 
 func selectionReread(source *StoreSource) *StoreSource {
@@ -483,6 +485,8 @@ func selectionBranch(t *testing.T, source *StoreSource, at Position, visible boo
 	}
 }
 
+// TestStoreSourceRelationalOwnerBranches places a node on an owner of each kind. The owner message is
+// a post of an older build, which also placed its node on that name: both read as the post's comment.
 func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -509,11 +513,11 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 				selectionExec(t, tx, `insert into asks (id,issue_key,author,question)
 					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible question?')`, owner.ID)
 			case "message":
-				owner.ID = "00000000-0000-4000-8000-000000000003"
+				owner = Position{Kind: "comment", ID: "00000000-0000-4000-8000-000000000003"}
 				selectionExec(t, tx, `insert into messages (id,issue_key,author,body)
 					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message')`, owner.ID)
 			}
-			lens, risk := selectionOwnedNodes(t, tx, owner)
+			lens, risk := selectionOwnedNodes(t, tx, Position{Kind: kind, ID: owner.ID})
 			rootOwner := owner.ID
 			if kind == "block" {
 				rootOwner = document.ref

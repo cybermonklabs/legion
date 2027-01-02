@@ -34,8 +34,10 @@ func TestTheReferencesReadAnswersTheOneHopFixtureForEveryReader(t *testing.T) {
 }
 
 // TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument holds the named document of each node
-// that links into the issue, and of its parent, to the literal scope each case below expects, for
-// every reader of edgeReaders.
+// that links into the issue or that the issue's own comment links to, and of its parent, to the
+// literal scope each case below expects, for every reader of edgeReaders. The references read
+// answers no block, so the test takes a block's node from resolveNodes, which the read loads its
+// nodes with.
 func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,16 +83,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	}
 	askReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, askID: ask.ID})
 	message := insertIndexedItem(t, tx, ItemMessage, "ACME-2", "A message with a block.")
-	messageBlock := "message/" + message + "#b1"
-	messageReply := insertScopeMessage(t, tx, "ACME-3")
-	directMessage := insertScopeMessage(t, tx, "")
-	messageQuote := insertScopeMessage(t, tx, "ACME-3")
-	if _, err := tx.Exec(ctx, `
-		update messages set in_reply_to = $1::uuid,
-		                    replies_to_block = case when id = $3::uuid then $4::text end
-		where id = any($2::uuid[])`, message, []string{messageReply, messageQuote}, messageQuote, messageBlock); err != nil {
-		t.Fatal(err)
-	}
+	messageBlock := "comment/" + message + "#b1"
 
 	absent := model.TextScope{}
 	none := model.TextScope{Named: true}
@@ -116,14 +109,20 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		{"comment", loop, none, "comment", loop, none},
 		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
 		{"comment_block", commentBlock, absent, "comment", root, inNotes},
-		{"message", message, inSpec, "issue", "ACME-2", none},
-		{"message", messageReply, none, "message", message, inSpec},
-		{"message", directMessage, none, "", "", absent},
-		{"message", messageQuote, none, "block", messageBlock, inSpec},
-		{"message_block", messageBlock, absent, "message", message, inSpec},
+		{"comment", message, inSpec, "issue", "ACME-2", none},
+		{"comment_block", messageBlock, absent, "comment", message, inSpec},
 	}
+	linking := createReferenceComment(t, tx, "ACME-1")
+	var blocks []edgeRow
 	for _, source := range cases {
-		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
+		switch source.kind {
+		case "artifact", "ask", "comment":
+			insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
+		case "issue", "message":
+			insertReference(t, tx, "comment", linking, source.kind, source.id)
+		default:
+			blocks = append(blocks, edgeRow{otherKind: source.kind, otherID: source.id})
+		}
 	}
 	for _, who := range edgeReaders {
 		who = recordedReader(t, tx, who)
@@ -131,15 +130,23 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read for %s: %v", edgeReaderName(who), err)
 		}
+		resolved, err := resolveNodes(ctx, tx, who, true, allScopes, blocks)
+		if err != nil {
+			t.Fatalf("resolve the blocks for %s: %v", edgeReaderName(who), err)
+		}
+		nodes := map[string]model.GraphNode{}
+		for _, link := range slices.Concat(got.Links, got.LinkedFrom) {
+			nodes[link.Node.ID] = link.Node
+		}
+		for _, block := range resolved {
+			nodes[block.ID] = block.GraphNode
+		}
 		for _, source := range cases {
-			index := slices.IndexFunc(got.LinkedFrom, func(link model.ReferenceLink) bool {
-				return link.Node.ID == source.id
-			})
-			if index < 0 {
+			node, found := nodes[source.id]
+			if !found {
 				t.Errorf("read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
 				continue
 			}
-			node := got.LinkedFrom[index].Node
 			if node.QuestionDocument != source.scope {
 				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, source.scope)
 			}
@@ -175,9 +182,10 @@ func reasoningPlacementOf(node model.GraphNode) reasoningPlacement {
 
 // TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt: a lens part of a
 // document of ACME-2 that was versioned twice and then retired, a finding of that lens and a risk
-// part of it each mention ACME-1. For every reader of edgeReaders, the references read places each
-// at the issue, parent and parent version written below: the lens on its document at version 2,
-// the document's last version, and the finding and the risk on the lens, with no version.
+// part of it are each mentioned by a comment of ACME-1. For every reader of edgeReaders, the
+// references read places each at the issue, parent and parent version written below: the lens on its
+// document at version 2, the document's last version, and the finding and the risk on the lens, with
+// no version.
 func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,8 +212,9 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 		{graphstore.KindLensBlock, finding}: {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 		{graphstore.KindRisk, risk}:         {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 	}
+	naming := s.comment("ACME-1", nil, s.at(3))
 	for row := range want {
-		s.mention(row[0], row[1], "ACME-1", s.at(3))
+		insertReference(t, s.tx, "comment", naming, row[0], row[1])
 	}
 	s.commit()
 	for _, who := range edgeReaders {
@@ -215,8 +224,8 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}
 		placed := map[[2]string]reasoningPlacement{}
-		for _, link := range got.LinkedFrom {
-			placed[[2]string{link.Node.Kind, link.Node.ID}] = reasoningPlacementOf(link.Node)
+		for _, link := range got.Links {
+			placed[[2]string{graphstore.AddressKind(link.Node.Kind, link.Node.ID), link.Node.ID}] = reasoningPlacementOf(link.Node)
 		}
 		for row, placement := range want {
 			if found, held := placed[row]; !held {

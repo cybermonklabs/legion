@@ -97,8 +97,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"index the documents' blocks", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select id, 'b1', ref_key || '#b1', 'paragraph', 'sha', 'Block of ' || slug, 1, now() from artifacts
 			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `')`},
-		{"cite the issue from the block of PRIV's document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select id, 'b1', ref_key || '#b1', 'issue', '` + accessIssue + `', 'mentions', 1 from artifacts
+		{"cite the issue from the block of PRIV's document", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', id, 'b1', 'mentions', 'issue', '` + accessIssue + `', now(), 1 from artifacts
 			where id = '` + accessPrivateDocument + `'`},
 		{"create the comments", `insert into comments (id, issue_key, author, body) values
 			('` + accessPrivateComment + `', 'PRIV-1', ` + alice + `, 'A comment of PRIV that cites PUB-1'),
@@ -106,7 +106,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"create the comments of the projects' documents", `insert into comments (id, artifact_id, author, body) values
 			('` + accessPrivateDocComment + `', '` + accessPrivateProjectDoc + `', ` + alice + `, 'A comment on a document of PRIV'),
 			('` + accessPublicDocComment + `', '` + accessPublicProjectDoc + `', ` + alice + `, 'A comment on a document of PUB')`},
-		{"cite the issue from PRIV's comment", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + accessPrivateComment + `', 'issue', '` + accessIssue + `')`},
+		{"cite the issue from PRIV's comment", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
+			('comment', '` + accessPrivateComment + `', '', 'mentions', 'issue', '` + accessIssue + `', now())`},
 		{"index the comments' blocks", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			select c.id, b.block_id, 'comment/' || c.id || '#' || b.block_id, b.position, 'paragraph', 'sha', 'Block of a comment', 1, now(),
 				case when b.position is null then now() end
@@ -125,8 +126,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV'),
 			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB'),
 			('` + accessDirectMessage + `', null, 'session:` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV')`},
-		{"index the messages' blocks", `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			select id, 'b1', 'message/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', now(), now() from messages
+		{"index the blocks of the messages' comments", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', 1, now() from comments
 			where id in ('` + accessPrivateMessage + `', '` + accessPublicMessage + `')`},
 		{"store the architecture sources", `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
 			('PRIV', 1, 'example/priv', 'main', 1, '{"kind":"system","id":"node-access"}'),
@@ -159,9 +160,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessPrivateInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('interaction', '` + accessPublicInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('interaction', '` + accessUnownedInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, null, null),
-			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
-			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
-				array['person:alice', 'session:` + accessPrivateSession + `'])`},
+			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null)`},
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
 			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
@@ -187,7 +186,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "ask", hidden: []string{accessPrivateAsk, accessPrivateDocAsk}, readable: []string{accessPublicAsk, accessPublicDocAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk), itemBlock("ask", accessPrivateDocAsk)},
 			readable: []string{itemBlock("ask", accessPublicAsk), itemBlock("ask", accessPublicDocAsk)}},
-		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment}, readable: []string{accessPublicComment, accessPublicDocComment}},
+		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment, accessPrivateMessage, accessDirectMessage},
+			readable: []string{accessPublicComment, accessPublicDocComment}},
 		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment), itemBlock("comment", accessPrivateDocComment)},
 			readable: []string{itemBlock("comment", accessPublicComment), itemBlock("comment", accessPublicDocComment)}},
 		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},

@@ -13,7 +13,6 @@ import { textOf } from "../witness/step-edits";
 import type {
   CalloutMention,
   CitingDocument,
-  ExcerptTarget,
   ReadNode,
   SeededExcerpt,
   SeededMention,
@@ -39,32 +38,12 @@ export function referencedByPanel(page: Page): Locator {
 
 export async function expectCalloutProvenance(
   mention: CalloutMention,
-  target: ExcerptTarget,
   found: readonly FoundExcerpt[]
 ): Promise<Record<string, unknown>> {
   for (const read of found) {
     expect(read.text, `${mention.name}: the read serves the live text's cut`).toBe(mention.cut);
   }
   const { markdown } = await latestText(mention.artifactId);
-  if (mention.indexing === "unindexed") {
-    const raw = await sql(
-      `select json_build_object('text', excerpt_text, 'version', excerpt_version) from refs
-       where from_kind = 'artifact' and from_id = ${sqlLiteral(mention.artifactId)}
-         and to_kind = 'artifact'
-         and to_id = (select ref_key from artifacts where id = ${sqlLiteral(target.id)}::uuid)`
-    );
-    expect(raw, `${mention.name}: the store holds the mention's row`).not.toBe("");
-    const stored = JSON.parse(raw) as { text: unknown; version: unknown };
-    const stamp = `${mention.name}: the mention's cut, stamped with the stamped version`;
-    expect(stored, stamp).toEqual({ text: mention.cut, version: mention.version });
-    return {
-      decided: "on nothing: a mention's stored cut carries no proof of its whole text",
-      expectedCause: mention.cause,
-      liveText: markdown,
-      stamped: { markdown: mention.fixture.markdown, version: mention.version },
-      storedCut: stored,
-    };
-  }
   const raw = await sql(
     `select json_build_object('excerpt', b.excerpt, 'sum', b.text_sha256,
        'proven', b.text_sha256 = encode(sha256(convert_to(t.text, 'UTF8')), 'hex'),

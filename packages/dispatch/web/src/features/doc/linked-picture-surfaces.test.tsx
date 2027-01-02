@@ -1,13 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { EditorState, EditorView } from "@legion/proof-editor/testing";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -98,7 +97,7 @@ function editorView(markdown: string, editable: boolean): HTMLElement {
   return view.dom;
 }
 
-function body(surface: "margin-comment-body" | "conversation-message" | "ask-card-question") {
+function body(surface: "margin-comment-body" | "ask-card-question") {
   return (markdown: string): HTMLElement =>
     renderWithQueries(
       <MarkdownBody
@@ -124,7 +123,6 @@ const SURFACES: readonly Surface[] = [
     name: "a past version's picture view",
   },
   { draw: body("margin-comment-body"), editor: false, inert: false, name: "a comment" },
-  { draw: body("conversation-message"), editor: false, inert: false, name: "a message" },
   { draw: body("ask-card-question"), editor: false, inert: false, name: "an ask" },
   {
     draw: (markdown) =>

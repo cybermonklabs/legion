@@ -83,9 +83,8 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 		if blocks < readCostHistoryRows {
 			t.Fatalf("%s: the documents of %s hold %d block(s), want %d", arm.name, readCostOther, blocks, readCostHistoryRows)
 		}
-		t.Logf("%s: the issue %s; the documents of %s hold %d block(s), and the database %d block reference(s) and %d comment(s)",
+		t.Logf("%s: the issue %s; the documents of %s hold %d block(s), and the database %d comment(s)",
 			arm.name, issues[arm], readCostOther, blocks,
-			arm.count(t, `select count(*) from block_refs`),
 			arm.count(t, `select count(*) from comments`))
 	}
 	for _, arm := range arms {

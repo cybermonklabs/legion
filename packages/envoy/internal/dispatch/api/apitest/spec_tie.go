@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -15,9 +17,26 @@ import (
 
 func ShapedInto(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
-	held, err := graphstore.CurrentIn(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{graphstore.TupleShaped})
+	rows, err := database.Pool.Query(context.Background(), `
+		select case when k.id is null then $2 else $3 end, coalesce(k.id::text, a.ref_key || '#' || l.block_id),
+		       l.to_kind, l.to_id, l.created_at, coalesce(l.source_event, 0)
+		from text_links l
+		join artifacts a on a.id = l.from_id
+		left join asks k on k.block_artifact_id = l.from_id and k.block_id = l.block_id
+			and not `+refs.DecidesNow(`a.ref_key || '#' || l.block_id`)+`
+		where l.from_kind = 'artifact' and l.kind = $4 and l.to_kind = $2 and l.to_id = $1
+		order by 1, 2
+	`, address, refs.BlockNodeKind, graphstore.KindAsk, graphstore.TupleShaped)
 	if err != nil {
-		t.Fatalf("read the shaped tuples into %s: %v", address, err)
+		t.Fatalf("read the shaped links into %s: %v", address, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
+		tuple := graphstore.Tuple{Kind: graphstore.LinkShaped, Asserted: true}
+		err := row.Scan(&tuple.FromKind, &tuple.FromID, &tuple.ToKind, &tuple.ToID, &tuple.At, &tuple.SourceEvent)
+		return tuple, err
+	})
+	if err != nil {
+		t.Fatalf("read the shaped links into %s: %v", address, err)
 	}
 	return held
 }
@@ -48,7 +67,7 @@ func RequireShapedFrom(t *testing.T, database *store.Store, what, address string
 		}
 	}
 	if !matched {
-		t.Fatalf("%s: the store states the shaped tuples %s into %s, want one from each of %v", what, TuplesText(held), address, want)
+		t.Fatalf("%s: the store holds the shaped links %s into %s, want one from each of %v", what, TuplesText(held), address, want)
 	}
 	return byNear
 }

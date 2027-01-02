@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -129,7 +130,8 @@ type storedRosterRead func(context.Context) (roster RouteRoster, left time.Durat
 // ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
 // not wait for that storage uses ReadRouteRosterOnArrival. For a caller who does not see every
 // agent, Reach and ClaimLiveness hide each one until SeeAgentsOf or SeeEveryAgent has read which
-// the caller sees; Sessions still holds every one.
+// the caller sees, and a route to a role whose project the caller does not see has no holder
+// (access.ReadsDelivery); Sessions and Holders still hold every one.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	return s.sendRouteRoster(ctx).Finish(ctx, s, true)
 }
@@ -687,7 +689,11 @@ func (r RouteRoster) holderOf(route string) string {
 	}
 	switch parsed.Kind {
 	case "role":
-		return r.Holders[parsed.ID]
+		holder := r.Holders[parsed.ID]
+		if r.sight != nil && !access.ReadsDelivery(r.sight.viewer, "role:"+parsed.ID, holder) {
+			return ""
+		}
+		return holder
 	case "session":
 		return parsed.ID
 	}

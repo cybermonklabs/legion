@@ -1,5 +1,5 @@
 import type { IssueSummary } from "@legion/contracts";
-import { Button, SortButton } from "@legion/design/ui";
+import { SortButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -15,8 +15,10 @@ import {
 import { IssueRow } from "../../components/list/IssueRow";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
@@ -102,6 +104,7 @@ export function IssueQueryTable({
     ? priorityFilter.filter((value: string) => priorityValues.includes(value))
     : [];
   const sectionRef = useRef<HTMLElement>(null);
+  const retryGoes = useFocusHandOff((left) => stopUnlessPressed(left, sectionRef.current));
   const [readyAt, setReadyAt] = useState(0);
   const settled = readAfter === 0 || readyAt === readAfter;
   useLayoutEffect(() => {
@@ -269,12 +272,14 @@ export function IssueQueryTable({
         </div>
       )}
       {isError ? (
-        <p role="alert">
-          Could not load issues.{" "}
-          <Button onClick={() => void read.refetch()} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <QueryError
+          error={read.error}
+          message="Could not load issues."
+          onRetry={() => read.refetch()}
+          retryName="Retry loading issues"
+          retryRef={retryGoes}
+          retrying={read.isFetching}
+        />
       ) : null}
       <DataTable
         empty={isPending ? "Loading issues…" : isError ? "" : "No issues match these filters."}

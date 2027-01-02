@@ -25,12 +25,12 @@ func TestTheIssueReferencesRouteListsNoDecidedBy(t *testing.T) {
 
 	var decided int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from block_refs where artifact_id = $1::uuid and kind = $2 and to_kind = $3 and to_id = 'alice'
-	`, issue.PrimaryArtifactID, graphstore.TupleDecidedBy, graphstore.KindPerson).Scan(&decided); err != nil {
-		t.Fatalf("count the decided_by rows of %s's document: %v", issue.Key, err)
+		select count(*) from graph_ties where from_kind = 'block' and from_id = $1 and kind = $2 and to_kind = $3 and to_id = 'alice'
+	`, issue.Key+"/spec#d1", graphstore.TupleDecidedBy, graphstore.KindPerson).Scan(&decided); err != nil {
+		t.Fatalf("count the decided_by ties of %s's document: %v", issue.Key, err)
 	}
 	if decided != 1 {
-		t.Fatalf("%s's document holds %d decided_by rows to person alice, want the one the server states for d1", issue.Key, decided)
+		t.Fatalf("%s's document holds %d decided_by ties to person alice, want the one the server states for d1", issue.Key, decided)
 	}
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/references", nil, "alice")

@@ -18,7 +18,7 @@ import (
 
 func issueCountStatement(statement string) bool {
 	return strings.HasPrefix(statement, "select to_id, count(*)::int from (") &&
-		strings.Contains(statement, "where r.to_kind = 'issue' and r.to_id")
+		strings.Contains(statement, "where l.to_kind = 'issue' and l.to_id")
 }
 
 func TestTheIssueReadForNoCountSendsNoCountStatement(t *testing.T) {

@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+var documentLinkRows = documentRows{"text_links", `from_kind = 'artifact' and from_id = $1::uuid`}
+
 func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -21,7 +23,7 @@ func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t 
 	if documents != 1 {
 		t.Fatalf("the database holds %d documents, want %s alone: the rebuild could wait on another document's owner lock first", documents, document)
 	}
-	before := documentRowsFingerprint(t, database, documentRefRows, document)
+	before := documentRowsFingerprint(t, database, documentLinkRows, document)
 
 	report, err := runAcrossARetirement(t, database, document, "the rebuild", "the rebuild's read of it",
 		func(ctx context.Context, call *store.Store) (refs.Rebuild, error) {
@@ -31,8 +33,8 @@ func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t 
 		t.Fatalf("rebuild every reference across the retirement of %s: %v", document, err)
 	}
 
-	if after := documentRowsFingerprint(t, database, documentRefRows, document); after != before {
-		t.Errorf("the rebuild wrote the retired document's refs rows: it held %s rows and left %s, or rewrote one, want every row as it stood, [%s]",
+	if after := documentRowsFingerprint(t, database, documentLinkRows, document); after != before {
+		t.Errorf("the rebuild wrote the retired document's links: it held %s rows and left %s, or rewrote one, want every row as it stood, [%s]",
 			rowsOfFingerprint(before), rowsOfFingerprint(after), documentRefs(t, database, document))
 	}
 	if report.Documents != 0 {
@@ -103,7 +105,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	shapedRows := func(document, block string) int {
 		t.Helper()
 		var rows int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1 and block_id = $2 and kind = $3`,
+		if err := database.Pool.QueryRow(ctx, `select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and block_id = $2 and kind = $3`,
 			document, block, graphstore.TupleShaped).Scan(&rows); err != nil {
 			t.Fatalf("count the shaped rows of block %s of %s: %v", block, document, err)
 		}
@@ -112,7 +114,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	live, liveBlock := typeAskBlock("asked-live")
 	retired, retiredBlock := typeAskBlock("asked-retired")
 	retireCommitted(t, database, retired)
-	before := documentRowsFingerprint(t, database, documentBlockRefRows, retired)
+	before := documentRowsFingerprint(t, database, documentLinkRows, retired)
 
 	settleCurrentGeneration(t, service, live)
 	settleCurrentGeneration(t, service, retired)
@@ -124,8 +126,8 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	if rows := askRowCount(t, service, retired, retiredBlock); rows != 0 {
 		t.Errorf("the retired document's settlement left %d ask rows of block %s, want none", rows, retiredBlock)
 	}
-	if after := documentRowsFingerprint(t, database, documentBlockRefRows, retired); after != before {
-		t.Errorf("the retired document's settlement wrote its block_refs rows: they were %s rows and it left %s, or rewrote one, %d of them shaped rows of block %s, want every row as it stood",
+	if after := documentRowsFingerprint(t, database, documentLinkRows, retired); after != before {
+		t.Errorf("the retired document's settlement wrote its links: they were %s rows and it left %s, or rewrote one, %d of them shaped rows of block %s, want every row as it stood",
 			rowsOfFingerprint(before), rowsOfFingerprint(after), shapedRows(retired, retiredBlock), retiredBlock)
 	}
 	recorded, err := readRecordedAskAuthors(ctx, database.Pool, retired)
@@ -143,12 +145,13 @@ func documentCitingWhatItsTextDoesNot(t *testing.T, database *store.Store, servi
 	document := writeDocumentThroughTheRequestPath(t, service, database, slug, nestedSpec(slug))
 	settle(t, database, document)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-1')
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1, '', 'mentions', 'issue', 'CORE-1', now())
 	`, document); err != nil {
-		t.Fatalf("write an edge the text of %s does not hold: %v", slug, err)
+		t.Fatalf("write a link the text of %s does not hold: %v", slug, err)
 	}
 	if held := documentRefs(t, database, document); held != "issue:CORE-1, issue:CORE-2" {
-		t.Fatalf("the refs of %s are [%s], want the edge to CORE-2 its text cites and the one to CORE-1 it does not", slug, held)
+		t.Fatalf("the links of %s are [%s], want the one to CORE-2 its text cites and the one to CORE-1 it does not", slug, held)
 	}
 	return document
 }

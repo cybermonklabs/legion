@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -351,6 +352,7 @@ func TestTheKeysOfAnAgreementFollowItsQuestion(t *testing.T) {
 		wantAgreementKeys(t, database, "before the fill", "1-6df", want...)
 		contentExec(t, database, `update agreements set agreed_at = agreed_at`)
 		wantAgreementKeys(t, database, "after an update before the fill", "1-6df", want...)
+		migrateAbove(t, database, agreementsDocumentsVersion, math.MaxInt)
 		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 			t.Fatal(err)
 		}

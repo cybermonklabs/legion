@@ -382,7 +382,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
-	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
+	batch.QueueList(len(b.placedIDs), fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
 		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = coalesce(p.position, d.position)
 		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
@@ -390,7 +390,7 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 		  and (d.parent_block_id is distinct from p.parent
 		       or d.position is distinct from coalesce(p.position, d.position)
 		       or d.node_kind is distinct from $3
-		       or d.node_address is distinct from $4 || '#' || p.block_id)
+		       or d.node_address is distinct from $4 || '#' || p.block_id)`+store.EndListPlan(len(b.placedIDs))+`
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
@@ -499,8 +499,8 @@ func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, wh
 // wholeTextLinks is the links of the document that no block of it holds yet.
 func wholeTextLinks(ctx context.Context, q store.Queryer, artifactID string) (map[Target]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select to_kind, to_id, created_at, source_seq, source_event from text_links
-		where from_kind = 'artifact' and from_id = $1::uuid and block_id = ''
+		select `+linkTargetKind+`, l.to_id, l.created_at, l.source_seq, l.source_event from text_links l
+		where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.block_id = ''
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the links of the whole text of %s: %w", artifactID, err)
@@ -538,7 +538,7 @@ func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
 	toKinds = make([]string, len(pairs))
 	toIDs = make([]string, len(pairs))
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), graphstore.StoredLinkKind(pair.target.Kind), pair.target.ID
 	}
 	return blockIDs, kinds, toKinds, toIDs
 }

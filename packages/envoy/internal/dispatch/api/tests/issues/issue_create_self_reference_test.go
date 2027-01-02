@@ -56,7 +56,7 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 
 	var edges int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
 	`, issue.PrimaryArtifactID, issue.Key).Scan(&edges); err != nil {
 		t.Fatalf("count the spec's edges to its own issue: %v", err)

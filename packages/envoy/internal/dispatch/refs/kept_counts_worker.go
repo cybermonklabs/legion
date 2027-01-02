@@ -549,12 +549,13 @@ var keptCountKeysSQL = func() string {
 // the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
 // of: a graph node by every link whose source it is, a block row of an item by its links, a
 // document block by its links, by each tuple whose target it is and by each link whose target it is
-// and whose types block_ref_listed reads, an artifact by its links, and a link to a
-// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
-// an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
-// pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
-// counts reads no row of the counted tables whatever join the planner picks: a join can read its
-// other side before it finds the taken side empty.
+// and whose types block_ref_listed reads, an artifact by its links, a comment of no issue and no
+// document by its links (directPost), and a link to a part by the part's ask. The worker marks what
+// they name (keptCountExpandSQL), and a read takes an ask they name for marked
+// (keptAskCountStatement), so the two reach the same asks. With no pending row taken, the joins run
+// under a one-time filter that is false, so a read of exact stored counts reads no row of the
+// counted tables whatever join the planner picks: a join can read its other side before it finds
+// the taken side empty.
 func keptPendingReach(taken string) string {
 	const ofBlock = `text_links l on l.from_kind = 'artifact' and l.from_id = a.id and l.block_id = `
 	linked := []string{
@@ -569,8 +570,9 @@ func keptPendingReach(taken string) string {
 		`select g.to_kind, g.to_id from pending_taken t join graph_tuples g on t.kind = 'document_block'
 			and g.to_kind in ('ask', 'ask_block') and g.to_id = t.key`,
 		`select l.to_kind, l.to_id from pending_taken t join text_links l on t.kind = 'document_block'
-			and l.to_kind in ('ask', 'ask_block') and l.to_id collate "C" = t.key and l.kind <> 'mentions'`,
+			and l.to_kind in ('ask', 'block') and l.to_id collate "C" = t.key and l.kind <> 'mentions'`,
 		`select l.to_kind, l.to_id from pending_taken t join text_links l on t.kind = 'artifact' and l.from_kind = 'artifact' and l.from_id = t.key::uuid`,
+		`select l.to_kind, l.to_id from pending_comment c join text_links l on l.from_kind = '` + string(ItemComment) + `' and l.from_id = ` + store.CanonicalUUID(`c.id`),
 	}
 	for _, kind := range itemKinds {
 		block := kind.BlockKind()
@@ -591,14 +593,17 @@ func keptPendingReach(taken string) string {
 			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
 		), pending_item (kind, item, block) as (
 			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+		), pending_comment (id) as (
+			select t.key from pending_taken t where t.kind = '` + string(ItemComment) + `'
 		), pending_linked (to_kind, to_id) as (
 			` + strings.Join(linked, "\n\t\t\tunion all\n\t\t\t") + `
 		), pending_reached (ask) as materialized (
 			select distinct named.ask from (
 				select case when l.to_kind = 'ask' then l.to_id else backlink_ask_of_part(l.to_id) end as ask
-				from pending_linked l where l.to_kind in ('ask', 'ask_block')
+				from pending_linked l where l.to_kind = 'ask' or l.to_kind in ('ask_block', 'block') and l.to_id like 'ask/%'
 				union all
-				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
+				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id
+				where l.to_kind in ('ask_block', 'block') and l.to_id like 'ask/%'
 			) named
 			where named.ask is not null and exists (select 1 from pending_taken)
 		)`

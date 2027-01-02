@@ -687,14 +687,11 @@ func unwriteTheStore(t *testing.T, document parentDocument) {
 		t.Fatalf("begin the unwriting of the store: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	for _, statement := range []string{
-		`update document_blocks set node_kind = null, node_address = null, parent_block_id = null
-		 where artifact_id = $1::uuid`,
-		`update block_refs set node_kind = null, node_address = null where artifact_id = $1::uuid`,
-	} {
-		if _, err := tx.Exec(ctx, statement, document.artifact); err != nil {
-			t.Fatalf("take the node columns off the rows of %s: %v", document.artifact, err)
-		}
+	if _, err := tx.Exec(ctx, `
+		update document_blocks set node_kind = null, node_address = null, parent_block_id = null
+		where artifact_id = $1::uuid
+	`, document.artifact); err != nil {
+		t.Fatalf("take the node columns off the rows of %s: %v", document.artifact, err)
 	}
 	for _, statement := range []string{
 		`delete from graph_tuples where from_kind = $1 and starts_with(from_id, $2)`,

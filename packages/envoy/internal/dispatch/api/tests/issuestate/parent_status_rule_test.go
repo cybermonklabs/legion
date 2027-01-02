@@ -519,7 +519,7 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 		t.Errorf("the comment.created of Dispatch's system actor notifies, want it to wake nobody")
 	}
 	references := read(t, "the comment's references", `
-		select to_id, to_kind, '', '', '', 0, false, xmin::text from refs where from_kind = 'comment' and from_id = $1
+		select to_id, to_kind, '', '', '', 0, false, xmin::text from text_links where from_kind = 'comment' and from_id = $1
 	`, comment.id)
 	if len(references) != 1 || references[0].id != child || references[0].kind != "issue" {
 		t.Errorf("the comment's references are %+v, want one to the issue %s", references, child)

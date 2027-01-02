@@ -157,13 +157,13 @@ func keepAwake(ctx context.Context, tx pgx.Tx, silent time.Duration) func() erro
 
 func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() error) (*storedComment, error) {
 	comment := &storedComment{stood: map[int]time.Time{}}
-	unheard := map[string]bool{}
+	stoodWithoutText := map[string]int{}
 	parts := map[string]*storedEditionPart{}
 	var body string
 	var sizes []int
 	batch := &pgx.Batch{}
 	batch.Queue(`
-		select c.body, c.created_at, c.edited_at, c.deleted_at, exists (select from messages m where m.id = c.id),
+		select c.body, c.created_at, c.edited_at, c.deleted_at, c.moved,
 			s.revision, s.next_block, coalesce(s.body_sha256, '')
 		from comments c join comment_block_state s on s.comment_id = c.id where c.id = $1::uuid`, id).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&body, &comment.createdAt, &comment.editedAt, &comment.deletedAt, &comment.moved,
@@ -181,7 +181,7 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 	batch.Queue(`
 		select e.number, e.at, array(
 			select part.id from unnest(e.part_ids, e.part_from) as part (id, place) where part.place is null)
-		from text_editions e where e.comment_id = $1::uuid and e.number is not null`, id).Query(func(rows pgx.Rows) error {
+		from text_editions e where e.comment_id = $1::uuid and e.number is not null order by e.number desc`, id).Query(func(rows pgx.Rows) error {
 		var number int
 		var at *time.Time
 		var without []string
@@ -191,7 +191,7 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 				comment.stood[number] = *at
 			}
 			for _, part := range without {
-				unheard[part] = true
+				stoodWithoutText[part] = number
 			}
 			return nil
 		})
@@ -250,7 +250,8 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 	}
 	comment.wordings = append(comment.wordings, keptWords(body))
 	for _, part := range comment.parts {
-		part.unheard = comment.deletedAt == nil && (unheard[part.id] || part.cameWithoutText(comment.createdAt))
+		edition, stood := stoodWithoutText[part.id]
+		part.unheard = comment.deletedAt == nil && (stood && !part.hasTextSince(edition) || part.cameWithoutText(comment.createdAt))
 	}
 	slices.SortFunc(comment.parts, func(first, second *storedEditionPart) int {
 		return compareBlockIDs(first.id, second.id)
@@ -300,6 +301,10 @@ func compareBlockIDs(first, second string) int {
 	return cmp.Or(cmp.Compare(len(first), len(second)), cmp.Compare(first, second))
 }
 
+func (p *storedEditionPart) hasTextSince(edition int) bool {
+	return len(p.revisions) > 0 && p.revisions[0] <= edition
+}
+
 func (p *storedEditionPart) cameWithoutText(created time.Time) bool {
 	if len(p.texts) == 0 {
 		return p.position != nil
@@ -332,7 +337,7 @@ func (p *storedEditionPart) made() int {
 	return p.revisions[0]
 }
 
-func (p *storedEditionPart) changedIn(edition int) time.Time {
+func (p *storedEditionPart) changedIn(edition int, moved bool) time.Time {
 	var at time.Time
 	if p.changedRevision == edition {
 		at = p.changedAt
@@ -340,7 +345,7 @@ func (p *storedEditionPart) changedIn(edition int) time.Time {
 	if len(p.revisions) == 0 {
 		return at
 	}
-	if p.madeAt != nil && !p.unheard && p.revisions[0] == edition && p.madeAt.After(at) {
+	if p.madeAt != nil && !p.unheard && !moved && p.revisions[0] == edition && p.madeAt.After(at) {
 		at = *p.madeAt
 	}
 	if p.removedAt != nil && p.revisions[len(p.revisions)-1] == edition && p.removedAt.After(at) {
@@ -369,7 +374,7 @@ func (c *storedComment) match(awake func() error) (textEditionsMatch, error) {
 			return positions[first.id] - positions[second.id]
 		})
 	}
-	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, awake)
+	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, c.moved, awake)
 }
 
 type editionTime struct {
@@ -403,7 +408,7 @@ func (c *storedComment) times(rows []textEditionRow) []editionTime {
 		}
 		var changed time.Time
 		for _, part := range c.parts {
-			if at := part.changedIn(row.number); at.After(changed) {
+			if at := part.changedIn(row.number, c.moved); at.After(changed) {
 				changed = at
 			}
 		}
@@ -463,9 +468,6 @@ func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) bool
 	}
 	return false
 }
-
-const stopStatementsAt = `select set_config('statement_timeout',
-	greatest(1, ceil(1000 * extract(epoch from $1::timestamptz - clock_timestamp())))::integer::text, true)`
 
 func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, b.id); err != nil {

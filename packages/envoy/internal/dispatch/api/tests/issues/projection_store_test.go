@@ -49,7 +49,8 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns()))
 // a row whose node was never written is refused inside the statement that writes it, the real
 // write paths leave every row they insert with its node and its tuples from the transaction that
 // inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended. TestNoMigrationWritesAProjectedTable reads the migrations.
+// tuple it appended. The one exception is release 1's bridge (bridgeProjectionWrites). TestNoMigrationWritesAProjectedTable
+// reads the migrations.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,7 +61,7 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
 		requireOneTransactionPerWrite(t, ctx, run)
 	})
-	t.Run("no deferred check on a projected table beyond the allowed marks and copies", func(t *testing.T) {
+	t.Run("no deferred check on a projected table beyond the allowed marks", func(t *testing.T) {
 		requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run)
 	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
@@ -172,19 +173,19 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	// is answered, so the subtests read those rows and no settlement runs beside one. The wait reads
 	// the rows the settlements leave the store with: no settlement owed, the block index of each of
 	// the three documents (document_blocks) and the link the project document's citation holds
-	// (block_refs).
-	apitest.AwaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the block_refs rows)", func() (string, bool) {
+	// (text_links).
+	apitest.AwaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the links of their blocks)", func() (string, bool) {
 		var owed, spec, project, mover, links int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from doc_settlements_pending),
 			       (select count(*) from document_blocks where artifact_id = $1::uuid),
 			       (select count(*) from document_blocks where artifact_id = $2::uuid),
 			       (select count(*) from document_blocks where artifact_id = $3::uuid),
-			       (select count(*) from block_refs)
+			       (select count(*) from text_links where from_kind = 'artifact' and block_id <> '')
 		`, run.specID, run.projectID, run.moverID).Scan(&owed, &spec, &project, &mover, &links); err != nil {
 			t.Fatalf("read the run's settlements owed and its block index rows: %v", err)
 		}
-		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; block_refs %d", owed, spec, project, mover, links),
+		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; links of their blocks %d", owed, spec, project, mover, links),
 			owed == 0 && spec > 0 && project > 0 && mover > 0 && links > 0
 	}, documentClock)
 	return run
@@ -207,15 +208,6 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 			table: "document_blocks",
 			sql: `update document_blocks set node_kind = $1, node_address = gen_random_uuid()::text
 				where (artifact_id, block_id) = (select artifact_id, block_id from document_blocks order by artifact_id, block_id limit 1)`,
-			args: []any{refs.BlockNodeKind},
-		},
-		{
-			table: "block_refs",
-			sql: `update block_refs set node_kind = $1, node_address = gen_random_uuid()::text
-				where (artifact_id, block_id, from_node, kind, to_kind, to_id) = (
-					select artifact_id, block_id, from_node, kind, to_kind, to_id
-					from block_refs order by artifact_id, block_id, from_node, kind, to_kind, to_id limit 1
-				)`,
 			args: []any{refs.BlockNodeKind},
 		},
 	} {
@@ -248,12 +240,6 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		t.Fatalf("read the deferred checks of the projected tables: %v", err)
 	}
 	expected := []string{
-		"block_refs constraint text_links_follow_delete deferred=true type=t",
-		"block_refs constraint text_links_follow_insert deferred=true type=t",
-		"block_refs constraint text_links_follow_update deferred=true type=t",
-		"block_refs trigger text_links_follow_delete function=public.text_links_follow_row enabled=A deferred=true events=9",
-		"block_refs trigger text_links_follow_insert function=public.text_links_follow_row enabled=A deferred=true events=5",
-		"block_refs trigger text_links_follow_update function=public.text_links_follow_row enabled=A deferred=true events=17",
 		"comments constraint comments_scope_marks deferred=true type=t",
 		"comments constraint comments_watermark deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
@@ -268,7 +254,7 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors, the two that note a comment for person_nodes and the one that copies a link into text_links %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -281,7 +267,7 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 	if err != nil {
 		t.Fatalf("read the node foreign keys: %v", err)
 	}
-	if want := []string{"block_refs deferred=false", "comments deferred=false", "document_blocks deferred=false"}; !slices.Equal(keys, want) {
+	if want := []string{"comments deferred=false", "document_blocks deferred=false"}; !slices.Equal(keys, want) {
 		t.Errorf("the node foreign keys are %v, want one immediate key on each table: %v", keys, want)
 	}
 	tx, err := run.database.Pool.Begin(ctx)
@@ -353,7 +339,7 @@ func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCa
 }
 
 func projectionKindFaults(ctx context.Context, query store.Queryer, expected projectionCatalogue) ([]string, error) {
-	allowed := []string{"block", "block_ref", "comment", "person", "session", "role", "page",
+	allowed := []string{"block", "comment", "person", "session", "role", "page",
 		"supertag", "attribute", "issue", "artifact", "ask", "message", "constraint", "lens_kind"}
 	var faults []string
 	for _, sql := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {

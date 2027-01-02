@@ -62,7 +62,7 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 			var blocks, links, owed int
 			if err := database.Pool.QueryRow(ctx, `select
 				(select count(*) from comment_blocks where comment_id = $1),
-				(select count(*) from refs where from_kind = 'comment' and from_id = $1::text),
+				(select count(*) from text_links where from_kind = 'comment' and from_id = $1),
 				(select count(*) from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, comment).Scan(&blocks, &links, &owed); err != nil {
 				t.Fatal(err)
 			}

@@ -645,7 +645,7 @@ func copyArtifacts(t *testing.T, database *store.Store, sources, names []string)
 	type rows struct{ table, ofTheSource, changed string }
 	copied := []rows{
 		{"artifacts", `held.id = source.id`, `'slug', made.slug, 'name', made.name`},
-		{"refs", `held.from_kind = 'artifact' and held.from_id = source.id::text`, ``},
+		{"text_links", `held.from_kind = 'artifact' and held.from_id = source.id`, ``},
 		{"graph_nodes", `split_part(held.id, '#', 1) = source.ref_key`, ``},
 		{"graph_tuples", `split_part(held.from_id, '#', 1) = source.ref_key`, `'seq', nextval('graph_tuples_seq_seq')`},
 	}

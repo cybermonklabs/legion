@@ -147,8 +147,8 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				}
 				listener := newStandInListener(t, map[string]string{session: answer}, nil)
 				rig := newRelayRig(t, listener)
-				if stored.marked {
-					rig.broker.RecordRecipients()
+				if !stored.marked {
+					rig.broker.LeaveRecipients()
 				}
 				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
 				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]

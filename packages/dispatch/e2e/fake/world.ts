@@ -1,7 +1,6 @@
+import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
-
 import type { Result } from "../../web/src/api/paths";
-import type { Actor, Agent, AgentPodRow, AgentStateRow, InboxRow } from "../../web/src/api/types";
 
 export interface Person {
   readonly login: string;
@@ -45,7 +44,7 @@ export interface AskThread {
   readonly readThrough: string | null;
 }
 
-type SessionAskCount = NonNullable<Result<"/api/v1/me/asks/by-session", "get">["sessions"]>[number];
+type SessionAskCount = NonNullable<Result<"/api/v2/me/asks/by-session", "get">["sessions"]>[number];
 type CredentialRequest = NonNullable<
   NonNullable<Result<"/api/v1/credential-requests", "get">>["pending"]
 >[number];

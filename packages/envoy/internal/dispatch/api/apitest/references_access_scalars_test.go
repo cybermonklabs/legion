@@ -133,9 +133,9 @@ func TestReferencesAccessScalarsKeepPublicationAnchorsOutOfResponseLookup(t *tes
 	t.Parallel()
 	world := scalarTestWorld()
 	world.scalars = scalarsFromInventory(nil, map[string]int64{
-		"events/unused/id":        11,
-		"events/used/id":          12,
-		"refs/mention/source_seq": 12,
+		"events/unused/id":              11,
+		"events/used/id":                12,
+		"text_links/mention/source_seq": 12,
 	})
 	PrepareReferencesAccessScalars(t, world)
 	unused := world.Normalize(http.StatusOK, []byte(`{"source_seq":11}`))

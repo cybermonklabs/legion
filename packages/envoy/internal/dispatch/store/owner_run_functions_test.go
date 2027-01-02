@@ -12,6 +12,7 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"backlink_mark_text_links",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
@@ -43,8 +44,9 @@ var ownerRunFunctions = []string{
 	"embedding_windows_dequeue",
 	"embedding_windows_enqueue",
 	"event_delivery_changed",
-	"event_delivery_from_legacy",
+	"event_delivery_inserted",
 	"event_delivery_removed",
+	"event_delivery_source_changed",
 	"event_delivery_truncated",
 	"event_recipients_comment_id",
 	"event_recipients_kept",
@@ -56,6 +58,8 @@ var ownerRunFunctions = []string{
 	"going_run_guard",
 	"going_runs_fill",
 	"going_runs_guard",
+	"graph_copy_store_node",
+	"graph_copy_store_tuples",
 	"graph_nodes_interaction_guard",
 	"graph_tuples_interaction_guard",
 	"interaction_guard",
@@ -98,9 +102,6 @@ var ownerRunFunctions = []string{
 	"text_editions_follow_comment",
 	"text_editions_follow_comment_row",
 	"text_editions_follow_once",
-	"text_links_follow",
-	"text_links_follow_row",
-	"text_links_large",
 }
 
 var (

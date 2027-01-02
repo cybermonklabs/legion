@@ -42,7 +42,7 @@ func TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened(t *testi
 		drainToGiveUp(t, restarted)
 		_ = restarted.Shutdown(context.Background())
 	})
-	restarted.compactionSweepTick(ctx, excerptLeases(t, database))
+	restarted.compactionSweepTick(ctx, testLeases(t, database))
 
 	requireCompactedFrom(t, database, artifactID, rows, foldPoint, cursor)
 	if got := storedReading(t, NewPgVersioned(database), artifactID); got != reading {
@@ -69,18 +69,18 @@ func TestTheCompactionSweepRunsOnceAnHourAcrossProcesses(t *testing.T) {
 	})
 
 	swept := storeAgedRows(t, database, 3, 20*time.Minute)
-	first.compactionSweepTickAt(ctx, excerptLeases(t, database), dueAt)
+	first.compactionSweepTickAt(ctx, testLeases(t, database), dueAt)
 	if got := storedRows(t, database, swept); len(got) != 1 {
 		t.Fatalf("the first process's sweep left rows %v, want the document folded into one", rowVersions(got))
 	}
 
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
 	rows := storedRows(t, database, due)
-	other.compactionSweepTickAt(ctx, excerptLeases(t, second), dueAt)
+	other.compactionSweepTickAt(ctx, testLeases(t, second), dueAt)
 	requireRowsAsStored(t, database, due, rows)
 
-	ran := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass ran", compactionSweepLease)
-	skipped := countExcerptLeaseLines(logs.String(), "dispatch duty: leased pass skipped", compactionSweepLease)
+	ran := countLeaseLines(logs.String(), "dispatch duty: leased pass ran", compactionSweepLease)
+	skipped := countLeaseLines(logs.String(), "dispatch duty: leased pass skipped", compactionSweepLease)
 	if ran != 1 || skipped != 1 {
 		t.Fatalf("the two ticks ran %d passes and skipped %d, want one of each:\n%s", ran, skipped, logs.Lines("lease="))
 	}
@@ -110,7 +110,7 @@ func TestTheCompactionSweepLeavesADocumentWhoseRowsAreYoungerThanTheAgeRule(t *t
 	young := storeAgedRows(t, database, 3, 5*time.Minute)
 	oldRows, youngRows := storedRows(t, database, old), storedRows(t, database, young)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTick(ctx, testLeases(t, database))
 
 	if got := storedRows(t, database, old); len(got) != 1 || got[0].version != oldRows[len(oldRows)-1].version {
 		t.Fatalf("the old document holds rows %v, want the head %d alone", rowVersions(got), oldRows[len(oldRows)-1].version)
@@ -234,7 +234,7 @@ func TestTheCompactionSweepForgetsADocumentWithNoRowAfterItsFirst(t *testing.T) 
 	youngRows := storedRows(t, database, young)
 	requireOwed(t, database, "every document an append gave a second row", pruned, emptied, young)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTick(ctx, testLeases(t, database))
 
 	requireOwed(t, database, "the document whose young rows are not yet due", young)
 	requireRowsAsStored(t, database, young, youngRows)
@@ -303,7 +303,7 @@ func TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue(t *testing.T) {
 	due := storeAgedRows(t, database, 3, 20*time.Minute)
 	before := docUpdatesTuplesRead(t, database)
 
-	service.compactionSweepTick(ctx, excerptLeases(t, database))
+	service.compactionSweepTick(ctx, testLeases(t, database))
 
 	if got := storedRows(t, database, due); len(got) != 1 {
 		t.Fatalf("the due document holds rows %v after the sweep, want it folded into one", rowVersions(got))

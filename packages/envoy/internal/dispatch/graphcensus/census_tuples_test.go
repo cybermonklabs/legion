@@ -66,7 +66,6 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 		kind string
 		at   func(seeded agreeingStore) string
 		lose func(t *testing.T, database *store.Store, seeded agreeingStore)
-		node bool
 	}{{
 		name: "a block whose in_document and part_of tuples are missing",
 		kind: "block",
@@ -120,34 +119,6 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 				ToKind: graphstore.KindPerson, ToID: "alice", Asserted: false,
 			})
 		},
-	}, {
-		name: "a block reference whose link tuple is missing",
-		kind: "block_ref",
-		at:   func(seeded agreeingStore) string { return seeded.mention },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			deleteTuples(t, database, refs.BlockNodeKind, seeded.inner, "mentions")
-		},
-	}, {
-		name: "a block's link that no block reference row names",
-		kind: "block_ref",
-		at:   func(seeded agreeingStore) string { return seeded.mention },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			appendTuple(t, database, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: seeded.inner, Kind: graphstore.LinkMentions,
-				ToKind: "issue", ToID: "CORE-2", Asserted: true,
-			})
-		},
-	}, {
-		name: "a block's link on a block no block reference row names",
-		kind: "block_ref",
-		at:   func(seeded agreeingStore) string { return refs.BlockNodeKind + " " + seeded.outer },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			appendTuple(t, database, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: seeded.outer, Kind: graphstore.LinkMentions,
-				ToKind: "issue", ToID: "CORE-2", Asserted: true,
-			})
-		},
-		node: true,
 	}} {
 		t.Run(test.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -163,15 +134,6 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 						t.Errorf("%s: the census reads %d row and %d node difference(s) of kind %s (%+v %+v), want none there",
 							test.name, kind.RowDifferences, kind.NodeDifferences, kind.Kind, kind.ReportedRows, kind.ReportedNodes)
 					}
-					continue
-				}
-				if test.node {
-					if kind.NodeDifferences != 1 || len(kind.ReportedNodes) != 1 || kind.ReportedNodes[0].At != wantAt ||
-						kind.ReportedNodes[0].Cause != "a live node no row projects" || kind.RowDifferences != 0 {
-						t.Fatalf("%s: the census reads %d node difference(s) %+v and %d row difference(s) of kind %s, want the one live node at %s that no row projects: the census does not read the store's links against the rows",
-							test.name, kind.NodeDifferences, kind.ReportedNodes, kind.RowDifferences, kind.Kind, wantAt)
-					}
-					t.Logf("%s: the census reads kind %s at %s: %s", test.name, kind.Kind, kind.ReportedNodes[0].At, kind.ReportedNodes[0].Cause)
 					continue
 				}
 				if kind.RowDifferences != 1 || len(kind.ReportedRows) != 1 || kind.ReportedRows[0].At != wantAt ||

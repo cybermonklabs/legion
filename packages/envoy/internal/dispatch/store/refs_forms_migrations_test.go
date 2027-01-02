@@ -29,7 +29,8 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	assertOwedIn(t, store, queue, document, comment, ask, message)
+	twin, directTwin := fixture.twin(), fixture.directTwin()
+	assertOwedIn(t, store, queue, document, comment, ask, message, twin, directTwin)
 
 	drain()
 	write("resolve the comment", `update comments set resolved = true where id = $1`, fixture.comment)
@@ -39,7 +40,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
 	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedIn(t, store, queue, comment, message, ask)
+	assertOwedIn(t, store, queue, comment, message, twin, directTwin, ask)
 
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	write("age the owed comment", `update refs_forms_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past)
@@ -115,63 +116,6 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	drain()
 	write("rename the question block", `update asks set block_id = 'q2' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue)
-}
-
-func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	facts.LoadHandWrittenRows(t, store.Pool)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-	write := func(what, query string, args ...any) {
-		t.Helper()
-		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	const queue = "refs_forms_owed"
-	upper := strings.ToUpper(fixture.message)
-	write("write edges", `
-		insert into refs (from_kind, from_id, to_kind, to_id) values
-			('comment', $1, 'issue', 'CORE-1'), ('comment', $1, 'issue', 'CORE-2'),
-			('artifact', $2, 'issue', 'CORE-1'),
-			('ask', $3, 'issue', 'CORE-1'),
-			('comment', 'not-a-uuid', 'issue', 'CORE-1'),
-			('message', $4, 'issue', 'CORE-1'),
-			('project', $1, 'issue', 'CORE-1')
-	`, fixture.comment, fixture.document, fixture.ask, upper)
-	write("drain the queue", `delete from refs_forms_owed`)
-
-	write("delete nothing", `delete from refs where from_kind = 'comment' and from_id = $1 and to_id = 'CORE-9'`, fixture.comment)
-	assertOwedIn(t, store, queue)
-
-	write("delete as an older build re-indexes", `
-		delete from refs where (from_kind = 'comment' and from_id = $1) or (from_kind = 'artifact' and from_id = $2)
-	`, fixture.comment, fixture.document)
-	owed := assertOwedIn(t, store, queue, owedSource{"comment", fixture.comment}, owedSource{"artifact", fixture.document})
-
-	write("write the comment's edge again", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-1')`, fixture.comment)
-	write("delete it again", `delete from refs where from_kind = 'comment' and from_id = $1`, fixture.comment)
-	if at := readOwedIn(t, store, queue)[owedSource{"comment", fixture.comment}]; !at.Equal(owed[owedSource{"comment", fixture.comment}]) {
-		t.Fatalf("a second delete moved the owed comment's enqueued_at to %v, want %v", at, owed[owedSource{"comment", fixture.comment}])
-	}
-
-	write("drain the queue", `delete from refs_forms_owed`)
-	write("delete the edges of no source", `
-		delete from refs where from_id in ('not-a-uuid', $1) or from_kind = 'project'
-	`, upper)
-	assertOwedIn(t, store, queue)
-	var left int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from refs where from_kind <> 'ask'`).Scan(&left); err != nil {
-		t.Fatalf("count the edges left: %v", err)
-	}
-	if left != 0 {
-		t.Fatalf("%d edges of no source survived their delete, want none", left)
-	}
-
-	write("delete the ask's edge", `delete from refs where from_kind = 'ask'`)
-	assertOwedIn(t, store, queue, owedSource{"ask", fixture.ask})
 }
 
 func TestTheRefsFormsDrainReadsItsIndexInOrder(t *testing.T) {

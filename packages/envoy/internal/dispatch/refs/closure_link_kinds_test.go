@@ -51,17 +51,21 @@ func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersio
 	}, record.event)
 }
 
-func blockRefLines(t *testing.T, d parentDocument) []string {
+func blockLinkLines(t *testing.T, d parentDocument) []string {
 	t.Helper()
 	rows, err := d.database.Pool.Query(context.Background(), `
-		select block_id || ' ' || kind || ' -> ' || to_kind || ' ' || to_id from block_refs where artifact_id = $1::uuid
-	`, d.artifact)
+		select block_id || ' ' || kind || ' -> ' || to_kind || ' ' || to_id from text_links
+		where from_kind = 'artifact' and from_id = $1::uuid
+		union all
+		select substr(from_id, length($2) + 2) || ' ' || kind || ' -> ' || to_kind || ' ' || to_id from graph_ties
+		where from_kind = 'block' and kind = 'decided_by' and starts_with(from_id, $2 || '#')
+	`, d.artifact, d.refKey)
 	if err != nil {
-		t.Fatalf("read the block_refs rows of %s: %v", d.refKey, err)
+		t.Fatalf("read the links of the blocks of %s: %v", d.refKey, err)
 	}
 	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the block_refs rows of %s: %v", d.refKey, err)
+		t.Fatalf("read the links of the blocks of %s: %v", d.refKey, err)
 	}
 	slices.Sort(lines)
 	return lines
@@ -120,8 +124,8 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 			"p1 shaped -> block " + requirementTarget.ID,
 		}},
 	} {
-		if got := blockRefLines(t, document.doc); !slices.Equal(got, document.want) {
-			t.Fatalf("%s holds the block_refs rows\n\t%v\nwant\n\t%v", document.name, got, document.want)
+		if got := blockLinkLines(t, document.doc); !slices.Equal(got, document.want) {
+			t.Fatalf("the blocks of %s hold the links\n\t%v\nwant\n\t%v", document.name, got, document.want)
 		}
 	}
 
@@ -176,6 +180,6 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 		for _, edge := range edges {
 			listed = append(listed, edge.Kind+" -> "+edge.Node.Kind+" "+edge.Node.ID)
 		}
-		t.Errorf("the graph read out of %s lists %v, and not d1's decided_by to person alice, which graph_edges answers", decisions.refKey, listed)
+		t.Errorf("the graph read out of %s lists %v, and not d1's decided_by to person alice, which graph_ties answers", decisions.refKey, listed)
 	}
 }

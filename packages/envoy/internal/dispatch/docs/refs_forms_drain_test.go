@@ -103,7 +103,7 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment := createRawComment(t, database, "The plan: dispatch://CORE-2/plan.")
-	message := createRawMessage(t, database, "The verification tab: https://dispatch.example/issues/CORE-2/verification.")
+	tab := createRawComment(t, database, "The verification tab: https://dispatch.example/issues/CORE-2/verification.")
 	var ask string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question, created_at)
@@ -113,8 +113,8 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	if owed := formsOwedRows(t, database); len(owed) != 4 {
-		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources", owed)
+	if owed := formsOwedRows(t, database); len(owed) != 5 {
+		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's comment", owed)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -122,11 +122,13 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	if tick.Texts != 3 || tick.Documents != 1 || tick.OwedTexts != 0 || tick.LiveAhead != 0 || tick.Unindexed != 0 {
 		t.Fatalf("pass = %#v, want three texts and the document indexed and nothing left owed", tick)
 	}
-	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the pass, want it empty", owed)
+	owed := formsOwedRows(t, database)
+	if _, left := owed["message "+message]; !left || len(owed) != 1 {
+		t.Fatalf("the forms queue holds %v after the pass, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
-	assertRef(t, database, "message", message, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "comment", tab, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "comment", message, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "dispatch://CORE-2/plan")
@@ -436,18 +438,10 @@ func TestTheFormsDrainLeavesALiveAheadDocumentOwed(t *testing.T) {
 func TestTheFormsDrainSettlesAGoneDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	ctx := context.Background()
-	var gone string
-	if err := database.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
-		t.Fatalf("draw a uuid: %v", err)
-	}
-	for _, statement := range []string{
-		`insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-2')`,
-		`delete from refs where from_kind = 'artifact' and from_id = $1`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, gone); err != nil {
-			t.Fatalf("delete a removed document's edges as an older build does: %v", err)
-		}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into refs_forms_owed (kind, id) values ('artifact', gen_random_uuid())
+	`); err != nil {
+		t.Fatalf("owe an index of a document that is gone: %v", err)
 	}
 	if owed := formsOwedRows(t, database); len(owed) != 1 {
 		t.Fatalf("the forms queue holds %v, want the gone document", owed)
@@ -465,9 +459,10 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 	database, service := blockIndexService(t)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', 'CORE-1')
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('artifact', $1, '', 'mentions', 'issue', 'CORE-1', now())
 	`, notes); err != nil {
-		t.Fatalf("write an edge the text does not hold: %v", err)
+		t.Fatalf("write a link the text does not hold: %v", err)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -476,10 +471,10 @@ func TestTheFormsDrainsIndexSettlesAfterItsOwnDelete(t *testing.T) {
 		t.Fatalf("pass = %#v, want the notes indexed and nothing owed", tick)
 	}
 	if citesIssue(t, database, "artifact", notes, "CORE-1") {
-		t.Fatalf("the notes keep an edge their text does not hold: %#v", refsFrom(t, database, "artifact", notes))
+		t.Fatalf("the notes keep a link their text does not hold: %#v", refsFrom(t, database, "artifact", notes))
 	}
 	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the drain's index deleted an edge, want it empty", owed)
+		t.Fatalf("the forms queue holds %v after the drain's index deleted a link, want it empty", owed)
 	}
 	var grammar int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -810,7 +805,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			})
 			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
 
-			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine, 0) })
+			runUntilTheTestEnds(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine, 0) })
 
 			testwait.Eventually(t, "the duty to re-index the comment while "+row.lease+" is held", func() bool {
 				return citesIssue(t, database, "comment", comment, "CORE-2")

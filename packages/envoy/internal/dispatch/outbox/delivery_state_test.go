@@ -1,12 +1,9 @@
 package outbox
 
 import (
-	"io/fs"
 	"reflect"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -267,52 +264,6 @@ func TestDeliveryStateControllerWakeMovesTheStateAlone(t *testing.T) {
 	}
 	if committedEvent(t, database, id) != before {
 		t.Fatal("the controller wake changed the event")
-	}
-}
-
-func TestDeliveryStateRejectsLegacyChangesAfterStateOnlyActivation(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	before := committedEvent(t, database, id)
-	version := deliveryVersion(t, database, id)
-	_, err := database.Pool.Exec(t.Context(),
-		`update events set published_destinations = array['notifications.agent.old'] where id = $1`, id)
-	if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-		t.Fatalf("state-only legacy write returned %v, want SQLSTATE 55000", err)
-	}
-	if committedEvent(t, database, id) != before || deliveryVersion(t, database, id) != version {
-		t.Fatal("a rejected legacy write changed the event or its delivery state")
-	}
-}
-
-func TestDeliveryStateRollbackRefusesUnreconciledValues(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seedIssue(t, database, "T-1", nil)
-	id := seedUnpublishedEvents(t, database, broker, 1)[0]
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
-		set published_destinations = array['notifications.agent.new'] where id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range []string{deliveryStateOnlyDown, "20261229085819_event_delivery_state.down.sql"} {
-		down, err := fs.ReadFile(store.Migrations(), "migrations/"+file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := storetest.RunScript(t.Context(), database.Pool, string(down)); !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
-			t.Fatalf("%s over an unreconciled event returned %v, want SQLSTATE 55000", file, err)
-		}
-	}
-	var legacy bool
-	var reached []string
-	if err := database.Pool.QueryRow(t.Context(), `select (select legacy_writes from event_delivery_rollout), published_destinations
-		from event_delivery_state where id = $1`, id).Scan(&legacy, &reached); err != nil || legacy ||
-		!reflect.DeepEqual(reached, []string{"notifications.agent.new"}) {
-		t.Fatalf("the refused rollbacks left legacy_writes %t and destinations %v, %v; want both as they stood", legacy, reached, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -33,6 +34,7 @@ func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
 		($1, 'DIRPRIV', true, 'bob'), ($2, 'DIRPUB', true, 'bob'), ($3, null, null, 'bob')`, agentOfPrivate, agentOfPublic, agentUnplaced)
+	changeRow(t, database, messageBridgeOffForTest)
 	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPoolForTest(t.Context(), database.Pool)
@@ -132,21 +134,17 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	requireRecipientReads(t, request, outsider, "broadcasts", open, true)
 }
 
-// TestABroadcastFindsItsCommentsInEitherOrder: comments.broadcast_id has no foreign key, so a copy can be stored first.
-func TestABroadcastFindsItsCommentsInEitherOrder(t *testing.T) {
+// TestNoCopyIsStoredBeforeItsBroadcast: a broadcast takes the projects of its copies when they are stored, so a copy that
+// came first would leave it open.
+func TestNoCopyIsStoredBeforeItsBroadcast(t *testing.T) {
 	t.Parallel()
-	database, request := openDirectPostStore(t)
-	const late = "d1000000-0000-4000-8000-000000000001"
-	writer := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
-	agentPost{author: carolWrites, session: agentOfPrivate, body: "For all.", broadcast: late}.storeAs(t, request, writer, "comments")
-	if _, err := request.Exec(WithViewer(t.Context(), *writer), `insert into broadcasts (id, author, body, delivery) values ($1::uuid, $2::jsonb, 'For all.', 'btw')`, late, carolWrites); err != nil {
-		t.Fatal(err)
+	_, request := openDirectPostStore(t)
+	writer := Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
+	_, err := request.Exec(WithViewer(t.Context(), writer), `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position)
+		values ($1::jsonb, 'For all.', $2, 'd1000000-0000-4000-8000-000000000001', 0)`, carolWrites, agentOfPrivate)
+	if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("a copy whose broadcast is not stored gets %v, want the refusal of comments_broadcast_id_fkey", err)
 	}
-	first, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "comments")
-	if got, want := keysHeldIn(t, database, "broadcasts", "id = $1::uuid", late), keysHeldIn(t, database, "broadcasts", "id = $1::uuid", first); got != want {
-		t.Errorf("a broadcast stored after its copy holds %s, want those of one stored before it, %s", got, want)
-	}
-	requireRecipientReads(t, request, Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, "broadcasts", late, false)
 }
 
 type directWriter struct {
@@ -261,6 +259,9 @@ func belowDirectPost(id string) []belowPost {
 			values ('comment', $1, 'followed_by', 'session', 'direct-unplaced', now(), '{"kind":"user","id":"carol"}', 0))
 			insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, 'direct-unplaced', true, now())`, "comment_id = $1::uuid"},
 		{"comment_deliveries", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-unplaced', 1, 'btw', 'sent')`, "comment_id = $1::uuid"},
+		{"comment_acceptances", `insert into comment_acceptances (comment_id) values ($1::uuid)`, "comment_id = $1::uuid"},
+		{"comment_send_request_keys", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'sent under')`, "comment_id = $1::uuid"},
+		{"user_agent_comment_thread_dismissed", `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'carol', now())`, "comment_id = $1::uuid"},
 		{"item_person_mentions", `insert into item_person_mentions (comment_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
 		{"text_editions", `insert into text_editions (comment_id, place, words_in, words, text_sha256) values ($1::uuid, 99, 'here', 'old words', 'x')`,
 			"comment_id = $1::uuid and place = 99"},
@@ -273,7 +274,7 @@ func belowDirectPost(id string) []belowPost {
 		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}
-	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id"} {
+	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id", "comment.accepted": "comment_id", "comment.withdrawn": "comment_id"} {
 		rows = append(rows, belowPost{"events", `insert into events (type, actor, payload, notify, seq)
 			values ('` + kind + `', '{"kind":"user","id":"carol"}', jsonb_build_object('` + id + `', $1::text, 'attempt', 9, 'target', 'session:none'), false, 1)`,
 			"type = '" + kind + "' and payload ->> '" + id + "' = $1::text"})

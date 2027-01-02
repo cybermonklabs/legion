@@ -56,12 +56,15 @@ func movedTarget(toID string) string {
 }
 
 var itemBlockHeld = func() string {
-	arms := make([]string, len(itemKinds))
-	for index, item := range itemKinds {
+	arms := make([]string, 0, len(itemKinds)+1)
+	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		arms[index] = `select '` + string(item) + `', b.` + tables.item + `::text from ` + tables.blocks + ` b
-				where r.to_kind = '` + item.BlockKind() + `' and b.node_id = r.to_id and ` + itemBlockCurrent
+		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
+				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
+	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
+				and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -70,7 +73,7 @@ var itemBlockHeld = func() string {
 			) item_block (kind, id) on true`
 }()
 
-var targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then 'artifact' else r.to_kind end),
+var targetNode = `coalesce(item_block.kind, case r.to_kind when 'block' then 'artifact' when '` + string(ItemMessage) + `' then 'comment' else r.to_kind end),
 				       coalesce(item_block.id, ` + documentOfTarget + `)`
 
 func oneRowPerNode(leftOut, moved string) string {
@@ -118,11 +121,11 @@ const declaredTargets = `declared_targets (type, name, seq, targets) as material
 			  )
 		)`
 
-func declaredPointerTargets(alias string) string {
+func declaredPointerTargets(alias, address string) string {
 	return `(
 				select declared.targets from document_blocks source
 				join declared_targets declared on declared.type = source.type and declared.name = ` + alias + `.kind
-				where source.artifact_id = ` + alias + `.from_id and source.block_id = ` + alias + `.block_id
+				where source.node_id = ` + address + `
 				order by declared.seq desc
 				limit 1
 			)`
@@ -194,7 +197,7 @@ func linksOut(created, kinds string) string {
 			select r.kind, r.to_kind, r.to_id, s.kind, s.id::text, r.created_at
 			from sources s
 			cross join lateral (
-				select r.kind, r.to_kind, r.to_id, ` + created + ` as created_at from text_links r
+				select r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at from text_links r
 				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
 				and ` + linkCounts("r", address, `block_pointer_targets(`+address+`, r.kind)`) + `
 				offset 0
@@ -213,6 +216,8 @@ func linksOut(created, kinds string) string {
 		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`, movedDocument)
 }
 
+const citingBlock = `holder.ref_key || '#' || r.block_id`
+
 func linksIn(viewer func() string, created, kinds string) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
@@ -227,14 +232,15 @@ func linksIn(viewer func() string, created, kinds string) string {
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
-		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
+		ranges = append(ranges, `select '`+graphstore.StoredLinkKind(item.BlockKind())+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 	}
+	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from own_comments o`)
 	linked := `
-				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, ` + created + ` as created_at
+				select r.from_kind, r.from_id, r.kind, ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` as to_kind, r.to_id, ` + created + ` as created_at
 				from text_links r
 				left join artifacts holder on r.from_kind = 'artifact' and r.block_id <> '' and holder.id = r.from_id
 				where ` + linkCounts("r", `case r.from_kind when 'artifact' then holder.ref_key else r.from_kind || '/' || r.from_id end || '#' || r.block_id`,
-		declaredPointerTargets("r")) + kinds
+		declaredPointerTargets("r", citingBlock)) + kinds
 	readable := ""
 	if viewer != nil {
 		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
@@ -253,6 +259,8 @@ func linksIn(viewer func() string, created, kinds string) string {
 		),
 		keys (kind, ids) as (
 			select t.kind, array_agg(t.id order by t.id) from targets t group by t.kind
+			union all
+			select '` + string(ItemMessage) + `', array_agg(o.id::text order by o.id::text) from own_comments o
 		),
 		` + declaredTargets + `,
 		ranges (kind, low, high, via_kind, via_id) as (
@@ -261,7 +269,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 			`) + `
 		),
 		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (
-			select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at
+			select r.from_kind, r.from_id, r.kind, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id, r.created_at
 			from keys k
 			cross join lateral (` + linked + ` and r.to_kind = k.kind and r.to_id collate "C" = any(k.ids)
 				offset 0
@@ -304,15 +312,19 @@ func ownBlock(kindExpr, idExpr string) string {
 				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
 				offset 0
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
-	for _, item := range itemKinds {
+	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
-		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
+		arms = append(arms, `when '`+kind+`' then exists (
 				select 1 from `+tables.blocks+` b
 				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 				offset 0
-			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
+			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))
 	}
+	for _, item := range itemKinds {
+		arm(item.BlockKind(), item, idExpr)
+	}
+	arm(ItemMessage.BlockKind(), ItemComment, commentBlockSpelling(idExpr))
 	return `case ` + kindExpr + `
 			` + strings.Join(arms, `
 			`) + `
@@ -384,10 +396,14 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
+	nodeOf := func(lookup [2]string) (nodeIdentity, bool) {
+		node, found := nodes[lookup]
+		return nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project, direct: node.direct}, found
+	}
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      related(mergeLinks(out, nodeOf), nodes, origins),
+		LinkedFrom: related(mergeLinks(in, citing(nodeOf)), nodes, origins),
 	}, nil
 }
 
@@ -428,19 +444,18 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
-	merged := mergeLinks(rows, func(lookup [2]string) (nodeIdentity, bool) {
-		node, found := nodes[lookup]
-		return nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project}, found
-	})
-	list := make([]model.ReferenceLink, len(merged))
-	for index, link := range merged {
+func related(links []mergedLink, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+	list := make([]model.ReferenceLink, len(links))
+	for index, link := range links {
 		list[index] = link.named(nodes[link.lookup], origins)
 	}
 	return list
 }
 
-type nodeIdentity struct{ kind, id, project string }
+type nodeIdentity struct {
+	kind, id, project string
+	direct            bool
+}
 
 type mergedLink struct {
 	node   nodeIdentity
@@ -452,6 +467,13 @@ type mergedLink struct {
 
 func (link mergedLink) named(node resolvedNode, origins text.Origins) model.ReferenceLink {
 	return model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: link.kinds, Via: link.via}
+}
+
+func citing(nodeOf func(lookup [2]string) (nodeIdentity, bool)) func(lookup [2]string) (nodeIdentity, bool) {
+	return func(lookup [2]string) (nodeIdentity, bool) {
+		node, found := nodeOf(lookup)
+		return node, found && !node.direct
+	}
 }
 
 func mergeLinks(rows []linkRow, nodeOf func(lookup [2]string) (nodeIdentity, bool)) []mergedLink {

@@ -17,24 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// edgeRowsTo is every stored edge pointing at the issue key, each as "<table> <source> <kind>",
+// EdgeRowsTo is every stored link of a text pointing at the issue key, each as "<text>#<block> <kind>",
 // so a failure names what still cites it rather than only how many do.
 func EdgeRowsTo(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'refs ' || from_kind || ' ' || from_id from refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'block_refs ' || artifact_id::text || '#' || block_id || ' ' || kind
-		from block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'comment_block_refs ' || comment_id::text || '#' || block_id || ' ' || kind
-		from comment_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'message_block_refs ' || message_id::text || '#' || block_id || ' ' || kind
-		from message_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'ask_block_refs ' || ask_id::text || '#' || block_id || ' ' || kind
-		from ask_block_refs where to_kind = 'issue' and to_id = $1
+		select from_kind || ' ' || from_id::text || '#' || block_id || ' ' || kind
+		from text_links where to_kind = 'issue' and to_id = $1
 		order by 1
 	`, key)
 	if err != nil {

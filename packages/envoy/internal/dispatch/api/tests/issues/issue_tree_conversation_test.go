@@ -1442,6 +1442,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	apitest.SeedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
 	c.place(graphstore.KindAsk, ids["moved"], graphstore.KindComment, ids["c"])
+	c.place(graphstore.KindAsk, ids["a-m"], graphstore.KindComment, ids["m"])
 
 	address := func(kind, name string) string { return "dispatch://" + c.issue + "/" + kind + "/" + ids[name] }
 	type place struct{ parent, under string }
@@ -1449,7 +1450,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	want := map[string]place{
 		"c": issue, "c-reply": {parent: "c"}, "a-c": {"c", address("comment", "c")}, "moved": {"c", address("comment", "c")},
 		"a": issue, "a-a": {"a", address("ask", "a")},
-		"m": {}, "a-m": {"m", address("message", "m")}, "m-r": {parent: "m"},
+		"m": {}, "a-m": {"m", address("comment", "m")}, "m-r": {parent: "m"},
 		"c-r": {"m-r", "dispatch://requirement/" + ids["m-r"]}, "m-r-ch": {parent: "m-r"}, "a-ch": {"m-r-ch", "dispatch://check/" + ids["m-r-ch"]},
 		"private": issue, "a-p": {"private", address("comment", "private")}, "d": issue, "a-d": {"d", address("comment", "d")},
 	}
@@ -1691,6 +1692,8 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		inform(name, true, 12+minute)
 	}
 	inform("dropped", false, 20)
+	c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: graphstore.KindComment,
+		ToID: ids[graphstore.KindMessage], At: cvAt(21), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 	c.deletePost("comments", ids["deleted"], cvPerson)
 	addresses := func(names ...string) []string {
 		out := make([]string, len(names))
@@ -1698,7 +1701,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 			if kindOf(name) == graphstore.KindConstraint {
 				out[i] = "dispatch://constraint/" + ids[name]
 			} else {
-				out[i] = "dispatch://" + c.issue + "/" + kindOf(name) + "/" + ids[name]
+				out[i] = "dispatch://" + c.issue + "/" + graphstore.PostKind(kindOf(name)) + "/" + ids[name]
 			}
 		}
 		return out
@@ -1802,8 +1805,21 @@ func TestConversationCarriesTheNewestFailedAttemptOfEachMentionOfAComment(t *tes
 	c.attempt(ids["deleted"], marlin, 1, model.DeliveryStateFailed, refused)
 	ids["under-deleted"] = c.comment(cvPerson, "A reply that keeps the deleted post listed.", cvAt(9), ids["deleted"])
 	c.deletePost("comments", ids["deleted"], cvPerson)
+	const marlinActor = `{"kind":"session","id":"marlin-session"}`
+	root("answered", "Is the index built? [@Marlin](dispatch://agent/marlin-session)", 10)
+	c.attempt(ids["answered"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["its-answer"] = c.comment(marlinActor, "It is built.", cvAt(11), ids["answered"])
+	root("answered-below", "The copy starts at noon.", 12)
+	ids["asked-below"] = c.comment(cvPerson, "Is the copy done? [@Marlin](dispatch://agent/marlin-session)", cvAt(13), ids["answered-below"])
+	c.attempt(ids["asked-below"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["answer-below"] = c.comment(marlinActor, "It is done.", cvAt(14), ids["answered-below"])
+	apitest.SeedExec(t, c.database, "the comment that the agent answers", `update comments set answers = $2::uuid where id = $1::uuid`, ids["answer-below"], ids["asked-below"])
+	root("another's", "Is the cache warm? [@Marlin](dispatch://agent/marlin-session)", 15)
+	c.attempt(ids["another's"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["another's-answer"] = c.comment(`{"kind":"session","id":"kestrel-session"}`, "I do not know.", cvAt(16), ids["another's"])
 
-	wanted := map[string][]string{"failed": {marlin + "#1"}, "twice": {marlin + "#2"}, "two": {kestrel + "#1"}, "reply": {marlin + "#1"}}
+	wanted := map[string][]string{"failed": {marlin + "#1"}, "twice": {marlin + "#2"}, "two": {kestrel + "#1"}, "reply": {marlin + "#1"},
+		"another's": {marlin + "#1"}}
 	for _, login := range []string{"alice", "bob"} {
 		nodes := c.rawNodes(login)
 		for name, id := range ids {

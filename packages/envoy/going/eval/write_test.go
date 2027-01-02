@@ -112,8 +112,8 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		var held bool
 		query := `select exists (select 1 from issue_links where issue_key = $2 and kind = 'blocked_by' and target_key = $1)`
 		if link.Kind == LinkRelates {
-			query = `select exists (select 1 from refs r join comments c on c.id::text = r.from_id
-			          where r.from_kind = 'comment' and c.issue_key = $1 and r.to_kind = 'issue' and r.to_id = $2)`
+			query = `select exists (select 1 from text_links l join comments c on c.id = l.from_id
+			          where l.from_kind = 'comment' and c.issue_key = $1 and l.to_kind = 'issue' and l.to_id = $2)`
 		}
 		if err := database.Pool.QueryRow(ctx, query, link.From, link.To).Scan(&held); err != nil {
 			t.Fatalf("read the link from %s to %s: %v", link.From, link.To, err)
@@ -212,19 +212,24 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		var created time.Time
 		var eventBody *string
 		var eventAt *time.Time
+		var mentions []string
 		if err := database.Pool.QueryRow(ctx, `
-			select m.issue_key, m.author->>'id', m.created_at, e.payload->>'body', e.created_at
-			from messages m
-			left join events e on e.type = 'message.created' and e.payload->>'id' = m.id::text and e.issue_key = m.issue_key
-			where m.id = $1
-		`, ItemID("message", message.ID)).Scan(&issue, &author, &created, &eventBody, &eventAt); err != nil {
+			select c.issue_key, c.author->>'id', c.created_at, e.payload->>'body', e.created_at,
+			  array(select m.target from comment_mentions m where m.comment_id = c.id order by m.target)
+			from comments c
+			left join events e on e.type = 'comment.created' and e.payload->>'id' = c.id::text and e.issue_key = c.issue_key
+			where c.id = $1
+		`, ItemID("message", message.ID)).Scan(&issue, &author, &created, &eventBody, &eventAt, &mentions); err != nil {
 			t.Fatalf("read message %s: %v", message.ID, err)
 		}
 		if issue != message.Issue || author != message.Author || !created.Equal(message.CreatedAt) {
 			t.Errorf("message %s is on %s by %s at %s, want %s by %s at %s", message.ID, issue, author, created, message.Issue, message.Author, message.CreatedAt)
 		}
+		if want := slices.DeleteFunc([]string{sessionRoute(message.To)}, func(target string) bool { return target == "" }); !slices.Equal(mentions, want) {
+			t.Errorf("message %s mentions %v, want %v", message.ID, mentions, want)
+		}
 		if eventBody == nil || *eventBody != message.Body || eventAt == nil || !eventAt.Equal(message.CreatedAt) {
-			t.Errorf("message %s has the message.created event with the body %v at %v, want one on %s with the message's body at %s",
+			t.Errorf("message %s has the comment.created event with the body %v at %v, want one on %s with the message's body at %s",
 				message.ID, eventBody, eventAt, message.Issue, message.CreatedAt)
 		}
 	}

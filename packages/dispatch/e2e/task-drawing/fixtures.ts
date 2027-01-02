@@ -72,14 +72,12 @@ export function mentionInFormFixture(): DrawingFixture {
   return corpus("graph-excerpt-mention-in-a-form-heading");
 }
 
-export type CalloutIndexing = "unindexed" | "indexed";
-
-export function calloutMentionFixtures(indexing: CalloutIndexing): {
-  readonly stamped: DrawingFixture;
+export function calloutMentionFixtures(): {
+  readonly cutAtComment: DrawingFixture;
   readonly live: DrawingFixture;
 } {
-  const name = `graph-excerpt-mention-in-an-${indexing}-callout-title`;
-  return { live: corpus(`${name}-then-words`), stamped: corpus(name) };
+  const name = "graph-excerpt-mention-in-an-indexed-callout-title";
+  return { live: corpus(`${name}-then-words`), cutAtComment: corpus(name) };
 }
 
 export function wordsAfterFixture(): DrawingFixture {

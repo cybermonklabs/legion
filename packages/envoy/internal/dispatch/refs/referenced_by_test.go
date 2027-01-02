@@ -55,7 +55,6 @@ var (
 	referencedByReaders = []referencedByReader{
 		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
 	}
-	referencedBySurfaces     = []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails}
 	referencedByFirstReaders = []referencedByReader{referencedByAlice, referencedByUnlistedSession, referencedByAllBob}
 	referencedByOtherReaders = []referencedByReader{referencedByBob, referencedByListingSession, referencedByAllAlice}
 )
@@ -94,8 +93,8 @@ func drawnKinds(parse func([]string) (ReferencedByKinds, bool), listed []string,
 // session whose list does not name PRIV, and bob whose viewer reads every row) and a page of 20
 // rows and of 3 are read over one seed (newReferencedByFixture): links with one created_at from
 // different sources and from one ask's two parts, two sources whose links interleave in time, a
-// document whose links stand on both sides of the first page's end, the issue's own comment, ask
-// and message, a document attached to the issue that also cites it from a block, and a lens and
+// document whose links stand on both sides of the first page's end, the issue's own comments and
+// ask, a document attached to the issue that also cites it from a block, and a lens and
 // a constraint reserved for alice, which her pages hold and every other reader's pages do not
 // (requireNamesAReaderMayNotRead). A read by bob that draws fewer edge kinds lists only the edges
 // of those kinds. Each page holds the issue's node as the seed wrote it.
@@ -283,9 +282,12 @@ func referencedByArmNames() []string {
 		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil {
 			continue
 		}
-		if arm.toKind == "" || arm.toKind == "issue" {
+		if arm.toKind == "issue" {
 			names = append(names, arm.String())
 		}
+	}
+	for _, source := range []string{"artifact", "ask", "comment", "block", "ask_block", "comment_block"} {
+		names = append(names, referencedByLinkArmName(source))
 	}
 	for _, arm := range backlinkArms["issue"] {
 		for _, kind := range arm.storedFrom {
@@ -295,13 +297,16 @@ func referencedByArmNames() []string {
 	return names
 }
 
+func referencedByLinkArmName(source string) string { return "the links out of a " + source }
+
 func referencedByStoredArmName(kind, fromKind string) string {
 	return "the store's " + kind + " out of a " + fromKind
 }
 
-// Every arm of graph_edges that can point at an issue feeds the list: each arm of the view whose
-// to_kind is a column or an issue (graphViewArms, which
-// TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), and each
+// Every source of an edge that can point at an issue feeds the list: each arm of graph_ties whose
+// to_kind is an issue (graphViewArms, which
+// TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), the links of
+// each kind of text and of a block of one, and each
 // arm of the store alone backlinkArms declares for an issue, by each kind it reads. An arm out of a
 // kind the count holds no test for is left out: no write links that kind to an issue. The seed
 // writes one edge of each (newReferencedByArmsFixture), and each is a row of the joined pages; an
@@ -319,7 +324,7 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 	for _, arm := range arms {
 		want, ok := fixture.arms[arm]
 		if !ok {
-			t.Errorf("graph_edges' arm %s points at an issue, and the case seeds no edge of it: seed one in newReferencedByArmsFixture and name it there", arm)
+			t.Errorf("the arm %s points at an issue, and the case seeds no edge of it: seed one in newReferencedByArmsFixture and name it there", arm)
 			continue
 		}
 		if !listed[want] {
@@ -336,7 +341,9 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 // (packages/dispatch/web/src/features/refs/referenced-by-keys.ts), matches the fixture's
 // recorded web key (`key`) and the oracle's key, and the key the candidate read gives a link from
 // its ids names the same grouping: two shapes share a resolved key exactly where they share a
-// candidate key. The document attached to the issue and its block are one source by both.
+// candidate key. The document attached to the issue and its block are one source by both. The
+// shape of a message's block is the web's alone to key: this build names such a block at the
+// message's comment.
 func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/referenced-by-source-shapes.json")
@@ -393,6 +400,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 		if shape.Key == "" {
 			t.Fatalf("%s: fixture entry has no key", shape.Shape)
 		}
+		if parent := shape.Edge.Node.Parent; parent != nil && parent.Kind == string(ItemMessage) {
+			continue
+		}
 		got := keyOf(shape.Shape, shape.Edge)
 		if got.resolved != shape.Key {
 			t.Errorf("%s: referencedBySourceKey = %q, want fixture key %q", shape.Shape, got.resolved, shape.Key)
@@ -419,9 +429,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // gives them to (core's ReadGraphFootnotes, FootnoteDocumentsMax): the first max documents, in
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
-// route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,
-// their links interleaved in time with other sources', one of them a document's own mention. On
-// each reader's joined pages each document's mention carries the stored excerpt R3 gives it.
+// route reads for it (StoredExcerptsOf). The seed holds 20 such documents, past the bound of 16,
+// their links interleaved in time with other sources'. On each reader's joined pages each
+// document's mention carries the excerpt R3 gives it.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -431,7 +441,7 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 			t.Run(fmt.Sprintf("%s/%d", reader.name, max), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, ReferencedByDetails, reader)
 				want := referencedByR3(t, fixture.database.Pool, reader, query, max, fixture.items...).footnotes
-				documents := referencedByFootnoteDocuments + 1
+				documents := referencedByFootnoteDocuments
 				if max == 40 && len(want) != documents {
 					t.Fatalf("the whole read gives footnotes to %d documents; the seed wrote %d", len(want), documents)
 				}
@@ -468,15 +478,14 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 const (
 	firstPageDocuments = 129
 	firstPageBlocks    = 24
-	firstPageRemoved   = 897
 )
 
-// On an issue of 3,096 block links and 4,890 tuples written by SQL, each document's blocks
-// interleaved in time with every other's, ReferencedByRows' first page of 20 rows sends one check on
-// each surface, of no more than the candidates of the sources its page holds and one batch
-// (referencedByFirstChecks), counted from the candidates the check names to the whole read's
-// statement (checkRead) as the statement recorder sees them; and ReferencedByCount counts every link.
-// The test logs each read's time and asserts none.
+// On an issue of 3,096 block links written by SQL, each document's blocks interleaved in time with
+// every other's, ReferencedByRows' first page of 20 rows sends one check on each surface, of no
+// more than the candidates of the sources its page holds and one batch (referencedByFirstChecks),
+// counted from the candidates the check names to the whole read's statement (checkRead) as the
+// statement recorder sees them; and ReferencedByCount counts every link. The test logs each read's
+// time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -497,7 +506,7 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 		checked, checks := 0, 0
 		for _, statement := range recorder.statements {
 			if len(statement.args) > 0 && statement.args[0] == pgx.QueryExecModeDescribeExec &&
-				strings.Contains(statement.sql, "from graph_edges g where g.to_kind = 'issue'") {
+				strings.Contains(statement.sql, "from graph_ties g where g.to_kind = 'issue'") {
 				named, _ := statement.args[len(statement.args)-1].([]string)
 				checked += len(named)
 				checks++

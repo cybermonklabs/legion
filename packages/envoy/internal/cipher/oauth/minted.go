@@ -34,6 +34,7 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = grant.Subject, grant.Principal
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnGrant}
 	session.SetClaims(grant.Claims)
 	session.SetDPoPJWKThumbprint(jkt)
 	session.SetExpiresAt(oauth2.AccessToken, grant.ExpiresAt)

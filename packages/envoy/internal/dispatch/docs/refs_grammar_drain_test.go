@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,19 +61,6 @@ func createRawComment(t *testing.T, database *store.Store, body string) string {
 	return id
 }
 
-func createRawMessage(t *testing.T, database *store.Store, body string) string {
-	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, created_at)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', $1, $2)
-		returning id::text
-	`, body, refsGrammarWritten).Scan(&id); err != nil {
-		t.Fatalf("write the message: %v", err)
-	}
-	return id
-}
-
 func owedTexts(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -126,7 +114,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 		t.Fatalf("write an ask no block holds: %v", err)
 	}
 	comment := createRawComment(t, database, "Blocked on CORE-2, see dispatch://CORE-1/ask/"+ask[:8]+".")
-	message := createRawMessage(t, database, "See #q1.")
+	short := createRawComment(t, database, "See #q1.")
 
 	var notes string
 	if err := database.Pool.QueryRow(ctx, `
@@ -152,7 +140,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `
 		delete from block_grammar_owed;
 		update comment_block_state set owed_at = null;
-		update message_block_state set owed_at = null;
 		update ask_block_state set owed_at = null;
 	`); err != nil {
 		t.Fatalf("settle the other queues: %v", err)
@@ -169,12 +156,13 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	if tick.OwedTexts != 0 {
 		t.Fatalf("tick = %#v, want nothing owed an index with the whole grammar", tick)
 	}
-	if owed := owedTexts(t, database); len(owed) != 0 {
-		t.Fatalf("the queue holds %v after the tick, want it empty", owed)
+	if owed := owedTexts(t, database); !slices.Equal(owed, []string{"message " + message}) {
+		t.Fatalf("the queue holds %v after the tick, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
+	assertRef(t, database, "comment", short, "ask", ask, refsGrammarWritten)
+	assertRef(t, database, "comment", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
 	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
 	// with no block index left it, holds no block q1 (refs.AskBlockHeldSQL), and the spec's text does
@@ -187,19 +175,6 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 		}
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
-	holder := holderOf(t, service, notes, "CORE-2")
-	var excerptVersion *int
-	var excerptBlock *string
-	if err := database.Pool.QueryRow(ctx, `
-		select excerpt_version, excerpt_block_id from refs
-		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
-	`, notes).Scan(&excerptVersion, &excerptBlock); err != nil {
-		t.Fatalf("read the document mention's excerpt: %v", err)
-	}
-	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
-		t.Fatalf("the document mention's excerpt is block %v at version %v, want block %s at version 1",
-			excerptBlock, excerptVersion, holder)
-	}
 }
 
 func TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles(t *testing.T) {
@@ -281,19 +256,6 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 		t.Fatalf("second tick = %#v, want the document it owed an index indexed", second)
 	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
-	holder := holderOf(t, service, notes, "CORE-2")
-	var excerptVersion *int
-	var excerptBlock *string
-	if err := database.Pool.QueryRow(ctx, `
-		select excerpt_version, excerpt_block_id from refs
-		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
-	`, notes).Scan(&excerptVersion, &excerptBlock); err != nil {
-		t.Fatalf("read the document mention's excerpt: %v", err)
-	}
-	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
-		t.Fatalf("the document mention's excerpt is block %v at version %v, want block %s at version 1",
-			excerptBlock, excerptVersion, holder)
-	}
 }
 
 // A save writes the document's block-index row and then its grammar row. The drain writes the two

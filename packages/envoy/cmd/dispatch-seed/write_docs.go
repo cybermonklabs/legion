@@ -168,10 +168,8 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	if err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
-	excerpts := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
-		refs.QueueRecordExcerpts(b, document.ID, document.Versions, excerpts)
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index references: %w", err)

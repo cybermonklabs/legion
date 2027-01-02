@@ -25,7 +25,7 @@ func (t NodeType) Supertag() string { return t.supertag }
 const (
 	TupleFromAsk = "from_ask"
 	// TupleInDocument carries a block's membership of its document, dated its document_blocks row's own
-	// created_at. The server reads the membership elsewhere: `graph_edges` and the backlink count take it from that
+	// created_at. The server reads the membership elsewhere: `graph_ties` and the backlink count take it from that
 	// row, and the other reads from the block's address, so a block without this tuple answers as a block with it.
 	// `census --store` reads the tuple: a block that stores its first live state and no join has lost the join.
 	// Beside it TuplePartOf carries the block of the same document that holds this one, which
@@ -45,6 +45,7 @@ var (
 // that name blocks (pmdoc.LinkKinds), and those of a decision that name an ask or a person
 // (refs.TieFields).
 var (
+	LinkAdvances      = declareLink("advances")
 	LinkAliasOf       = declareLink(TupleAliasOf)
 	LinkAnchoredTo    = declareLink(TupleAnchoredTo)
 	LinkAnsweredBy    = declareLink(TupleAnsweredBy)
@@ -71,6 +72,7 @@ var (
 	LinkPartOf        = declareLink(TuplePartOf)
 	LinkPreventedBy   = declareLink(TuplePreventedBy)
 	LinkRemovedBy     = declareLink(TupleRemovedBy)
+	LinkReports       = declareLink("reports")
 	LinkRespondsTo    = declareLink(TupleRespondsTo)
 	LinkServes        = declareLink(TupleServes)
 	LinkShaped        = declareLink(TupleShaped)
@@ -79,26 +81,33 @@ var (
 
 // The types of node that the graph holds.
 var (
-	TypeAsk          = declareType(KindAsk, SupertagAsk)
-	TypeBlock        = declareType(blockKind, "block")
-	TypeCheck        = declareType(KindCheck, KindCheck)
-	TypeComment      = declareType(KindComment, KindComment)
-	TypeConstraint   = declareType(KindConstraint, KindConstraint)
-	TypeDecision     = declareType(blockKind, "decision")
-	TypeDocument     = declareType(KindArtifact, SupertagDocument)
-	TypeInteraction  = declareType(KindInteraction, KindInteraction)
-	TypeIssue        = declareType(KindIssue, SupertagIssue)
-	TypeLens         = declareType(KindLens, KindLens)
-	TypeLensKind     = declareType(KindLensKind, KindLensKind)
-	TypeMessage      = declareType(KindMessage, SupertagMessage)
-	TypePage         = declareType(KindPage, KindPage)
-	TypePerson       = declareType(KindPerson, KindPerson)
-	TypeReading      = declareType(blockKind, "reading")
-	TypeRequirement  = declareType(KindRequirement, KindRequirement)
-	TypeRisk         = declareType(KindRisk, KindRisk)
-	TypeRole         = declareType(KindRole, KindRole)
-	TypeSession      = declareType(KindSession, KindSession)
-	TypeSupersession = declareType(KindSupersession, KindSupersession)
+	TypeAsk                    = declareType(KindAsk, SupertagAsk)
+	TypeAttestation            = declareType(KindAttestation, KindAttestation)
+	TypeAttestationRun         = declareType(KindAttestationRun, KindAttestationRun)
+	TypeBlock                  = declareType(blockKind, "block")
+	TypeCheck                  = declareType(KindCheck, KindCheck)
+	TypeComment                = declareType(KindComment, KindComment)
+	TypeConstraint             = declareType(KindConstraint, KindConstraint)
+	TypeDecision               = declareType(blockKind, "decision")
+	TypeDocument               = declareType(KindArtifact, SupertagDocument)
+	TypeInteraction            = declareType(KindInteraction, KindInteraction)
+	TypeIssue                  = declareType(KindIssue, SupertagIssue)
+	TypeLens                   = declareType(KindLens, KindLens)
+	TypeLensKind               = declareType(KindLensKind, KindLensKind)
+	TypeMessage                = declareType(KindMessage, SupertagMessage)
+	TypeMilestone              = declareType(KindMilestone, KindMilestone)
+	TypePage                   = declareType(KindPage, KindPage)
+	TypePerson                 = declareType(KindPerson, KindPerson)
+	TypePlan                   = declareType(KindPlan, KindPlan)
+	TypePriority               = declareType(KindPriority, KindPriority)
+	TypePullRequestAttestation = declareType(KindPullRequestAttestation, KindPullRequestAttestation)
+	TypeReading                = declareType(blockKind, "reading")
+	TypeRequirement            = declareType(KindRequirement, KindRequirement)
+	TypeRisk                   = declareType(KindRisk, KindRisk)
+	TypeRole                   = declareType(KindRole, KindRole)
+	TypeSession                = declareType(KindSession, KindSession)
+	TypeStep                   = declareType(KindStep, KindStep)
+	TypeSupersession           = declareType(KindSupersession, KindSupersession)
 )
 
 func declareLink(name string) LinkKind {

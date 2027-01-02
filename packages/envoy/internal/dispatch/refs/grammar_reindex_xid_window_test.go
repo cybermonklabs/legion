@@ -50,8 +50,8 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 		t.Fatalf("write the comment: %v", err)
 	}
 	if _, err := fixtures.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-		values ('comment', $1, 'issue', 'CORE-3', $2)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('comment', $1::uuid, '', 'mentions', 'issue', 'CORE-3', $2)
 	`, comment, commentAt); err != nil {
 		t.Fatalf("write the reference the older build indexed: %v", err)
 	}
@@ -93,8 +93,8 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	for _, queued := range []string{
 		"insert into comment_block_state",
-		"delete from refs",
-		"insert into refs",
+		"delete from text_links",
+		"insert into text_links",
 		"delete from block_grammar_owed",
 	} {
 		if !strings.Contains(batch.String(), queued) {
@@ -116,13 +116,13 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	}
 	links := commentRows(t, database, "comment's block mentions", `
 		select block_id || ' ' || to_kind || ' ' || to_id
-		from comment_block_refs where comment_id = $1::uuid order by block_id, to_id
+		from text_links where from_kind = 'comment' and from_id = $1::uuid and block_id <> '' order by block_id, to_id
 	`, comment)
 	if want := []string{"b1 issue CORE-2"}; !slices.Equal(links, want) {
 		t.Errorf("the comment's block mentions = %v, want %v", links, want)
 	}
 	held := commentRows(t, database, "comment's references", `
-		select to_kind || ' ' || to_id from refs where from_kind = 'comment' and from_id = $1 order by to_id
+		select distinct to_kind || ' ' || to_id from text_links where from_kind = 'comment' and from_id = $1::uuid order by 1
 	`, comment)
 	if want := []string{"issue CORE-2"}; !slices.Equal(held, want) {
 		t.Errorf("the comment's references = %v, want %v: the edge the older build left is gone", held, want)

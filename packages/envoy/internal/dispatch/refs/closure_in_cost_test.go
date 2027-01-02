@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -36,8 +37,8 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	}
 	link := func(kind, prefix string) step {
 		return step{"link to 40 of JOIN-1's " + kind + "s", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select a.id, 'b1', a.ref_key || '#b1', '` + kind + `', ` + prefix + ` || '#b1', 'mentions', 1
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', a.id, 'b1', 'mentions', '` + graphstore.StoredLinkKind(kind) + `', ` + prefix + ` || '#b1', now(), 1
 			from generate_series(1, 40) n join artifacts a on a.id = md5('join-' || n + 60)::uuid`}
 	}
 	steps = append(steps, link(BlockNodeKind, `'JOIN-1/d' || n`))
@@ -47,38 +48,34 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		words, changed, value := "body", "changed_revision", "1"
-		switch item {
-		case ItemAsk:
+		words := "body"
+		if item == ItemAsk {
 			words = "question"
-		case ItemMessage:
-			changed, value = "made_at", "now()"
 		}
 		steps = append(steps,
 			step{"create 60 " + tables.items + " of JOIN-1 and one of each other issue", `
 				insert into ` + tables.items + ` (id, issue_key, author, ` + words + `)
 				select md5('join-' || n)::uuid, 'JOIN-' || greatest(n - 59, 1), '{"kind":"user","id":"alice"}', 'Item ' || n from generate_series(1, 160) n`},
 			step{"write their blocks", `
-				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, ` + changed + `, changed_at)
-				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', ` + value + `, now() from ` + tables.items + ` x`},
+				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', 1, now() from ` + tables.items + ` x`},
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
 		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
 	}
 	steps = append(steps,
 		step{"link from each comment of JOIN-1", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', x.id, 'issue', 'JOIN-2', 'mentions' from comments x where x.issue_key = 'JOIN-1'`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'comment', x.id, '', 'mentions', 'issue', 'JOIN-2', now() from comments x where x.issue_key = 'JOIN-1'`},
 		step{"link from 5,000 comments elsewhere", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind)
-			select 'comment', md5('elsewhere-' || n)::uuid::text, 'issue', 'JOIN-2', 'mentions' from generate_series(1, 5000) n`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'comment', md5('elsewhere-' || n)::uuid, '', 'mentions', 'issue', 'JOIN-2', now() from generate_series(1, 5000) n`},
 		step{"link from a block of each document", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			select a.id, 'b1', a.ref_key || '#b1', 'issue', 'JOIN-3', 'mentions', 1 from artifacts a where a.project_key = 'JOIN'`},
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', a.id, 'b1', 'mentions', 'issue', 'JOIN-3', now(), 1 from artifacts a where a.project_key = 'JOIN'`},
 		step{"link from a block of each ask", `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			select b.ask_id, b.block_id, b.node_id, 'issue', 'JOIN-3', 'mentions' from ask_blocks b`})
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select 'ask', b.ask_id, b.block_id, 'mentions', 'issue', 'JOIN-3', now() from ask_blocks b`})
 	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
-	copyTextLinks(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
@@ -95,22 +92,6 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		}
 		return rows, strings.Join(joins, "\n")
 	}
-	blockLinksRead := func(sql, mode string) float64 {
-		statement := explaintest.Statement{SQL: sql, Args: closureArgs("JOIN-1", model.Actor{})}
-		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json"))
-		total := 0.0
-		for _, node := range nodes {
-			if node.CTE != "block_links" {
-				continue
-			}
-			rows := node.Rows * node.Loops
-			if node.Parent >= 0 && nodes[node.Parent].Type == "Materialize" {
-				rows = max(rows, nodes[node.Parent].Rows*nodes[node.Parent].Loops)
-			}
-			total += rows
-		}
-		return total
-	}
 	for _, mode := range explaintest.PlanCacheModes {
 		rows, joins := removed(linksInQuery(), mode)
 		if rows > linksIntoOwnBlocks {
@@ -120,16 +101,6 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		if rows > linksOutOfTheIssue {
 			t.Errorf("under %s, the out statement's joins remove %.0f rows for the %d links out of JOIN-1, more than one a link:\n%s", mode, rows, linksOutOfTheIssue, joins)
 		}
-		if rows := blockLinksRead(linksOutQuery(), mode); rows == 0 || rows > 2*linksOutOfTheIssue {
-			t.Errorf("under %s, the out statement reads %.0f rows of the block links for the %d links out of JOIN-1, want each read once to hash it and once to list it", mode, rows, linksOutOfTheIssue)
-		}
-	}
-	const hashed = "from block_links h"
-	if !strings.Contains(linksOutQuery(), hashed) {
-		t.Fatalf("the out statement holds no %q", hashed)
-	}
-	if rows := blockLinksRead(strings.Replace(linksOutQuery(), hashed, hashed+" where r.kind is not null", 1), "force_generic_plan"); rows <= 2*linksOutOfTheIssue {
-		t.Errorf("control: without the hash the out statement reads %.0f rows of the block links, so the count cannot tell the hash lost", rows)
 	}
 	for kind, fence := range fences {
 		if !strings.Contains(linksInQuery(), fence) {

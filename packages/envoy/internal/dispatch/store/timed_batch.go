@@ -30,7 +30,8 @@ import "time"
 // ends a kind reads its short end, which is fast and would double the size, so the next kind's
 // first batch would read up to most rows of a cost the pass has not seen.
 //
-// Among the passes that size their batches by it are the BM25 counts fill (FillBM25CountsWhen) against
+// Among the passes that size their batches by it are the BM25 counts fill (FillBM25CountsWhen) and the
+// release pass that gives the messages' search items to their comments (FileMovedPosts) against
 // BM25CountsFillBatchTarget, the search word counts walk (FillSearchWordCounts) against
 // SearchWordCountsFillBatchTarget, and the one source seed (docs.Service.seedOneSource) against its
 // own target.

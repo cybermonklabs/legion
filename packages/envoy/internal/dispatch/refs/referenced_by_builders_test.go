@@ -67,7 +67,7 @@ func referencedByHiddenDocument(name string, hidden func(referencedByReader) boo
 		item.removal = append(item.removal, referencedByWrittenTuples(tuples))
 	}
 	item.removal = append(item.removal,
-		referencedByRemoval{`delete from refs where from_kind = 'artifact' and from_id = $1`, []any{document}},
+		referencedByRemoval{`delete from text_links where from_kind = 'artifact' and from_id = $1::uuid`, []any{document}},
 		referencedByRemoval{`delete from graph_nodes where kind = 'artifact' and id = (select ref_key from artifacts where id = $1::uuid)`, []any{document}},
 		referencedByRemoval{`delete from artifact_versions where artifact_id = $1::uuid`, []any{document}},
 		referencedByRemoval{`delete from artifacts where id = $1::uuid`, []any{document}},
@@ -76,44 +76,22 @@ func referencedByHiddenDocument(name string, hidden func(referencedByReader) boo
 }
 
 func referencedByWrittenTuples(tuples referencedByTuples) referencedByRemoval {
-	return referencedByRemoval{`
-		delete from graph_tuples t where t.seq > $1 and t.seq <= $2 and ` + referencedByAttributed("t"), []any{tuples.after, tuples.through}}
-}
-
-func referencedByAttributed(tuple string) string {
-	writtenAt := func(writer string) string {
-		return writer + `.node_kind = 'block' and ` + writer + `.node_address = ` + tuple + `.from_id and ` + writer + `.kind = ` + tuple + `.kind
-			and ` + writer + `.to_kind = ` + tuple + `.to_kind and ` + writer + `.to_id = ` + tuple + `.to_id and ` + writer + `.created_at = ` + tuple + `.at`
-	}
-	return `(` + tuple + `.from_kind <> 'block' or ` + tuple + `.source_event <> 0 or ` + tuple + `.asserted and exists (select 1 from block_refs writer
-		where ` + writtenAt("writer") + ` and (writer.source_seq is not distinct from ` + tuple + `.legacy_source_seq
-			or (writer.source_seq is null or ` + tuple + `.legacy_source_seq is null) and not exists (select 1 from block_refs exact
-				where ` + writtenAt("exact") + ` and exact.source_seq is not distinct from ` + tuple + `.legacy_source_seq))))`
+	return referencedByRemoval{`delete from graph_tuples where seq > $1 and seq <= $2`, []any{tuples.after, tuples.through}}
 }
 
 func referencedByHiddenNode(name string, hidden func(referencedByReader) bool, kind, id string) referencedByItem {
 	return referencedByItem{name: name, hidden: hidden, removal: []referencedByRemoval{
-		{`delete from refs where from_kind = $1 and from_id = $2`, []any{kind, id}},
 		{`delete from graph_tuples where from_kind = $1 and from_id = $2`, []any{kind, id}},
 		{`delete from graph_nodes where kind = $1 and id = $2`, []any{kind, id}},
 	}}
 }
 
-func referencedByHiddenItemLinks(kind ItemKind, item string) []referencedByRemoval {
-	tables, _ := kind.tables()
-	return []referencedByRemoval{{`delete from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid`, []any{item}}}
-}
-
-func referencedByHiddenItemBlocks(kind ItemKind, item string) []referencedByRemoval {
-	tables, _ := kind.tables()
-	return append(referencedByHiddenItemLinks(kind, item),
-		referencedByRemoval{`delete from ` + tables.blocks + ` where ` + tables.item + ` = $1::uuid`, []any{item}})
-}
-
 func referencedByHiddenPost(kind ItemKind, item string) []referencedByRemoval {
 	tables, _ := kind.tables()
-	return append(referencedByHiddenItemBlocks(kind, item),
-		referencedByRemoval{`delete from refs where from_kind = $1 and from_id = $2`, []any{string(kind), item}},
-		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}},
-		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}})
+	return []referencedByRemoval{
+		{`delete from text_links where from_kind = $1 and from_id = $2::uuid`, []any{string(kind), item}},
+		{`delete from ` + tables.blocks + ` where ` + tables.item + ` = $1::uuid`, []any{item}},
+		{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}},
+		{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}},
+	}
 }

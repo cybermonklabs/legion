@@ -48,14 +48,12 @@ var scopeSourcesOneSeedQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 
 var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments anchored to the document", "comments_anchor_artifact"},
-	{"the comments the document owns", "comments_artifact_id"},
+	{"the comments the document owns", "comments_artifact_created"},
 	{"the replies to the document's asks", "comments_ask_id"},
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }

@@ -215,7 +215,7 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 
 var historyAuditedTables = []string{
 	"artifacts", "artifact_versions", "events", "graph_nodes", "graph_tuples", "document_blocks",
-	"document_block_texts", "document_indexed_versions", "block_refs", "text_trees", "doc_updates",
+	"document_block_texts", "document_indexed_versions", "text_links", "text_trees", "doc_updates",
 }
 
 func historyTableDigests(t *testing.T, q store.Queryer) map[string]string {

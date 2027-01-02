@@ -44,7 +44,8 @@ type launcher struct {
 	dropped   int64
 	refusals  int
 	leaks     bool
-	clients   map[net.Conn]bool
+	clients   map[net.Conn]string
+	cancels   []string
 	gone      bool
 	dials     int
 	reads     int
@@ -52,7 +53,7 @@ type launcher struct {
 }
 
 func startLauncher(t *testing.T) *launcher {
-	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]bool{}}
+	l := &launcher{t: t, log: "log-1", start: logStart, partBytes: 1 << 20, clients: map[net.Conn]string{}}
 	t.Cleanup(l.dropClients)
 	return l
 }
@@ -87,6 +88,12 @@ func (l *launcher) serve(conn net.Conn) {
 		case "initialize":
 			l.write(conn, asked.ID, acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber})
 		case "session/attach":
+			var joining struct {
+				Meta map[string]string `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &joining); err != nil {
+				l.t.Errorf("a join that does not decode: %v", err)
+			}
 			meta := acp.Meta{}
 			for key, value := range map[string]any{
 				"dev.theorem.legion/log": l.log, "dev.theorem.legion/logStart": l.start, "dev.theorem.legion/first": l.dropped + 1,
@@ -96,7 +103,17 @@ func (l *launcher) serve(conn net.Conn) {
 				meta[key] = raw
 			}
 			l.write(conn, asked.ID, legionacp.AttachResult{SessionID: programSession, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: meta})
-			l.clients[conn] = true
+			l.clients[conn] = joining.Meta["dev.theorem.legion/access"] + " " + joining.Meta["dev.theorem.legion/actingFor"]
+		case "session/cancel":
+			var stop struct {
+				SessionID string            `json:"sessionId"`
+				Meta      map[string]string `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &stop); err != nil {
+				l.t.Errorf("a stop that does not decode: %v", err)
+			}
+			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
+		case "$/cancel_request":
 		case "_session/history":
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {
@@ -127,7 +144,6 @@ func (l *launcher) serve(conn net.Conn) {
 				l.mu.Lock()
 			}
 			l.write(conn, asked.ID, answer)
-		case "$/cancel_request":
 		default:
 			l.t.Errorf("a viewer sent %s", asked.Method)
 		}
@@ -196,6 +212,32 @@ func (l *launcher) say(session string, updates ...string) {
 	}
 }
 
+func saved(updates []string) []string {
+	read := make([]update, len(updates))
+	words, last := map[string]string{}, map[string]int{}
+	for i, text := range updates {
+		if err := json.Unmarshal([]byte(text), &read[i]); err != nil {
+			panic(err)
+		}
+		if output := read[i].Meta.Output; output != nil {
+			words[read[i].ToolCallID] += output.Data
+			last[read[i].ToolCallID] = i
+		}
+	}
+	var lines []string
+	for i, text := range updates {
+		u := read[i]
+		switch {
+		case strings.Contains(u.Kind, "turn_") || u.Kind == "_message_state":
+		case u.Meta.Output == nil:
+			lines = append(lines, text)
+		case last[u.ToolCallID] == i:
+			lines = append(lines, printed(u.ToolCallID, words[u.ToolCallID]))
+		}
+	}
+	return lines
+}
+
 func (l *launcher) load(updates ...string) {
 	l.t.Helper()
 	for _, update := range updates {
@@ -225,12 +267,29 @@ func (l *launcher) append(line string) {
 	}
 }
 
+func (l *launcher) leave(gone bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.gone = gone
+}
+
 func (l *launcher) dropClients() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for conn := range l.clients {
 		_ = conn.Close()
 		delete(l.clients, conn)
+	}
+}
+
+func (l *launcher) away(meanwhile func()) {
+	l.mu.Lock()
+	lost := l.clients
+	l.clients = map[net.Conn]string{}
+	l.mu.Unlock()
+	meanwhile()
+	for conn := range lost {
+		_ = conn.Close()
 	}
 }
 
@@ -271,6 +330,19 @@ func watch(t *testing.T, source *Source) *viewer {
 	return v
 }
 
+func (v *viewer) losesItsAgent(l *launcher) {
+	v.t.Helper()
+	v.source.clock.(*clocktest.Fake).Advance(joinTimeout)
+	l.leave(true)
+	l.dropClients()
+	testwait.Eventually(v.t, "the view ends when its agent goes", func() bool {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		return v.ended == 1
+	})
+	l.leave(false)
+}
+
 func (v *viewer) replay() replayFrame {
 	v.t.Helper()
 	ctx, cancel := context.WithTimeout(v.t.Context(), 10*time.Second)
@@ -283,6 +355,7 @@ func (v *viewer) replay() replayFrame {
 	if err := json.Unmarshal(frame, &replay); err != nil {
 		v.t.Fatal(err)
 	}
+	replay.fromTheStart = bytes.Contains(frame, []byte(`,"earlier":null`))
 	if replay.SessionID != dispatchSession {
 		v.t.Fatalf("the replay names session %q", replay.SessionID)
 	}
@@ -320,8 +393,10 @@ func (v *viewer) waitFor(what string, page *screen, holds func() bool) {
 
 type replayFrame struct {
 	SessionID    string            `json:"session_id"`
+	Seq          int64             `json:"seq"`
 	Frames       []json.RawMessage `json:"frames"`
 	Earlier      *string           `json:"earlier"`
+	fromTheStart bool
 	Conversation struct {
 		ID  string `json:"id"`
 		Seq int64  `json:"seq"`

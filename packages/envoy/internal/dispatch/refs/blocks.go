@@ -46,37 +46,6 @@ const (
 	BlockSupertag = "block"
 )
 
-// BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
-// row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
-// block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
-// declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
-// attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
-// store_name). It reads the store's attribute nodes rather than the schema a process installed,
-// so it answers the same for every build reading one store: a build older than the store installs
-// no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the block_refs rows of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
-// its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection, and the store census holds the block_refs rows to the tuples of these kinds alone
-// (graphcensus).
-const BlockRefKindsSQL = `select 'mentions'
-		union select attribute.attributes->>'name' from graph_nodes attribute
-		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
-
-// BlockRefKinds reads the kinds BlockRefKindsSQL selects through q. A read whose plan may reach
-// graph_nodes only by its key reads them here first, by a statement of its own in the caller's
-// transaction, and binds them as a text[] parameter (`t.kind = any($N::text[])`), so the read of
-// the store's attribute nodes is no part of its plan: the store's held statement of a document
-// (heldDocumentBlocks). An attribute node that names no attribute is no kind.
-func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
-	var kinds []string
-	if err := q.QueryRow(ctx, `select array_agg(linked.kind) from (`+BlockRefKindsSQL+`) linked (kind)
-		where linked.kind is not null`).Scan(&kinds); err != nil {
-		return nil, fmt.Errorf("read the kinds block_refs projects: %w", err)
-	}
-	return kinds, nil
-}
-
 // BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
 // when the row was written and whether it names the block's node - by block id; the links its
 // blocks hold, each with the block types it points at, when its row was written, the source
@@ -163,7 +132,7 @@ func (i BlockIndex) Whole(ctx context.Context, q store.Queryer, artifactID strin
 // each of its decisions, which only the graph states.
 func storedLinks(ctx context.Context, q store.Queryer, artifactID string, kinds []string) ([]indexedLink, error) {
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
-		select l.block_id, l.kind, l.to_kind, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
+		select l.block_id, l.kind, `+linkTargetKind+`, l.to_id, block.ask is not null, l.created_at, l.source_seq, l.source_event
 		from text_links_held('artifact', $1::uuid, $2::text[]) l
 		`+linkSources+`
 		where l.block_id <> ''
@@ -970,7 +939,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
-		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
+		batch.QueueList(len(b.respelledIDs), fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
 			update document_blocks d set text_sha256 = r.sum, excerpt = r.excerpt
 			from unnest($2::text[], $3::text[], $4::text[]) as r (id, sum, excerpt)
 			where d.artifact_id = $1 and d.block_id = r.id
@@ -1101,7 +1070,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // and each asserted constrained_by whose near end is one of them, a requirement held to a
 // constraint. A constrained_by points at a constraint, never at a block, so the one a gone block
 // takes with it starts there. Each retraction is dated at, the version's time, and signed by
-// writer, as a dropped pair of block_refs is.
+// writer.
 //
 // The read is the plan's own (PlanBlocks), through q in the version writer's read phase, and the
 // retractions ride with the facts the pass states for the version's event (BlockIndexing.Stated),
@@ -1722,7 +1691,8 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a text links to, as a block target.
+// citedBlocks is, of the document's blocks named by ids, each that a text other than a direct post
+// links to, as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1734,7 +1704,7 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from text_links l where `+LinkedTo("l", "'block'", "b.node_id")+`)
+		where exists (select 1 from text_links l where `+LinkedTo("l", "'block'", "b.node_id")+` and not `+linkOfDirectPost("l")+`)
 	`, artifactID, ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the cited blocks of %s: %w", artifactID, err)
@@ -2019,7 +1989,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.from_kind = 'artifact' and r.from_id = $1::uuid and r.to_kind = 'block'
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
 		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
 			or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)
@@ -2120,9 +2090,10 @@ func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddr
 // BlockTargets reads the introduced pointers as the document index would hold them after the
 // write. A target in another document that stands carries that document's place, and no Types
 // where the index lists no such block: an owed index can still give it one. A target whose
-// document does not stand is absent, and so is a qualified need's target in a document the
-// writer may not read. The resolver reads the writer's ancestors only for a target outside the
-// writing document, and walks only named issues to check membership in the same tree.
+// document does not stand is absent, and so is one in a document that the writer may not read.
+// A write of the server itself carries no credential: every document answers it, but for a
+// qualified need's target. The resolver reads the writer's ancestors only for a target outside
+// the writing document, and walks only named issues to check membership in the same tree.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,
@@ -2139,7 +2110,8 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified, issues []string
+	var elsewhere, issues []string
+	qualified := []string{}
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
@@ -2171,34 +2143,31 @@ func BlockTargets(
 	}
 	writing.Ancestors = ancestors
 
-	const ordinaryTargets = `
+	statement, args := `
 		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false
 		from (select distinct unnest($1::text[]) as node_id) pointed
 		join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
-		left join document_blocks d on d.node_id = pointed.node_id`
-	statement, args := ordinaryTargets, []any{elsewhere}
-	switch {
-	case len(qualified) > 0 && actor.Credential == nil:
-		statement, args = ordinaryTargets+` where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
-	case len(qualified) > 0:
-		viewer, err := access.Resolve(ctx, q, actor)
+		left join document_blocks d on d.node_id = pointed.node_id
+		where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
+	if actor.Credential != nil {
+		credential, err := access.CredentialArgument(actor)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
+		const viewer = `(select arg from writer_visibility)`
 		statement = `
-			with targets as materialized (
+			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg),
+			targets as materialized (
 				select pointed.node_id, coalesce(d.type, '') as type, a.ref_key, a.issue_key, i.parent_key
 				from (select distinct unnest($1::text[]) as node_id) pointed
 				join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
 				left join issues i on i.key = a.issue_key
 				left join document_blocks d on d.node_id = pointed.node_id
-					and (not (pointed.node_id = any($2)) or ` + VisibleKind("block", "d.node_id", "$4") + `)
-				where not (pointed.node_id = any($2)) or (` +
-			access.DocumentClause("a", "$3") + ` and ` +
-			VisibleKind("issue", "i.key", "$4") + ` and ` +
-			VisibleKind("artifact", "a.ref_key", "$4") + `
-					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
-					and not ` + DocumentRetired("a.id") + `)
+					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
+				where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or (` +
+			targetDocumentReadable(viewer, "$4") + ` and (not (pointed.node_id = any($2)) or
+					not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
+					and not ` + DocumentRetired("a.id") + `))
 			), membership as materialized (
 				select k.issue_key, k.issue_key = any($5) or ` + IssueAncestorsTerm("k.parent_key") + ` && $5::text[] as in_tree
 				from (select distinct issue_key, parent_key from targets
@@ -2206,7 +2175,7 @@ func BlockTargets(
 			)
 			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
-		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
+		args = append(args, credential, VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors))
 	}
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -2231,6 +2200,11 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	return writing, found, nil
+}
+
+func targetDocumentReadable(viewer, credential string) string {
+	return access.DocumentClause("a", viewer) + ` and ` +
+		VisibleKind("issue", "a.issue_key", credential) + ` and ` + VisibleKind("artifact", "a.ref_key", credential)
 }
 
 func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {

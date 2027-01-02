@@ -17,6 +17,10 @@ const (
 	managingParentParkRole = "managing_parent"
 	personParkRole         = "person"
 	controllerStatusRole   = "controller"
+	// managingArchitectStatusRole names the managing architect's permitted move of its child to
+	// todo. The task launch gate (workflow_task_issue_lifecycle) reads it as a resume. It is not
+	// managingParentParkRole, which the daemon reads on any move as the managing parent's park.
+	managingArchitectStatusRole = "managing_architect"
 )
 
 func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.IssueWriteStep, session string, managingIssues []string) error {

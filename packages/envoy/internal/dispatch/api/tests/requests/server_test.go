@@ -1015,9 +1015,9 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
-		t.Fatalf("message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); !event.Notify {
+		t.Fatalf("the message's comment.created = %+v, want notify true", event)
 	}
 }
 
@@ -1372,7 +1372,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'TEST-1/spec'
 	`, artifact.Artifact.ID).Scan(&references); err != nil {
 		t.Fatalf("count uploaded document references: %v", err)
@@ -1401,7 +1401,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'TEST-1/spec'
 	`, issue.PrimaryArtifactID).Scan(&references); err != nil {
 		t.Fatalf("count created document references: %v", err)
@@ -1443,7 +1443,7 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs
+		select count(*) from text_links
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
 	`, artifact.Artifact.ID, issue.Key).Scan(&references); err != nil {
 		t.Fatalf("count the document's edges to its issue: %v", err)

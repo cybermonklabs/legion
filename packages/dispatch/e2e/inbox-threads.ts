@@ -1,6 +1,5 @@
+import type { Actor, InboxRow, Message } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { Actor, InboxRow, Message } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,

@@ -1434,6 +1434,7 @@ type implementerOrderPeer struct {
 	taskWorktrees       bool
 	programs            []string
 	answer              func(shimwire.LauncherStart, *shimwire.Writer) error
+	role                claim.Role
 }
 
 func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart, options implementerOrderPeer) error {
@@ -1443,7 +1444,10 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 	if len(options.programs) == 0 {
 		options.programs = []string{shimwire.AgentProgramClaudeCode}
 	}
-	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: options.launcherID,
+	if options.role == "" {
+		options.role = claim.RoleImplementer
+	}
+	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: string(options.role), Token: key, LauncherID: options.launcherID,
 		AgentPrograms: options.programs, SendsReports: true, DispatchTaskStart: true, TaskWorktrees: options.taskWorktrees}
 	var handler interface {
 		ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
@@ -1571,7 +1575,7 @@ func startSandboxFixtureProcess(t *testing.T, end bool) (int, error) {
 	return cmd.Process.Pid, nil
 }
 
-const implementerPods = `project: LEGION
+const agentPods = `project: LEGION
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 bind: 10.0.0.5
@@ -1597,7 +1601,6 @@ runtime:
       url: https://secrets.internal.example
       token_file: /var/run/legion/agent-secrets-token/token
       exchange_audience: legion-broker-exchange
-acp_roles: [implementer]
 `
 
 func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) {
@@ -1608,8 +1611,8 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
-			yaml := implementerPods + "worker_backends: {implementer: " + backend + "}\n"
-			start := orderOfTheImplementer(t, yaml, "")
+			yaml := agentPods + "acp_roles: [implementer]\nworker_backends: {implementer: " + backend + "}\n"
+			start := orderOfARole(t, yaml, claim.RoleImplementer, "")
 			order := start.Agent
 			if order == nil || order.Program != want.program || order.Role != "implementer" || order.RoleType != "implementer" ||
 				order.Conversation != "" || order.Model != want.model {
@@ -1619,14 +1622,62 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 				t.Error("the role text does not tell the agent to get its task with a command")
 			}
 			const conversation = "01a2c97f-6971-7421-a771-a933065b12fb"
-			if next := orderOfTheImplementer(t, yaml, conversation).Agent; next == nil || next.Conversation != conversation {
+			if next := orderOfARole(t, yaml, claim.RoleImplementer, conversation).Agent; next == nil || next.Conversation != conversation {
 				t.Errorf("the order of a restart is %+v, want it to go on with the conversation %s", next, conversation)
 			}
 		})
 	}
 }
 
-func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.LauncherStart {
+// A project whose every role runs on Oh My Pi gives each role by command an order of its own: its text, the
+// settings files that role_config_files gives it and no other role's, and the conversation that it has.
+func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
+	t.Parallel()
+	title := func(role claim.Role) string {
+		return "\n# " + strings.ToUpper(string(role[:1])) + string(role[1:]) + "\n"
+	}
+	settings := func(role claim.Role) string { return "/var/run/operator/" + string(role) + ".yml" }
+	yaml := agentPods + `    pod:
+      volumes: [{name: operator, config_map: {name: operator}}]
+      volume_mounts: [{volume: operator, mount_path: /var/run/operator}]
+acp_roles: [` + runtime.JoinRoles(claim.Roles) + "]\nrole_config_files:\n"
+	for _, role := range claim.Roles {
+		yaml += fmt.Sprintf("  %s: [%s]\n", role, settings(role))
+	}
+	for _, role := range claim.Roles {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			start := orderOfARole(t, yaml, role, "")
+			order := start.Agent
+			if order == nil || order.Program != shimwire.AgentProgramOhMyPi || order.Role != string(role) || order.RoleType != string(role) ||
+				order.Conversation != "" || order.Model != runtime.OhMyPiDefaultModel {
+				t.Fatalf("the order is %+v, want a new conversation of Oh My Pi for the %s", order, role)
+			}
+			if got := shimwire.EnvValue(start.Env, "LEGION_ROLE"); got != string(role) {
+				t.Errorf("Oh My Pi is told that it is the %q, want the %s: it gets its skills by that name", got, role)
+			}
+			text := "\n" + start.Files[runtime.SystemPromptFile]
+			if !strings.Contains(text, "`dispatch task start`") || strings.Contains(text, "handoff_complete") {
+				t.Error("the role text does not tell the agent to get its task with a command")
+			}
+			for _, other := range claim.Roles {
+				if strings.Contains(text, title(other)) != (other == role) {
+					t.Errorf("the text of the %s has the part of the %s: %t", role, other, other != role)
+				}
+			}
+			want := filepath.Join(filepath.Dir(order.RoleTextFile), runtime.OMPWorkerSettingsFile) + ":" + settings(role)
+			if got := shimwire.EnvValue(start.Env, "PI_CONFIG_FILES"); got != want {
+				t.Errorf("the %s reads the settings files %q, want %q", role, got, want)
+			}
+			const conversation = "01a2c97f-6971-7421-a771-a933065b12fb"
+			if next := orderOfARole(t, yaml, role, conversation).Agent; next == nil || next.Conversation != conversation {
+				t.Errorf("the order of a restart is %+v, want it to go on with the conversation %s", next, conversation)
+			}
+		})
+	}
+}
+
+func orderOfARole(t *testing.T, file string, role claim.Role, conversation string) shimwire.LauncherStart {
 	t.Helper()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "legion.yml")
@@ -1653,15 +1704,15 @@ func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.Lau
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
-	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	token := mustClaimToken(t, custodyTestIssue, role)
 	if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	way := nextAgentWay(p.agentProgramOf, rig.rt, token, claim.RoleImplementer)
-	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
+	way := nextAgentWay(p.agentProgramOf, rig.rt, token, role)
+	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
 		Placement: report.Placement{Repository: "acme/widgets"}, Way: &way})
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1695,8 +1746,10 @@ func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.Lau
 	starts := make(chan shimwire.LauncherStart, 1)
 	peerErrors := make(chan error, 1)
 	cluster.onPodReady = func(pod, uid string, roles map[string]string) {
-		if key := roles[string(claim.RoleImplementer)]; key != "" {
-			go func() { peerErrors <- readImplementerOrder(ctx, pods, pod, uid, key, starts) }()
+		if key := roles[string(role)]; key != "" {
+			go func() {
+				peerErrors <- serveImplementerOrders(ctx, pods, pod, uid, key, starts, implementerOrderPeer{programs: bothAgentPrograms, role: role})
+			}()
 		}
 	}
 	cluster.run(t)
@@ -1715,5 +1768,5 @@ func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.Lau
 		}
 	}
 	cluster.requireServed(t)
-	return testwait.Receive(t, "the order of the configured implementer", starts)
+	return testwait.Receive(t, "the order of the configured "+string(role), starts)
 }

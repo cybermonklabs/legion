@@ -117,7 +117,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	author := model.Actor{Kind: "user", ID: "alice"}
 	comment := testserver.SeedAuthorOnlyComment(t, database, issue.Key, author, "A remark alice keeps to herself.")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, '', 'mentions', 'ask', $2, now())
 	`, comment, ask); err != nil {
 		t.Fatalf("write the private comment's mention of the ask: %v", err)
 	}
@@ -190,8 +190,8 @@ func TestReferenceWritesNameChangedTargets(t *testing.T) {
 	if citing.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", citing.Code, citing.Body.String())
 	}
-	apitest.RequireReferencesChanged(t, handler, source.Key, "message.created", apitest.DecodeBody[apitest.WrittenRecord](t, plain).ID, nil)
-	apitest.RequireReferencesChanged(t, handler, source.Key, "message.created", apitest.DecodeBody[apitest.WrittenRecord](t, citing).ID, []model.ChangedReference{
+	apitest.RequireReferencesChanged(t, handler, source.Key, "comment.created", apitest.DecodeBody[apitest.WrittenRecord](t, plain).ID, nil)
+	apitest.RequireReferencesChanged(t, handler, source.Key, "comment.created", apitest.DecodeBody[apitest.WrittenRecord](t, citing).ID, []model.ChangedReference{
 		{Kind: "issue", ID: target.Key},
 		{Kind: "ask", ID: askID, IssueKey: &targetKey},
 	})
@@ -292,7 +292,7 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("message citing malformed references: status=%d body=%s", message.Code, message.Body.String())
 	}
-	apitest.RequireReferencesChanged(t, handler, issue.Key, "message.created", apitest.DecodeBody[apitest.WrittenRecord](t, message).ID, nil)
+	apitest.RequireReferencesChanged(t, handler, issue.Key, "comment.created", apitest.DecodeBody[apitest.WrittenRecord](t, message).ID, nil)
 
 	comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Also citing " + malformed + ".",
@@ -305,7 +305,7 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 
 	var stored int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_id = 'hello'
+		select count(*) from text_links where from_kind = 'comment' and from_id = $1 and to_id = 'hello'
 	`, commentID).Scan(&stored); err != nil {
 		t.Fatalf("count stored malformed references: %v", err)
 	}
@@ -666,7 +666,7 @@ func TestReferenceWritesNameTheDocumentsTheyCite(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create citing message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	apitest.RequireReferencesChanged(t, handler, source.Key, "message.created", apitest.DecodeBody[apitest.WrittenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
+	apitest.RequireReferencesChanged(t, handler, source.Key, "comment.created", apitest.DecodeBody[apitest.WrittenRecord](t, message).ID, []model.ChangedReference{runbookNamed})
 
 	ask := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks", map[string]any{
 		"question": "Is " + notesRef + " current?",
@@ -733,4 +733,25 @@ func TestReferenceWritesNameTheBlocksTheyCite(t *testing.T) {
 		t.Fatalf("edit comment: status=%d body=%s", response.Code, response.Body.String())
 	}
 	apitest.RequireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
+}
+
+// TestAVersionNamesNoBlockThatOnlyADirectPostCites: a version that changes the text of a paragraph
+// names the paragraph in references_changed where a comment of an issue cites it. A direct post, a
+// comment of no issue and no document, counts as no reference of what it names, so a version names
+// nothing for a paragraph that such a post alone cites.
+func TestAVersionNamesNoBlockThatOnlyADirectPostCites(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.BlockIndexHandler(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue, blockRef := apitest.CreateShipItSpec(t, handler, "CORE")
+	spec := issue.PrimaryArtifactID
+	blockNamed := model.ChangedReference{Kind: "block", ID: issue.Key + "/spec#ship_it", ArtifactID: &spec, Ref: blockRef}
+	apitest.SeedPostLink(t, database, apitest.SeedDirectPost(t, database), blockNamed.Kind, blockNamed.ID)
+
+	events := "/api/v1/issues/" + issue.Key + "/events"
+	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it.", "with": "Ship it today."}})
+	apitest.RequireArtifactEventNames(t, handler, events, spec, nil)
+	apitest.CreateReferenceAPIComment(t, handler, issue.Key, "Decided in "+blockRef+".")
+	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Ship it today.", "with": "Ship it tomorrow."}})
+	apitest.RequireArtifactEventNames(t, handler, events, spec, []model.ChangedReference{blockNamed, {Kind: "issue", ID: issue.Key}})
 }

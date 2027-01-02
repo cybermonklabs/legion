@@ -4,11 +4,10 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { KeymapProvider } from "../../features/shell/KeymapProvider";
-import { useKeymap } from "../../features/shell/keymap";
+import { useKeymap } from "../../hooks/keymap";
 import type { DisplayMenuProps } from "../DisplayMenu";
 import type { MenuField } from "../field-menu";
+import { KeymapProvider } from "../KeymapProvider";
 import { ControlRow, PhoneRowMain, PhoneRowSearch, usePhoneRowControls } from "./ControlRow";
 
 afterEach(cleanup);

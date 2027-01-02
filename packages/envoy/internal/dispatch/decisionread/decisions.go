@@ -160,6 +160,7 @@ type heldNode struct {
 	latest                                 int
 	owed                                   bool
 	standing                               []agreements.Agreement
+	stated                                 bool
 }
 
 var nodesRead = `
@@ -176,7 +177,8 @@ var nodesRead = `
 	       coalesce((select max(v.number) from artifact_versions v where v.artifact_id = doc.id), 0),
 	       doc.id is not null and not exists (
 	         select 1 from document_block_versions b where b.artifact_id = doc.id and b.version is not null),
-	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end
+	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end,
+	       case g.kind when '` + graphstore.KindAsk + `' then not ` + refs.DecidesNow(`doc.ref_key || '#' || place.block_id`) + ` else g.state <> '` + graphstore.StateGone + `' end
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID) + ` q on g.kind = '` + graphstore.KindAsk + `'
@@ -220,7 +222,7 @@ func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			&node.document, &node.artifactID, &node.refKey, &node.slug, &node.artifactKind,
 			&node.issueKey, &node.project, &node.session, &node.primary,
 			&node.question, &node.askIssue, &node.blockID, &node.rowVersion, &texts,
-			&node.indexed, &node.latest, &node.owed, &standing); err != nil {
+			&node.indexed, &node.latest, &node.owed, &standing, &node.stated); err != nil {
 			return nil, fmt.Errorf("read a decision node: %w", err)
 		}
 		if texts != nil {
@@ -247,7 +249,7 @@ var factKinds = []string{graphstore.TupleDecidedBy, refs.ValueReplaced, refs.Val
 
 func places(held map[int]heldNode) (numbers []int, artifacts, blocks []string) {
 	for index, node := range held {
-		if node.document {
+		if node.document && node.stated {
 			numbers, artifacts, blocks = append(numbers, index), append(artifacts, node.artifactID), append(blocks, node.blockID)
 		}
 	}
@@ -266,7 +268,7 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string, held m
 		) f
 		where f.asserted
 		union all
-		select w.n, l.kind, l.to_kind, l.to_id,
+		select w.n, l.kind, `+graphstore.FactKindSQL("l.to_kind", "l.to_id")+`, l.to_id,
 		       row_number() over (partition by w.n order by l.source_event, l.created_at, l.to_id)
 		from unnest($4::int[], $5::uuid[], $6::text[]) as w (n, artifact_id, block_id)
 		join text_links l on l.from_kind = 'artifact' and l.from_id = w.artifact_id and l.block_id = w.block_id
@@ -301,7 +303,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, held map[i
 		from unnest($1::int[], $2::uuid[], $3::text[]) as w (n, artifact_id, block_id)
 		join text_links s on s.from_kind = 'artifact' and s.from_id = w.artifact_id and s.block_id = w.block_id
 			and s.kind = '`+graphstore.TupleShaped+`' and s.to_kind = '`+refs.BlockNodeKind+`'
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (select doc.* from `+store.RowByKey("artifacts", "doc", "ref_key", "split_part(s.to_id, '#', 1)")+`) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version

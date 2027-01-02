@@ -87,14 +87,7 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	putUnderForStopLockTest(t, rig, child, root)
 	newDescendant := rig.IssueIn(t, apitest.LegionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	holder, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `select 1 from issues where key = $1 for update`, root); err != nil {
-		t.Fatalf("hold the issues row of %s: %v", root, err)
-	}
+	holder := holdRowForStopLockTest(t, rig, root)
 	stop := func() *http.Request {
 		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
 			map[string]any{"labels": []string{}}, "", ""), apitest.BrokerTestPerson).WithContext(ctx)
@@ -188,6 +181,57 @@ func TestAStopReadsWhatItStopsAgainAfterItsWait(t *testing.T) {
 	}
 }
 
+func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	blocker := rig.IssueIn(t, apitest.BrokerTestProject, "", "in_progress", "legion")
+	waiting := rig.IssueIn(t, apitest.BrokerTestProject, "", "todo", "legion")
+	ctx := t.Context()
+	type standing struct {
+		status                string
+		lastSeq               int64
+		events, waitingEvents int
+	}
+	read := func() standing {
+		t.Helper()
+		return standing{rig.IssueStatus(t, blocker), rig.LastSeqOf(t, blocker),
+			apitest.EventCount(t, rig.Database, blocker), apitest.EventCount(t, rig.Database, waiting)}
+	}
+	closeBlocker := func() *http.Request {
+		return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+blocker,
+			map[string]string{"status": "done"}, "", ""), apitest.BrokerTestPerson).WithContext(ctx)
+	}
+	before := read()
+	holder := holdRowForStopLockTest(t, rig, blocker)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() { responses <- rig.Serve(closeBlocker()) }()
+	waitForStopPatch(t, holder, responses)
+	if _, err := holder.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, blocker); err != nil {
+		t.Fatalf("make %s wait for %s outside the dependency locks while the close waits: %v", waiting, blocker, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the row of %s: %v", blocker, err)
+	}
+	refused := apitest.AwaitResponse(t, responses)
+	want := "the issues that wait for " + blocker + " changed"
+	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
+		!strings.Contains(refused.Body.String(), want) {
+		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED naming %q", blocker, waiting, refused.Code, refused.Body, want)
+	}
+	if after := read(); after != before {
+		t.Fatalf("the refused close left %+v, want %+v", after, before)
+	}
+	if accepted := rig.Serve(closeBlocker()); accepted.Code != http.StatusOK {
+		t.Fatalf("close %s again: HTTP %d %s", blocker, accepted.Code, accepted.Body)
+	}
+	if got := rig.IssueStatus(t, blocker); got != "done" {
+		t.Fatalf("the second close left %s %q, want done", blocker, got)
+	}
+	if got := apitest.IssueEventCount(t, rig.Database, waiting, model.IssueEligibilityChangedEventType); got != 1 {
+		t.Fatalf("the close of %s wrote %d eligibility notices on %s, want 1", blocker, got, waiting)
+	}
+}
+
 // TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop is the review of 2bf6bf08: a label
 // removal took no dependency lock, so a reparent of a running issue X under a closed child I of the
 // stopped issue R, whose owner the stop does not lock, could land between the stop's recheck of its
@@ -207,14 +251,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 	rig.MoveAsPerson(t, closedChild, "done")
 	running := rig.IssueIn(t, apitest.LegionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	rowHolder, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = rowHolder.Rollback(context.Background()) })
-	if _, err := rowHolder.Exec(ctx, `select 1 from issues where key = $1 for update`, openChild); err != nil {
-		t.Fatalf("hold the issues row of %s: %v", openChild, err)
-	}
+	rowHolder := holdRowForStopLockTest(t, rig, openChild)
 	stops := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		stops <- rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
@@ -351,6 +388,19 @@ func holdOwnerForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, key
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
 	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(key)); err != nil {
 		t.Fatalf("hold the owner of %s: %v", key, err)
+	}
+	return holder
+}
+
+func holdRowForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, key string) pgx.Tx {
+	t.Helper()
+	holder, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select 1 from issues where key = $1 for update`, key); err != nil {
+		t.Fatalf("hold the issues row of %s: %v", key, err)
 	}
 	return holder
 }

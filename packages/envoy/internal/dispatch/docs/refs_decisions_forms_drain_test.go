@@ -58,17 +58,11 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 		t.Fatalf("the forms queue holds %v after the settle, want it empty", forms)
 	}
 	page := holderOf(t, service, notes, "https://dispatch.example/issues/CORE-1/decisions")
-	for _, statement := range []struct {
-		sql  string
-		args []any
-	}{
-		{`insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'artifact', 'CORE-1/decisions-md')`, []any{notes}},
-		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
-		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'artifact', 'CORE-1/decisions-md', 1)`, []any{notes, page}},
-	} {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("write the edge the release before writes for the page's link: %v", err)
-		}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		values ('artifact', $1, $2, 'mentions', 'artifact', 'CORE-1/decisions-md', now(), 1)
+	`, notes, page); err != nil {
+		t.Fatalf("write the edge the release before writes for the page's link: %v", err)
 	}
 
 	tick := reconcileDecisionsForms(t, service)
@@ -209,9 +203,8 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		sql  string
 		args []any
 	}{
-		{`insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'artifact', 'CORE-1/decisions-md')`, []any{notes}},
-		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
-		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'artifact', 'CORE-1/decisions-md', 1)`, []any{notes, page}},
+		{`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		  values ('artifact', $1, $2, 'mentions', 'artifact', 'CORE-1/decisions-md', now(), 1)`, []any{notes, page}},
 		{`insert into refs_decisions_forms_seed_owed (kind, id) values ('comment', $1::uuid), ('artifact', $2::uuid)`, []any{comment, notes}},
 		{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, []any{comment}},
 	} {

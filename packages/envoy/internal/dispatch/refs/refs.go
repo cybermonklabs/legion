@@ -54,9 +54,7 @@ type Replacement struct {
 	fromKind, fromID string
 	kinds, ids       []string
 	insertedAt       *time.Time
-	stored           map[Target]struct{}
 	changed          []Target
-	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -104,13 +102,12 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
-	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, dropped: dropped, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -127,86 +124,14 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
-	})
-}
-
-// QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
-// it adds. It sends no excerpt of a mention the document already held: ExcerptRecord.Queue, queued
-// behind it, writes those that differ.
-func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
-	if excerpts == nil || r.fromKind != "artifact" {
-		r.Queue(b)
-		return
-	}
-	var keptKinds, keptIDs, newKinds, newIDs []string
-	var blockIDs, texts []*string
-	for _, target := range r.held {
-		if _, kept := r.stored[target]; kept {
-			keptKinds, keptIDs = append(keptKinds, target.Kind), append(keptIDs, target.ID)
-			continue
-		}
-		var blockID, excerptText *string
-		if excerpt, found := excerpts[target]; found {
-			blockID, excerptText = &excerpt.BlockID, &excerpt.Text
-		}
-		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
-		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
+	kinds := make([]string, len(r.kinds))
+	for index, kind := range r.kinds {
+		kinds[index] = graphstore.StoredLinkKind(kind)
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		r.queueDropped(b)
-		r.queueInsert(b, keptKinds, keptIDs)
-		if len(newKinds) > 0 {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
-		}
+		b.Queue("settle the links of the whole text", settleWholeTextLinksStatement, r.fromKind, r.fromID, kinds, r.ids, r.insertedAt, nodeKinds)
 		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 	})
-}
-
-const insertReferencesStatement = `
-	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-	from unnest($3::text[], $4::text[]) as target(kind, id)
-	on conflict (from_kind, from_id, to_kind, to_id) do nothing
-`
-
-const insertReferencesWithExcerptsStatement = `
-	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
-	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
-	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
-	on conflict (from_kind, from_id, to_kind, to_id) do nothing
-`
-
-const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
-		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
-		  and (r.to_id || '') = p.to_id`
-
-const isNamedReference = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and ` + isNamedTarget
-
-func (r Replacement) queueDropped(b *store.WriteBatch) {
-	if len(r.dropped) == 0 {
-		return
-	}
-	kinds, ids := make([]string, len(r.dropped)), make([]string, len(r.dropped))
-	for index, target := range r.dropped {
-		kinds[index], ids[index] = target.Kind, target.ID
-	}
-	b.Queue("clear references", `
-		with p as materialized (
-			select $1::text as from_kind, $2::text as from_id, named.*
-			from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
-		)
-		delete from refs r using p where `+isNamedReference+`
-	`, r.fromKind, r.fromID, kinds, ids)
-}
-
-func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
-	if len(kinds) > 0 {
-		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
-	}
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {
@@ -276,27 +201,16 @@ func refTargets(found []text.Ref) ([]string, []string) {
 	return kinds, ids
 }
 
-func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, &eventID) })
-		return nil
-	})
-}
-
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, nil) })
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, store.LatestEventID) })
 }
 
-func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	event, args := store.LatestEventID, []any{fromKind, fromID}
-	if eventID != nil {
-		event, args = "$3", append(args, *eventID)
-	}
+func queueStamp(b *store.WriteBatch, fromKind, fromID, event string) {
 	restore := func() {}
 	if fromKind == graphstore.KindArtifact {
 		restore = b.QueueStatementTimeout(textLinksStampStatementTimeout)
 	}
-	b.Queue("stamp the links of a text", stampTextLinksStatement(event), args...)
+	b.Queue("stamp the links of a text", stampTextLinksStatement(event), fromKind, fromID)
 	restore()
 }
 
@@ -362,7 +276,7 @@ func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -712,6 +626,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if artifact == nil {
 			outgoing = append(outgoing, reference)
 			continue
@@ -744,7 +659,7 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
-const outgoingFrom = `from (select distinct l.to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
+var outgoingFrom = `from (select distinct ` + linkTargetKind + ` as to_kind, l.to_id from text_links l where l.from_kind = 'artifact' and l.from_id = $1::text::uuid) e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
 
@@ -814,6 +729,7 @@ func OutgoingRows(ctx context.Context, q store.Queryer, who model.Actor, artifac
 			return nil, err
 		}
 		reference := target.reference
+		reference.Kind = resolvedNodeKind(reference.Kind)
 		if target.artifactID != nil {
 			if _, found := seen[reference.ToID]; found {
 				continue

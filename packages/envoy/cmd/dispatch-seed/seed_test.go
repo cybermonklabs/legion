@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -109,6 +111,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		checkSeededPairs(t, first)
 	})
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
+		finishTextCopies(t, first, second)
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
@@ -119,7 +122,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoSeededTimeAfterTheRead(t, first)
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
-		assertNoOwedWork(t, first, staleExcerptCounts)
+		assertNoOwedWork(t, first)
 	})
 	t.Run("every seeded issue's task count is stamped with its latest version and this build's rule", func(t *testing.T) {
 		var issues, drifted, stamped int
@@ -150,7 +153,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("no closed issue holds an open ask, and no open issue a withdrawn one", func(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
-	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
+	t.Run("every arm of graph_ties holds rows, and a text mentions every kind of item", func(t *testing.T) {
 		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
@@ -230,7 +233,7 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 	}); err != nil {
 		t.Fatalf("read seeded coverage counts: %v", err)
 	}
-	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part"} {
 		if seeded[kind] == 0 {
 			t.Errorf("the fixture wrote no searchable %s rows", kind)
 		}
@@ -240,9 +243,13 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	taken := map[string]map[string]bool{}
+	var kinds []string
 	for _, windowed := range windowedKinds {
 		count := windowed.count(run.plan)
-		taken[windowed.kind] = make(map[string]bool, count)
+		if taken[windowed.kind] == nil {
+			taken[windowed.kind] = make(map[string]bool, count)
+			kinds = append(kinds, windowed.kind)
+		}
 		for index := range count {
 			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
 		}
@@ -292,8 +299,7 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	if len(wrong) > 0 {
 		t.Errorf("%d owners' windows break the rule, the first few: %v", len(wrong), wrong[:min(5, len(wrong))])
 	}
-	for _, windowed := range windowedKinds {
-		kind := windowed.kind
+	for _, kind := range kinds {
 		counted := tallies[kind]
 		if counted == nil || counted.embedded == 0 {
 			t.Errorf("no %s window holds a vector, so meaning search's %s arm reads nothing on a seeded database", kind, kind)
@@ -732,6 +738,20 @@ func readBothAtOnce[T any](t *testing.T, first, second *store.Store, read func(*
 	return firstValue, secondValue
 }
 
+func finishTextCopies(t *testing.T, databases ...*store.Store) {
+	t.Helper()
+	quiet := slog.New(slog.DiscardHandler)
+	for index, database := range databases {
+		job := database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, quiet, clock.Real(), time.Nanosecond)
+		for more := true; more; {
+			var err error
+			if more, err = job.Step(t.Context()); err != nil {
+				t.Fatalf("the job of the editions on the database of seed %d: %v", index+1, err)
+			}
+		}
+	}
+}
+
 func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 	t.Helper()
 	firstCounts, secondCounts := readBothAtOnce(t, first, second, rowCountsOf)
@@ -814,22 +834,13 @@ var checksums = []struct {
 		made_at, made_by::text, changed_revision, changed_at, removed_at`},
 	{"ask_block_texts", `ask_id::text, block_id, revision, md5(text)`},
 	{"ask_block_state", `ask_id::text, revision, next_block, body_sha256, owed_at`},
-	{"ask_block_refs", `ask_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"comments", `id::text, issue_key, artifact_id::text, md5(body), anchor::text, reply_to::text, answers::text, resolved,
 		created_at, ask_id::text, replies_to_block, edited_at, written_version, md5(search::text)`},
 	{"comment_blocks", `comment_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
 	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
-	{"messages", `id::text, issue_key, md5(body), created_at, in_reply_to::text, replies_to_block, md5(search::text)`},
-	{"message_blocks", `message_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
-		made_at, changed_at, removed_at`},
-	{"message_block_state", `message_id::text, body_sha256, owed_at`},
-	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
-	{"reference_excerpt_freshness", `artifact_id::text, version`},
-	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
-	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
-	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
+	{"text_links", `from_kind, from_id::text, block_id, to_kind, to_id, kind, created_at, created_version`},
 	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
@@ -896,33 +907,32 @@ const documentSearchOwed = `
 	  left join document_search held using (artifact_id)
 	 where held.number is distinct from latest.number`
 
-func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
+func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, documentSearchRows, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+		Scan(&blocks, &grammar, &items); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
 		t.Fatalf("count the document_search work owed: %v", err)
 	}
-	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
-		t.Fatalf("count the stale excerpts: %v", err)
-	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	waiting, err := database.VersionsWithoutWords(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, count := range []struct {
 		label string
 		value int
 	}{
+		{"document versions without their search words", waiting.Versions},
 		{"documents owed a block index", blocks},
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
-		{"mentions owed an excerpt", excerpts},
 		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
-		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
-		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {
@@ -965,7 +975,6 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 		       count(*) filter (where not case v.kind
 		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
 		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
-		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
 		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
 		         else false end),
 		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
@@ -1253,7 +1262,8 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
 	t.Logf("person events delivered to a session, by type: %v", delivered)
-	for _, eventType := range deliveryTypes {
+	for _, turn := range deliveryTurns {
+		eventType := turn.eventType
 		if delivered[eventType] == 0 {
 			t.Errorf("no person's %s event names a session among its destinations", eventType)
 		}
@@ -1283,7 +1293,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false)
+		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}
@@ -1300,7 +1310,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		}
 	}
 	for _, kind := range []string{model.SessionAnswerKindAnswer, model.SessionAnswerKindComment,
-		model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined} {
+		model.SessionAnswerKindDeclined} {
 		if kinds[kind] == 0 {
 			t.Errorf("the answers read lists no %s item for any of the three sessions", kind)
 		}
@@ -1652,75 +1662,84 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 30
+const graphArmCount = 25
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks)\b.*\bnode_kind IS NULL\b`)
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
+var armOfAMessage = regexp.MustCompile(`\bFROM (messages|message_blocks|message_block_refs)\b`)
+
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	arms := graphEdgeArms(t, database)
+	arms := graphTieArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d this test knows; read the view and update the test",
+		t.Fatalf("graph_ties has %d arms, not the %d this test knows; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		if armOfAMessage.MatchString(arm) {
+			if rows > 0 {
+				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
+			}
+			continue
+		}
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
+			t.Logf("arm %d of graph_ties answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
 				index+1, arm)
 		case armOfAFinding.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
+			t.Logf("arm %d of graph_ties answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
-			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
+			t.Errorf("arm %d of graph_ties holds no row:\n%s", index+1, arm)
 		}
 		if kind, toKind, ok := armPair(arm); ok {
 			pairs[[2]string{kind, toKind}] = true
 		}
 	}
 	if len(pairs) == 0 {
-		t.Fatal("no arm of graph_edges names its kind and its target kind as literals")
+		t.Fatal("no arm of graph_ties names its kind and its target kind as literals")
 	}
-	rows, err := database.Pool.Query(ctx, `
-		select kind, to_kind, count(*) from graph_edges group by 1, 2
-	`)
-	if err != nil {
-		t.Fatalf("group the graph edges: %v", err)
-	}
-	counted := map[[2]string]int{}
-	for rows.Next() {
-		var kind, toKind string
-		var count int
-		if err := rows.Scan(&kind, &toKind, &count); err != nil {
-			t.Fatalf("group the graph edges: %v", err)
-		}
-		counted[[2]string{kind, toKind}] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("group the graph edges: %v", err)
-	}
+	ties := countedByKind(t, database, "graph_ties")
 	for pair := range pairs {
-		if counted[pair] == 0 {
-			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
+		if ties[pair] == 0 {
+			t.Errorf("graph_ties holds no %s edge to a %s", pair[0], pair[1])
 		}
 	}
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message", "component",
-		"session", "block", "ask_block", "comment_block", "message_block"} {
-		if counted[[2]string{"mentions", kind}] == 0 {
+	links := countedByKind(t, database, `(select kind, `+graphstore.FactKindSQL("to_kind", "to_id")+` to_kind from text_links) links`)
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "component",
+		"session", "block", "ask_block", "comment_block"} {
+		if links[[2]string{"mentions", kind}] == 0 {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}
 	}
+}
+
+func countedByKind(t *testing.T, database *store.Store, relation string) map[[2]string]int {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind, to_kind, count(*) from `+relation+` group by 1, 2`)
+	if err != nil {
+		t.Fatalf("group the rows of %s: %v", relation, err)
+	}
+	counted := map[[2]string]int{}
+	var kind, toKind string
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &toKind, &count}, func() error {
+		counted[[2]string{kind, toKind}] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("group the rows of %s: %v", relation, err)
+	}
+	return counted
 }
 
 // kept for one release: asks-arms
@@ -1771,7 +1790,7 @@ func leaveAsksUnmarked(t *testing.T, database *store.Store) {
 		})
 		return err
 	}); err != nil {
-		t.Fatalf("clear the node columns of the asks graph_edges' old arms read, and of their followers: %v", err)
+		t.Fatalf("clear the node columns of the asks graph_ties' old arms read, and of their followers: %v", err)
 	}
 	t.Cleanup(func() {
 		var asksBack, followersBack int64

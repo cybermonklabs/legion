@@ -39,6 +39,10 @@ var questionMapAccessOnlyTables = []string{
 	"projects",
 }
 
+var questionMapBaseOnlyTables = []string{
+	"messages",
+}
+
 type revQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -590,7 +594,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			execSQL(t, ctx, pool, "insert non-copied_from tuple", `
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('block', 'ACME-1/doc1b#copy1', 'mentions', 'ask', $1, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+				values ('block', 'ACME-1/doc1b#copy1', 'decided_by', 'ask', $1, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
 			`, uuid.NewString())
 		})
 		assertDelta(t, ctx, pool, nil, stay, func() {
@@ -1092,6 +1096,10 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	for _, name := range questionMapAccessOnlyTables {
 		accessOnly[name] = true
 	}
+	baseOnly := map[string]bool{}
+	for _, name := range questionMapBaseOnlyTables {
+		baseOnly[name] = true
+	}
 
 	for _, tbl := range slices.Sorted(maps.Keys(readTables)) {
 		if revSet[tbl] {
@@ -1102,13 +1110,18 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		}
 	}
 	for _, tbl := range slices.Sorted(maps.Keys(watchedTables)) {
-		if !readTables[tbl] && !accessOnly[tbl] {
-			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v", tbl, questionMapAccessOnlyTables)
+		if !readTables[tbl] && !accessOnly[tbl] && !baseOnly[tbl] {
+			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v or %v", tbl, questionMapAccessOnlyTables, questionMapBaseOnlyTables)
 		}
 	}
 	for _, tbl := range questionMapAccessOnlyTables {
 		if !watchedTables[tbl] {
 			t.Errorf("access-rule table %q carries no trigger that moves a question-map revision", tbl)
+		}
+	}
+	for _, tbl := range questionMapBaseOnlyTables {
+		if !watchedTables[tbl] {
+			t.Errorf("table %q, which a base build's map statements read, carries no trigger that moves a question-map revision", tbl)
 		}
 	}
 }

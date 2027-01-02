@@ -39,6 +39,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	direct       bool
 	piece        bool
 	uncutBlock   bool
 }
@@ -51,7 +52,7 @@ type resolvedNode struct {
 // (findingExcerpt).
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
-	case n.Kind == graphstore.KindLensBlock:
+	case isFinding(n.GraphNode):
 		return findingExcerpt(n.text, origins)
 	case n.uncutBlock:
 		return BlockExcerpt(n.text, origins)
@@ -59,6 +60,11 @@ func (n resolvedNode) name(origins text.Origins) string {
 		return n.text
 	}
 	return ItemExcerpt(n.text, origins)
+}
+
+// isFinding is whether node is a finding of a lens, which every answer calls a block and whose id names its lens.
+func isFinding(node model.GraphNode) bool {
+	return graphstore.AddressKind(node.Kind, node.ID) == graphstore.KindLensBlock
 }
 
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {
@@ -115,12 +121,12 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 		byKind[row.otherKind] = append(byKind[row.otherKind], row.otherID)
 	}
 	nodes := make(map[[2]string]resolvedNode, len(seen))
-	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx)}
+	read := &nodeRead{who: who, scopes: scopes, results: allowsResultNodes(ctx), successorOf: confirmedSuccessorsOf(ctx)}
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		load := registry[kind].load
 		if load == nil {
 			// A kind this build cannot address is a node a newer build added, read while both
-			// builds serve one graph_edges: its edges are omitted, as an edge whose other end no
+			// builds serve one graph_ties: its edges are omitted, as an edge whose other end no
 			// longer exists is. A kind the registry resolves no nodes of is omitted the same way.
 			continue
 		}
@@ -136,10 +142,11 @@ func queueNodes(ctx context.Context, who model.Actor, byRefKey bool, scopes node
 }
 
 type nodeRead struct {
-	who     model.Actor
-	scopes  nodeScopes
-	results bool
-	loads   []*nodeLoad
+	who         model.Actor
+	scopes      nodeScopes
+	results     bool
+	successorOf []string
+	loads       []*nodeLoad
 }
 
 type nodeLoad struct {
@@ -151,7 +158,7 @@ type nodeLoad struct {
 	identity  rowIdentity
 }
 
-type rowIdentity struct{ columns, node string }
+type rowIdentity struct{ columns, node, direct string }
 
 func rowIs(kind, columns string) rowIdentity {
 	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`}

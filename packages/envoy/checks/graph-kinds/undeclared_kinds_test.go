@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,18 +17,13 @@ import (
 )
 
 var listedKindMakers = map[string]string{
-	"SchemaLink(*linkKind) in internal/dispatch/refs/item_blocks.go, scanHeldItemBlockLinks":                  "the field of the installed block schema that a stored link of an item's block holds",
-	"SchemaLink(attribute.Name) in internal/dispatch/refs/decision_nodes.go, writtenTies":                     "the field of the installed block schema that a decision of the version holds",
-	"SchemaLink(field) in internal/dispatch/refs/block_nodes.go, blockPublications":                           "the field of the installed block schema that a stored publication holds",
-	"SchemaLink(field) in internal/dispatch/refs/blocks.go, storedLinks":                                      "the field of the installed block schema that a stored link of a document holds",
-	"SchemaLink(pointer.Attribute) in internal/dispatch/docs/reference_excerpts.go, blockPointers":            "the field of the installed block schema that a block of the version holds",
-	"SchemaLink(row.kind) in internal/dispatch/graphcensus/backfill_block_refs.go, writeBlockRefBatch":        "the field of the installed block schema that a stored block reference holds",
-	"WithdrawnLink(link.kind) in internal/dispatch/refs/held_document_blocks.go, unheldLinks":                 "the kind of the stored link that no block holds",
-	"WithdrawnLink(link.kind.String()) in internal/dispatch/refs/block_nodes.go, BlockIndexing.planBlockRefs": "the kind of the stored link that the version no longer holds",
-	"WithdrawnLink(link.kind.String()) in internal/dispatch/refs/block_nodes.go, BlockIndexing.rehome":        "the kind of the stored link that moves to another node",
-	"WithdrawnLink(name) in internal/dispatch/graphstore/read.go, scanTuples":                                 "the kind of a stored link, which a write of the link that was read withdraws",
-	"storedType(kind, supertag) in internal/dispatch/graphstore/read.go, StoredTypes":                         "the type of a stored node",
-	"storedType(kind, supertag) in internal/dispatch/graphstore/read.go, scanNode":                            "the type of a stored node",
+	"SchemaLink(*linkKind) in internal/dispatch/refs/item_blocks.go, scanHeldItemBlockLinks":       "the field of the installed block schema that a stored link of an item's block holds",
+	"SchemaLink(attribute.Name) in internal/dispatch/refs/decision_nodes.go, writtenTies":          "the field of the installed block schema that a decision of the version holds",
+	"SchemaLink(kind) in internal/dispatch/refs/blocks.go, storedLinks":                            "the field of the installed block schema that a stored link of a document holds",
+	"SchemaLink(pointer.Attribute) in internal/dispatch/docs/reference_excerpts.go, blockPointers": "the field of the installed block schema that a block of the version holds",
+	"WithdrawnLink(name) in internal/dispatch/graphstore/read.go, scanTuples":                      "the kind of a stored link, which a write of the link that was read withdraws",
+	"storedType(kind, supertag) in internal/dispatch/graphstore/read.go, StoredTypes":              "the type of a stored node",
+	"storedType(kind, supertag) in internal/dispatch/graphstore/read.go, scanNode":                 "the type of a stored node",
 }
 
 const (
@@ -42,34 +38,35 @@ var (
 )
 
 func TestEachCallerThatNamesAnUndeclaredKindIsListed(t *testing.T) {
-	root := filepath.Join("..", "..")
 	makers := map[string]int{}
-	err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		name, err := filepath.Rel(root, file)
-		if err != nil {
-			return err
-		}
-		name = filepath.ToSlash(name)
-		if entry.IsDir() && (name == graphstoreDir+"graphseedtest" || entry.Name() == "node_modules") {
-			return filepath.SkipDir
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
+		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			name, err := filepath.Rel(root, file)
+			if err != nil {
+				return err
+			}
+			name = path.Join(below, filepath.ToSlash(name))
+			if entry.IsDir() && (name == graphstoreDir+"graphseedtest" || entry.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			source, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			for _, maker := range kindMakers(t, name, source) {
+				makers[maker]++
+			}
 			return nil
-		}
-		source, err := os.ReadFile(file)
+		})
 		if err != nil {
-			return err
+			t.Fatalf("read the Go files of %s: %v", root, err)
 		}
-		for _, maker := range kindMakers(t, name, source) {
-			makers[maker]++
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("read the Go files of packages/envoy: %v", err)
 	}
 	for _, maker := range slices.Sorted(maps.Keys(makers)) {
 		if listedKindMakers[maker] == "" {

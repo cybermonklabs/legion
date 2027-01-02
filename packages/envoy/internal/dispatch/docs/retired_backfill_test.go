@@ -20,7 +20,7 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	t.Parallel()
 	database, service := blockIndexService(t)
 	document := preStoreDocument(t, database, service, "retiring-blocks")
-	blocks, _ := rowsNamingNoNode(t, database, document)
+	blocks := blocksNamingNoNode(t, database, document)
 	if blocks == 0 {
 		t.Fatalf("the document holds no block row naming no node, so the block batch has nothing of it to write and this test proves nothing")
 	}
@@ -34,7 +34,7 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 		t.Fatalf("backfill the store across the retirement of %s: %v", document, err)
 	}
 
-	if naming, _ := rowsNamingNoNode(t, database, document); naming != blocks {
+	if naming := blocksNamingNoNode(t, database, document); naming != blocks {
 		t.Errorf("%d of the retired document's %d block rows name no node after the backfill, want all %d left as they stood",
 			naming, blocks, blocks)
 	}
@@ -53,58 +53,13 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	}
 }
 
-func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, service := blockIndexService(t)
-	const slug = "retiring-links"
-	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
-	settle(t, database, document)
-	drainBlockIndex(t, service, slug)
-	cleared, err := database.Pool.Exec(ctx, `update block_refs set node_kind = null, node_address = null where artifact_id = $1`, document)
-	if err != nil {
-		t.Fatalf("leave the document's block references naming no node, as a release before the store wrote them: %v", err)
-	}
-	links := cleared.RowsAffected()
-	if links == 0 {
-		t.Fatalf("the document holds no block reference, so the block-reference batch has nothing of it to write and this test proves nothing")
-	}
-	if naming, _ := rowsNamingNoNode(t, database, document); naming != 0 {
-		t.Fatalf("%d of the document's block rows name no node, want none: the block batch would reach the document first", naming)
-	}
-	if row := blockRowOf(t, database, document); row.marked || row.version == nil || !row.standsAt(*row.version) {
-		t.Fatalf("the document's block index row is %s, want it at its version and unmarked: the stale mark would reach the document first", row)
-	}
-	before := highestTuple(t, database)
-
-	report, err := runAcrossARetirement(t, database, document, "the backfill", "the backfill's batch",
-		func(ctx context.Context, call *store.Store) (graphcensus.BackfillReport, error) {
-			return graphcensus.Backfill(ctx, call, io.Discard)
-		})
-	if err != nil {
-		t.Fatalf("backfill the store across the retirement of %s: %v", document, err)
-	}
-
-	if _, naming := rowsNamingNoNode(t, database, document); int64(naming) != links {
-		t.Errorf("%d of the retired document's %d block references name no node after the backfill, want all %d left as they stood",
-			naming, links, links)
-	}
-	if appended := tuplesSince(t, database, document, before); appended != 0 {
-		t.Errorf("the backfill appended %d tuples out of the retired document's blocks, want none", appended)
-	}
-	done := backfilledKind(t, report, "block_ref")
-	if done.Rows != 0 || done.Tuples != 0 || done.Skipped != 0 || done.Remaining != 0 || !done.Complete {
-		t.Errorf("the backfill reports %#v for the block references, want nothing written, nothing skipped, nothing remaining and the kind complete", done)
-	}
-}
-
 func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	document := preStoreDocument(t, database, service, "retired")
-	if blocks, links := rowsNamingNoNode(t, database, document); blocks == 0 || links == 0 {
-		t.Fatalf("the document holds %d block rows and %d block references naming no node, want some of each: this test would prove nothing", blocks, links)
+	if blocks, links := blocksNamingNoNode(t, database, document), countBlockLinks(t, database, document); blocks == 0 || links == 0 {
+		t.Fatalf("the document holds %d block rows naming no node and %d links of its blocks, want some of each: this test would prove nothing", blocks, links)
 	}
 	retireCommitted(t, database, document)
 	before := retiredDocumentFingerprints(t, database, document)
@@ -115,12 +70,9 @@ func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *te
 	}
 
 	requireRetiredDocumentRowsStood(t, database, document, "the backfill", before)
-	for _, kind := range []string{refs.BlockNodeKind, "block_ref"} {
-		done := backfilledKind(t, report, kind)
-		if done.Rows != 0 || done.Tuples != 0 || done.Skipped != 0 || done.Owed != 0 || done.Remaining != 0 || !done.Complete {
-			t.Errorf("the backfill reports %#v for the kind %s, want nothing written, skipped or marked, nothing remaining and the kind complete",
-				done, kind)
-		}
+	done := backfilledKind(t, report, refs.BlockNodeKind)
+	if done.Rows != 0 || done.Tuples != 0 || done.Skipped != 0 || done.Owed != 0 || done.Remaining != 0 || !done.Complete {
+		t.Errorf("the backfill reports %#v for the blocks, want nothing written, skipped or marked, nothing remaining and the kind complete", done)
 	}
 }
 
@@ -239,16 +191,10 @@ func storeOwedAt(t *testing.T, database *store.Store, document string) string {
 
 type documentRows struct{ table, where string }
 
-var (
-	documentBlockRefRows = documentRows{"block_refs", `artifact_id = $1::uuid`}
-	documentRefRows      = documentRows{"refs", `from_kind = 'artifact' and from_id = $1::text`}
-)
-
 var retiredDocumentRows = []documentRows{
 	{"document_blocks", `artifact_id = $1::uuid`},
-	documentBlockRefRows,
 	{"document_block_texts", `artifact_id = $1::uuid`},
-	documentRefRows,
+	documentLinkRows,
 }
 
 func retiredDocumentFingerprints(t *testing.T, database *store.Store, document string) []string {

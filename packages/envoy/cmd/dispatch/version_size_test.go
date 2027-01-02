@@ -448,6 +448,7 @@ func (r *versionSizeRig) awaitVersion(t *testing.T, artifactID string, number in
 // order of their events, so the await after the last write covers each of them.
 func (r *versionSizeRig) settle(t *testing.T, artifactID string, number int) {
 	t.Helper()
+	storetest.MakeVersionWords(t, r.database)
 	r.awaitVersion(t, artifactID, number)
 	if _, err := r.database.Pool.Exec(t.Context(), "vacuum "+strings.Join(r.relations, ", ")); err != nil {
 		t.Fatalf("vacuum %s: %v", strings.Join(r.relations, ", "), err)

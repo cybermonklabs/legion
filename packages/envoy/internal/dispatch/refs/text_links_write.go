@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -79,9 +80,14 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 	`, kind, id, blockIDs, kinds, toKinds, toIDs, createdAts, sourceSeqs, sourceEvents, version, inherits)
 }
 
-const isHeldByTheText = `h.from_kind = $1 and h.from_id = $2::uuid and h.to_kind = %[1]s.to_kind and h.to_id = (%[1]s.to_id collate "C")`
+// isHeldByTheText finds the links of the text to one target through the index text_links_to. The planner takes a
+// comparison of rows for one of their first column alone, so the index that begins with the text looks worse. The offset
+// keeps the lookup out of a join, whose plan for a short text would read every link of a long one for each target.
+const isHeldByTheText = `h.to_kind = %[1]s.to_kind and h.to_id = (%[1]s.to_id collate "C")
+				and (h.from_kind, h.from_id) >= ($1, $2::uuid) and (h.from_kind, h.from_id) <= ($1, $2::uuid) offset 0`
 
 // settleWholeTextLinksStatement leaves one row with no block for each target that the text names and no block of it does.
+// A target of a kind that this build does not know stays, because a newer build wrote it.
 var settleWholeTextLinksStatement = `
 		with p as materialized (
 			select named.* from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
@@ -89,6 +95,7 @@ var settleWholeTextLinksStatement = `
 		gone as (
 			delete from text_links r
 			where r.from_kind = $1 and r.from_id = $2::uuid and r.block_id = '' and r.kind = 'mentions'
+			  and ` + graphstore.FactKindSQL("r.to_kind", "r.to_id") + ` = any($6)
 			  and ((r.to_kind, r.to_id) not in (select to_kind, to_id from p)
 			       or exists (select from text_links h where h.block_id <> '' and ` + fmt.Sprintf(isHeldByTheText, "r") + `))
 		)
@@ -128,10 +135,12 @@ func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []bloc
 const isLinkOfTheQuestion = `(h.block_id = '' or exists (
 				select from ask_blocks q where q.ask_id = $2::uuid and q.block_id = h.block_id and q.type = '` + AskQuestionPart + `'))`
 
+var heldTargetKind = graphstore.FactKindSQL("h.to_kind", "h.to_id")
+
 // heldTargetsStatement reads what the text itself links to. The links of a question's options and answer are not among
 // them, because its own references are planned from the question alone.
-const heldTargetsStatement = `
-		select distinct h.to_kind, h.to_id from text_links_held($1, $2::uuid) h
-		where h.to_kind = any($3) and ($1 <> 'ask' or ` + isLinkOfTheQuestion + `)
-		order by h.to_kind, h.to_id
+var heldTargetsStatement = `
+		select distinct ` + heldTargetKind + ` as to_kind, h.to_id from text_links_held($1, $2::uuid) h
+		where ` + heldTargetKind + ` = any($3) and ($1 <> 'ask' or ` + isLinkOfTheQuestion + `)
+		order by to_kind, h.to_id
 	`

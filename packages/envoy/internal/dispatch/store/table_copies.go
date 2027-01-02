@@ -25,9 +25,9 @@ type TableCopy struct {
 }
 
 var (
-	// ErrTableCopyGone says that table_copies has no row of a copy: no migration started it, or the
-	// release that ended it took the row away. Its job has nothing to do.
-	ErrTableCopyGone = errors.New("table_copies holds no row of that copy")
+	// ErrTableCopyGone says that a copy has ended for good, or that no migration started it. Its job has
+	// nothing to do.
+	ErrTableCopyGone = errors.New("table_copies holds no row of that copy, or the copy has ended")
 	// ErrTableCopyHeld says that another transaction holds the row of a copy.
 	ErrTableCopyHeld = errors.New("another process runs a step of that copy")
 	// ErrTableCopyHeldTooLong says that the copy of one text took longer than a save may wait for it.
@@ -39,10 +39,14 @@ var (
 // for a save that marks an item in table_copy_open, whose foreign key checks this row.
 func HoldTableCopy(ctx context.Context, tx pgx.Tx, name string) (TableCopy, error) {
 	held := TableCopy{Name: name}
+	var ended bool
 	err := tx.QueryRow(ctx, `
-		select place, copy_started_at, copied_at, compare_started_at, compared_at, proved_at, counts
+		select place, copy_started_at, copied_at, compare_started_at, compared_at, proved_at, counts, ended_at is not null
 		from public.table_copies where copy = $1 for no key update skip locked`, name).Scan(
-		&held.Place, &held.CopyStartedAt, &held.CopiedAt, &held.CompareStartedAt, &held.ComparedAt, &held.ProvedAt, &held.Counts)
+		&held.Place, &held.CopyStartedAt, &held.CopiedAt, &held.CompareStartedAt, &held.ComparedAt, &held.ProvedAt, &held.Counts, &ended)
+	if err == nil && ended {
+		err = ErrTableCopyGone
+	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		if err != nil {
 			err = fmt.Errorf("hold the copy %s: %w", name, err)
@@ -85,13 +89,15 @@ type OpenTableCopyItem struct {
 	Detail string `json:"detail"`
 }
 
+func (i OpenTableCopyItem) text() string { return i.Kind + " " + i.ID }
+
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
 // PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
-// same reason takes the new detail, and one that stands there for another reason stays as it is. The
-// triggers of a copy write the table themselves.
+// same reason takes the new detail, and one that stands there for another reason stays as it is. Triggers
+// that mark an item write the table themselves.
 //
-// A transaction that does not hold the lock that a save of the items takes marks one item, and holds
-// nothing that a save can wait for. An insert waits for the mark that a save has not committed yet, so a
+// Beside such triggers, a transaction that does not hold the lock that a save of the items takes marks
+// one item, and holds nothing that a save can wait for. An insert waits for the mark that a save has not committed yet, so a
 // transaction that holds another mark by then can deadlock with that save, and PostgreSQL may end the
 // save.
 func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []OpenTableCopyItem) error {
@@ -104,8 +110,7 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 		insert into public.table_copy_open as held (copy, kind, id, why, detail)
 		select $1, item.kind, item.id, item.why, item.detail
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as item(kind, id, why, detail)
-		on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-			where held.why = excluded.why`,
+		on conflict (copy, kind, id) do update set detail = excluded.detail, at = excluded.at where held.why = excluded.why`,
 		name, kinds, ids, whys, details); err != nil {
 		return fmt.Errorf("mark items of the copy %s as open: %w", name, err)
 	}
@@ -113,7 +118,7 @@ func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []Open
 }
 
 // ClearTableCopyOpen takes each item of the copy name out of table_copy_open that stands there for the
-// reason why. It is for a copy that no save reads or writes meanwhile. Beside saves no reason is safe: an
+// reason why. It is for a copy whose triggers mark no item. Beside triggers that do, no reason is safe: an
 // item that a save could not copy a moment ago then stands nowhere, and no job does it again. That holds
 // for TableCopyDiffers too, since such a save leaves the mark of an item that differs as it is.
 func ClearTableCopyOpen(ctx context.Context, tx pgx.Tx, name, why string) error {

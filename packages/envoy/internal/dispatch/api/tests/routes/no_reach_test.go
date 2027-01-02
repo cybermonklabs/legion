@@ -690,37 +690,34 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
+		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0),
+			('issue', $1, 'issue', 'project', 'live', now(), '{}'::jsonb, 0)
+		on conflict do nothing`, issue.Key); err != nil {
 		t.Fatalf("write a node of an unknown kind: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values
-			('telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1),
-			('issue', $1, 'mentions', 'telepathy', 'a-kind-no-build-knows')`, issue.Key); err != nil {
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('telepathy', 'a-kind-no-build-knows', 'changed_by_run', 'issue', $1, now(), '{}'::jsonb, 0, true),
+			('issue', $1, 'changed_by_run', 'telepathy', 'a-kind-no-build-knows', now(), '{}'::jsonb, 0, true)`, issue.Key); err != nil {
 		t.Fatalf("write the edges of an unknown kind: %v", err)
 	}
 	var listed int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges
+		select count(*) from graph_ties
 		where (from_kind = 'telepathy' and to_kind = 'issue' and to_id = $1)
 		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'telepathy')`, issue.Key).Scan(&listed); err != nil {
-		t.Fatalf("read the unknown kind's edges out of graph_edges: %v", err)
+		t.Fatalf("read the unknown kind's edges out of graph_ties: %v", err)
 	}
 	if listed != 2 {
-		t.Fatalf("graph_edges holds %d of the two edges of the unknown kind, so the read below never meets them", listed)
+		t.Fatalf("graph_ties holds %d of the two edges of the unknown kind, so the read below never meets them", listed)
 	}
 	if after := read("beside an unknown kind"); after != now {
 		t.Fatalf("the unknown kind changed the read:\n before %v\n after  %v", now, after)
 	}
 
-	other := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "TEST", "title": "An issue this build addresses", "spec": "Other.\n"}, "alice"))
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('issue', $1, 'mentions', 'issue', $2)`,
-		other.Key, issue.Key); err != nil {
-		t.Fatalf("write an edge of a known kind: %v", err)
-	}
+	apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An issue this build addresses", "spec": "See " + address + ".\n"}, "alice"))
 	if known := read("beside a known kind"); known[0] == now[0] {
-		t.Fatalf("an edge from an issue this build addresses left the read unchanged, so the comparison above read nothing the refs table holds:\n %s", known[0])
+		t.Fatalf("the spec of an issue this build addresses cites the issue and left the read unchanged, so the comparison above proves nothing:\n %s", known[0])
 	}
 }

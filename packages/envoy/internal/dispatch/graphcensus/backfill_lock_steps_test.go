@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"testing"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 )
 
 func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
-	t.Run("writeBlockRefBatch takes the owner row, the fence, its block_refs rows, then the tuple append, and no node row", requireTheBlockRefBatchLockOrder)
 	t.Run("writeCommentBatch takes its comments' owner rows, then every node row ascending, then the tuple append and the comments rows", requireTheCommentBatchLockOrder)
 	t.Run("writeRoleBatch takes no owner row, then its node rows ascending and the part_of tuple", requireTheRoleBatchLockOrder)
 	t.Run("writeSessionBatch takes no owner row, then its node rows ascending", requireTheSessionBatchLockOrder)
@@ -30,70 +28,6 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
 	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
 	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
-}
-
-func requireTheBlockRefBatchLockOrder(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := seedPreStoreDocument(t, database, "only")
-	block := document.refKey + "#only"
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the block before its reference exists: %v", err)
-	}
-	const sourceSeq int64 = 9500001
-	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq)
-		values ($1::uuid, 'only', $2, 'issue', 'CORE-1', 'mentions', 1, $3)
-	`, document.artifactID, block, sourceSeq); err != nil {
-		t.Fatalf("write the block's reference to CORE-1: %v", err)
-	}
-
-	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
-		Name: "issue CORE-1's owner lock", Step: lockstep.StepOwner, Taken: true,
-		Statement: lockstep.OwnerLockStatement,
-		Unlocked:  []string{"document_block_versions", "block_refs", "graph_nodes", "graph_tuples"},
-	}, store.IssueOwner("CORE-1"))
-	fence := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: "the document's document_block_versions row", Step: lockstep.StepFence, Taken: true,
-		Statement: "select 1 from document_block_versions where artifact_id = $1 for no key update",
-		Unlocked:  []string{"block_refs", "graph_nodes", "graph_tuples"},
-	}, `select 1 from document_block_versions where artifact_id = $1::uuid for update`, document.artifactID)
-	row := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: "the block_refs row", Step: lockstep.StepHeld, Taken: true,
-		Statement: "select r.artifact_id::text, r.block_id, r.kind, r.to_kind, r.to_id from block_refs r",
-	}, `select 1 from block_refs where artifact_id = $1::uuid and block_id = 'only' for no key update`, document.artifactID)
-	tuple := holdWrite(t, database, &lockstep.Hold{
-		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true,
-		Statement: "insert into graph_tuples (",
-	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
-		At: time.Now(), Who: backfillActor, SourceEvent: sourceSeq, Asserted: true,
-	}})
-	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode},
-		`select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, refs.BlockNodeKind, block)
-	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
-		`select 1 from projects where key = $1 for update`, "CORE")
-
-	report := followTheBackfill(t, database, "writeBlockRefBatch", []*lockstep.Hold{owner, fence, row, tuple, node, project})
-
-	var nodeKind, nodeAddress *string
-	var tuples int64
-	if err := database.Pool.QueryRow(ctx, `
-		select r.node_kind, r.node_address,
-		       (select count(*) from graph_tuples
-		        where from_kind = $2 and from_id = $3 and kind = 'mentions' and to_kind = 'issue'
-		          and to_id = 'CORE-1' and source_event = $4 and asserted)
-		from block_refs r where r.artifact_id = $1::uuid and r.block_id = 'only'
-	`, document.artifactID, refs.BlockNodeKind, block, sourceSeq).Scan(&nodeKind, &nodeAddress, &tuples); err != nil {
-		t.Fatalf("read the block reference back: %v", err)
-	}
-	if nodeKind == nil || *nodeKind != refs.BlockNodeKind || nodeAddress == nil || *nodeAddress != block || tuples != 1 {
-		t.Errorf("the block reference names (%v, %v) and has %d mentions tuple(s), want (%s, %s) and one: the run the test followed is not one that committed",
-			nodeKind, nodeAddress, tuples, refs.BlockNodeKind, block)
-	}
-	if done := reportedKind(t, report, "block_ref"); done.Rows != 1 || done.Tuples != 1 || !done.Complete {
-		t.Errorf("the backfill reports %#v for block references, want 1 row, 1 tuple and the cutover complete", done)
-	}
 }
 
 func requireTheCommentBatchLockOrder(t *testing.T) {

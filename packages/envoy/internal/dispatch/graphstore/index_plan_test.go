@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -290,7 +291,7 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	record("CurrentIn")
 	// graph_tuples_current_in keys the far end with the near end after it, for the graph's own
 	// reads into a node, and its predicate leaves this read out: it lists the kinds of node it ends
-	// at and graph_edges' own tests of kinds as literals, and this read binds the node's kind and
+	// at and graph_ties' own tests of kinds as literals, and this read binds the node's kind and
 	// names no kind of tuple or from_kind, so the planner cannot prove it. The read into a node walks
 	// this one.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
@@ -591,10 +592,10 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 		sql  string
 	}{
 		{
-			// Blocks citing issues: the outbound relation a current read answers.
+			// Blocks tied to issues: the outbound relation a current read answers.
 			name: "outbound relations",
 			rows: seedOutboundRelations,
-			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
+			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'decided_by', 'issue', 'GRAPH-' || (n % 3 + 1),
 				` + at + `, ` + who + `, 1000000 + n, true from generate_series(0, $1::bigint) as n`,
 		},
 		{
@@ -626,7 +627,7 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// must answer as absent rather than as ended.
 			name: "retractions",
 			rows: seedRetractions,
-			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
+			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'decided_by', 'issue', 'GRAPH-' || (n % 3 + 1),
 				timestamptz '2026-02-01 00:00:00Z' + (n || ' seconds')::interval, ` + who + `, 5000000 + n, false
 				from generate_series(0, $1::bigint) as n`,
 		},
@@ -634,7 +635,7 @@ func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// The same relation stated again afterwards, so the newest word on it asserts.
 			name: "re-assertions",
 			rows: seedReassertions,
-			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'mentions', 'issue', 'GRAPH-' || (n % 3 + 1),
+			sql: insert + `select 'block', 'GRAPH/seed#b' || (n / 3 + 1), 'decided_by', 'issue', 'GRAPH-' || (n % 3 + 1),
 				timestamptz '2026-03-01 00:00:00Z' + (n || ' seconds')::interval, ` + who + `, 6000000 + n, true
 				from generate_series(0, $1::bigint) as n`,
 		},
@@ -672,7 +673,7 @@ func kindArray(kinds []string) string {
 // The probe node's own attribute and relation.
 const (
 	probeAttribute = "text"
-	probeRelation  = "mentions"
+	probeRelation  = "decided_by"
 )
 
 // probeStart is the probe's first write; every probe tuple is written at an offset from it, and
@@ -703,7 +704,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 					ToID: "the probe as first written", At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
 				{FromKind: probeKind, FromID: probeID, Kind: LinkPartOf, ToKind: "artifact", ToID: "GRAPH/plan",
 					At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
-				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-9",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkKind{name: probeRelation}, ToKind: "issue", ToID: "GRAPH-9",
 					At: start, Who: alice, SourceEvent: 9000001, Asserted: true},
 			},
 		},
@@ -714,7 +715,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 				{FromKind: probeKind, FromID: probeID, Attribute: probeAttribute, ToKind: KindValue,
 					ToID: "the probe after Bob rewrote it", At: start.Add(2 * time.Hour), Who: bob,
 					SourceEvent: 9000002, Asserted: true},
-				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-9",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkKind{name: probeRelation}, ToKind: "issue", ToID: "GRAPH-9",
 					At: start.Add(2 * time.Hour), Who: bob, SourceEvent: 9000002, Asserted: false},
 			},
 		},
@@ -722,7 +723,7 @@ func writeProbeTuples(t *testing.T, ctx context.Context, pool *store.Pool) {
 			// Written after the two above and timed before them.
 			event: 9000003,
 			tuples: []Tuple{
-				{FromKind: probeKind, FromID: probeID, Kind: LinkMentions, ToKind: "issue", ToID: "GRAPH-8",
+				{FromKind: probeKind, FromID: probeID, Kind: LinkKind{name: probeRelation}, ToKind: "issue", ToID: "GRAPH-8",
 					At: start.Add(-time.Hour), Who: alice, SourceEvent: 9000003, Asserted: true},
 			},
 		},
@@ -1158,6 +1159,7 @@ var graphTupleReadIndexes = []string{
 type requiredGraphIndex struct {
 	name, table, keys, predicate string
 	unique                       bool
+	method                       string
 }
 
 // requiredGraphIndexes are the four read indexes of graph_tuples, its two partial repeat keys, which
@@ -1233,12 +1235,16 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_unlike_absent", table: "graph_nodes",
 		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
+	{
+		name: "graph_nodes_plan_attributes", table: "graph_nodes", method: "gin",
+		keys: "attributes jsonb_path_ops", predicate: "kind = 'plan'",
+	},
 }
 
 // laterGraphTuplesIndexes are the indexes of graph_tuples beside requiredGraphIndexes: the two sets
 // are the whole of that table's indexes, and the catalog check refuses any other
 // (requireIndexSetInTheCatalog). graph_tuples_current_in is the index the two tuple arms of
-// graph_edges read the tuples into one node through, as an in-direction edge read sends it (api's
+// graph_ties read the tuples into one node through, as an in-direction edge read sends it (api's
 // TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex). Its predicate is
 // the list of the kinds of node the graph resolves and tests of kinds that each tuple those arms
 // read passes, which the edge read's own text proves and a read that names none of those tests or
@@ -1284,6 +1290,24 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 			"or (to_kind <> 'value' " +
 			"and ((from_kind = 'requirement' and kind in ('of_issue', 'part_of')) " +
 			"or (from_kind = 'check' and kind in ('of_issue', 'part_of', 'serves'))))",
+	},
+	{
+		name: "graph_tuples_priority_in", table: "graph_tuples",
+		keys: "to_kind, to_id, kind, from_kind, from_id, seq desc", predicate: "to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_advances", table: "graph_tuples",
+		keys: "from_kind, kind, to_kind, from_id, to_id, seq desc", predicate: "kind = 'advances' and to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_moved_links", table: "graph_tuples",
+		keys:      "from_kind, from_id, kind, to_kind, to_id, seq desc",
+		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
+	},
+	{
+		name: "graph_tuples_moved_links_in", table: "graph_tuples",
+		keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc",
+		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
 	},
 	{
 		name: repeatIndex, table: "graph_tuples", unique: true,
@@ -1451,7 +1475,7 @@ func deparsedIndex(t *testing.T, ctx context.Context, pool *store.Pool, index re
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
 		`create temporary table index_probe (like ` + index.table + `) on commit drop`,
-		`create index index_probe_index on index_probe (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
+		`create index index_probe_index on index_probe using ` + cmp.Or(index.method, "btree") + ` (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

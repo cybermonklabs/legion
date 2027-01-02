@@ -552,41 +552,6 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	}
 }
 
-// ExcerptsOwedByRow answers whether a live process's build reads a document's owed excerpts from
-// its refs rows alone: one that registers no row in server_process_excerpts_owed_by_document. A
-// process of this build, which writes that row in admit, leaves it false, and so does a row of an
-// earlier build whose heartbeat has lapsed; a live row of an earlier build makes it true.
-//
-// Negative control: with selectExcerptsOwedByRow omitting the not-exists check, this build's own
-// live process makes it true; with it reading no heartbeat window, the lapsed row makes it true.
-func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	registration, err := Register(ctx, database.Pool, Instance{
-		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
-	}, nil)
-	if err != nil {
-		t.Fatalf("register a process of this build: %v", err)
-	}
-	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
-	requireByRow := func(fleet string, want bool) {
-		t.Helper()
-		byRow, err := ExcerptsOwedByRow(ctx, database.Pool)
-		if err != nil {
-			t.Fatalf("read whether %s owes excerpts by row: %v", fleet, err)
-		}
-		if byRow != want {
-			t.Errorf("ExcerptsOwedByRow with %s = %t, want %t", fleet, byRow, want)
-		}
-	}
-	requireByRow("a process of this build alone", false)
-	insertEarlierBuildProcess(t, database, time.Hour)
-	requireByRow("a process of this build and a lapsed row of the release before", false)
-	insertEarlierBuildProcess(t, database, 0)
-	requireByRow("a live row of the release before as well", true)
-}
-
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
 // live, one 16 seconds before it is not, whatever this process's clock says.
 //

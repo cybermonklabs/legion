@@ -37,7 +37,7 @@ type batchedDocument struct {
 	id       string
 
 	versions []heldVersion
-	// positions and dates are those that refs held for each cited issue at some moment.
+	// positions and dates are those that the whole text held for each cited issue at some moment.
 	positions map[string][]int64
 	dates     map[string][]time.Time
 
@@ -106,10 +106,11 @@ func (d *batchedDocument) look(t *testing.T) bool {
 		t.Fatalf("read the newest version: %v", err)
 	}
 	rows, err := d.database.Pool.Query(ctx, `
-		select to_id, source_seq, created_at from refs where from_kind = 'artifact' and from_id = $1 and source_seq is not null
+		select to_id, source_seq, created_at from text_links
+		where from_kind = 'artifact' and from_id = $1 and block_id = '' and source_seq is not null
 	`, d.id)
 	if err != nil {
-		t.Fatalf("read the document's references: %v", err)
+		t.Fatalf("read the links of the whole text: %v", err)
 	}
 	var cited string
 	var position int64
@@ -119,7 +120,7 @@ func (d *batchedDocument) look(t *testing.T) bool {
 		d.dates[cited] = append(d.dates[cited], at)
 		return nil
 	}); err != nil {
-		t.Fatalf("read the document's references: %v", err)
+		t.Fatalf("read the links of the whole text: %v", err)
 	}
 	if len(d.versions) > 0 && d.newest().number == version.number {
 		return false
@@ -200,7 +201,7 @@ func (d *batchedDocument) requireIndexOfOnePass(t *testing.T, what string, edite
 
 // requireDates takes a row of a block that the batches dated otherwise than one pass does only where the version that
 // it names came after the last one indexed before, and held the row's text in any of its blocks; and the date of a link
-// only where refs held it for its target, or a version that holds the link has it.
+// only where the whole text held it for its target, or a version that holds the link has it.
 func (d *batchedDocument) requireDates(t *testing.T, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -240,7 +241,7 @@ func (d *batchedDocument) requireDates(t *testing.T, what string) {
 		t.Fatalf("read the dates of the blocks: %v", err)
 	}
 
-	rows, err = d.database.Pool.Query(ctx, `select block_id, to_id, created_at from kept_batches_block_refs`)
+	rows, err = d.database.Pool.Query(ctx, `select block_id, to_id, created_at from kept_batches_text_links where block_id <> ''`)
 	if err != nil {
 		t.Fatalf("read the dates of the links: %v", err)
 	}
@@ -249,7 +250,7 @@ func (d *batchedDocument) requireDates(t *testing.T, what string) {
 		if !slices.ContainsFunc(d.dates[cited], at.Equal) && !slices.ContainsFunc(d.versions, func(version heldVersion) bool {
 			return version.at.Equal(at) && strings.Contains(version.blocks[block], cited)
 		}) {
-			t.Errorf("%s: the link of block %s to %s is dated %s, which is neither the date of the reference nor that of a version which holds the link",
+			t.Errorf("%s: the link of block %s to %s is dated %s, which is neither the date of the whole text's link nor that of a version which holds the link",
 				what, block, cited, at)
 		}
 		return nil
@@ -258,34 +259,32 @@ func (d *batchedDocument) requireDates(t *testing.T, what string) {
 	}
 }
 
+// requirePositions takes the position of a link only where it is the event of a pass, the link had it before the
+// batches, the whole text held it for the target, or it is the event of the version whose write indexed the link.
 func (d *batchedDocument) requirePositions(t *testing.T, what string) {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := d.database.Pool.Query(ctx, `
 		select r.block_id, r.to_id, r.source_seq,
-		       exists (select 1 from events e where e.id = r.source_seq and e.type = 'references.published' and e.payload->>'artifact_id' = $1)
-		       or exists (select 1 from kept_before_block_refs b where (b.block_id, b.to_id, b.source_seq) = (r.block_id, r.to_id, r.source_seq)),
-		       r.node_address is null or r.source_seq is not distinct from (
-		           select t.legacy_source_seq from kept_batches_graph_tuples t
-		           where t.from_kind = r.node_kind and t.from_id = r.node_address and t.kind = r.kind and t.to_kind = r.to_kind and t.to_id = r.to_id
-		           order by t.seq desc limit 1)
-		from kept_batches_block_refs r
+		       exists (select 1 from events e where e.id = r.source_seq and e.payload->>'artifact_id' = $1
+		               and (e.type = 'references.published'
+		                    or e.type = 'artifact.version' and e.payload->'version'->>'number' = r.created_version::text))
+		       or exists (select 1 from kept_before_text_links b where (b.block_id, b.to_id, b.source_seq) = (r.block_id, r.to_id, r.source_seq))
+		from kept_batches_text_links r where r.block_id <> ''
 	`, d.id)
 	if err != nil {
 		t.Fatalf("read the positions of the links: %v", err)
 	}
 	var block, cited string
 	var position *int64
-	var published, stated bool
-	if _, err := pgx.ForEachRow(rows, []any{&block, &cited, &position, &published, &stated}, func() error {
+	var published bool
+	if _, err := pgx.ForEachRow(rows, []any{&block, &cited, &position, &published}, func() error {
 		switch {
 		case position == nil:
 			t.Errorf("%s: the link of block %s to %s has no position", what, block, cited)
 		case !published && !slices.Contains(d.positions[cited], *position):
-			t.Errorf("%s: the link of block %s to %s has the position %d, which is no event of a pass and which refs never held for it (%v)",
+			t.Errorf("%s: the link of block %s to %s has the position %d, which is no event of a pass and which the whole text never held for it (%v)",
 				what, block, cited, *position, d.positions[cited])
-		case !stated:
-			t.Errorf("%s: the link of block %s to %s has the position %d, and its newest tuple another one", what, block, cited, *position)
 		}
 		return nil
 	}); err != nil {
@@ -685,7 +684,7 @@ func TestEachBatchPublishesItsOwnEventAfterItsCommit(t *testing.T) {
 	d.between = func() error {
 		event := testwait.Receive(t, "the event of the batch", published)
 		var links int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1 and source_seq = $2`, d.id, event.ID).Scan(&links); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and source_seq = $2`, d.id, event.ID).Scan(&links); err != nil {
 			t.Fatalf("count the links at the event: %v", err)
 		}
 		if event.Type != "references.published" || links == 0 || slices.Contains(seen, event.ID) {
@@ -705,7 +704,7 @@ func TestEachBatchPublishesItsOwnEventAfterItsCommit(t *testing.T) {
 		t.Fatalf("the pass appended the events %v and published %v", appended, seen)
 	}
 	var waiting int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1 and source_seq is null`, d.id).Scan(&waiting); err != nil || waiting != 0 {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and source_seq is null`, d.id).Scan(&waiting); err != nil || waiting != 0 {
 		t.Fatalf("%d links have no position after the pass (%v)", waiting, err)
 	}
 }
@@ -764,7 +763,7 @@ func TestAnUnreadableDocumentLosesItsBlocksInBatches(t *testing.T) {
 	if d.batches < 3 {
 		t.Fatalf("the blocks went in %d commits, want several: this test proves nothing", d.batches)
 	}
-	if blocks, links := countRows(t, database, "document_blocks", d.id), countRows(t, database, "block_refs", d.id); blocks != 0 || links != 0 {
+	if blocks, links := countRows(t, database, "document_blocks", d.id), countBlockLinks(t, database, d.id); blocks != 0 || links != 0 {
 		t.Fatalf("a document that cannot be read keeps %d blocks and %d links, want none", blocks, links)
 	}
 	d.requireIndexed(t, "after the pass")
@@ -895,67 +894,6 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 		if blockIndexAt(t, database, document) == nil || batches[document] != 1 {
 			t.Fatalf("the small document %s took %d batches, want one", document, batches[document])
 		}
-	}
-}
-
-// A version that defers its index owes its excerpts too, and another loop can settle that debt before the pass ends.
-func TestAPassInBatchesWritesEachExcerptThatDiffers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, service := batchService(t)
-	const first, last = 2, 7
-	words := func(issue int, rewritten bool) string {
-		if rewritten {
-			return fmt.Sprintf("Rewritten, paragraph %d cites ", issue)
-		}
-		return fmt.Sprintf("Paragraph %d cites ", issue)
-	}
-	markdown := func(rewritten ...int) string {
-		var paragraphs []string
-		for issue := first; issue <= last; issue++ {
-			paragraphs = append(paragraphs, words(issue, slices.Contains(rewritten, issue))+fmt.Sprintf("dispatch://CORE-%d.", issue))
-		}
-		return strings.Join(paragraphs, "\n\n") + "\n"
-	}
-	for _, owes := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the document owes its excerpts %t", owes), func(t *testing.T) {
-			service.blockBatchSize = defaultBlockBatchSize
-			d := newBatchedDocument(t, database, service, fmt.Sprintf("excerpts-owed-%t", owes), markdown())
-			reconcileBlockIndex(t, service, "")
-			d.requireIndexed(t, "after the first version")
-			uploadDocumentVersion(t, database, service, d.id, markdown(3, 6))
-			d.look(t)
-			if owed := owedVersionOfDocument(t, database, d.id); owed != 2 {
-				t.Fatalf("version 2 owes the excerpts of version %d, want 2", owed)
-			}
-			if !owes {
-				if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_owed where artifact_id = $1::uuid`, d.id); err != nil {
-					t.Fatalf("settle the owed row: %v", err)
-				}
-			}
-
-			d.batches, service.blockBatchSize = 0, 1
-			reconcileBlockIndex(t, service, "")
-			d.requireIndexed(t, "after version 2")
-			if d.batches < 2 {
-				t.Fatalf("the pass took %d batches, want several", d.batches)
-			}
-			stored := readStoredRefs(t, database, d.id)
-			for issue := first; issue <= last; issue++ {
-				rewritten := issue == 3 || issue == 6
-				want, wantVersion := words(issue, rewritten), 1
-				if rewritten {
-					wantVersion = 2
-				}
-				row := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", issue)}]
-				if row.ExcerptText == nil || !strings.HasPrefix(*row.ExcerptText, want) || row.ExcerptVersion == nil || *row.ExcerptVersion != wantVersion {
-					t.Errorf("the mention of CORE-%d holds the excerpt %v of version %v, want %q of version %d", issue, derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), want, wantVersion)
-				}
-			}
-			if owed := owedVersionOfDocument(t, database, d.id); owed != 0 {
-				t.Errorf("the pass left the excerpts of version %d owed", owed)
-			}
-		})
 	}
 }
 

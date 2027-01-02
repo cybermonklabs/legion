@@ -59,7 +59,7 @@ func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) 
 	requireReadingParent(t, database, copied, "g2", "a1")
 
 	report := apitest.RequireTheCensusAgreesOver(t, database, "over readings in an answered ask and in its copy",
-		"block", "reading_parent", "shaped", "ask_parent", "ask_anchor", "ask_answer")
+		"block", "reading_parent", "ask_parent", "ask_anchor", "ask_answer")
 	for _, kind := range report.Kinds {
 		if kind.Kind == "reading_parent" && kind.Rows != 2 {
 			t.Errorf("reading_parent read %d rows, want the two readings this test wrote", kind.Rows)
@@ -115,7 +115,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 		t.Fatalf("the agent or its person wrote %d comment, ask or follower row(s), want none: the decision and the reading are their only acts", otherActs)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.Database, "over an agent whose only acts are a decision and a reading",
-		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, graphstore.TupleShaped, "reading_parent")
+		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy+"_edge", "reading_parent")
 }
 
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {

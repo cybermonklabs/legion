@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-const textsOwedTable = `
-	create table comment_block_texts_owed (
-		comment_id uuid not null references comments (id) on delete cascade,
-		revision bigint not null, body_sha256 text not null, blocks jsonb not null, primary key (comment_id, revision))`
-
 type movedPart struct {
-	text   string
-	recut  bool
-	madeAt time.Time
+	text    string
+	recut   bool
+	undated bool
+	madeAt  time.Time
 }
 
 type owedPartText struct {
@@ -33,11 +29,10 @@ func (s *editionsSave) move(body string, earlier []string, parts ...movedPart) s
 	s.w.t.Helper()
 	created := s.at.Add(-500 * time.Millisecond)
 	var id string
-	if err := s.tx.QueryRow(s.w.t.Context(), `insert into messages (issue_key, author, body, created_at) values ('EDN-1', '{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
+	if err := s.tx.QueryRow(s.w.t.Context(), `insert into comments (issue_key, author, body, created_at, moved) values ('EDN-1', '{"kind":"user","id":"alice"}', $1, $2, true) returning id::text`,
 		body, created).Scan(&id); err != nil {
 		s.w.t.Fatal(err)
 	}
-	s.exec(`insert into comments (id, issue_key, author, body, created_at) select id, issue_key, author, body, created_at from messages where id = $1`, id)
 	for _, words := range earlier {
 		s.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, id, words, created)
 	}
@@ -53,8 +48,12 @@ func (s *editionsSave) move(body string, earlier []string, parts ...movedPart) s
 			part.madeAt = created
 		}
 		owed = append(owed, text)
+		madeAt := &part.madeAt
+		if part.undated {
+			madeAt = nil
+		}
 		s.exec(`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
-			values ($1::uuid, $2, 'comment/' || $1::uuid || '#' || $2, $3, 'paragraph', $4, '', $5, 1, $5)`, id, text.ID, index, text.Sum, part.madeAt)
+			values ($1::uuid, $2, 'comment/' || $1::uuid || '#' || $2, $3, 'paragraph', $4, '', $5, 1, $6)`, id, text.ID, index, text.Sum, madeAt, part.madeAt)
 	}
 	encoded, err := json.Marshal(owed)
 	if err != nil {
@@ -98,12 +97,11 @@ func (w *editionsWorld) rebuilt(what, id string) {
 	w.expect(what+", built anew", "comment", id, before...)
 }
 
-// TestTextEditionsOfACommentThatWasAMessage has the comments that another release makes from messages.
+// TestTextEditionsOfACommentThatWasAMessage has the comments that the copy of the messages makes.
 // Their parts come before their texts, and a part that the cut of today does not find never gets one.
 func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
-	w.exec(textsOwedTable)
 	const body = "old words\n\nx"
 	oldCut := []movedPart{{text: "old words", recut: true}, {text: "x"}}
 	var id string
@@ -170,6 +168,24 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 		at(`2 e2 item b3:2/2:bullet_list="- old words" b2:1/1="x"`, second))
 	w.rebuilt("the part gets another type", id)
 
+	oldCut[0].undated = true
+	first = built()
+	second = edit("new words\n\nx")
+	w.expect("a part without a time is reworded", "comment", id, at(`1 e1 here b1:1/1=? b2:1/1="x" until bob`, first),
+		at(`2 e2 item b1:1/2="new words" b2:1/1="x"`, second))
+	w.rebuilt("a part without a time is reworded", id)
+	edit("newer words\n\nx")
+	fourth = edit("newest words\n\nx")
+	w.exec(`delete from post_body_history where comment_id = $1 and body like 'newer words%'`, id)
+	w.exec(`delete from events where payload ->> 'id' = $1 and payload ->> 'body' like 'newer words%'`, id)
+	for _, when := range []string{"once", "twice"} {
+		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'number')`, id)
+		w.again()
+		w.expect("a part without a time, one of whose editions lost its words, built "+when, "comment", id, at(`1 e1 here b2:1/1="x" b1:1/1=? until bob`, first),
+			at(`2 e2 here b1:1/2="new words" b2:1/1="x" until bob`, second), at(`3 e3 lost b1:1/3=? b2:1/1=?`, fourth-1), at(`4 e4 item b1:1/4="newest words" b2:1/1="x"`, fourth))
+	}
+	oldCut[0].undated = false
+
 	first = moved()
 	second = edit("new words\n\nx")
 	w.expect("an edit before the texts come", "comment", id, "to_build comment_block_texts_owed")
@@ -213,7 +229,6 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 func TestTextEditionsCountsAMovedCommentThatIsNotExact(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
-	w.exec(textsOwedTable)
 	var id string
 	edit := func(words string) { w.save(func(s *editionsSave) { s.reword(id, words); s.index(id) }) }
 	build := func() (inexact bool) {

@@ -13,8 +13,6 @@
 ["TestDeregisterDeletesTheRow"]	300
 ["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300
 ["TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned"]	300
-["TestExcerptRegistrationLiveAndFleetRead"]	300
-["TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive"]	300
 ["TestKeywordRegistrationLiveAndFleetRead"]	300
 ["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300
 ["TestLiveGoingRunShapeSerializesWithRegistration"]	300

@@ -6,7 +6,6 @@ go_library(
     name = "graphcensus",
     srcs = [
         "backfill.go",
-        "backfill_block_refs.go",
         "backfill_blocks.go",
         "backfill_comments.go",
         "backfill_fence.go",
@@ -17,6 +16,7 @@ go_library(
         "census_authors.go",
         "census_decisions.go",
         "census_projections.go",
+        "comment_pass.go",
         "graphcensus.go",
         "issue_resolved.go",
         "nohooks.go",
@@ -46,6 +46,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -66,7 +67,6 @@ go_test(
         "backfill_marked_test.go",
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
-        "backfill_references_published_test.go",
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
@@ -84,6 +84,8 @@ go_test(
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
+        "comment_pass_lock_steps_test.go",
+        "comment_pass_test.go",
         "delegation_test.go",
         "export_test.go",
         "issue_resolved_test.go",
@@ -162,6 +164,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/roleresolution",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

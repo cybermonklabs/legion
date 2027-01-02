@@ -31,8 +31,8 @@ func askBlockCitations(t *testing.T, database *store.Store, document string, ask
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select a.id,
-		       (select count(*) from refs r where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'ask' and r.to_id = a.id),
-		       (select count(*) from block_refs b where b.artifact_id = $1::uuid and b.to_kind = 'ask' and b.to_id = a.id),
+		       (select count(*) from text_links l where l.from_kind = 'artifact' and l.from_id = $1 and l.block_id = '' and l.to_kind = 'ask' and l.to_id = a.id),
+		       (select count(*) from text_links l where l.from_kind = 'artifact' and l.from_id = $1 and l.block_id <> '' and l.to_kind = 'ask' and l.to_id = a.id),
 		       (select count(*) from backlink_marks m where m.target_kind = 'ask' and m.target_id = a.id),
 		       coalesce((select c.count::text from backlink_counts c where c.target_kind = 'ask' and c.target_id = a.id), 'none')
 		from unnest($2::text[]) a (id)`, document, asks)
@@ -43,12 +43,12 @@ func askBlockCitations(t *testing.T, database *store.Store, document string, ask
 	var lines []string
 	for rows.Next() {
 		var ask, stored string
-		var refRows, blockRows, marks int
-		if err := rows.Scan(&ask, &refRows, &blockRows, &marks, &stored); err != nil {
+		var wholeLinks, blockLinks, marks int
+		if err := rows.Scan(&ask, &wholeLinks, &blockLinks, &marks, &stored); err != nil {
 			t.Fatalf("scan what cites ask: %v", err)
 		}
-		lines = append(lines, fmt.Sprintf("ask %s: %d refs rows and %d block_refs rows of the document cite it, %d marks, stored count %s",
-			ask, refRows, blockRows, marks, stored))
+		lines = append(lines, fmt.Sprintf("ask %s: %d links of the whole document and %d links of its blocks cite it, %d marks, stored count %s",
+			ask, wholeLinks, blockLinks, marks, stored))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read what cites the document's asks: %v", err)

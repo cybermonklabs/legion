@@ -93,10 +93,10 @@ Probe the Plan.
 	grandRef := apitest.QmArtifactRefKey(t, database, grandPlan.ID)
 	closedRef := apitest.QmArtifactRefKey(t, database, closedPlan.ID)
 	apitest.SeedExec(t, database, "record two schema-24 cross-issue plan links", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'same', $2, 'block', $3, 'needs', 1),
-		       ($4::uuid, 'same', $3, 'block', $5, 'needs', 1)`,
-		rootPlan.ID, rootRef+"#same", childRef+"#same", childPlan.ID, grandRef+"#same")
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		values ('artifact', $1::uuid, 'same', 'needs', 'block', $2, now(), 1),
+		       ('artifact', $3::uuid, 'same', 'needs', 'block', $4, now(), 1)`,
+		rootPlan.ID, childRef+"#same", childPlan.ID, grandRef+"#same")
 	apitest.SeedExec(t, database, "mark the superseded task overtaken", `update graph_nodes set state='overtaken' where kind='block' and id=$1`, childRef+"#overtaken")
 	apitest.SeedExec(t, database, "place live tasks below the overtaken task in the indexed tree", `
 		update document_blocks set parent_block_id=case block_id
@@ -446,6 +446,30 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 			node.Document.ArtifactID == plan.ID && node.Document.Version == 1
 	}) {
 		t.Fatalf("Plan after reconciliation did not schedule the indexed task: %+v", answer.Nodes)
+	}
+}
+
+func TestThePlanNamesTheServedDocumentWhoseIndexIsBehind(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TPLS")
+	const requirement = ":::requirement{#r1}\nThe log keeps every photo.\n:::\n"
+	served := apitest.CreateSpecIssue(t, handler, "TPLS", requirement)
+	issue := apitest.CreateAtCutIssue(t, handler, "TPLS", "Plan that serves the issue above it", map[string]any{"parent": served.Key})
+	testserver.CreateIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#t1 serves=\"dispatch://"+served.Key+"/spec#b-r1\"}\nKeep the photos.\n:::\n")
+	path := "/api/v2/issues/" + issue + "/tree?view=plan"
+	if answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path); answer.IndexOwed != nil {
+		t.Fatalf("the Plan names documents with an index behind while every index is at its version: %s", apitest.AsJSON(t, answer.IndexOwed))
+	}
+
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+served.Key, "spec.md", requirement+"\n"+apitest.DeferralList(apitest.ItemsOverTheBlockBound, "note"))
+	if indexed := apitest.BlockIndexVersion(t, database, served.PrimaryArtifactID); indexed != nil && *indexed > 1 {
+		t.Fatalf("the upload indexed version %d of the spec, want it left to the pass", *indexed)
+	}
+	answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path)
+	want := displaymodel.IndexOwed{Documents: []displaymodel.IndexOwedDocument{{ArtifactID: served.PrimaryArtifactID, Issue: served.Key, Slug: "spec"}}}
+	if answer.IndexOwed == nil || !reflect.DeepEqual(*answer.IndexOwed, want) {
+		t.Errorf("the Plan whose task serves a spec with its index behind names %s, want %s", apitest.AsJSON(t, answer.IndexOwed), apitest.AsJSON(t, want))
 	}
 }
 

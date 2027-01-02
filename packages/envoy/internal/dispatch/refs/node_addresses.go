@@ -1,6 +1,8 @@
 package refs
 
 import (
+	"sync"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -29,6 +31,8 @@ func issueParent(key *string) *model.NodeParent {
 func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
 	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
 }
+
+var askNodeScope = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
 
 func noParentDocument() model.NamedDocument {
 	return model.NamedDocumentOf(model.TextScope{Named: true})
