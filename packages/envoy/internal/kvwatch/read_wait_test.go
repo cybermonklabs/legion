@@ -219,10 +219,10 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 	}
 }
 
-// TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete: the copy's watch ends its first
-// delivery before the newest record, whose block the stream's leader cannot open. The copy is read again,
-// and is complete once the leader reads the record.
-func TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete(t *testing.T) {
+// TestACopyWhoseWatchEndsBeforeItsNewestRecordIsCompleteOnlyWithIt: the copy's watch ends its first delivery
+// before the newest record, and the stream's leader finds that record by no read of the newest one. The watch
+// delivers it after its end.
+func TestACopyWhoseWatchEndsBeforeItsNewestRecordIsCompleteOnlyWithIt(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	_, held := bucket(t, url)
@@ -239,21 +239,15 @@ func TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete(t *tes
 	watches.End(0)
 	into := newSeen()
 	timers := &pending{}
-	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), into,
-		kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	var early atomic.Bool
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), withApply{seen: into, before: func(natsgo.KeyValueEntry) {
+		early.Store(len(into.completions()) != 0)
+	}}, kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
-	eventually(t, "the read to arm its re-read, or to complete", func() bool {
-		return len(timers.armed(readAgainAfter)) == 1 || len(into.completions()) != 0
-	})
-	if w.Following() || len(into.completions()) != 0 {
-		t.Fatalf("beside a record that the leader cannot read: Following %v, %d reads completed; want neither", w.Following(), len(into.completions()))
-	}
-	unread.Heal()
-	timers.last(t, readAgainAfter).fire()
-	eventually(t, "the re-read's completion", w.Following)
-	if !into.has("one") {
-		t.Fatal("the completed copy lacks the record")
+	eventually(t, "the read to complete, or to arm its re-read", func() bool { return w.Following() || len(timers.all()) != 0 })
+	if !w.Following() || early.Load() || !into.has("one") {
+		t.Fatalf("Following %v, complete before the record came %v, the record held %v; want a complete copy that had it first", w.Following(), early.Load(), into.has("one"))
 	}
 }
 

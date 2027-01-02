@@ -14,7 +14,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"For a role delivery, they also accept the live holder identified by the listener's GET /v1/roles/<role> lookup. " +
 	"The listener transfers unread role deliveries to the next holder. " +
 	"For a direct message or session mention, GET /v1/sessions/<session>/successors can identify a replacement session. " +
-	"The listener follows the chain of replacements that last registered under the same principal. " +
+	"The listener follows the chain of replacements that have the same principal. " +
 	"Transferred unread messages keep their delivery identity. " +
 	"A broker token that proves a successor session must also act for the principal named by the listener. " +
 	"A replacement that uses a different principal cannot answer the earlier principal's deliveries as a successor. " +
@@ -23,7 +23,7 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"A Dispatch sign-in's principal is consented:<person>:<sign-in>, not person:<person>. " +
 	"A Dispatch sign-in can answer as a successor only for the same sign-in, not the person's own session or a different sign-in. " +
 	"The listener discloses principal only to the verified ENVOY_DISPATCH_PRINCIPAL. " +
-	"It names no successor while the known-session bucket is not open. " +
+	"While the known-session bucket is not open, it names no successor at all if only that bucket holds the principal of a session in the chain. " +
 	"A bearer credential that proves no session can name the attempt's own session in actor without a principal comparison. " +
 	"Examples include the shared agent token, a personal token and a service-account token. " +
 	"Dispatch checks the listener before the callback transaction when the reply names a different session. " +

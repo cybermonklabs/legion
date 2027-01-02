@@ -48,8 +48,8 @@ func TestATakeBackReachesEveryoneItsAnswerReachedAndNoSessionItDidNot(t *testing
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			if written.atCommit {
-				broker.RecordRecipients()
+			if !written.atCommit {
+				broker.LeaveRecipients()
 			}
 			seedIssue(t, database, "T-1", new("session:session-first-route"))
 			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-first-claimant"})
@@ -132,7 +132,7 @@ func TestATakeBackReachesEveryoneItsAnswerReachedAndNoSessionItDidNot(t *testing
 func TestATakeBackOfAnAnswerNoEventGaveReachesOnlyTheAsksOwnNow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	broker := events.NewBroker().RecordRecipients()
+	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	asker := model.Actor{Kind: "session", ID: "session-asker"}

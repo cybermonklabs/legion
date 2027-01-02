@@ -32,7 +32,9 @@ func walkListedFacts(t *testing.T, handler http.Handler, login, first string) li
 	walk := walkContinuedList(t, signedInAs(handler, login), first, nil)
 	read := listedFacts{keys: walk.keys(), facts: map[string]map[string]json.RawMessage{}}
 	for _, page := range walk.responses {
-		read.body += page.Body.String()
+		members := apitest.DecodeBody[map[string]json.RawMessage](t, page)
+		delete(members, "next")
+		read.body += apitest.AsJSON(t, members)
 		for _, row := range apitest.DecodeBody[struct {
 			Items []struct {
 				Key       string                     `json:"key"`

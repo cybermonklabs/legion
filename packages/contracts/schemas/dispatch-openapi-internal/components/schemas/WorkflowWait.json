@@ -90,6 +90,9 @@
     },
     "task_wait": {
       "$ref": "#/components/schemas/TaskWait"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

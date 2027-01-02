@@ -238,7 +238,7 @@ var pairRoutings = []struct {
 }
 
 func walkThePairs(t *testing.T) {
-	broker := events.NewBroker().RecordRecipients()
+	broker := events.NewBroker()
 	taken := map[staticPair]string{}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
@@ -321,7 +321,7 @@ func admittedArms(t *testing.T, event model.Event) map[string]bool {
 }
 
 func walkTheArms(t *testing.T) {
-	broker := events.NewBroker().RecordRecipients()
+	broker := events.NewBroker()
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
 			for _, variant := range pairPayloads(t, eventType) {
@@ -602,7 +602,7 @@ func walkTheWholeSet(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	world := seedStaticWorld(t, database)
-	broker := events.NewBroker().RecordRecipients()
+	broker := events.NewBroker()
 	answerWorldAsks(t, database, broker, world)
 	type written struct {
 		event  model.Event
@@ -751,7 +751,7 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 
 func requireRecordedAsLookedUp(t *testing.T, database *store.Store, event model.Event, want []string) {
 	t.Helper()
-	event = appendWorldEvent(t, database, events.NewBroker().RecordRecipients(), "the case's "+event.Type, event)
+	event = appendWorldEvent(t, database, events.NewBroker(), "the case's "+event.Type, event)
 	ids := []int64{event.ID}
 	type choice struct {
 		recipient recipientKey

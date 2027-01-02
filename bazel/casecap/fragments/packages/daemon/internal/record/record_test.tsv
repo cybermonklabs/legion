@@ -43,7 +43,6 @@
 ["TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext"]	300
 ["TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt"]	300
 ["TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext"]	300
-["TestAGiveUpWithNoControllerRegisteredGetsNoNotice"]	300
 ["TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack"]	300
 ["TestAHeldTaskKeepsItsPlaceAndItsReason"]	300
 ["TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt"]	300
@@ -75,11 +74,9 @@
 ["TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt"]	300
 ["TestANextChangeFoldsTheRowsOfEachRoleItClears"]	300
 ["TestANextChangesTaskTakesNoNameAnEarlierGenerationGave"]	300
-["TestANoticeNamesAtMostAHundredGiveUps"]	300
 ["TestANumberedNameIsOneNoKeyAgentOrRoleHolds"]	300
 ["TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain"]	300
 ["TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot"]	300
-["TestAParkedDecisionKeepsItsDecisionThroughTheRow"]	300
 ["TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed"]	300
 ["TestAPassBuildsItsParentChainOnce"]	300
 ["TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue"]	300
@@ -258,7 +255,6 @@
 ["TestCloseWaitDocumentRendersDispatchsWordsAsText"]	300
 ["TestCloseWaitOfEachCase"]	300
 ["TestCompleteMergeSnapshotFillsOnlyTheEmptyFields"]	300
-["TestControllerNoticePendingScopesEveryFilter"]	300
 ["TestConvertedCounterResetRuleAcrossRollback"]	300
 ["TestCoreObligationNoticesKeepTheirExplicitDestination"]	300
 ["TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen"]	300
@@ -281,7 +277,6 @@
 ["TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued"]	300
 ["TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting"]	300
 ["TestDueRowsListsOnlyTheRowsALaneMayRunNow"]	300
-["TestEachGiveUpIsCountedInExactlyOneNotice"]	300
 ["TestEachOwedHolderReadsItsOwnStepsRowWhereClaimsGoByTask"]	300
 ["TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads"]	300
 ["TestEachSecondAgentOfARoleRunsInItsNamesClaim"]	300
@@ -323,8 +318,6 @@
 ["TestHashGateOpenRule"]	300
 ["TestHashGatePersonsOwnApprovalHoldsTheStep"]	300
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
-["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
-["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
 ["TestHoldOutboxPutsARowBackWithoutCountingAnAttempt"]	300
 ["TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTurns"]	300
 ["TestHolderClaimSlotsReadingUsesProcessLifetimeAndTheActualQueuedStart"]	300
@@ -506,9 +499,7 @@
 ["TestTheGiversOfAPlanVersionAreASet"]	300
 ["TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree"]	300
 ["TestTheHandedOffListReadsTheRuleOfLetsImplementationMove"]	300
-["TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent"]	300
 ["TestTheHeldWordsThatTakeTheBlockedArmAreTheSevenTheLadderReadsBeforeTheLinks"]	300
-["TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds"]	300
 ["TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin"]	300
 ["TestTheLastRunOfARoleIsScopedToItsGeneration"]	300
 ["TestTheLatestRunOfAPlaceIsItsHighestCount"]	300

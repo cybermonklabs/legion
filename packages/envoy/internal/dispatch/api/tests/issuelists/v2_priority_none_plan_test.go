@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -136,7 +136,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, issues.V2ReaderCutsForTest}, {keySetCutReader, issues.V2ReaderCutsForTest}} {
+	}{{keySetWalkReader, lists.V2ReaderCutsForTest}, {keySetCutReader, lists.V2ReaderCutsForTest}} {
 		viewer := resolve(reader.login)
 		var holds bool
 		if err := database.Pool.QueryRow(ctx, `select `+strings.ReplaceAll(reader.clause, "$19", "$1"), access.VisibilityArgument(viewer)).Scan(&holds); err != nil || !holds {
@@ -330,6 +330,8 @@ func keySetReadsPerIssue(nodes []explaintest.Node, sets []string) []string {
 	return repeated
 }
 
+var probeOfAnIssue = regexp.MustCompile(`issue_key = i(_\d+)?\.key`)
+
 func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 	var faults []string
 	for _, node := range nodes {
@@ -347,7 +349,7 @@ func storedNoneProbeFaults(nodes []explaintest.Node, cut bool) []string {
 		if node.Relation != "priority_members" || node.Loops <= 1 || insideTerm(nodes, at) {
 			continue
 		}
-		if !strings.HasPrefix(node.Type, "Index") || !strings.Contains(node.IndexCond, "issue_key = i.key") {
+		if !strings.HasPrefix(node.Type, "Index") || !probeOfAnIssue.MatchString(node.IndexCond) {
 			faults = append(faults, fmt.Sprintf("%s runs %.0f times, not as a probe of its issue_key index", node, node.Loops))
 		}
 	}

@@ -57,11 +57,11 @@ func openedHitAnswerOf(t *testing.T, response *httptest.ResponseRecorder, search
 	return openedHitAnswer{Status: response.Code, ContentType: response.Header().Get("Content-Type"), Body: strings.ReplaceAll(body, search, "{id}")}
 }
 
-func openedHitsOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest) (http.Handler, *atomic.Pointer[storetest.RequestRoles]) {
+func openedHitsOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, more ...string) (http.Handler, *atomic.Pointer[storetest.RequestRoles]) {
 	t.Helper()
 	roles := &atomic.Pointer[storetest.RequestRoles]{}
 	roles.Store(&storetest.RequestRoles{})
-	return testserver.WatchedRoutesOnRequests(t, database, served, roles, openedHitRoute), roles
+	return testserver.WatchedRoutesOnRequests(t, database, served, roles, append([]string{openedHitRoute}, more...)...), roles
 }
 
 func requireRequestRole(t *testing.T, roles *atomic.Pointer[storetest.RequestRoles], when string) {

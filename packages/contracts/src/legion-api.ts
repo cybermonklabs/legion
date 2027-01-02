@@ -23,6 +23,7 @@ export {
   LegionCompactResponse,
   LegionFreshSessionResponse,
   LegionIssueRetryResponse,
+  LegionPodDeleteResponse,
 } from "./legion-claim-recovery";
 
 const nonEmptyString = z.string().min(1);
@@ -109,6 +110,14 @@ export const LEGION_CLAIM_STATES = [
 
 export type LegionClaimState = (typeof LEGION_CLAIM_STATES)[number];
 
+const legionLauncherConnection = /* @__PURE__ */ lazySchema("legionLauncherConnection", () =>
+  z.object({
+    launcherId: nonEmptyString,
+    connectionId: nonEmptyString,
+    preparedAt: optionalTimestamp,
+  })
+);
+
 const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
   z.discriminatedUnion("runtime", [
     z.object({
@@ -116,6 +125,7 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
+      preparedOn: legionLauncherConnection.optional(),
       tmux: z
         .object({
           window: optionalNonEmptyString,
@@ -129,6 +139,7 @@ const legionLocator = /* @__PURE__ */ lazySchema("legionLocator", () =>
       claim: optionalNonEmptyString,
       incarnation: optionalNonEmptyString,
       outsideTask: optionalBoolean,
+      preparedOn: legionLauncherConnection.optional(),
       sandbox: z
         .object({
           namespace: optionalNonEmptyString,
@@ -324,10 +335,22 @@ const legionMergeWaitView = /* @__PURE__ */ lazySchema("legionMergeWaitView", ()
   })
 );
 
+/**
+ * The task fields a root architect's goal context reads (LegionGoalStateResponse). legionTaskView
+ * takes these same definitions, so the goal read and the state read take each field alike. They
+ * stay plain, not lazy: a root architect's first turn reads them, and a start uses no lazy schema.
+ */
+const legionGoalTaskFields = {
+  id: nonEmptyString.optional(),
+  state: nonEmptyString.optional(),
+  workerInTurn: z.boolean().optional(),
+  lastMovedAt: timestamp.optional(),
+};
+
 const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
   z.object({
-    id: nonEmptyString.optional(),
-    state: nonEmptyString.optional(),
+    id: legionGoalTaskFields.id,
+    state: legionGoalTaskFields.state,
     needs: z.array(nonEmptyString).optional(),
     kind: nonEmptyString.optional(),
     phase: nonEmptyString.optional(),
@@ -336,6 +359,9 @@ const legionTaskView = /* @__PURE__ */ lazySchema("legionTaskView", () =>
     role: nonEmptyString.optional(),
     agent: nonEmptyString.optional(),
     claim: nonEmptyString.optional(),
+    workerState: nonEmptyString.optional(),
+    workerInTurn: legionGoalTaskFields.workerInTurn,
+    lastMovedAt: legionGoalTaskFields.lastMovedAt,
     phaseEntry: z.number().int().nonnegative().optional(),
     givenEntry: z.number().int().nonnegative().optional(),
     phaseEntryRole: nonEmptyString.optional(),
@@ -680,6 +706,23 @@ const legionSubmittedReview = /* @__PURE__ */ lazySchema("legionSubmittedReview"
   })
 );
 
+/**
+ * The issue fields a root architect's goal context reads (LegionGoalStateResponse). legionIssue
+ * takes these same definitions, and they stay plain for the reason legionGoalTaskFields does.
+ */
+const legionGoalIssueFields = {
+  tree: issueKey.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
+  plan: z
+    .object({
+      document: nonEmptyString.optional(),
+      version: z.number().int().nonnegative().optional(),
+      source: nonEmptyString.optional(),
+    })
+    .optional(),
+  noPlanSelected: z.boolean().optional(),
+};
+
 const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
   z.object({
     key: optionalNonEmptyString,
@@ -706,7 +749,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     completionRetroReport: optionalBoolean,
     stepRole: stepRole.optional(),
     status: optionalNonEmptyString,
-    tree: issueKey.optional(),
+    tree: legionGoalIssueFields.tree,
     rank: optionalNonEmptyString,
     rootRank: optionalNonEmptyString,
     treeRuns: optionalBoolean,
@@ -757,7 +800,7 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
     assignments: z.array(legionAssignment).optional(),
     podHold: legionPodHold.optional(),
     closeWait: legionCloseWait.optional(),
-    goal: z.object({ openedAt: optionalTimestamp, nextCheckAt: optionalTimestamp }).optional(),
+    goal: legionGoalIssueFields.goal,
     branchRefused: legionBranchRefused.optional(),
     claimLeft: legionClaimLeft.optional(),
     startWaitsForPod: z
@@ -766,6 +809,8 @@ const legionIssue = /* @__PURE__ */ lazySchema("legionIssue", () =>
       )
       .optional(),
     tasks: z.array(legionTaskView).optional(),
+    plan: legionGoalIssueFields.plan,
+    noPlanSelected: legionGoalIssueFields.noPlanSelected,
   })
 );
 
@@ -1262,6 +1307,32 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
 
 export type LegionState = z.output<typeof LegionStateResponse>;
 export type LegionIssue = LegionState["issues"][string];
+
+/**
+ * The part of the state answer a root architect's goal context reads: each issue's tree, goal,
+ * selected plan, whether Dispatch selects no plan for it (an issue imported into Dispatch's task
+ * workflow, which then runs no task, not even the default one), and its tasks' ID, state, worker
+ * turn and last move. It takes those fields from the definitions the state's issue and task schemas
+ * take (legionGoalIssueFields and legionGoalTaskFields), so a change to the contract changes this
+ * schema too. The goal read parses with this one small schema, not LegionStateResponse.
+ *
+ * It is plain, not a lazySchema: a root architect's first turn reads it, and that start uses no
+ * lazy schema (the Legion entry's lazy-schema test). So it and the fields it takes are on the list
+ * of the Legion entry's schemas-at-import test, and it builds on no lazy schema.
+ */
+export const LegionGoalStateResponse = z.object({
+  issues: z.record(
+    z.string(),
+    z.object({
+      tree: legionGoalIssueFields.tree,
+      goal: legionGoalIssueFields.goal,
+      tasks: z.array(z.object(legionGoalTaskFields)).optional(),
+      plan: legionGoalIssueFields.plan,
+      noPlanSelected: legionGoalIssueFields.noPlanSelected,
+    })
+  ),
+});
+export type LegionGoalState = z.output<typeof LegionGoalStateResponse>;
 
 const legionObservedClaim = /* @__PURE__ */ lazySchema("legionObservedClaim", () =>
   z.object({
@@ -1797,6 +1868,9 @@ export const LegionErrorResponse = /* @__PURE__ */ lazySchema("LegionErrorRespon
   z.object({
     error: nonEmptyString,
     code: nonEmptyString.optional(),
+    // The cause beside `error`, which the goal state's refusal of the tree's plans and tasks gives
+    // (api.GoalTasksRefusal); the client shows it with the refusal.
+    reason: nonEmptyString.optional(),
   })
 );
 
@@ -2444,8 +2518,17 @@ const ISSUE_RECORD_READS = [
   "phase",
   "completionPhase",
   "completionRetroReport",
+  "tree",
+  "goal",
+  "plan",
+  "plan.document",
+  "plan.version",
+  "noPlanSelected",
   "waits[].id",
   "tasks",
+  "tasks[].id",
+  "tasks[].lastMovedAt",
+  "tasks[].workerState",
   "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",
@@ -2583,7 +2666,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   ],
   LegionGrantResponse: ["grantId"],
   LegionControllerNoticeResponse: ["issue", "notice"],
-  LegionErrorResponse: ["error", "code"],
+  LegionErrorResponse: ["error", "code", "reason"],
   LegionProjectPauseResponse: [
     "pause.by|0.kind",
     "pause.by|1.kind",

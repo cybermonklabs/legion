@@ -1,7 +1,7 @@
+import type { Ask } from "@legion/contracts";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
-
 import { inboxKey, projectsQuery } from "../../api/queries";
-import type { Artifact, Ask } from "../../api/types";
+import type { Artifact } from "../../api/types";
 import { approvalDocuments } from "../doc/approval-documents";
 import { reviewReadKeys } from "../doc/review-reads";
 import { askArtifactId } from "./ask-comment";

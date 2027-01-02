@@ -24,7 +24,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ReadHoldContext } from "../writes/read-hold";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";

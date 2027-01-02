@@ -4,28 +4,12 @@ DISPATCH_CI_ARCHIVE_ROOT = "https://github.com/cybermonklabs/legion/releases/dow
 DISPATCH_CI_ARCHIVE_FLOOR = "0fde2dcff6e4eb08a172d6fe7309151dabe011b1"
 
 DISPATCH_CI_ARCHIVES = {
-    "dispatch_base_release_source": struct(
-        commit = "62110c253b58ea2c852b60b85a7cd371f4951eac",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "34d1d12fa8ac7a28bfb8c36cc09f95b9f069cff781fd4caf92bf3cb7205e322e",
-            "linux-arm64": "f5b384a45933eb3027fffb8e8d5cdd666547b229e07eee038bed8dd5a2c3d575",
-        },
-    ),
     "dispatch_composed_source": struct(
         commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
         variant = "without-pi-shared",
         sha256 = {
             "linux-amd64": "1467812da1eb1020e6fc4b726c560124751eb25c62ddc13d36d49f2683763efc",
             "linux-arm64": "76fbc197de94051153682fa3cc1ee36cc45cdefbb6daeccdb488131bf6544502",
-        },
-    ),
-    "dispatch_issue_create_source": struct(
-        commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-        variant = "without-pi-shared",
-        sha256 = {
-            "linux-amd64": "5e8953f5ec92cfe317e99b14c1d5d9116f3b37c3756b178414c81c5833b111d2",
-            "linux-arm64": "2508e39902a3d9033b3f154638bf28040846e7269bda18ee6a38a4883c931903",
         },
     ),
     "dispatch_owner_source": struct(

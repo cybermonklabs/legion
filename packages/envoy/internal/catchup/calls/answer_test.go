@@ -58,7 +58,7 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 	shown := &native.SessionList{
 		SessionListBase: native.SessionListBase{LogID: "log-a.v1", ListSeq: 40, Write: firstWrite}, ListID: "list-a",
 		Topics:    at.NewestList.Topics,
-		LeavesOut: leavesOut(at, fullScope),
+		LeavesOut: leavesOut(at.Session, fullScope, at.Log.Info.Config.Subjects, at.NewestList.Topics),
 		TakenOff:  at.NewestList.TakenOff,
 	}
 	require.NotEmpty(t, shown.LeavesOut, "a topic over all of Dispatch leaves something out")
@@ -153,6 +153,10 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 		{"nothing can be decided now", func() (time.Duration, bool) { return Wait(again(func(*lists.TryAgain) {})) }, RetryMin, RetryMax, false},
 		{"no room for a gap", func() (time.Duration, bool) { return Wait(again(func(e *lists.TryAgain) { e.GapsFull = true })) }, RetryMin, RetryMax, true},
 		{"a crowded sign-in", func() (time.Duration, bool) { return Wait(again(func(e *lists.TryAgain) { e.Crowded = true })) }, SignInRetryMin, SignInRetryMax, false},
+		{"the list is being written", func() (time.Duration, bool) { return Wait(lists.ErrBeingWritten) }, shortRetryMin, shortRetryMax, false},
+		{"somebody else finishes the list", func() (time.Duration, bool) {
+			return Wait(again(func(e *lists.TryAgain) { e.Err = lists.ErrBeingWritten }))
+		}, shortRetryMin, shortRetryMax, false},
 		{"another crowded call", func() (time.Duration, bool) {
 			return Wait(notCrowded(again(func(e *lists.TryAgain) { e.Crowded, e.GapsFull = true, true })))
 		}, RetryMin, RetryMax, true},

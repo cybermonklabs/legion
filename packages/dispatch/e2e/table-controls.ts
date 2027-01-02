@@ -1,6 +1,5 @@
+import type { SearchResultKind } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
-import type { SearchResultKind } from "../web/src/api/types";
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import {
@@ -84,7 +83,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.columnsMenu,
     CONTROL.columnFilter,
@@ -92,7 +90,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.selectionBar,
     CONTROL.dataTable,
   ],
-  "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
+  "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger],
   "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.displayMenu],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
@@ -112,7 +110,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.columnsMenu,
     CONTROL.columnFilter,
@@ -651,9 +648,35 @@ async function pickInboxFields(
   await closeControlPanel(within);
 }
 
-export async function pickIssueFlag(page: Page, flag: string): Promise<void> {
+export async function pickIssueFlag(
+  page: Page,
+  flag: string,
+  choice: "Any" | "Only" = "Only"
+): Promise<void> {
   await openFilterPanel(page);
-  await page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: flag }).click();
+  const row = page
+    .getByRole("dialog", { name: "Filter" })
+    .getByRole("button", { name: `Filter by ${flag.toLowerCase()}` });
+  await setExpanded(`the ${flag} filter`, row, "open");
+  await page
+    .getByRole("listbox", { name: `${flag} options` })
+    .getByRole("option", { exact: true, name: choice })
+    .click();
+  await expect(row).toHaveText(`${flag}${choice}`);
+  await closeControlPanel(page);
+}
+
+export async function pickBoardLabel(page: Page, label: string): Promise<void> {
+  await openFilterPanel(page);
+  await setExpanded(
+    "the Board's Labels filter",
+    page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: "Filter by label" }),
+    "open"
+  );
+  await page
+    .getByRole("listbox", { name: "Labels options" })
+    .getByRole("option", { exact: true, name: label })
+    .click();
   await closeControlPanel(page);
 }
 

@@ -1,5 +1,6 @@
 import { onDiscardByReader } from "../writes/discard-write";
-import { type Write, watchWriteStores } from "../writes/write-store";
+import type { Write } from "../writes/write-rows";
+import { watchWriteStores } from "../writes/write-store";
 import { clearAnswerDraft, clearAnswerReply } from "./answer-drafts";
 
 export function clarificationSubject(askId: string): string {

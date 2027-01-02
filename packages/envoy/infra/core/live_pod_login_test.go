@@ -110,7 +110,7 @@ func startPodHub(t *testing.T) *podHub {
 	require.NoError(t, err)
 	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
-	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
+	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bustest.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
 }

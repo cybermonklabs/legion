@@ -62,13 +62,18 @@ type Deps struct {
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
-	// the create and update of each stream of its table by name, since the topology Job makes those
-	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
-	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
-	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
-	// calls its start sends.
+	// the create and update of each stream of its table by name, the update of the log, to which it
+	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
+	// and removes the last. It is for a hub whose every other program beside the auth service
+	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
+	// default, answers each its grant whole, stream calls included, so a program that makes its own
+	// streams keeps the calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
+	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
+	// answerSizes set them from the settings (hubDeps).
+	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
@@ -244,6 +249,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSWakeAdvisories:
+		// The grant that the service issues enrolls the hub's wake readers (entryGrant); this one
+		// enrolls none.
+		grant, _ := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), nil)
+		return grant
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
 	case config.NATSCatchupStore:
@@ -450,7 +460,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, while what a kind
+// but those two makes or changes a stream, and only the operator's removes one, beside the topology
+// service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
@@ -840,6 +851,13 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
+	if entry.Kind == config.NATSWakeAdvisories {
+		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), deps.wakeReaders)
+		if err != nil {
+			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's wake readers cannot build the wake-advisories grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}

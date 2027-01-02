@@ -35,6 +35,8 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
+    "TestTheLocalRuntimeGivesAStandInNoStopGrace",
+    "TestTheLocalRuntimeGivesAnAgentItsStopGrace",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
@@ -101,6 +103,10 @@ _ACCEPTANCE_BRIEF = [
     "TestTheAcceptanceBriefNamesBothCurrentPassReports",
 ]
 
+_RETURNED_IMPLEMENTER = [
+    "TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull",
+]
+
 _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
@@ -136,6 +142,7 @@ PART_TESTS = (
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
+    + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
@@ -157,6 +164,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "pod-plan-to-close",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
+    _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -450,6 +458,23 @@ def daemon_test_parts(daemon_test_env):
         deadline = 60,
         images = [],
         services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_returned_implementer_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_RETURNED_IMPLEMENTER),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres_dispatch"],
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],

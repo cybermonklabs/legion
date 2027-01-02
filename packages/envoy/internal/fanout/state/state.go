@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -69,6 +70,9 @@ type State struct {
 	lowered    map[string]uint64
 }
 
+// ErrFormRefused is the answer to a place or a mark that its own form refuses, which was not sent.
+var ErrFormRefused = errors.New("state: the value does not fit its stored form")
+
 // New opens state over an existing fan-out bucket; it creates no store.
 func New(kv bus.KeyValue) *State {
 	return &State{
@@ -123,7 +127,7 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	w.keyAt = keyAt
 	w.body, err = place.Encode()
 	if err != nil {
-		return Answer{Outcome: Unknown}, err
+		return Answer{Outcome: Unknown}, fmt.Errorf("%w: %w", ErrFormRefused, err)
 	}
 	answer, err := s.writeLocked(ctx, w)
 	if notKnown && answer.Outcome == Stored {
@@ -246,11 +250,16 @@ func (s *State) entry(ctx context.Context, key string) (nats.KeyValueEntry, erro
 	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
 }
 
-func readKey[T any](ctx context.Context, s *State, key string, keyErr error, decode func([]byte) (T, error)) (value T, revision uint64, err error) {
+// listed is entry where a value that the leader lists and does not return is bus.ErrUnreadableSubject, and no absent one.
+func (s *State) listed(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetListedFromLeader(ctx, key) })
+}
+
+func readKey[T any](ctx context.Context, read func(context.Context, string) (nats.KeyValueEntry, error), key string, keyErr error, decode func([]byte) (T, error)) (value T, revision uint64, err error) {
 	if keyErr != nil {
 		return value, 0, keyErr
 	}
-	entry, err := s.entry(ctx, key)
+	entry, err := read(ctx, key)
 	if err != nil {
 		return value, 0, err
 	}
@@ -258,16 +267,18 @@ func readKey[T any](ctx context.Context, s *State, key string, keyErr error, dec
 	return value, entry.Revision(), err
 }
 
-// ReadRow reads a session's row from the bucket leader and returns its revision.
+// ReadRow reads a session's row from the bucket leader and returns its revision. A row that the leader lists and does not
+// return is bus.ErrUnreadableSubject.
 func (s *State) ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error) {
 	key, err := native.FanoutRowKey(slice, session)
-	return readKey(ctx, s, key, err, native.DecodeFanoutRow)
+	return readKey(ctx, s.listed, key, err, native.DecodeFanoutRow)
 }
 
-// ReadPlace reads the slice's place from the bucket leader and returns its revision.
+// ReadPlace reads the slice's place from the bucket leader and returns its revision. A place that the leader lists and does
+// not return is bus.ErrUnreadableSubject.
 func (s *State) ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error) {
 	key, err := native.FanoutPlaceKey(slice)
-	return readKey(ctx, s, key, err, native.DecodeFanoutPlace)
+	return readKey(ctx, s.listed, key, err, native.DecodeFanoutPlace)
 }
 
 // PlaceWritten is when the bucket stored the slice's place, and the zero time where the bucket leader says that

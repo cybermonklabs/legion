@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ SCRIPT = Path(__file__).with_name('train-medium-pr.py').resolve()
 LABEL = '//pkg:go_test_shard_2'
 CASE = 'TestChanged/first'
 RUNNER = '''#!/usr/bin/env python3
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,46 @@ head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 replay = mode == '--replay'
 variant = os.environ['FIXTURE']
 tagged_go = variant not in ('wrong-class', 'untagged-junit', 'untagged-regression', 'untagged-renumbered')
+calls = Path(os.environ['RUNNER_TEMP'], 'bazel-calls')
+squash_paths = output.parent / 'squash/fixture-paths'
+present = ({name: os.path.lexists(path) for name, path in json.loads(squash_paths.read_text()).items()}
+           if replay else {})
+with calls.open('a') as log:
+    log.write(json.dumps(['runner', mode, os.getcwd(), present]) + chr(10))
+workspace = hashlib.md5(os.getcwd().encode()).hexdigest()
+output_base = (output / ('real' if variant == 'expunge-fails-linked' else 'user-root')
+               / (workspace + ' ' if variant == 'expunge-fails-spaced' else workspace))
+named_base = output / 'link' / workspace if variant == 'expunge-fails-linked' else output_base
+logs_base = output / 'elsewhere' / workspace if variant == 'expunge-fails-elsewhere' else output_base
+paths = dict(base=output_base, keep=output_base.parent / 'keep')
+for path in (output_base, paths['keep'], logs_base):
+    path.mkdir(parents=True, exist_ok=True)
+if variant == 'expunge-fails-linked':
+    paths['link'] = named_base.parent
+    named_base.parent.symlink_to(output_base.parent)
+if variant == 'expunge-fails-elsewhere':
+    paths['elsewhere'] = logs_base
+if variant == 'expunge-fails-spaced':
+    paths['trimmed'] = output_base.with_name(workspace)
+    paths['trimmed'].mkdir()
+(output / 'fixture-paths').write_text(json.dumps({name: str(path) for name, path in paths.items()}))
+fake_bazel = output / 'bazel'
+fake_bazel.write_text(chr(10).join([
+    '#!/usr/bin/env python3',
+    'import json, os, shutil, sys, time',
+    f'with open({str(calls)!r}, "a") as log:',
+    '    log.write(json.dumps(["bazel", os.getcwd(), *sys.argv[1:]]) + chr(10))',
+    'variant = os.environ["FIXTURE"]',
+    'if sys.argv[1:] == ["info", "output_base"]:',
+    f'    print({str(named_base)!r})',
+    '    sys.exit(variant == "info-fails")',
+    'if variant == "expunge-hangs":',
+    '    time.sleep(60)',
+    'if variant.startswith(("expunge-fails", "info-fails")):',
+    '    sys.exit(1)',
+    f'shutil.rmtree({str(output_base)!r})',
+]) + chr(10))
+fake_bazel.chmod(0o644 if variant == 'expunge-cannot-start' else 0o755)
 if replay:
     assert head == base, (head, base)
     if variant not in ('isolation-failure', 'unrelated-replay-label', 'dealt-rows'):
@@ -52,9 +94,13 @@ if variant == 'empty':
 if variant == 'missing' and not replay:
     sys.exit(0)
 
-xml = output / 'testlogs/pkg' / label.split(':')[1] / 'test.xml'
-(output / 'testlogs-path').write_text(str(output / 'testlogs'))
+logs = logs_base / 'execroot/_main/bazel-out/k8-fastbuild/testlogs'
+xml = logs / 'pkg' / label.split(':')[1] / 'test.xml'
+(output / 'testlogs-path').write_text(str(logs))
 xml.parent.mkdir(parents=True)
+if variant in ('expunge-fails', 'expunge-fails-linked') and not replay:
+    (output_base / 'external/module/files').mkdir(parents=True)
+    (output_base / 'external/module').chmod(0o555)
 started = str(time.time_ns() // 1_000_000)
 outputs = xml.parent / 'test.outputs'
 if variant in ('listed-inherited', 'listed-moved-subtest', 'empty-list'):
@@ -213,7 +259,7 @@ if variant == 'dealt-rows' and (not replay or '//pkg:go_test_shard_1' in args):
     selected = ''.join(f'{name}\\n' for name in (args if replay else [dealt, label]))
     (output / 'labels').write_text(selected)
     (output / 'go-labels').write_text(selected)
-    dealt_xml = output / 'testlogs/pkg/go_test_shard_1/test.xml'
+    dealt_xml = logs / 'pkg/go_test_shard_1/test.xml'
     dealt_xml.parent.mkdir(parents=True)
     dealt_root = ET.Element('testsuites')
     dealt_suite = ET.SubElement(dealt_root, 'testsuite', name='go_test', tests='1', errors='0',
@@ -485,6 +531,159 @@ class TrainMediumPRTest(unittest.TestCase):
     def test_a_failing_case_blocks_when_main_passed_every_selected_label(self):
         row, = self.run_pr('untagged-regression', 'BLOCK', 1)['labels']
         self.assertEqual(len(row['passing_on_main']), 1)
+
+    def bazel_calls(self, variant, verdict, code):
+        calls = Path(self.env['RUNNER_TEMP'], 'bazel-calls')
+        calls.unlink(missing_ok=True)
+        self.run_pr(variant, verdict, code)
+        return [json.loads(line) for line in calls.read_text().splitlines()]
+
+    def squash_disk_at_replay(self, variant):
+        calls = self.bazel_calls(variant, 'BLOCK', 1)
+        record, replay = calls[0], calls[-1]
+        self.assertEqual(record[:2], ['runner', '--record'])
+        self.assertEqual(replay[:2], ['runner', '--replay'])
+        self.assertNotEqual(replay[2], record[2])
+        for call in calls[1:-1]:
+            self.assertEqual(call[:2], ['bazel', record[2]])
+        return [call[2:] for call in calls[1:-1]], replay[3]
+
+    def test_the_squash_output_base_is_removed_before_the_main_replay(self):
+        for variant in ('regression', 'expunge-fails', 'expunge-fails-elsewhere', 'expunge-fails-linked',
+                        'expunge-fails-spaced'):
+            with self.subTest(variant=variant):
+                commands, present = self.squash_disk_at_replay(variant)
+                self.assertEqual(commands, [['info', 'output_base'], ['clean', '--expunge']])
+                self.assertEqual({name for name, exists in present.items() if not exists}, {'base'}, present)
+
+    def test_a_clean_that_times_out_still_frees_the_squash_disk(self):
+        text = self.command.read_text()
+        self.assertEqual(text.count('\nCLEAN_SECONDS = 1800\n'), 1)
+        self.command = self.command.with_name('train-medium-pr-quick-clean.py')
+        self.command.write_text(text.replace('\nCLEAN_SECONDS = 1800\n', '\nCLEAN_SECONDS = 5\n'))
+        commands, present = self.squash_disk_at_replay('expunge-hangs')
+        self.assertEqual(commands, [['info', 'output_base'], ['clean', '--expunge']])
+        self.assertEqual({name for name, exists in present.items() if not exists}, {'base'}, present)
+
+    def test_a_failed_clean_deletes_nothing_when_bazel_cannot_name_the_output_base(self):
+        for variant, commands in (('expunge-cannot-start', []),
+                                  ('info-fails', [['info', 'output_base'], ['clean', '--expunge']])):
+            with self.subTest(variant=variant):
+                self.assertEqual(self.squash_disk_at_replay(variant), (commands, {'base': True, 'keep': True}))
+
+    def test_a_squash_that_needs_no_replay_keeps_its_output_base(self):
+        self.assertEqual([call[:2] for call in self.bazel_calls('passed-label', 'PASS', 0)], [['runner', '--record']])
+
+
+SHELL = Path(__file__).with_name('train-medium.sh').resolve()
+NPM_CACHE = '/work/bin/rt-npm-cache'
+FAKE_BAZEL = '''#!/usr/bin/env python3
+import json
+import os
+import sys
+
+with open(os.environ['BAZEL_LOG'], 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+command = next(argument for argument in sys.argv[1:] if not argument.startswith('-'))
+if command == 'info':
+    print(os.environ['BAZEL_LOG'] + '.testlogs')
+'''
+FAKE_SELECTOR = '''import os
+import subprocess
+
+signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+    os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+startup = ['--host_jvm_args=-Xmx8g'] if signs_in else []
+subprocess.run([os.environ['BAZEL'], *startup, 'query', '--output=streamed_jsonproto', 'kind(test, //pkg:*)'],
+               check=True)
+print('//pkg:go_test_shard_2')
+'''
+
+
+class TrainMediumShellTest(unittest.TestCase):
+    """train-medium.sh itself, with fakes for the programs it runs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        cls.repo = cls.root / 'repo'
+        tools = cls.root / 'tools'
+        tools.mkdir()
+        files = {
+            '.bazelversion': '8.9.0\n',
+            '.github/changelog-packages': '',
+            '.github/scripts/ci-required.py': FAKE_SELECTOR,
+            '.github/scripts/ci-tools.sh': 'ci_tools_field() { cat .bazelversion; }\n'
+                                           'ci_tools_fetch() { cp "$FAKE_BAZEL" "$2"; }\n',
+            '.github/actions/setup-bazel/day-old-release.sh': 'echo v1.0.0\n',
+            'bazel/full-suite.sh': 'full_suite_resource_args() { echo --local_resources=cpu=2; }\n',
+            'bazel/stage-change-base.py': 'import pathlib, sys\npathlib.Path(sys.argv[-1]).mkdir(parents=True)\n',
+        }
+        for name, text in files.items():
+            (cls.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (cls.repo / name).write_text(text)
+        for args in (('init', '-q'), ('config', 'user.name', 'Fixture'),
+                     ('config', 'user.email', 'fixture@example.invalid'), ('add', '-A'), ('commit', '-qm', 'main')):
+            cls.git(*args)
+        cls.base = cls.git('rev-parse', 'HEAD')
+        (cls.repo / 'head.txt').write_text('change')
+        cls.git('add', 'head.txt')
+        cls.git('commit', '-qm', 'head')
+        fake_bazel = tools / 'bazel'
+        fake_bazel.write_text(FAKE_BAZEL)
+        npm_cache = tools / 'rt-npm-cache'
+        npm_cache.write_text('#!/usr/bin/env bash\n')
+        script = SHELL.read_text()
+        assert script.count(NPM_CACHE) == 1, script.count(NPM_CACHE)
+        cls.script = tools / SHELL.name
+        cls.script.write_text(script.replace(NPM_CACHE, shlex.quote(str(npm_cache))))
+        for program in (fake_bazel, npm_cache, cls.script):
+            program.chmod(0o755)
+        cls.env = os.environ | {'RUNNER_TEMP': str(cls.root), 'FAKE_BAZEL': str(fake_bazel),
+                                'TRAIN_MEDIUM_INVOCATION': '00000000-0000-4000-8000-000000000000',
+                                'LEGION_TESTED_BUILD_SERVICE': 'true',
+                                'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://example.invalid',
+                                'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'fixture'}
+
+    @classmethod
+    def git(cls, *args):
+        return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
+
+    def bazel_calls(self, *args):
+        scratch = Path(tempfile.mkdtemp(dir=self.root))
+        work = scratch / 'work'
+        work.mkdir()
+        log = scratch / 'bazel.log'
+        args = [str(work) if arg == 'WORK' else arg for arg in args]
+        result = subprocess.run([str(self.script), self.base, *args], cwd=self.repo,
+                                env=self.env | {'BAZEL_LOG': str(log)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        commands = [next(index for index, argument in enumerate(call) if not argument.startswith('-')) for call in calls]
+        return [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
+
+    def test_each_bazel_command_gives_the_same_larger_heap(self):
+        for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test']),
+                               (('--replay', 'WORK', LABEL), ['info', 'test']),
+                               ((), ['query', 'test'])):
+            with self.subTest(mode=args[:1]):
+                calls = self.bazel_calls(*args)
+                self.assertEqual([command for _, command, _ in calls], commands)
+                startups = {startup for startup, _, _ in calls}
+                self.assertEqual(len(startups), 1, startups)
+                heaps = [option.removeprefix('--host_jvm_args=-Xmx') for option in startups.pop()
+                         if option.startswith('--host_jvm_args=-Xmx')]
+                self.assertEqual(len(heaps), 1, heaps)
+                self.assertRegex(heaps[0], r'^[0-9]+g$')
+                self.assertGreater(int(heaps[0][:-1]), 1)
+
+    def test_no_bazel_command_keeps_a_second_copy_of_its_outputs(self):
+        for args in (('--record', 'WORK'), ('--replay', 'WORK', LABEL), ()):
+            with self.subTest(mode=args[:1]):
+                for _, command, arguments in self.bazel_calls(*args):
+                    self.assertEqual([argument for argument in arguments if argument.startswith('--disk_cache')], [],
+                                     command)
+
 
 
 if __name__ == '__main__':

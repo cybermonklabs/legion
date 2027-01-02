@@ -68,7 +68,8 @@ async function cliClient(): Promise<DispatchClient> {
       config: resolution,
       env,
     },
-    { problems: [], owner: { args: {}, ref: null, owner: null }, args: {}, pictures: [] }
+    { problems: [], owner: { args: {}, ref: null, owner: null }, args: {}, pictures: [] },
+    () => 0
   ).newClient();
 }
 
