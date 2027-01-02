@@ -668,10 +668,7 @@ func keptDeliveryEnded(
 	if err != nil {
 		return keptDeliveryEnd{}, err
 	}
-	if forwarded {
-		if sent {
-			return reported, nil
-		}
+	if forwarded && !sent {
 		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
 	}
 	end, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)

@@ -427,7 +427,7 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries
 				set state = 'sent', session_id = $4, envelope_id = $3, error = null, kept_expiry_envelope_id = null
-				where comment_id = $1 and target = $2 and (session_id is null or state = 'failed') and reply_id is null
+				where comment_id = $1 and target = $2 and session_id is null and reply_id is null
 				  and `+model.KeptForwardSettlesSQL("$3")+`
 				returning attempt, created_at, delivery, duplicate
 			`, post.ID, target, envelopeID, session)
@@ -501,9 +501,7 @@ func (attempts keptDeliveryAttempts) failCarried(
 	atService.By = model.DeferredByRoleService
 	sent := rolesend.KeptEnd{Sent: true, ForwardUnconfirmed: recorded.ForwardUnconfirmed}
 	sentFailure := sent.Failure()
-	if forwarded {
-		sentFailure = ""
-	}
+	_ = forwarded
 	failed, err := attempts.fail(ctx, tx, end.EnvelopeID, keptFailures{
 		listener: unheld.Failure(), roleService: atService.Failure(), fromService: fromService,
 	}, sentFailure)
