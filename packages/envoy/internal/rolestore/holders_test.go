@@ -87,10 +87,10 @@ func TestAMarkOfTheHolderIsTheFenceOfTheListener(t *testing.T) {
 	}
 }
 
-// The storage login, with exactly its grant, may make a consumer on the notification stream only on the
-// subject of one holder mark and with that subject as the consumer's one filter: a create whose filter
-// lies outside the marks, whose filter differs from the one its subject names, or that adds a second
-// filter is refused and leaves no consumer. Its read of the last mark gives the mark's sequence and body,
+// The storage login, with exactly its grant, may make a consumer on the notification stream only under
+// one of its own names, on the subject of one holder mark and with that subject as the consumer's one
+// filter: a create whose filter lies outside the marks, whose filter differs from the one its subject
+// names, that adds a second filter, or that names another consumer is refused and leaves no consumer. Its read of the last mark gives the mark's sequence and body,
 // and the consumer it reads through ends within moments of the read.
 func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 	r := start(t)
@@ -103,9 +103,10 @@ func TestTheStorageLoginReadsTheLastMarkAlone(t *testing.T) {
 		what, consumer, filter string
 		config                 map[string]any
 	}{
-		{"a filter outside the marks", "outside", outside, map[string]any{"filter_subject": outside}},
-		{"a filter apart from the subject's", "apart", mark, map[string]any{"filter_subject": outside}},
-		{"a second filter beside the subject's", "second", mark, map[string]any{"filter_subjects": []string{mark, outside}}},
+		{"a filter outside the marks", natsgrant.RoleStorageMarkReaders()[0], outside, map[string]any{"filter_subject": outside}},
+		{"a filter apart from the subject's", natsgrant.RoleStorageMarkReaders()[1], mark, map[string]any{"filter_subject": outside}},
+		{"a second filter beside the subject's", natsgrant.RoleStorageMarkReaders()[2], mark, map[string]any{"filter_subjects": []string{mark, outside}}},
+		{"another consumer's name", "fanout-log-0", mark, map[string]any{"filter_subject": mark}},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			config := map[string]any{

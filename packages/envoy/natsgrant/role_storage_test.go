@@ -61,6 +61,9 @@ func engineSubjects(t *testing.T) []string {
 	push, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
 	require.NoError(t, err)
 	copyID := rolelease.CopyID(rolelease.Sender{Kind: rolelease.CallerDispatch}, "m1", plainRole)
+	for _, name := range natsgrant.RoleStorageMarkReaders() {
+		subjects = append(subjects, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name+"."+bus.HolderFenceSubject(plainRole.Key()))
+	}
 	return slices.Concat(subjects, engineNotices(t), []string{
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
@@ -71,7 +74,6 @@ func engineSubjects(t *testing.T) []string {
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsBucket,
 		"$JS.API.STREAM.PURGE.KV_" + bus.RoleGroupsCopyBucket,
 		"$JS.API.CONSUMER.CREATE." + leases + ".watch.$KV." + bus.RoleLeasesBucket + ".>",
-		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".n1." + bus.HolderFenceSubject(plainRole.Key()),
 		bus.HolderFenceSubject(plainRole.Key()),
 		"$JS.API.CONSUMER.DELETE." + leases + ".watch",
 		"$JS.FC." + leases + ".watch.x1",

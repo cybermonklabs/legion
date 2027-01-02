@@ -2,6 +2,7 @@ package natsgrant
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +21,20 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 // JETSTREAM), and only that account exports the prefix to the role service's.
 const RoleStorageMarkInbox = ReplyRoot + ".role-storage.service.notifications"
 
+const roleStorageMarkReaders = 8
+
+// RoleStorageMarkReaders are the names of the consumers through which the role service's storage
+// identity reads a holder marker, role-storage-mark-0 to role-storage-mark-7. The grant admits the
+// create of each on a marker's subject and of no other name, so a create reaches no other consumer of
+// the notification stream.
+func RoleStorageMarkReaders() []string {
+	names := make([]string, roleStorageMarkReaders)
+	for k := range names {
+		names[k] = "role-storage-mark-" + strconv.Itoa(k)
+	}
+	return names
+}
+
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
 // stores its notices, its wakes and the holder markers of the roles it moves. It may write the groups'
@@ -32,8 +47,8 @@ const RoleStorageMarkInbox = ReplyRoot + ".role-storage.service.notifications"
 // stored message of the notification stream.
 //
 // It makes consumers of two kinds. The watch on the leases delivers under RoleStorageInbox. On the
-// notification stream it may create only a consumer whose create subject names a holder marker's
-// subject, $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.notifications.envoy.holder.<role>:
+// notification stream it may create only a consumer of RoleStorageMarkReaders whose create subject
+// names a holder marker's subject, $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.notifications.envoy.holder.<role>:
 // nats-server refuses a create on that subject whose request names another filter or a second one, so
 // the consumer reads the role's markers alone. It reads the last marker, delivers it under
 // RoleStorageMarkInbox and ends once nobody listens. Role mail is the prefix without the hold's barrier,
@@ -57,7 +72,6 @@ func RoleStorage() Permissions {
 		jsAPI+"STREAM.MSG.GET."+native.RoleMailboxStream,
 		jsAPI+"STREAM.PURGE."+native.RoleMailboxStream,
 		jsAPI+"STREAM.INFO."+bus.Stream,
-		jsAPI+"CONSUMER.CREATE."+bus.Stream+".*."+bus.HolderFenceSubjectPrefix+">",
 		jsAPI+"CONSUMER.CREATE."+leases+".>",
 		jsAPI+"CONSUMER.DELETE."+leases+".>",
 		jsFlow+leases+".>",
@@ -79,6 +93,9 @@ func RoleStorage() Permissions {
 		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
+	for _, name := range RoleStorageMarkReaders() {
+		publish = append(publish, jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+name+"."+bus.HolderFenceSubjectPrefix+">")
+	}
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{RoleStorageInbox + ".>", RoleStorageMarkInbox + ".>"},

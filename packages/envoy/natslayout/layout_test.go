@@ -3,6 +3,7 @@ package natslayout
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1262,7 +1263,9 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.holder.>":                   "ENVOY_NOTIFICATIONS",
 	}
-	want["$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.notifications.envoy.holder.>"] = "ENVOY_NOTIFICATIONS"
+	for k := range 8 {
+		want["$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-"+strconv.Itoa(k)+".notifications.envoy.holder.>"] = "ENVOY_NOTIFICATIONS"
+	}
 	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream
 	}

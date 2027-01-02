@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +18,8 @@ import (
 )
 
 const markReadIdle = 2 * time.Second
+
+var markReaderTurn atomic.Uint32
 
 type holderMarks struct {
 	conn *nats.Conn
@@ -51,31 +54,40 @@ type markReadConfig struct {
 }
 
 func lastMark(ctx context.Context, conn *nats.Conn, role string) (roleservice.HolderMark, error) {
-	name := strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
-	deliver := natsgrant.RoleStorageMarkInbox + "." + name
+	deliver := natsgrant.RoleStorageMarkInbox + "." + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
 	marks, err := conn.SubscribeSync(deliver)
 	if err != nil {
 		return roleservice.HolderMark{}, err
 	}
 	defer func() { _ = marks.Unsubscribe() }()
 	subject := bus.HolderFenceSubject(role)
-	request, err := json.Marshal(markRead{Stream: bus.Stream, Action: "create", Config: markReadConfig{
-		Name: name, DeliverSubject: deliver, DeliverPolicy: "last_per_subject", AckPolicy: "none", FilterSubject: subject,
-		InactiveThreshold: markReadIdle, Direct: true,
-	}})
-	if err != nil {
-		return roleservice.HolderMark{}, err
-	}
-	reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name+"."+subject, request)
-	if err != nil {
-		return roleservice.HolderMark{}, err
-	}
+	names := natsgrant.RoleStorageMarkReaders()
+	turn := int(markReaderTurn.Add(1))
 	var made struct {
 		Error      *jetstream.APIError `json:"error"`
 		NumPending uint64              `json:"num_pending"`
 	}
-	if err := json.Unmarshal(reply.Data, &made); err != nil {
-		return roleservice.HolderMark{}, err
+	var name string
+	for k := range names {
+		name = names[(turn+k)%len(names)]
+		request, err := json.Marshal(markRead{Stream: bus.Stream, Action: "create", Config: markReadConfig{
+			Name: name, DeliverSubject: deliver, DeliverPolicy: "last_per_subject", AckPolicy: "none", FilterSubject: subject,
+			InactiveThreshold: markReadIdle, Direct: true,
+		}})
+		if err != nil {
+			return roleservice.HolderMark{}, err
+		}
+		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name+"."+subject, request)
+		if err != nil {
+			return roleservice.HolderMark{}, err
+		}
+		made.Error, made.NumPending = nil, 0
+		if err := json.Unmarshal(reply.Data, &made); err != nil {
+			return roleservice.HolderMark{}, err
+		}
+		if made.Error == nil || (made.Error.ErrorCode != jetstream.JSErrCodeConsumerAlreadyExists && made.Error.ErrorCode != jetstream.JSErrCodeConsumerExists) {
+			break
+		}
 	}
 	if made.Error != nil {
 		return roleservice.HolderMark{}, made.Error
