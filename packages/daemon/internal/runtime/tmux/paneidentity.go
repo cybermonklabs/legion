@@ -592,3 +592,5 @@ func (r *Runtime) keepAdoptedPaneSessions(located []runtime.Locator, known []run
 		r.keepPaneSession(loc.Claim, loc.Incarnation, reg, true)
 	}
 }
+
+func (r *Runtime) LearnPaneRegistrar(context.Context) error { return nil }
