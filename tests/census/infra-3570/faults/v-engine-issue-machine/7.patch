@@ -1,5 +1,5 @@
 Fault: a session that no longer holds the managing architect role on the parent may still set the parked child to todo: the current-managing-architect refusal is gone
-Expect: want 403 STATUS_WRITE_NOT_PERMITTED naming "current managing architect"
+Expect: status=200 body=\{"key":"[A-Z]+-[0-9]+","project":"[A-Z]+","number":[0-9]+,"title":"[^"]*","status":"todo"
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
 index f4eb13c3305..a4ae97c6795 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
