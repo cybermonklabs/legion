@@ -112,6 +112,7 @@ export async function quickService({
     k8sAuth: "serviceaccount",
     k8sTokenFile: tokenFile,
     jobPollMs: 100,
+    headPollMs: 0, // no anonymous reads of the default ref (head-poll.test.mjs turns them on)
     ...extra,
   };
   const service = createService(settings, {

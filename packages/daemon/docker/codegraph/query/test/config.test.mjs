@@ -106,3 +106,23 @@ test("the code's tree and the code ConfigMap's mount: CODEGRAPH_QUERY_CODE_TREE 
   assert.equal(s.codeTree, "e".repeat(40));
   assert.equal(s.codeArchiveDir, "/mnt/code");
 });
+
+test("the public repositories whose default ref is read with no credential, and how often: CODEGRAPH_QUERY_PUBLIC_REPOS and CODEGRAPH_QUERY_HEAD_POLL_MS", () => {
+  const base = loadSettings({});
+  assert.deepEqual(base.publicRepos, ["github.com/cybermonklabs/legion"]);
+  assert.equal(base.headPollMs, 60_000);
+  assert.deepEqual(loadSettings({ CODEGRAPH_QUERY_PUBLIC_REPOS: "off" }).publicRepos, []);
+  assert.deepEqual(
+    loadSettings({
+      CODEGRAPH_QUERY_PUBLIC_REPOS:
+        " github.com/cybermonklabs/legion, github.com/Theorem-Labs/agent-infra ",
+    }).publicRepos,
+    ["github.com/cybermonklabs/legion", "github.com/theorem-labs/agent-infra"]
+  );
+  assert.throws(
+    () => loadSettings({ CODEGRAPH_QUERY_PUBLIC_REPOS: "cybermonklabs/legion" }),
+    /CODEGRAPH_QUERY_PUBLIC_REPOS/
+  );
+  assert.equal(loadSettings({ CODEGRAPH_QUERY_HEAD_POLL_MS: "0" }).headPollMs, 0);
+  assert.equal(loadSettings({ CODEGRAPH_QUERY_HEAD_POLL_MS: "5000" }).headPollMs, 5_000);
+});

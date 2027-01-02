@@ -24,6 +24,10 @@
 //     CODEGRAPH_QUERY_CODE_COMMIT), CODEGRAPH_QUERY_CODE_ARCHIVE (/code-archive: where the code ConfigMap is mounted;
 //     its code.commit and code.tree stand in for an unset commit or tree; with neither, status names "")
 //   CODEGRAPH_QUERY_INITIAL_BUILD_S (900: the full build time of the default branch's bound before any build is recorded)
+//   CODEGRAPH_QUERY_PUBLIC_REPOS: "<host>/<owner>/<name>,..." (github.com/cybermonklabs/legion; "off" for none), the
+//     served repositories that anyone may clone, and CODEGRAPH_QUERY_HEAD_POLL_MS (60000; 0 for none): this often the
+//     service reads each one's default ref with no credential and records the head it sees, so the default branch's
+//     head sightings are exact to that period when no one asks (D7 for public repositories)
 import fs from "node:fs";
 import path from "node:path";
 import { defaultMetadataHost } from "./http.mjs";
@@ -83,6 +87,20 @@ export function parseRepos(text) {
     });
 }
 
+// CODEGRAPH_QUERY_PUBLIC_REPOS: "<host>/<owner>/<name>,...", lowercase, or "off" for none.
+export function parsePublicRepos(text) {
+  if (text === "off") return [];
+  return text
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .map((repo) => {
+      if (!/^[a-z0-9.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo))
+        throw new Error(`CODEGRAPH_QUERY_PUBLIC_REPOS ${repo}: use <host>/<owner>/<name>`);
+      return repo;
+    });
+}
+
 // CodeGraph's own launcher: libexec/codegraph where the worker image moved it, else bin/codegraph.
 export function codegraphCli(engineRoot) {
   const libexec = path.join(engineRoot, "libexec", "codegraph");
@@ -137,6 +155,10 @@ export function loadSettings(env = process.env) {
     jobPollMs: int(env.CODEGRAPH_QUERY_JOB_POLL_MS, 15_000),
     prefetchMs: int(env.CODEGRAPH_QUERY_PREFETCH_MS, 60_000),
     initialBuildSeconds: int(env.CODEGRAPH_QUERY_INITIAL_BUILD_S, 900),
+    publicRepos: parsePublicRepos(
+      env.CODEGRAPH_QUERY_PUBLIC_REPOS ?? "github.com/cybermonklabs/legion"
+    ),
+    headPollMs: int(env.CODEGRAPH_QUERY_HEAD_POLL_MS, 60_000),
     marksMs: 30 * 60_000, // both buckets' withdrawal marks are read this often (c-r20: at least every 30 minutes)
     evictMs: 60_000,
     minFreeRatio: 0.2,

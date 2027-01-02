@@ -98,7 +98,8 @@ export function createAccess({
   };
 
   // { status: "ok", refs, head } | { status: "refused" } (401, 403, 404: GitHub's answers to a credential that may not
-  // read the repository) | { status: "failed" } (no answer, another status, or a reply that is not ls-refs).
+  // read the repository) | { status: "failed" } (no answer, another status, or a reply that is not ls-refs). A null token
+  // sends no credential.
   async function lsRefs(repo, token, prefixes) {
     const body = Buffer.concat([
       pkt("command=ls-refs\n"),
@@ -112,7 +113,9 @@ export function createAccess({
       const res = await fetch(`${repoUrl(gitBase, repo)}/git-upload-pack`, {
         method: "POST",
         headers: {
-          Authorization: basicHeader(token).slice("Authorization: ".length),
+          ...(token === null
+            ? {}
+            : { Authorization: basicHeader(token).slice("Authorization: ".length) }),
           "Content-Type": "application/x-git-upload-pack-request",
           Accept: "application/x-git-upload-pack-result",
           "Git-Protocol": "version=2",
@@ -209,5 +212,14 @@ export function createAccess({
     return held()?.allowed === true;
   }
 
-  return { check, canClone };
+  // The default ref's head as anyone may read it (a public repository, D7): the same ls-refs request with no credential.
+  // { status: "ok", commit } | { status: "refused" } | { status: "failed" } (as lsRefs; also a reply without HEAD).
+  async function defaultHead(repo) {
+    const result = await lsRefs(repo, null, ["HEAD"]);
+    if (result.status !== "ok") return { status: result.status };
+    const commit = result.refs.get("HEAD");
+    return commit ? { status: "ok", commit } : { status: "failed" };
+  }
+
+  return { check, canClone, defaultHead };
 }

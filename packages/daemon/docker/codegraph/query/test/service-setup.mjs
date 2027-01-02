@@ -137,6 +137,7 @@ export async function startService({
     k8sAuth: "serviceaccount",
     k8sTokenFile: path.join(tokenDir, "token"),
     jobPollMs: 200,
+    headPollMs: 0, // no anonymous reads of the default ref: the fake GitHub refuses them
     ...extra,
   };
   s.service = createService(settings, {

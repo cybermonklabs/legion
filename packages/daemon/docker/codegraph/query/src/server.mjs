@@ -973,6 +973,24 @@ export function createService(settings, deps = {}) {
     dropSuperseded(id);
   }
 
+  // D7 for public repositories: every headPollMs, the default ref of each served repository listed as public is read
+  // with the access check's ls-refs request and no credential, and the head seen is recorded as a query's read records
+  // it, so head sightings are exact to a poll period when no one asks. A poll's state (ok, refused, failed) is logged
+  // when it changes, with no token and no ref text; a failed poll only waits for the next.
+  const pollStates = new Map(); // repository ID -> the state of its last poll
+  async function pollHeads() {
+    for (const repo of settings.publicRepos ?? []) {
+      const info = repos.get(repo.toLowerCase());
+      if (!info) continue;
+      const { status: state, commit } = await access.defaultHead(info.repo);
+      if (pollStates.get(info.repositoryId) !== state) {
+        pollStates.set(info.repositoryId, state);
+        log({ event: "head-poll", state, repositoryId: info.repositoryId });
+      }
+      if (state === "ok") noteDefault(info.repositoryId, commit);
+    }
+  }
+
   // ---- internal build endpoints (the Job's only contact) ----
 
   // A build endpoint answers only the build's pod: the per-build token AND a request from the IP of a Running pod whose
@@ -1321,6 +1339,7 @@ export function createService(settings, deps = {}) {
     if (!selfUrl) selfUrl = `http://127.0.0.1:${port}`;
     every(settings.jobPollMs, watchJobs);
     every(settings.evictMs, evictNow);
+    every(settings.headPollMs, pollHeads);
     if (buckets) {
       // Marks held from before a restart apply at once; both indexes are read now and every marksMs (c-r20).
       for (const info of repos.values()) applyMarks(info);
