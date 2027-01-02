@@ -546,6 +546,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/busy-server.e2e.ts",
             "e2e/gated-step-approvals.e2e.ts",
+            "e2e/lost-words.e2e.ts",
             "e2e/offline-edits.e2e.ts",
         ],
     },
