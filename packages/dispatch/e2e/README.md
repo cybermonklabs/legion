@@ -38,6 +38,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e
 ```
 
+A route of the API that has ended answers a test and refuses the page and each program, as in production.
+It knows a test's request by the header in `e2e/test-call.ts`, which `userHeaders`, `agentHeaders`, the helpers of `e2e/api.ts` and each request context of Playwright send.
+Spread `testCall` into the headers of a `fetch` that builds its own, and never give it to `extraHTTPHeaders`, which the page sends too.
+
 One spec is `bun run e2e -- e2e/claim.e2e.ts --project=chromium`, which builds the contracts and
 the SPA first, or the Playwright command itself, as in
 `bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,

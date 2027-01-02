@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -51,7 +52,7 @@ func SendAnswerRequest(t *testing.T, server *httptest.Server, path string) *net.
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n\r\n", path); err != nil {
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n%s: %s\r\n\r\n", path, testcall.Header, testcall.Value); err != nil {
 		t.Fatal(err)
 	}
 	return conn

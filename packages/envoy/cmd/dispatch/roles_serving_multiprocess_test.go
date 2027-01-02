@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -88,7 +89,7 @@ const roleRouteOrigin = "http://127.0.0.1"
 
 func roleRouteRequest(t *testing.T, p *dispatchProcess, method, path, body string, session *http.Cookie) httpAnswer {
 	t.Helper()
-	request, err := http.NewRequestWithContext(t.Context(), method, p.url(path), strings.NewReader(body))
+	request, err := testcall.NewRequestWithContext(t.Context(), method, p.url(path), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +427,7 @@ func pollSplitRoles(ctx context.Context, stop <-chan struct{}, period time.Durat
 }
 
 func splitRoleRead(ctx context.Context, client *http.Client, target string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}

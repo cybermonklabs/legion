@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -704,11 +706,11 @@ func (p *memoryServer) trySend(method, path, contentType string, body io.Reader,
 }
 
 func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentType string, body io.Reader, header http.Header) (response, error) {
-	request, err := http.NewRequestWithContext(ctx, method, p.base+path, body)
+	request, err := testcall.NewRequestWithContext(ctx, method, p.base+path, body)
 	if err != nil {
 		return response{}, fmt.Errorf("build %s %s: %w", method, path, err)
 	}
-	request.Header = header
+	maps.Copy(request.Header, header)
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}

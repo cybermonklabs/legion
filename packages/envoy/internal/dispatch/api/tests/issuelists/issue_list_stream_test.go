@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -310,7 +311,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 								setIssueStreamBeforeFetch(served, nil)
 							})
 
-							req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
+							req, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
 							if err != nil {
 								t.Fatalf("new request: %v", err)
 							}
@@ -955,7 +956,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		peak.Store(idle)
 		step()
 		largestStep.Store(0)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
+		req, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
 		}
@@ -1078,8 +1079,8 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	target := "/api/v1/issues?project=" + corpus.LargestProject
-	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n\r\n",
-		target, ts.Listener.Addr().String(), scaleCorpusReader)
+	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n%s: %s\r\n\r\n",
+		target, ts.Listener.Addr().String(), scaleCorpusReader, testcall.Header, testcall.Value)
 	if _, err := io.WriteString(conn, reqText); err != nil {
 		t.Fatalf("send request: %v", err)
 	}
@@ -1160,8 +1161,8 @@ func TestListStreamsReleaseTheirConnectionsAtTheRequestDeadline(t *testing.T) {
 			if err := conn.SetDeadline(time.Now().Add(bound + 3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\nContent-Length: 1\r\n\r\n",
-				target, ts.Listener.Addr().String()); err != nil {
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\n%s: %s\r\nContent-Length: 1\r\n\r\n",
+				target, ts.Listener.Addr().String(), testcall.Header, testcall.Value); err != nil {
 				t.Fatalf("write the list request: %v", err)
 			}
 
@@ -2285,7 +2286,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	}()
 	client := ts.Client()
 	target := "/api/v1/issues?project=FINAL"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, ts.URL+target, nil)
 	if err != nil {
 		t.Fatalf("new stream request: %v", err)
 	}

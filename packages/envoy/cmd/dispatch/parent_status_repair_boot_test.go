@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -139,11 +140,11 @@ func askDuringRepairBoot(t *testing.T, process *dispatchProcess) *repairBootAske
 	asker := &repairBootAsker{stop: cancel, unanswered: map[string]int{}}
 	t.Cleanup(asker.halt)
 	for _, path := range repairBootAsked {
-		request, err := http.NewRequest(http.MethodGet, process.url(path), nil)
+		request, err := testcall.NewRequest(http.MethodGet, process.url(path), nil)
 		if err != nil {
 			t.Fatalf("build GET %s: %v", path, err)
 		}
-		request.Header = asUser(dispatchTestLogin)
+		maps.Copy(request.Header, asUser(dispatchTestLogin))
 		asker.running.Go(func() {
 			for ctx.Err() == nil {
 				asker.ask(ctx, request, path)

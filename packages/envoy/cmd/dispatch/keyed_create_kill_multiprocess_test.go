@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -243,11 +245,11 @@ func (run *createKillRun) park(t *testing.T, header http.Header) *createProofCal
 	call := &createProofCall{done: make(chan createProofResult, 1)}
 	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { call.firstByte.Store(true) }}
 	ctx := httptrace.WithClientTrace(t.Context(), trace)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, run.pair.a.url(run.path), strings.NewReader(createKillBody))
+	request, err := testcall.NewRequestWithContext(ctx, http.MethodPost, run.pair.a.url(run.path), strings.NewReader(createKillBody))
 	if err != nil {
 		t.Fatalf("build the traced create request: %v", err)
 	}
-	request.Header = header.Clone()
+	maps.Copy(request.Header, header)
 	request.Header.Set("Content-Type", "application/json")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true

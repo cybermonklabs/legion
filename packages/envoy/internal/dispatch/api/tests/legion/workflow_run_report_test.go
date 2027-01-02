@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,11 +51,11 @@ func loseReportAnswer(t *testing.T, handler http.Handler, signed *http.Request, 
 		_ = conn.Close()
 	}))
 	defer proxy.Close()
-	request, err := http.NewRequestWithContext(t.Context(), signed.Method, proxy.URL+signed.URL.RequestURI(), signed.Body)
+	request, err := testcall.NewRequestWithContext(t.Context(), signed.Method, proxy.URL+signed.URL.RequestURI(), signed.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header = signed.Header.Clone()
+	maps.Copy(request.Header, signed.Header)
 	response, err := proxy.Client().Do(request)
 	if response != nil {
 		_ = response.Body.Close()

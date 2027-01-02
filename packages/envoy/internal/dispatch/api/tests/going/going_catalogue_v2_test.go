@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 )
 
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
@@ -101,7 +102,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), sent.Route.Method, "https://dispatch.invalid"+sent.Path, bytes.NewReader(data))
+	request, err := testcall.NewRequestWithContext(t.Context(), sent.Route.Method, "https://dispatch.invalid"+sent.Path, bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}

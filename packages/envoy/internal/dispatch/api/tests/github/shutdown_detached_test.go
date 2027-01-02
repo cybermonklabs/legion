@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,7 +137,7 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 		served <- time.Now()
 	}))
 	t.Cleanup(listening.Close)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil)
+	request, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

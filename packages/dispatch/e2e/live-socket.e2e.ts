@@ -18,6 +18,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createComment,
   createIssue,
@@ -723,7 +724,7 @@ test.describe("page names its build", () => {
     await createComment(issue.key, { body: "Seeded comment for build header check" }, bob);
 
     const bearerResponse = await fetch(`${baseUrl}/api/v1/projects`, {
-      headers: { Authorization: `Bearer ${e2eAgentToken}` },
+      headers: agentHeaders(),
     });
     expect(bearerResponse.status, "a bearer caller with no build is served").toBe(200);
 

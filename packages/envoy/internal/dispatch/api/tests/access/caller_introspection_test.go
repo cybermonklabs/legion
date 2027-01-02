@@ -325,7 +325,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				for _, route := range routes {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) {
-						listed = append(listed, name)
+						if !route.HasEnded() {
+							listed = append(listed, name)
+						}
 						visits.Add(route)
 					}
 					if route.CallerIntrospection {

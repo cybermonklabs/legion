@@ -10,11 +10,11 @@ import {
 } from "../web/src/features/conversation-tree/useTreeLines";
 import { setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createIssue,
   createProject,
   devSignInPath,
-  e2eAgentToken,
   userHeaders,
 } from "./api";
 import { outage } from "./keyed-writes";
@@ -36,7 +36,7 @@ async function write(path: string, body: object, agent: boolean): Promise<{ read
   const response = await fetch(new URL(path, baseUrl), {
     body: JSON.stringify(agent ? { actor: SESSION, ...body } : body),
     headers: agent
-      ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
+      ? { ...agentHeaders(), "Content-Type": "application/json" }
       : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });

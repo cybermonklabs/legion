@@ -1,9 +1,9 @@
 import { setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createIssue,
   createProject,
-  e2eAgentToken,
   mintAgentToken,
   userHeaders,
 } from "./api";
@@ -22,7 +22,7 @@ export async function comment(
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify(agent ? { actor: SESSION, body, under } : { body, under }),
     headers: agent
-      ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
+      ? { ...agentHeaders(), "Content-Type": "application/json" }
       : { ...(await userHeaders(login)), "Content-Type": "application/json" },
     method: "POST",
   });
@@ -38,7 +38,7 @@ async function ownedComment(
 ): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify({ actor: SESSION, body, under }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(token), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.ok, `an owned comment under ${under}: ${await response.clone().text()}`).toBe(
@@ -55,7 +55,7 @@ export async function ask(key: string, under: string, question: string): Promise
       question,
       under,
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.status, `a question under ${under}: ${await response.clone().text()}`).toBe(201);
@@ -68,7 +68,7 @@ export async function requirement(key: string, under: string, text: string): Pro
       actor: SESSION,
       ops: [{ kind: "requirement", op: "create", text, under }],
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.status, `a requirement under ${under}: ${await response.clone().text()}`).toBe(

@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 import type {
   Agent,
   AgentConversationRead,
-  AgentInterruptResponse,
   AgentStreamAuthor,
   AgentStreamCommand,
   AgentStreamFrame,
@@ -44,6 +43,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { AgentInterruptResponse } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,

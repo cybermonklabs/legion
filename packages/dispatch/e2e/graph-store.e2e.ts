@@ -33,6 +33,7 @@ import {
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { testCall } from "./test-call";
 import { asUser } from "./users";
 
 const SESSION = "019a1c09-7f0e-7000-8000-0000000000e1";
@@ -66,15 +67,15 @@ function writeThroughTheTab(
   markdown: string
 ): Promise<{ body: string; status: number }> {
   return page.evaluate(
-    async ([key, documentName, content]) => {
+    async ([key, documentName, content, mark]) => {
       const response = await fetch(`/api/v1/issues/${key}/artifacts`, {
         body: JSON.stringify({ content, name: documentName }),
-        headers: { "Content-Type": "application/json" },
+        headers: { ...mark, "Content-Type": "application/json" },
         method: "POST",
       });
       return { body: await response.text(), status: response.status };
     },
-    [issueKey, name, markdown] as const
+    [issueKey, name, markdown, testCall] as const
   );
 }
 

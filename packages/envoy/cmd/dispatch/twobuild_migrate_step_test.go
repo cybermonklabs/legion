@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,11 +121,11 @@ func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Durati
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*pgmigrate.LockTimeout+5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url(path), nil)
+	req, err := testcall.NewRequestWithContext(ctx, http.MethodGet, p.url(path), nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header = asUser(dispatchTestLogin)
+	maps.Copy(req.Header, asUser(dispatchTestLogin))
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return time.Since(begin), err

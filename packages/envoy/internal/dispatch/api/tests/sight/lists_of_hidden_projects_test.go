@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 )
 
 func plantWord(t *testing.T, database *store.Store, person, word, project, ask, artifact string) {
@@ -721,7 +722,7 @@ func TestAStreamOfADefinitionDoesNotMixOldAccessWithANewDraft(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/definitions/"+id+suffix, nil)
+			request, err := testcall.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/definitions/"+id+suffix, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

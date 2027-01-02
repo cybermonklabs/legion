@@ -5,6 +5,7 @@
  *  server stores, and the next read and a reload show what it stored */
 
 import {
+  agentHeaders,
   answerAsk,
   baseUrl,
   createAsk,
@@ -12,7 +13,6 @@ import {
   createIssue,
   createProject,
   deleteComment,
-  e2eAgentToken,
   editAsk,
   editComment,
   userHeaders,
@@ -105,7 +105,7 @@ function rowIdOf(address: string): string {
 async function nodeOperations(key: string, ops: readonly object[]): Promise<readonly Written[]> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
     body: JSON.stringify({ actor: SESSION, ops }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.status, `a session's node operations: ${await response.clone().text()}`).toBe(
@@ -1448,7 +1448,7 @@ test("tree-no-settle: a reader whose credential may write but not settle sees ea
 }) => {
   const seeded = await seedTree();
   await withBearerPage(browser, ["person"], async (page, bearer) => {
-    const read = await readTree(seeded.key, { Authorization: `Bearer ${bearer}` });
+    const read = await readTree(seeded.key, agentHeaders(bearer));
     expect(read.may_write, "the reader may write").toBe(true);
     expect(read.may_settle, "the reader may not settle").toBe(false);
     await page.setViewportSize(DESK);

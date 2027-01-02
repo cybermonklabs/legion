@@ -20,6 +20,7 @@ import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
+import { testCall } from "./test-call";
 import { asUser } from "./users";
 
 const bob = { actor: { kind: "session" as const, id: "bob" }, as: "agent" as const };
@@ -310,11 +311,14 @@ test("live: new events on the open issue appear in Conversation and mark it read
     .poll(
       async () => {
         await page.clock.runFor(DWELL_MS);
-        return page.evaluate(async (key) => {
-          const response = await fetch("/api/v1/me/state");
-          const state = (await response.json()) as Record<string, { last_read_seq: number }>;
-          return state[key]?.last_read_seq ?? 0;
-        }, issue.key);
+        return page.evaluate(
+          async ({ headers, key }) => {
+            const response = await fetch("/api/v1/me/state", { headers });
+            const state = (await response.json()) as Record<string, { last_read_seq: number }>;
+            return state[key]?.last_read_seq ?? 0;
+          },
+          { headers: testCall, key: issue.key }
+        );
       },
       { intervals: [50, 50, 100, 100, 250] }
     )

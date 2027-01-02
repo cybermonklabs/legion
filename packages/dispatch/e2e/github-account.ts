@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { APIResponse, BrowserContext, Locator, Page, Response } from "@playwright/test";
 
-import { e2eAgentToken } from "./api";
+import { agentHeaders } from "./api";
 import {
   type FakeGithubUser,
   fakeGithubOAuth,
@@ -490,7 +490,7 @@ export async function ageGithubState(
   if ("expiresInMs" in aging) body.expires_in_ms = aging.expiresInMs;
   const response = await fetch(`${origin}/api/v1/github/_test/age`, {
     body: JSON.stringify(body),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(
@@ -511,7 +511,7 @@ export async function githubAuthority(
   const params = new URLSearchParams({ kind: state.kind, repository: state.repository });
   if (state.kind === "proof") params.set("github_user_id", String(state.githubUserId));
   const response = await fetch(`${origin}/api/v1/github/_test/authority?${params}`, {
-    headers: { Authorization: `Bearer ${e2eAgentToken}` },
+    headers: agentHeaders(),
   });
   const text = await response.text();
   expect(response.status, `the ${state.kind} of ${state.repository}: ${text}`).toBe(200);

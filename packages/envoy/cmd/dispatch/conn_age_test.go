@@ -16,6 +16,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,7 +40,7 @@ func getOnConn(t *testing.T, client *http.Client, url string, header http.Header
 func requestOnConn(t *testing.T, client *http.Client, url string, header http.Header, status int) (resp *http.Response, reused bool) {
 	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, url, nil)
+	req, err := testcall.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

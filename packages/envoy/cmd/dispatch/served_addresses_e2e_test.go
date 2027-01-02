@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -304,7 +305,7 @@ func (s *e2eServer) exchange(t *testing.T, client *http.Client, method, target, 
 	if body != "" {
 		content = strings.NewReader(body)
 	}
-	request, err := http.NewRequest(method, target, content)
+	request, err := testcall.NewRequest(method, target, content)
 	if err != nil {
 		t.Fatal(err)
 	}
