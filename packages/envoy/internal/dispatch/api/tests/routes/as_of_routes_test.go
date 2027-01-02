@@ -126,21 +126,20 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
-	issue := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "The issue of the daemon's probes"}, "alice").Key
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		if route.Caller.Kind != core.CallerNoticeDaemonForTest && route.Caller.Kind != core.CallerIssuePlanForTest {
 			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
-		request.SetPathValue("key", issue)
+		request.SetPathValue("key", "TEST-1")
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request
 	}
