@@ -197,7 +197,13 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
 		return err
 	}
+	changed := a.Report == nil || a.Report.ID != r.ID
 	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	if changed {
+		if err := w.rebindBranchPull(ctx, tx, a); err != nil {
+			return err
+		}
+	}
 	if tested.Head != "" {
 		a.TestedCommit = tested.Head
 	}

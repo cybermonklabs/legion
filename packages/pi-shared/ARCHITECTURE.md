@@ -27,7 +27,9 @@ This file owns the interface between those two plugins and the rules both follow
   Startup replay includes an unanswered resend of a previously refused report.
   When Dispatch takes a replayed report that it refused before, the sender tells the agent that the report now stands.
   A delayed refusal notice leaves a newer send pending while its outcome is unknown.
-  Changing the pull request repository or number replaces the pending report under a new key.
+  Changing the pull request repository, number or GitHub's IDs of it replaces the pending report under a new key.
+  The replaced report keeps its own key: a later call with its text and pull request takes it back before a pending report, so Dispatch's answer to it can be read again, and a conflict refusal of it is kept as a refusal of its text.
+  A report that Dispatch took answers each later call of the same launch.
   An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
   After ten minutes of waiting for Dispatch to confirm the pull request's identity, the sender uses the host's Envoy publisher to tell the architect and records the acknowledgment in SQLite.
   The sender asks the daemon for the current architect at publication time and uses the root architect when the answer names no owner.

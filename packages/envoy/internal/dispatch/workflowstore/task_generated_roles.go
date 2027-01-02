@@ -259,13 +259,15 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 	return pull, merge, production
 }
 
-// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull.
+// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull. A merger
+// taken before the pull request of its work's branch bound (bindBranchPulls) keeps the assignment
+// it was taken with, which names no pull request.
 func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
 	source := w.MergerSource(attempt)
 	if source == nil {
 		return ReportPullIdentity{}, false
 	}
-	if ResultPullRequest(source) == nil {
+	if ResultPullRequest(source) == nil || resultFromBranch(source) && attempt.Definition.PullRequest == 0 {
 		return ReportPullIdentity{}, placement.PullRequest == 0
 	}
 	original := w.DeliveryPull(source)
