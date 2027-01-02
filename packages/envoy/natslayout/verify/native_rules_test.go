@@ -32,8 +32,6 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 	require.NoError(t, err)
 	program, err := natsgrant.Program("program_a", strings.Repeat("a", 64))
 	require.NoError(t, err)
-	roleServiceWithLiveMail := natsgrant.RoleService()
-	roleServiceWithLiveMail.Publish = append(slices.Clone(roleServiceWithLiveMail.Publish), "envoy.live.session.>")
 	daemon, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"P1"}, "a:b:c")
 	require.NoError(t, err)
 	daemon.Publish = append(slices.Clone(daemon.Publish), natsgrant.Daemon().Publish...)
@@ -53,7 +51,7 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		natslayout.KindProgram:         program,
 		natsgrant.KindCatchupStore:     natsgrant.CatchupStore(),
 		natsgrant.KindRoleStorage:      natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
-		natsgrant.KindRoleService:      roleServiceWithLiveMail,
+		natsgrant.KindRoleService:      natsgrant.RoleService(),
 	}
 }
 
@@ -182,7 +180,7 @@ func nativeHoles() []nativeHole {
 		{"a-store-account-takes-a-service", jetStreamAccountImport, service(store, clients, "ordinary.x"), RuleJetStreamAccountImport, "ordinary.x"},
 
 		{"clients-write-a-sessions-mail", classification, service(clients, mailboxes, sessionsMail), RuleClassification, sessionsMail},
-		{"role-mail-without-its-number", classification, service(role, mailboxes, "notifications.envoy.mailbox.role.*.*.*"), RuleClassification, "notifications.envoy.mailbox.role.*.hold.barrier"},
+		{"role-mail-without-its-number", classification, service(role, mailboxes, "notifications.envoy.mailbox.role.*.*.*"), RuleClassification, "notifications.envoy.mailbox.role.0.hold.barrier"},
 		{"clients-write-a-repairs-barrier", routeExclusion, service(clients, mailboxes, bus.MailboxHoldBarrier), RuleRouteExclusion, bus.MailboxHoldBarrier},
 		{"a-stream-into-a-stores-keys", protectedStreamImport, stream(store, clients, "$KV.envoy_role_outcomes.>", natslayout.SameName()), RuleProtectedStreamImport, "$KV.envoy_role_outcomes.>"},
 		{"a-subject-of-no-family", familyCoverage, func(_ *testing.T, in *Input) {

@@ -811,6 +811,7 @@ func TestNatsServiceConstructChecksAnonymousSubjectScope(t *testing.T) {
 	protectedDenies := []string{
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.*.hold.barrier",
 		"$JS.FC.KV_envoy_context_records.>",
 		"$JS.FC._.*.KV_envoy_context_records.>",
 	}

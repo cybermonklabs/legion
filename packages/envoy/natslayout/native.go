@@ -34,7 +34,6 @@ var endedStores = []string{
 	topology.IntakeDeliveriesStream,
 	objStream + topology.IntakeBodiesBucket,
 	topology.MeasureStream,
-	native.RoleMailboxStream,
 	natsgrant.HoldBarrierStream,
 	"ENVOY_KEPT_NOTICES",
 	"ENVOY_CONTROLLER_FEED_RECEIPTS",
@@ -440,12 +439,10 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 	}
 }
 
-const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
-
-var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
 
 var endedSubjects = func() []string {
-	subjects := []string{native.RoleMailboxPrefix + "*.*.*"}
+	var subjects []string
 	captures := declaredCaptures(Inputs{})
 	for _, stream := range endedStores {
 		subjects = append(subjects, captures[stream]...)

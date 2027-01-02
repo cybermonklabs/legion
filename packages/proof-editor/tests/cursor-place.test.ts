@@ -6,6 +6,7 @@ import * as Y from "yjs";
 
 import type { CursorPlace, CursorReturn } from "../src/cursor-place";
 import { cursorPlace, returnCursor } from "../src/cursor-place";
+import type { ProofEditorHandle } from "../src/lib";
 import { withMarksEditor } from "./marks-editor";
 
 const FRAGMENT = "prosemirror";
@@ -29,12 +30,12 @@ function selectWords(view: EditorView, words: string): void {
 
 async function placeIn(
   markdown: string,
-  select: (view: EditorView) => void
+  select: (view: EditorView, handle: ProofEditorHandle) => void
 ): Promise<{ copy: Y.Doc; place: CursorPlace }> {
   const copy = new Y.Doc();
   let place: CursorPlace | undefined;
-  await withMarksEditor(markdown, ({ view, ydoc }) => {
-    select(view);
+  await withMarksEditor(markdown, ({ handle, view, ydoc }) => {
+    select(view, handle);
     place = JSON.parse(JSON.stringify(cursorPlace(view)));
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(ydoc));
   });
@@ -231,6 +232,32 @@ test("a selected picture after a word comes back, and not as the next one once i
   await comesBackNowhere(cut.copy, cut.place);
 });
 
+test("a selected picture without a title, which the page read from Markdown, comes back", async () => {
+  const { copy, place } = await placeIn("old\n", (view, handle) => {
+    handle.setMarkdown("see ![One](https://example.com/1.png) end\n");
+    expect(view.state.doc.nodeAt(5)?.attrs.title).toBeNull();
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)));
+  });
+  await withMarksEditor(copy, ({ handle, view }) => {
+    expect(view.state.doc.nodeAt(5)?.attrs.title).toBe("");
+    expect(handle.returnCursor(place, { reveal: true })).toBe("back");
+    expect(view.state.selection.toJSON()).toEqual({ anchor: 5, type: "node" });
+  });
+});
+
+test("a selected picture that somebody moved behind the next one does not come back as that one", async () => {
+  const pictures = "see ![One](https://example.com/1.png)![Two](https://example.com/2.png) there\n";
+  const { copy, place } = await placeIn(pictures, (view) =>
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)))
+  );
+  await withMarksEditor(copy, ({ view }) => {
+    const one = view.state.doc.nodeAt(5);
+    if (one === null) throw new Error("the line holds no picture");
+    view.dispatch(view.state.tr.insert(7, one).delete(5, 6));
+  });
+  await comesBackNowhere(copy, place);
+});
+
 const TABLE = "| One | Two |\n| - | - |\n| a | b |\n| c | d |\n";
 
 function selectCells(view: EditorView, from: string, to: string): void {
@@ -290,15 +317,15 @@ async function returnedWhileDrawing(
   place: CursorPlace,
   {
     after,
-    then,
+    afterBuild,
   }: {
     after?: (batchesDone: number, view: EditorView) => void;
-    then?: (view: EditorView) => void;
+    afterBuild?: (view: EditorView) => void;
   } = {}
 ): Promise<Drawing[]> {
   const batches: Drawing[] = [];
   let view: EditorView | undefined;
-  await withMarksEditor(copy, ({ view: whole }) => then?.(whole), {
+  await withMarksEditor(copy, ({ view: whole }) => afterBuild?.(whole), {
     beforeBuild: (made) => {
       view = made;
     },
@@ -317,7 +344,7 @@ async function returnedWhileDrawing(
 test("a cursor comes back in a text that is still being drawn, with the batch that draws its block", async () => {
   const { copy, place } = await placeIn(LONG, (view) => selectWords(view, "Line 8 of"));
   const batches = await returnedWhileDrawing(copy, place, {
-    then: (view) => {
+    afterBuild: (view) => {
       expect(view.state.doc.childCount).toBe(400);
       const { from, to } = view.state.selection;
       expect(view.state.doc.textBetween(from, to), "the later batches leave it").toBe("Line 8 of");
@@ -343,7 +370,7 @@ test("a cursor that a half-drawn text loses comes back in the next one", async (
   });
   if (place === undefined) throw new Error("the half-drawn text gave no place");
   const batches = await returnedWhileDrawing(next, place, {
-    then: ({ state }) => {
+    afterBuild: ({ state }) => {
       expect(state.doc.textBetween(state.selection.from, state.selection.to)).toBe("Typed");
     },
   });
@@ -356,7 +383,7 @@ test("a cursor whose block somebody deletes while the text is drawn is gone, als
     after: (batchesDone) => {
       if (batchesDone === 1) copy.getXmlFragment(FRAGMENT).delete(390, 1);
     },
-    then: (view) => expect(view.hasFocus()).toBe(false),
+    afterBuild: (view) => expect(view.hasFocus()).toBe(false),
   });
   expect(batches[0]?.of).toBe("later");
   expect(batches[1]?.of).toBe("gone");
@@ -373,7 +400,7 @@ for (const [name, select] of [
       view.dispatch(view.state.tr.setSelection(select(view)))
     );
     const batches = await returnedWhileDrawing(copy, place, {
-      then: (view) => {
+      afterBuild: (view) => {
         expect(returnCursor(view, place, { reveal: true })).toBe("back");
         expect(view.state.selection.eq(select(view))).toBe(true);
       },
