@@ -82,6 +82,46 @@ func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing
 	}
 }
 
+func TestCampaignClonesARunWhileTheMoveChangesItsOwnClone(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		logs  map[string]string
+		waits time.Duration
+	}{
+		"the move's log shows its clone": {nil, 20 * time.Minute},
+		"the move's log can't be read":   {map[string]string{}, 20*time.Minute + 3*time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			tc.cluster.cloneTakes, tc.cluster.moveSets, tc.cluster.logs = 20*time.Minute, 3*time.Hour, tt.logs
+			table := testShapeTable()
+			table["shapes"] = []any{testTableShapeAt(table, 2), testTableShapeAt(table, 3)}
+			table["ladders"] = map[string]any{"alone": []any{}}
+			delete(table, "ladder_disk_limits")
+			tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+			tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "n4-48")
+			if err := tc.run(tc.start...); err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			var move *fakeCampaignJob
+			for _, j := range tc.cluster.jobs {
+				if j.role == campaignRoleDerive {
+					move = j
+				}
+			}
+			run := jobOfState(tc.stateNow(), "alone-32", shapeKindFirst)
+			if move == nil || run == nil {
+				t.Fatalf("the campaign made no move or no run of alone-32: %v", tc.cluster.creates)
+			}
+			free := move.createdAt.Add(tt.waits)
+			if at := tc.cluster.jobs[run.Name].createdAt; at.Before(free) || at.After(free.Add(time.Hour)) {
+				t.Errorf("alone-32's run was made at %s, want it within the hour after %s, when the copy that the move of %s is made from was free", at, free, move.createdAt)
+			}
+		})
+	}
+}
+
 func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"alone-32/first": {"slow"}})

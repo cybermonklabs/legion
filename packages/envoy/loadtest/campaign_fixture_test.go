@@ -308,6 +308,7 @@ type fakeCampaignCluster struct {
 	loseResume       bool
 	deleteFails      int
 	cloneTakes       time.Duration
+	moveSets         time.Duration
 	readCheck        func(rec map[string]any, args []string)
 	cutLogs          bool
 }
@@ -470,9 +471,14 @@ func (f *fakeCampaignCluster) cloning(j *fakeCampaignJob) bool {
 	return !j.ended && argAfter(j.args, "--prepared") != "" && f.clock.now().Before(j.createdAt.Add(f.cloneTakes))
 }
 
+// moving is whether a move has no servers yet: its clone is being made, or changed for moveSets after that.
+func (f *fakeCampaignCluster) moving(j *fakeCampaignJob) bool {
+	return !j.ended && j.role == campaignRoleDerive && f.clock.now().Before(j.createdAt.Add(f.cloneTakes+f.moveSets))
+}
+
 func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJobStatus, error) {
 	if run, ok := f.jobs[strings.TrimSuffix(name, campaignRunnerJob)]; ok && strings.HasSuffix(name, campaignRunnerJob) {
-		if f.cloning(run) {
+		if f.cloning(run) || f.moving(run) {
 			return campaignJobStatus{State: jobAbsent}, nil
 		}
 		return campaignJobStatus{State: jobRunning}, nil
@@ -496,7 +502,7 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	case j.ended:
 	case paused && j.outcome == "ends-paused":
 		j.ended, j.endedAt = true, f.clock.now()
-	case paused || f.cloning(j):
+	case paused || f.cloning(j) || f.moving(j):
 		return campaignJobStatus{State: jobRunning}, nil
 	case j.reads < polls:
 		j.reads++
@@ -702,6 +708,9 @@ func (f *fakeCampaignCluster) Log(_ context.Context, name string) (string, error
 	log, ok := f.logs[f.jobs[name].copy]
 	if !ok && f.logs != nil {
 		return "", errors.New("the pod of the Job is gone")
+	}
+	if j := f.jobs[name]; !ok && j.role == campaignRoleDerive && !f.cloning(j) {
+		return "cluster.sh: derive: scratch instance " + argAfter(j.args, "--instance-prefix") + argAfter(j.args, "--instance-part") + "-abc123: {}\n", nil
 	}
 	return log, nil
 }
