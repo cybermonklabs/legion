@@ -32,12 +32,14 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		if row.WithholdsStoredSuccess != nil && operation.Hooks.WithholdsStoredSuccess == nil {
 			leavingOut = append(leavingOut, name+" (WithholdsStoredSuccess)")
 		}
+		if row.KeyedFor != nil && operation.Hooks.KeyedFor == nil {
+			leavingOut = append(leavingOut, name+" (KeyedFor)")
+		}
 		for _, rule := range []struct {
 			field  string
 			stated bool
 		}{
 			{"Recovery", row.Recovery.Handler != nil},
-			{"KeyedFor", row.KeyedFor != nil},
 			{"Reread", row.Reread != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
 		} {
