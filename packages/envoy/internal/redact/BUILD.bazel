@@ -21,13 +21,18 @@ go_test(
     size = "small",  # keep
     srcs = [
         "brokeranswer_test.go",
+        "brokerfixedsession_test.go",
         "brokerrefusals_test.go",
         "failure_test.go",
         "tlsalert_class_test.go",
         "url_test.go",
         "walk_test.go",
     ],
-    data = ["//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"],
+    data = [
+        "testdata/fixed-session-refusals.json",
+        "testdata/older-broker-refusals.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+    ],
     embed = [":redact"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -35,4 +40,13 @@ go_test(
         "//packages/envoy/tlsalert/tlsalerttest",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/fixed-session-refusals.json",
+        "testdata/older-broker-refusals.json",
+    ],
+    visibility = ["//packages/cipher-client:__pkg__"],
 )

@@ -140,8 +140,9 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	_, err = client.Token(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "security token service") {
-		t.Fatalf("Token = %v, want a refusal naming the security token service", err)
+	if err == nil || !strings.Contains(err.Error(), securityTokenService+"/v1/token") || !strings.Contains(err.Error(), "invalid_grant") ||
+		strings.Contains(err.Error(), "generateIdToken") || strings.Contains(err.Error(), "127.0.0.1:1") {
+		t.Fatalf("Token = %v, want a refusal naming the security token service's address and code, and not IAM Credentials", err)
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client traded at the broker with no identity token minted")
