@@ -1975,6 +1975,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		}
 	}
 	detail := r.decisionDetail()
+	// arch: sends id=broker-pg-grants in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Enrollments, credential requests, grants, policy revisions and audit" direction="two-way"
 	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
 		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullable(r.policyRevision)); err != nil {

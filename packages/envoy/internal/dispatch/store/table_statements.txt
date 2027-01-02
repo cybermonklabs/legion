@@ -101,14 +101,18 @@ ci_repair_passes duty | when each pass of the CI repair that may send to GitHub 
 ci_repair_turns duty | for each installation of the app, which kind of CI read has the next turn when requests are short | nearest merge_window_reconcile_attempts: it holds when a repository had its turn, not which kind of read comes next
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
+comment_acceptances judgement | that a session took a comment, so that no second one takes it | until a unique index on comment_deliveries says it, then INFRA-10505 deletes it | into comment_deliveries | nearest comment_deliveries: that index is not built yet
 comment_block_refs link | the links that each block of a comment contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
+comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
+comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
 comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
@@ -261,10 +265,8 @@ meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that 
 merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
 merge_bot_first_readiness judgement | when the merge bot first judged each pull request ready or could not read its readiness, its first delivery rank, and the group or test commit that showed each, kept after those rows expire | nearest merge_bot_groups: a group row expires after 30 days, and this first judgement must outlive it
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
-merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository
 merge_bot_merges event | each merge that the merge bot made or tried
-merge_bot_outcome_claims duty | when the merge bot last worked out outcomes, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_outcomes judgement | how each pull request left GitHub's own merge queue: merged, out for its own failure, or out for another reason
 merge_bot_pull_request_claims observation | the issue that a pull request's body names, as the merge bot reads it | until one table holds the facts of a pull request, then INFRA-10506 deletes it
 merge_bot_queue_reads observation | each recent reading of GitHub's own merge queue, with its pull requests and groups
@@ -274,15 +276,12 @@ merge_bot_runner_event_positions duty | how far the merge bot's first runner was
 merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that none is applied twice | until no running build names it, then INFRA-10507 deletes it
 merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until no running build names it, then INFRA-10507 deletes it
 merge_bot_staging_cancels observation | each job of a test commit's CI run that was cancelled or gave no result, kept to count how often that happened
-merge_bot_staging_claims duty | the merge bot's place in building test commits, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_staging_left event | each pull request that left a test commit, or that a group left out because it comes from a fork, and why
-merge_bot_staging_prefixes view | the first pull requests of each test commit, to find one that begins alike | from merge_bot_stagings | until its values are compared with merge_bot_stagings, then INFRA-10022 deletes it
 merge_bot_staging_pushes event | each push of a test commit to GitHub
 merge_bot_stagings event | each commit that the merge bot built from a group to test it, and how the test ended
 merge_bot_target_report_chunks observation | the parts of the report that the build service sends on the tests of a test commit | nearest merge_bot_build_journal: it keeps only the digest of the accepted report, not its content
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
-merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
 merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
 merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
@@ -303,7 +302,6 @@ merge_window_merge_groups observation | the merge groups that GitHub's queue mad
 merge_window_mergeable_attempts duty | when an extra reading of whether a pull request can merge was last tried
 merge_window_passes duty | for each repository, a digest of the facts that the merge window last judged or is judging, and when it tries again
 merge_window_post_attempts event | each try to post the merge window's own check run | until check_run_post_attempts holds its rows, then INFRA-10507 deletes it | into check_run_post_attempts
-merge_window_queues observation | the pull requests in GitHub's own merge queue, in the older form | until its values are compared with merge_bot_queue_reads, then INFRA-10022 deletes it | into merge_bot_queue_reads
 merge_window_readiness_check_runs observation | the newest report of each check run on a commit, kept for a while so that an older answer of GitHub does not replace it | until ci_check_runs holds its rows, then INFRA-10510 deletes it | into ci_check_runs
 merge_window_readiness_policy_fences observation | each set of branch rules of a repository as GitHub last reported it, and when Dispatch stored that
 merge_window_reconcile_attempts duty | when the merge window last turned to each repository, so that each gets its turn
@@ -317,6 +315,7 @@ message_blocks text | the blocks into which a message's text divides, also those
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
 message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
+moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
@@ -351,7 +350,6 @@ pull_request_heads observation | each pull request at GitHub as it stands now: i
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
-pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
 pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
@@ -449,6 +447,7 @@ task_run_starts_fill_unreadable duty | the versions in which no reading found wh
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
+user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | replaces user_agent_thread_dismissed
 user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it

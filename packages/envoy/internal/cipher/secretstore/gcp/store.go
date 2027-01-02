@@ -287,6 +287,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
+	// arch: sends id=broker-secret-store in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret records, stored values, versions, and metadata" direction="two-way"
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})
 	switch status.Code(err) {
 	case codes.OK:

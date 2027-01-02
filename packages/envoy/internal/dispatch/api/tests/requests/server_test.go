@@ -96,7 +96,7 @@ func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 		t.Fatalf("created issue event sequence: got %d, want 1", issue.LastSeq)
 	}
 
-	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if textResponse.Code != http.StatusOK {
 		t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 	}
@@ -142,7 +142,7 @@ func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.
 				PrimaryArtifactID string `json:"primary_artifact_id"`
 			}](t, issueResponse)
 
-			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 			if textResponse.Code != http.StatusOK {
 				t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 			}
@@ -238,12 +238,12 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issueResponse)
 
-	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document response: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
+	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice")
 	if blocks.Code != http.StatusServiceUnavailable || !strings.Contains(blocks.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document blocks: status=%d body=%s", blocks.Code, blocks.Body.String())
 	}
@@ -267,7 +267,7 @@ func TestDocumentEditRejectsInvalidOperationField(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issueResponse)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "with": "after"}},
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(response.Body.String(), "find") {
@@ -653,19 +653,19 @@ func TestIssueRouteVersionEventsAndChildStatus(t *testing.T) {
 		t.Fatalf("change child status: status=%d body=%s", status.Code, status.Body.String())
 	}
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
 		"summary": "checkpoint",
 	}, "alice")
 	if named.Code != http.StatusCreated || !strings.Contains(named.Body.String(), `"named":true`) {
 		t.Fatalf("create user named version: status=%d body=%s", named.Code, named.Body.String())
 	}
-	blankSummary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
+	blankSummary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]string{
 		"summary": "   ",
 	}, "alice")
 	if blankSummary.Code != http.StatusBadRequest || !strings.Contains(blankSummary.Body.String(), `"code":"INVALID_VERSION"`) {
 		t.Fatalf("blank-summary named version: status=%d body=%s", blankSummary.Code, blankSummary.Body.String())
 	}
-	sessionVersion := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]any{
+	sessionVersion := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+child.PrimaryArtifactID+"/versions", map[string]any{
 		"summary": "agent checkpoint",
 		"actor":   map[string]string{"kind": "session", "id": "abcdef0123456789"},
 	}, "agent-token")
@@ -883,9 +883,9 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
 		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
 		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
-		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
-		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
-		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
+		{name: "the primary document", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text"},
+		{name: "the primary document's first version", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			response := apitest.AgentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
@@ -1015,9 +1015,9 @@ func TestMessageMutationAppendsAndPublishesEvent(t *testing.T) {
 	if message.Code != http.StatusCreated {
 		t.Fatalf("create message: status=%d body=%s", message.Code, message.Body.String())
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":true`) {
-		t.Fatalf("message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); !event.Notify {
+		t.Fatalf("the message's comment.created = %+v, want notify true", event)
 	}
 }
 

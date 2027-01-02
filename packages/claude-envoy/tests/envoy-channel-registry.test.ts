@@ -642,7 +642,6 @@ test("a registration that reached no listener, and the end of that outage, tell 
   expect(told.filter(({ eventId }) => eventId === undefined)).toEqual([])
 })
 
-
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
   const { sent } = await registrationsThroughOutage(SESSION_HEARTBEAT_MS)
   expect(sent[0]).toEqual({ atMs: 0, sessionID: "ses_claude", accepted: false })

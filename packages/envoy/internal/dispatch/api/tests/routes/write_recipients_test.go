@@ -371,6 +371,7 @@ func TestAcceptedCommandReceiptsDoNotReachTheInbox(t *testing.T) {
 	}
 }
 
+// A message route's post on an issue is an issue comment, so its thread's Inbox row is a comment's.
 func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -392,7 +393,7 @@ func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	}) {
 		t.Errorf("issue reply audience = %#v, want alice in the Inbox", audience)
 	}
-	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "message")
+	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "comment")
 	assertRecipientInboxAbsent(t, f, "bob", root)
 }
 
@@ -450,7 +451,7 @@ func TestWriteAnswersNameEventDestinations(t *testing.T) {
 		{"uploadArtifact", "/api/v1/issues/{issue}/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
 		{"uploadProjectArtifact", "/api/v1/projects/RECIP/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
 		{"uploadAgentArtifact", "/api/v1/agents/recipient/artifacts", func(f *recipientFixture) any { return "multipart" }, false, true},
-		{"editArtifact", "/api/v1/artifacts/{document}/edits", recipientEdit, false, false},
+		{"editArtifact", "/api/v2/artifacts/{document}/edits", recipientEdit, false, false},
 		{"uploadIssueArtifactV2", "/api/v2/issues/{issue}/artifacts", func(f *recipientFixture) any { return map[string]any{"name": "other.md", "content": "# Other\n"} }, false, false},
 		{"createIssueAskV2", "/api/v2/issues/{issue}/asks", func(f *recipientFixture) any { return map[string]any{"question": "Which route is correct?"} }, false, false},
 		{"createAgentMessage", "/api/v1/agents/recipient/messages", func(f *recipientFixture) any { return map[string]any{"body": "Direct delivery.", "delivery": "btw"} }, false, false},

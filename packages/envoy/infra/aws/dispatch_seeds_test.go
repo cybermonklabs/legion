@@ -170,7 +170,7 @@ func TestDispatchStartServiceFalseLeavesTheServiceOutputsUnset(t *testing.T) {
 	args.StartService = &off
 	_, resp, err := constructDispatch(t, "dispatch", args)
 	require.NoError(t, err)
-	for _, output := range []string{"serviceName", "backupTaskDefinitionArn", "backupLogGroupName", "backupAlarmName"} {
+	for _, output := range []string{"serviceName", "taskRoleArn", "backupTaskDefinitionArn", "backupLogGroupName", "backupAlarmName"} {
 		require.Equal(t, "", resp.State.Get(output).AsString(), "%s is empty", output)
 	}
 	require.Equal(t, "https://dispatch.internal.example", resp.State.Get("url").AsString())

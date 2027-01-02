@@ -89,7 +89,9 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		fmt.Sprintf("record issue.deployed for %s#%d on VAULT-1: no such session", repo, vaultPull))
 
 	vaultCommit, hubCommit := fmt.Sprintf("%040d", vaultPull), fmt.Sprintf("%040d", hubPull)
-	apitest.SeedExec(t, rig.Database, "a merge queue past its cap", `insert into merge_window_queues (repo, read_at, entries) values ($1, now(), $2)`, repo,
+	apitest.SeedExec(t, rig.Database, "a merge queue past its cap", `insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, now(), $2, $3)`, repo,
+		fmt.Sprintf(`[{"group_sha": "group-1", "entries": [{"number": %d, "head": %q, "position": 1}]}, {"entries": [{"number": %d, "head": %q, "position": 2}]}]`,
+			hubPull, hubCommit, vaultPull, vaultCommit),
 		fmt.Sprintf(`[{"number": %d, "head": %q, "group": "group-1", "position": 1, "state": "AWAITING_CHECKS"}, {"number": %d, "head": %q, "position": 2, "state": "QUEUED"}]`,
 			hubPull, hubCommit, vaultPull, vaultCommit))
 	passRow := fmt.Sprintf(`"id":%d,`, pass)

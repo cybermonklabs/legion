@@ -68,6 +68,7 @@ TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires	unrun	no script or B
 TestLateCompletionsThroughTheRealClaudeLegionToolLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestLiveRigCleanupKeepsTheProofVerdict	unrun	a check of live_rig_cleanup in scripts/e2e/lib/live-rig.sh, the teardown every live rig proof runs; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestLiveRigScratchOwnership	unrun	a check of newRigWork, the scratch directory of each live rig proof; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
+TestParentStartupCatchUpOnce	bazel	//scripts:parent_waits_released_and_closed_test
 TestParentWaitsLive	bazel	//scripts:parent_waits_released_and_closed_test
 TestParentWaitsTemplate	bazel	//scripts:parent_waits_released_and_closed_test
 TestPlanGuidanceControlLive	missing	scripts/e2e/plan-guidance.sh selects it, and packages/daemon/internal/daemon/plan_guidance_live_test.go holds its helpers but no such test

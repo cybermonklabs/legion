@@ -11,30 +11,30 @@ func TestABuiltSearchIndexIsKnownWhateverItsCompactionOption(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	const (
-		name     = "search_items_bm25_message"
+		name     = "search_items_bm25_comment"
 		english  = `text_config = 'pg_catalog.english'`
-		messages = `kind = 'message'`
+		comments = `kind = 'comment'`
 		asks     = `kind = 'ask'`
 	)
 	for _, row := range []struct {
 		name, options, where, set string
 		known                     bool
 	}{
-		{name: "not set", options: english, where: messages, known: true},
-		{name: "manual after text_config", options: english + `, compaction = 'manual'`, where: messages, known: true},
-		{name: "inline after text_config", options: english + `, compaction = 'inline'`, where: messages, known: true},
-		{name: "manual before text_config", options: `compaction = 'manual', ` + english, where: messages, known: true},
-		{name: "inline before text_config", options: `compaction = 'inline', ` + english, where: messages, known: true},
-		{name: "manual set on the built index", options: english, where: messages, set: `compaction = 'manual'`, known: true},
-		{name: "a value that PostgreSQL quotes", options: english + `, compaction = 'MANUAL'`, where: messages, known: true},
-		{name: "manual beside text_config=english", options: `text_config = 'english', compaction = 'manual'`, where: messages, known: true},
+		{name: "not set", options: english, where: comments, known: true},
+		{name: "manual after text_config", options: english + `, compaction = 'manual'`, where: comments, known: true},
+		{name: "inline after text_config", options: english + `, compaction = 'inline'`, where: comments, known: true},
+		{name: "manual before text_config", options: `compaction = 'manual', ` + english, where: comments, known: true},
+		{name: "inline before text_config", options: `compaction = 'inline', ` + english, where: comments, known: true},
+		{name: "manual set on the built index", options: english, where: comments, set: `compaction = 'manual'`, known: true},
+		{name: "a value that PostgreSQL quotes", options: english + `, compaction = 'MANUAL'`, where: comments, known: true},
+		{name: "manual beside text_config=english", options: `text_config = 'english', compaction = 'manual'`, where: comments, known: true},
 
-		{name: "another option", options: english + `, k1 = 1.5`, where: messages},
-		{name: "another option after manual", options: english + `, compaction = 'manual', k1 = 1.5`, where: messages},
-		{name: "another option before manual", options: `k1 = 1.5, ` + english + `, compaction = 'manual'`, where: messages},
-		{name: "another option between manual and text_config", options: `compaction = 'manual', k1 = 1.5, ` + english, where: messages},
-		{name: "compaction_schedule", options: english + `, compaction_schedule = '0 * * * *'`, where: messages},
-		{name: "another configuration with manual", options: `text_config = 'pg_catalog.simple', compaction = 'manual'`, where: messages},
+		{name: "another option", options: english + `, k1 = 1.5`, where: comments},
+		{name: "another option after manual", options: english + `, compaction = 'manual', k1 = 1.5`, where: comments},
+		{name: "another option before manual", options: `k1 = 1.5, ` + english + `, compaction = 'manual'`, where: comments},
+		{name: "another option between manual and text_config", options: `compaction = 'manual', k1 = 1.5, ` + english, where: comments},
+		{name: "compaction_schedule", options: english + `, compaction_schedule = '0 * * * *'`, where: comments},
+		{name: "another configuration with manual", options: `text_config = 'pg_catalog.simple', compaction = 'manual'`, where: comments},
 		{name: "another predicate", options: english, where: asks},
 		{name: "another predicate with manual", options: english + `, compaction = 'manual'`, where: asks},
 	} {

@@ -30,6 +30,7 @@ type BuildTester struct {
 
 	mu      sync.Mutex
 	watched buildWatched
+	sending sync.Mutex
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -215,7 +216,22 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	for _, j := range jobs {
 		if !t.ended(seen, j) {
-			return pending()
+			sent, held, err := t.sendHeldParts(ctx, s, push, plan, jobs[1:], seen, now)
+			if errors.Is(err, errBuildSendBusy) {
+				return t.sendBusy(key, moved), nil
+			}
+			if err != nil {
+				return BuildRead{}, err
+			}
+			if sent {
+				t.readAgain(key)
+				return BuildRead{Moved: true}, nil
+			}
+			read, err := pending()
+			if held {
+				t.hold(key)
+			}
+			return read, err
 		}
 	}
 	parts := run.parts()
@@ -223,7 +239,15 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	resultsBy := t.resultReadLimit(jobs, seen)
 	readResult := func(j *buildJobState, need []string) (buildJobResult, string, error) {
 		result, why, err := t.readJobResult(ctx, s, j, need, &budget)
-		if err == nil || ctx.Err() != nil || now.Before(resultsBy) {
+		by := resultsBy
+		if j.role == BuildRolePlan && t.Settings.MaxRunningParts > 0 && ctx.Err() == nil {
+			if err == nil {
+				t.planReadAnswered(key)
+			} else if since := t.planReadRefused(key, now).Add(t.Settings.EndGrace); since.After(by) {
+				by = since
+			}
+		}
+		if err == nil || ctx.Err() != nil || now.Before(by) {
 			return result, why, err
 		}
 		events, journalErr := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -233,16 +257,17 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if _, decided := replayResult(events); decided || len(foldBuildEvents(events).parts()) != len(parts) {
 			return result, why, err
 		}
-		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the limit for the ended run: %v",
-			resultsBy.UTC().Format(time.RFC3339), err), nil
+		return buildJobResult{}, fmt.Sprintf("the bucket still refused to read the Job's results at %s, the run's limit for refused reads: %v",
+			by.UTC().Format(time.RFC3339), err), nil
 	}
-	planEvidence, why, err := readResult(plan, []string{BuildPlanObject, BuildInventoryObject})
+	planRead, err := t.readPlan(s, plan, readResult)
 	if err != nil {
 		return BuildRead{}, err
 	}
-	if why != "" {
-		return t.lose(ctx, s, push.N, jobs, plan, why, now)
+	if planRead.lost != "" {
+		return t.lose(ctx, s, push.N, jobs, plan, planRead.lost, now)
 	}
+	planEvidence, p := planRead.evidence, planRead.plan
 	rejectPlan := func(reason string) (BuildRead, error) {
 		read, err := t.abandon(ctx, s, push.N, jobs, reason)
 		if err == nil {
@@ -250,39 +275,24 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		}
 		return read, err
 	}
-	var p buildPlan
-	if err := json.Unmarshal(planEvidence.objects[BuildPlanObject], &p); err != nil {
-		return rejectPlan("plan.json does not decode: " + err.Error())
+	if planRead.rejected != "" {
+		return rejectPlan(planRead.rejected)
 	}
-	var inventory []buildTarget
-	if err := json.Unmarshal(planEvidence.objects[BuildInventoryObject], &inventory); err != nil {
-		return rejectPlan("target inventory does not decode: " + err.Error())
-	}
-	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
-		return rejectPlan("the plan's manifest gives another list digest than plan.json")
-	}
-	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
-		return rejectPlan("the plan is inconsistent: " + why)
-	}
-	if len(parts) == 0 {
-		prepared := make([]preparedBuildJob, len(p.Parts))
-		for i, part := range p.Parts {
-			job := &prepared[i]
-			job.req = buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: plan.name,
-				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
-			if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
-				return BuildRead{}, err
-			}
-			job.body, err = t.Settings.renderJob(job.req)
-			if err != nil {
-				return rejectPlan(fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
-					part.Part, part.Arch, buildPartTests(part, inventory), err))
-			}
+	if len(parts) == 0 || t.Settings.MaxRunningParts > 0 && len(parts) < len(p.Parts) {
+		sent, held, rejected, err := t.sendParts(ctx, s, push, plan.name, planRead, parts, now)
+		if errors.Is(err, errBuildSendBusy) {
+			return t.sendBusy(key, moved), nil
 		}
-		for i := range prepared {
-			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
-				return BuildRead{}, err
-			}
+		if err != nil {
+			return BuildRead{}, err
+		}
+		if rejected != "" {
+			return rejectPlan(rejected)
+		}
+		if held && !sent {
+			read, err := pending()
+			t.hold(key)
+			return read, err
 		}
 		t.readAgain(key)
 		return BuildRead{Moved: true}, nil
@@ -354,6 +364,168 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		read.State, read.Failures = BuildFailed, failures
 	}
 	return read, nil
+}
+
+type buildPlanRead struct {
+	evidence  buildJobResult
+	plan      buildPlan
+	inventory []buildTarget
+	lost      string
+	rejected  string
+}
+
+func (t *BuildTester) readPlan(s Staging, plan *buildJobState, read func(*buildJobState, []string) (buildJobResult, string, error)) (buildPlanRead, error) {
+	var out buildPlanRead
+	var err error
+	out.evidence, out.lost, err = read(plan, []string{BuildPlanObject, BuildInventoryObject})
+	if err != nil || out.lost != "" {
+		return out, err
+	}
+	if err := json.Unmarshal(out.evidence.objects[BuildPlanObject], &out.plan); err != nil {
+		out.rejected = "plan.json does not decode: " + err.Error()
+		return out, nil
+	}
+	if err := json.Unmarshal(out.evidence.objects[BuildInventoryObject], &out.inventory); err != nil {
+		out.rejected = "target inventory does not decode: " + err.Error()
+		return out, nil
+	}
+	if out.evidence.manifest.TargetsSHA256 != out.plan.TargetsSHA256 {
+		out.rejected = "the plan's manifest gives another list digest than plan.json"
+		return out, nil
+	}
+	if why := checkPlan(s, t.Settings, out.plan, out.inventory, t.Settings.Parts); why != "" {
+		out.rejected = "the plan is inconsistent: " + why
+	}
+	return out, nil
+}
+
+func (t *BuildTester) sendBusy(key string, moved bool) BuildRead {
+	t.readAgain(key)
+	return BuildRead{Moved: moved}
+}
+
+var errBuildSendBusy = errors.New("another process sends part Jobs")
+
+func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush, planJob string, pr buildPlanRead, parts []*buildJobState, now time.Time) (moved, held bool, rejected string, err error) {
+	created := make(map[int]bool, len(parts))
+	for _, j := range parts {
+		created[j.part] = true
+	}
+	var prepared []preparedBuildJob
+	for _, part := range pr.plan.Parts {
+		if created[part.Part] {
+			continue
+		}
+		job := preparedBuildJob{req: buildJobRequest{Role: BuildRolePart, Part: part.Part, Arch: part.Arch, PlanJob: planJob,
+			Ref: push.Ref, TargetsSHA256: pr.plan.TargetsSHA256, Labels: part.Targets}}
+		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
+			return false, false, "", err
+		}
+		if job.body, err = t.Settings.renderJob(job.req); err != nil {
+			return false, false, fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
+				part.Part, part.Arch, buildPartTests(part, pr.inventory), err), nil
+		}
+		prepared = append(prepared, job)
+	}
+	if t.Settings.MaxRunningParts == 0 || len(prepared) == 0 {
+		for i := range prepared {
+			if err := t.launch(ctx, s, push.N, &prepared[i], now); err != nil {
+				return false, false, "", err
+			}
+		}
+		return len(prepared) > 0, false, "", nil
+	}
+	t.sending.Lock()
+	defer t.sending.Unlock()
+	took, err := t.Journal.TryBuildSend(ctx, func(ctx context.Context) error {
+		moved, held, err = t.sendWithinCap(ctx, s, push, prepared, now)
+		return err
+	})
+	if err == nil && !took {
+		err = errBuildSendBusy
+	}
+	return moved, held, "", err
+}
+
+func (t *BuildTester) sendWithinCap(ctx context.Context, s Staging, push StagingPush, prepared []preparedBuildJob, now time.Time) (moved, held bool, err error) {
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	if err != nil {
+		return false, false, err
+	}
+	run := foldBuildEvents(events)
+	if _, decided := replayResult(events); decided || run.lost != "" {
+		return true, false, nil
+	}
+	created := map[int]bool{}
+	for _, j := range run.parts() {
+		created[j.part] = true
+	}
+	unsent := slices.DeleteFunc(slices.Clone(prepared), func(job preparedBuildJob) bool { return created[job.req.Part] })
+	if len(unsent) < len(prepared) {
+		moved = true
+	}
+	running, err := t.runningParts(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	free := max(t.Settings.MaxRunningParts-running, 0)
+	held = len(unsent) > free
+	unsent = unsent[:min(len(unsent), free)]
+	for i := range unsent {
+		if err := t.launch(ctx, s, push.N, &unsent[i], now); err != nil {
+			return false, held, err
+		}
+	}
+	return moved || len(unsent) > 0, held, nil
+}
+
+func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
+	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
+	if err != nil {
+		return 0, err
+	}
+	plans := map[string]bool{}
+	for _, e := range intents {
+		if e.Role == BuildRolePlan && e.Token != "" {
+			plans[e.Token] = true
+		}
+	}
+	listed, err := t.Manager.ListWatch(ctx, BuildWatchQuery{Resource: BuildWatchJobs, Label: t.Settings.TokenLabel})
+	if err != nil {
+		return 0, err
+	}
+	running := 0
+	for _, o := range listed.Objects {
+		if j := o.Job; j != nil && o.Token != "" && !plans[o.Token] && j.holdsSlot() {
+			running++
+		}
+	}
+	return running, nil
+}
+
+func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent, held bool, err error) {
+	limit := t.Settings.MaxRunningParts
+	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !t.ended(seen, plan) {
+		return false, false, nil
+	}
+	running := 0
+	for _, j := range parts {
+		if !t.ended(seen, j) {
+			running++
+		}
+	}
+	if running >= limit {
+		return false, false, nil
+	}
+	budget := t.Settings.MaxRunBytes
+	pr, err := t.readPlan(s, plan, func(j *buildJobState, need []string) (buildJobResult, string, error) {
+		return t.readJobResult(ctx, s, j, need, &budget)
+	})
+	if err != nil || pr.lost != "" || pr.rejected != "" {
+		return false, false, err
+	}
+	sent, held, _, err = t.sendParts(ctx, s, push, plan.name, pr, parts, now)
+	return sent, held, err
 }
 
 func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
@@ -631,10 +803,11 @@ func (read BuildRead) forDecision() BuildRead {
 	return read
 }
 
-func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main bool) error {
-	result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]
+func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int, read BuildRead, dbNow time.Time, main bool) (BuildRead, error) {
+	results := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}
+	result := results[read.State]
 	if result == "" || read.Replayed {
-		return nil
+		return read, nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
 	if main {
@@ -646,21 +819,21 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 	} else if read.TargetReports != nil && read.State != BuildNoResult {
 		if t.PublishTargetReports == nil {
-			return errors.New("the build tester has no CI publisher for target reports")
+			return BuildRead{}, errors.New("the build tester has no CI publisher for target reports")
 		}
 		body, err := json.Marshal(read.TargetReports)
 		if err != nil {
-			return err
+			return BuildRead{}, err
 		}
 		e.TargetReportsDigest = sha256Hex(body)
 		if err := t.PublishTargetReports(ctx, s.Repo, read.TargetReports.Run, read.TargetReports.Commit, body); err != nil {
-			return fmt.Errorf("publish build target reports: %w", err)
+			return BuildRead{}, fmt.Errorf("publish build target reports: %w", err)
 		}
 	}
 	for _, evidence := range read.Evidence {
 		evidence.At = dbNow
 		if err := t.append(ctx, s, push, evidence); err != nil {
-			return err
+			return BuildRead{}, err
 		}
 	}
 	for _, job := range read.Failures.Jobs {
@@ -670,11 +843,26 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		}
 		e.FailedParts = append(e.FailedParts, part)
 	}
-	if err := t.append(ctx, s, push, e); err != nil {
-		return err
+	e.Repo, e.Staging, e.Push = s.Repo, s.ID, push
+	recorded, err := t.Journal.RecordBuildResult(ctx, e)
+	if err != nil {
+		return BuildRead{}, err
 	}
 	t.forgetRun(buildRunKey(s.Repo, s.ID, push))
-	return nil
+	if recorded {
+		return read, nil
+	}
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push)
+	if err != nil {
+		return BuildRead{}, err
+	}
+	accepted, found := replayResult(events)
+	if !found {
+		return BuildRead{}, fmt.Errorf("the journal kept another result for %s staging %s push %d, and none of the run's events replays it", s.Repo, s.ID, push)
+	}
+	t.log().Info("merge bot: another step recorded the build run's result first; this step acts on that result",
+		"repo", s.Repo, "staging", s.ID, "push", push, "own_result", result, "accepted_result", results[accepted.State])
+	return accepted.forDecision(), nil
 }
 
 func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string) error {
@@ -704,7 +892,7 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 		}
 	}
 	read = read.forDecision()
-	if err := t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
+	if read, err = t.recordBuildResult(ctx, s, push.N, read, now, true); err != nil {
 		return err
 	}
 	if read.State == BuildNoResult && !read.Replayed {
@@ -732,7 +920,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		}
 	}
 	read = read.forDecision()
-	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
+	if read, err = t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
 		return false, err
 	}
 	switch read.State {

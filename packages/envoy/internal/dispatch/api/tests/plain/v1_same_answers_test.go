@@ -220,7 +220,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	state.Cut = cut.Time()
 	for _, staged := range []struct{ table, column string }{
 		{"agent_tokens", "last_used_at"}, {"agent_read_tokens", "last_used_at"},
-		{"merge_window_repositories", "read_at"}, {"merge_window_queues", "read_at"},
+		{"merge_window_repositories", "read_at"}, {"merge_bot_queue_reads", "read_at"},
 	} {
 		if _, err := world.Raw.Pool.Exec(t.Context(), "update "+staged.table+" set "+staged.column+" = $1", state.Cut.Add(30*24*time.Hour)); err != nil {
 			t.Fatalf("stage %s.%s: %v", staged.table, staged.column, err)
@@ -347,7 +347,7 @@ func seedV1LargeSample(t *testing.T, w *routedrives.DriveWorld) (string, map[str
 		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
-		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
+		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where direct_session_id is not null and body like 'Comparison direct ask %'`,
 	} {
 		args := []any{apitest.DrivePerson}
 		if strings.Contains(statement, "$2") {

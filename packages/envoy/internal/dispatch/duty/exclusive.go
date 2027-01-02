@@ -197,12 +197,12 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 	} else {
 		pass(passCtx)
 	}
-	if detached != nil || ctx.Err() != nil {
-		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
+	if detached == nil && errors.Is(context.Cause(passCtx), ErrFenced) {
+		logTo(logger).Warn("dispatch duty: leased pass ended by a later holder of its lease or of a lease it ran inside; its period is left unserved", "lease", name)
 		return false
 	}
-	if errors.Is(context.Cause(passCtx), ErrFenced) {
-		logTo(logger).Warn("dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved", "lease", name)
+	if detached != nil || ctx.Err() != nil {
+		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
 		return false
 	}
 	recordPassOn(c, logger, conn, name, boundary, period)
