@@ -61,6 +61,12 @@
   "//packages/daemon/internal/daemon:daemon_readback_held_issue_read_test": [
     "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_joined_rank_test": [
+    "TestJoinedRankCuesAndStoredIssueChangesFollowDispatch",
+    "TestJoinedRankCuesAndStoredIssueChangesFollowDispatch/lifecycle",
+    "TestJoinedRankCuesAndStoredIssueChangesFollowDispatch/parent",
+    "TestJoinedRankCuesAndStoredIssueChangesFollowDispatch/rank-cues"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_joined_story_test": [
     "TestTheStoredEventDecidesEachNoticeAcrossOneIssuesStory"
   ],

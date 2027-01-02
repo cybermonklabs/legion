@@ -256,6 +256,7 @@ _READBACK_ROLE_WAKE_BUILDS = {
 }
 
 _JOINED_READBACK = {
+    "daemon_readback_joined_rank_test": "TestJoinedRankCuesAndStoredIssueChangesFollowDispatch",
     "daemon_readback_joined_story_test": "TestTheStoredEventDecidesEachNoticeAcrossOneIssuesStory",
 }
 
