@@ -210,7 +210,7 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			want:    "step tester #1 of 2, - to 5, result passed, sessions one, team LEG, pull 7, plan 4f1c 3"},
 		{name: "imported without a start or an end", imported: true, node: withoutStart(node("tester", 1, nil, "", 7)),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one"}}},
-			want:    "step tester #1 of 2, 1 to -, sessions one, team LEG, pull 7, plan 4f1c 3"},
+			want:    "step tester #1 of 2, - to -, sessions one, team LEG, pull 7, plan 4f1c 3"},
 		{name: "imported and still running", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 8}}},
 			want:    "step tester #1 of 2, 1 to -, sessions one, team LEG, pulls 8, pull 7, plan 4f1c 3"},
