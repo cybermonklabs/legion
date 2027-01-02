@@ -28,12 +28,7 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	waits := ""
-	if waiting := waitingRows(name); waiting != "" {
-		waits = " and not (" + waiting + ")"
-	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `)` + waits +
-		` and ` + plannedAsFewRows("t")
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and ` + plannedAsFewRows("t")
 }
 
 func plannedAsFewRows(t string) string {
@@ -142,13 +137,6 @@ func (l RowSecurityList) staleKeys(name string, copying bool) (keys, stale strin
 	return keys, stale, nil
 }
 
-func waitingRows(name string) string {
-	if name == "going_request_sources" {
-		return unnamedHolderWaits
-	}
-	return ""
-}
-
 func (t RowSecurityTable) holdsMarker(target string, markers []string) string {
 	held := make([]string, len(markers))
 	for index, marker := range markers {
@@ -185,6 +173,13 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	}
 	key := table.KeyColumn()
 	holdsOwner := l.HoldsOwner(name)
+	byWriter := func(condition string) string {
+		conditions := slices.DeleteFunc([]string{condition, table.WriterWhen}, func(one string) bool { return one == "" })
+		if len(conditions) == 0 {
+			return ""
+		}
+		return " where " + strings.Join(conditions, " and ")
+	}
 	var homes []string
 	home := func(project, owner, parties, rows, decides, origin string) {
 		placement := ""
@@ -252,16 +247,16 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	}
 	if table.Writer {
 		if copying {
-			home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "", "t.writer_decides", "t.writer_origin")
+			home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), strings.TrimPrefix(byWriter(""), " "), "t.writer_decides", "t.writer_origin")
 		} else {
 			if keepsPlacement {
-				home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), "where not ("+l.unfilledRow(name, "t")+")", "t.writer_decides", "t.writer_origin")
+				home("t."+key, "t."+table.OwnerColumn(), "t."+table.PartiesColumn(), strings.TrimPrefix(byWriter("not ("+l.unfilledRow(name, "t")+")"), " "), "t.writer_decides", "t.writer_origin")
 			}
 			writer := l.writerKeys(name)
 			if read != nil {
 				writer = "(select recorded_writer.project_key as project_key, recorded_writer.owner as owner, recorded_writer.parties as parties, recorded_writer.writer_origin as writer_origin)"
 			}
-			home("writer.project_key", "writer.owner", "writer.parties", "from "+writer+" writer", "true", "writer.writer_origin")
+			home("writer.project_key", "writer.owner", "writer.parties", "from "+writer+" writer"+byWriter(""), "true", "writer.writer_origin")
 		}
 	}
 	if missing := l.missingSource(table.Parents, read); missing != "" {
@@ -272,7 +267,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		if read != nil {
 			owner = read.ownerValue(owner)
 		}
-		home("null::text", owner, "array(select distinct person from unnest(array[("+owner+")::text]) person where person like 'person:%')", "", "false", "'owner'")
+		home("null::text", owner, "array(select distinct person from unnest(array[("+owner+")::text]) person where person like 'person:%')", strings.TrimPrefix(byWriter(""), " "), "false", "'owner'")
 	}
 	if len(homes) == 0 {
 		home("t."+key, "null::text", "null::text[]", "", "false", "'parent'")
@@ -280,12 +275,15 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 	selected := []string{"home.project as key_" + key}
 	if holdsOwner {
 		parties := "home.parties"
-		if name == "messages" {
-			thread := "select unnest(parent.parties) as person from public.messages parent where parent.id = t.in_reply_to and parent.project_key is null"
+		if answered := table.Answered; answered.Table != "" {
+			thread := "select unnest(p.parties) as person from public." + answered.Table + " p where " + answered.On + " and p.project_key is null"
 			if read != nil {
-				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
+				thread = read.rows(answered, "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
 			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
+			if table.WriterWhen != "" {
+				parties = "case when " + table.WriterWhen + " then " + parties + " else home.parties end"
+			}
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -324,7 +322,7 @@ func (l RowSecurityList) reachableMarkers() map[string][]string {
 	for _, marker := range reservedTargets {
 		holds := map[string]bool{}
 		for name, table := range l {
-			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missingTarget(name, nil) != "" {
+			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missesSource(name) {
 				holds[name] = true
 			}
 		}

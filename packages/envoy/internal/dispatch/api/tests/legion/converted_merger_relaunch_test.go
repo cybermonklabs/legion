@@ -484,8 +484,9 @@ func TestAPlansMergerWhoseIDAnImportedReviewerHadKeepsTheRulesOfAnOrdinaryTask(t
 // converted merger's rules (TaskWorkflow.ConvertedMerger), where a merger that a plan names takes a
 // new place (TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch). When the import also holds an
 // implementer whose pass at LifecycleNextHead binds the pull request (the control), launch 3 there
-// is placed with launch 1's workspace: the refusal is for the head that no producer approved, not
-// for the launch's binding or place.
+// is placed at launch 1's place, with its workspace and its place key: the refusal is for the head
+// that no producer approved, not for the launch's binding or place. A new place would have the
+// workspace issue too, but not launch 1's place key.
 func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -542,7 +543,9 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 			p.end(t, attempt, "2", binding, report.CheckoutMismatch)
 			p.see(t, apitest.LifecycleNextHead)
 			third, _ := p.launch(t, attempt, team, "3", rig.Worker(t, "session-continued-merger-3").Token, apitest.LifecycleNextHead)
-			p.wantPlacedAtMovedHead(t, third, tc.want, "issue")
+			if placed := p.wantPlacedAtMovedHead(t, third, tc.want, "issue"); placed != nil && placed.PlaceKey != place.PlaceKey {
+				t.Fatalf("launch 3 is placed at %+v, want launch 1's place key %q, as a converted merger keeps its place", placed, place.PlaceKey)
+			}
 		})
 	}
 }
@@ -552,11 +555,11 @@ func TestAMergerAttemptThatAnImportContinuationHoldsIsAConvertedMerger(t *testin
 // TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch drives a plan that was not imported:
 // launch 1 ends with checkout_mismatch, the head moves, and launch 2 at the present head takes a new
 // place there. The daemon then reports launch 2's work on acme/widgets#77, a side review that no
-// import holds. For the same plan set without an import, Dispatch accepts the report and keeps a
-// receipt of launch 2 (the control). After the import, the report answers with the same status and
-// refusal code, and the attempt's receipts end in the same states with the same decisions: an import
-// that holds no attempts makes no attempt imported, and no read of the import's attempts fails on
-// its null.
+// import holds. For the same plan set without an import, Dispatch accepts the report and keeps
+// launch 2's receipt, accepted with the decision pass (the control). After the import, the report
+// answers with the same status and refusal code, and the attempt's receipts end in the same states
+// with the same decisions: an import that holds no attempts makes no attempt imported, and no read
+// of the import's attempts fails on its null.
 func TestAnImportThatHoldsNoAttemptsAnswersAsNoImport(t *testing.T) {
 	t.Parallel()
 	drive := func(t *testing.T, imported bool) (status int, code, receipts string) {
@@ -592,10 +595,11 @@ func TestAnImportThatHoldsNoAttemptsAnswersAsNoImport(t *testing.T) {
 		}
 		return side.Code, code, receipts
 	}
+	const accepted = "2 accepted pass"
 	wantStatus, wantCode, wantReceipts := drive(t, false)
-	if wantStatus/100 != 2 || wantCode != "" || !strings.HasPrefix(wantReceipts, "2 ") {
-		t.Fatalf("with no import, the daemon's report of launch 2 on #77 answers %d %q and leaves receipts %q; want the report accepted with a receipt of launch 2, or the comparison measures nothing",
-			wantStatus, wantCode, wantReceipts)
+	if wantStatus/100 != 2 || wantCode != "" || wantReceipts != accepted {
+		t.Fatalf("with no import, the daemon's report of launch 2 on #77 answers %d %q and leaves receipts %q; want the report accepted with launch 2's receipt %q, or the comparison measures nothing",
+			wantStatus, wantCode, wantReceipts, accepted)
 	}
 	status, code, receipts := drive(t, true)
 	if status != wantStatus || code != wantCode || receipts != wantReceipts {
@@ -804,14 +808,16 @@ func (p pullLaunches) endFirstLaunchAndMoveHead(t *testing.T, attempt, team, ses
 	p.see(t, apitest.LifecycleNextHead)
 }
 
-func (p pullLaunches) wantPlacedAtMovedHead(t *testing.T, launched *httptest.ResponseRecorder, want int, workspace string) {
+func (p pullLaunches) wantPlacedAtMovedHead(t *testing.T, launched *httptest.ResponseRecorder, want int, workspace string) *report.Placement {
 	t.Helper()
 	response := apitest.WantStatus(t, "the launch at the pull request's present head", launched, want)
 	if want != http.StatusOK {
-		return
+		return nil
 	}
-	if placed := apitest.DecodeBody[report.Confirmation](t, response).Placement; placed == nil || placed.Revision != apitest.LifecycleNextHead ||
+	placed := apitest.DecodeBody[report.Confirmation](t, response).Placement
+	if placed == nil || placed.Revision != apitest.LifecycleNextHead ||
 		placed.PullRequest != p.pull || placed.Repository != p.repo || workspace != "" && placed.Workspace != workspace {
 		t.Fatalf("the launch at the present head is placed at %+v, want a place %q on %s#%d at %s", placed, workspace, p.repo, p.pull, apitest.LifecycleNextHead)
 	}
+	return placed
 }

@@ -1261,6 +1261,43 @@ func TestAPauseProbeKeepsItsTokenLiveAndCountsEachResend(t *testing.T) {
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindReply.String())
 }
 
+func TestAPauseProbeCannotSendAcrossALossAndGain(t *testing.T) {
+	t.Parallel()
+	rig := newOutcomeRig(t)
+	gate := newLoopGate(t, rig.relays)
+	const sessionID = "ses_probe_term_fence"
+	reached, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	realPublish := rig.relays.delivery.consumers.Publish
+	var sends atomic.Int32
+	rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
+		if msg.Subject != bus.DeliverSubject(sessionID) || sends.Add(1) != 2 {
+			return realPublish(ctx, msg, bound)
+		}
+		close(reached)
+		<-release
+		err := realPublish(ctx, msg, bound)
+		result <- err
+		return err
+	}
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	_, backoff := rig.pauseOn(t, standIn, sessionID)
+	rig.fake.Set(backoff)
+	testwait.Receive(t, "the old relay to start resending its paused frame", reached)
+	gate.holdLoop(t, rig.relays)
+	rig.relays.clearOwned(nil)
+	rig.relays.setOwned(endlessTerm())
+	letGo()
+	if err := testwait.Receive(t, "the paused resend to return", result); err == nil {
+		t.Fatal("the old relay published its paused frame under the new term")
+	}
+}
+
 // A probe exit ends its relay for the reason its own lookup gave, though the session's entry
 // changes before the finisher runs. Each row holds the relay loop (loopGate), so the loop hears
 // none of the moves below, and moves the session to another machine just before the exit's
@@ -2923,7 +2960,7 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 		}, owed},
 		{"the reaper", func(t *testing.T, rig *sweepRig, sessionID string) {
 			rig.now.advance(sweepLapse)
-			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, nil) {
+			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil, rig.sweep.relays.termContext) {
 				t.Fatalf("the reaper's delete of %s's consumer deleted nothing", sessionID)
 			}
 		}, owed},
@@ -2932,7 +2969,7 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 			rig.sweep.pass(testwait.Context(t))
 		}, owed},
 		{"a delete that found no consumer", func(t *testing.T, rig *sweepRig, _ string) {
-			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, "ses_outcome_never_registered", nil, nil) {
+			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, "ses_outcome_never_registered", nil, rig.sweep.relays.termContext) {
 				t.Fatal("a delete of a session with no consumer did not go through")
 			}
 		}, 0},
@@ -3794,17 +3831,18 @@ func TestANakOfACompletedMessagesReplayNamesTheMessage(t *testing.T) {
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 	const sessionID = "ses_outcome_subject_line"
-	for _, row := range []struct{ name, subject, reason string }{
-		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), withheldAnotherSessionForm},
-		{"the session's list", native.SessionListPrefix + sessionID, withheldSessionList},
+	for _, row := range []struct{ name, subject, lane, reason string }{
+		{"another session's form", formSubject(t, "INFRA", "ses_outcome_subject_line_other"), "", withheldAnotherSessionForm},
+		{"the session's list", native.SessionListPrefix + sessionID, native.SessionListPrefix + ">", withheldSessionList},
+		{"the record of a message refused to another session", native.DeadLetterPrefix + "ses_outcome_subject_line_other.context", native.DeadLetterPrefix + ">", withheldSessionList},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			lines := eventlinetest.Install(t, eventline.Listener, "refused-by-subject", time.Hour)
 			rig := startOutcomeRig(t)
 			startSessionStandIn(t, rig.url, sessionID, answerDone)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.dispatch.>"))
-			if row.reason == withheldSessionList {
-				addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+			if row.lane != "" {
+				addStreamSubject(t, rig.harness.client.JS(), row.lane)
 				rig.awaitStarted(t, sessionID)
 				filterOnLists(t, rig.sessionConsumerRig, sessionID, row.subject)
 			}

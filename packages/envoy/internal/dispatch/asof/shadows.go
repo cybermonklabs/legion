@@ -121,6 +121,8 @@ func templateOf(s shadow) shadowTemplate {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.search: where a version was stored without its search words,
+//     store.FillVersionWords writes them, made from the version's own text.
 //   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
 //     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
 //     no version's text, which the accessor reads the same from either form, so the row as it

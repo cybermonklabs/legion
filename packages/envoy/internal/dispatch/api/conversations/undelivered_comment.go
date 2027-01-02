@@ -28,6 +28,8 @@ type undeliveredSend struct {
 	what    string
 	began   rolesend.SendBegan
 	stopped time.Time
+	// limited says that somebody is a limited member.
+	limited bool
 	// otherMayHaveArrived says that an attempt of the post that is not among the ended ones may have arrived.
 	otherMayHaveArrived bool
 }
@@ -73,11 +75,18 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
 		Began: sent.began, Stopped: sent.stopped, Reason: end.Known.Why,
 	}
-	if roleOfAnotherProject(end.Role, sent.project) {
-		hidden, err := roleHiddenFromASender(ctx, tx, end)
+	otherProject := roleOfAnotherProject(end.Role, sent.project)
+	var senders []model.Actor
+	if sent.limited || otherProject {
+		if senders, err = readUndeliveredSenders(ctx, tx, end); err != nil {
+			return nil, fmt.Errorf("read who sent what was undelivered to role %s: %w", end.Role, err)
+		}
+	}
+	if otherProject {
+		hidden, err := roleHiddenFromASender(ctx, tx, end.Role, senders)
 		switch {
 		case err != nil:
-			return nil, fmt.Errorf("read who sent what was undelivered to role %s: %w", end.Role, err)
+			return nil, fmt.Errorf("read what those who sent what was undelivered to role %s see: %w", end.Role, err)
 		case hidden:
 			return untold(slog.LevelWarn, "one who sent it may not see a project of the role")
 		}
@@ -86,7 +95,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 			told.Reason = ""
 		}
 	}
-	commit, err := s.queueSystemComment(ctx, tx, outboxActor, model.SystemComment{
+	commit, err := s.queueSystemComment(ctx, tx, outboxActor.After(senders...), model.SystemComment{
 		IssueKey: sent.owner.IssueKey, ArtifactID: sent.owner.ArtifactID, Body: told.Comment(),
 	})
 	if errors.Is(err, model.ErrCommentDocumentDeleted) {
@@ -111,24 +120,30 @@ func roleOfAnotherProject(role, project string) bool {
 	return slices.ContainsFunc(legionclaim.RoleProjects(role), func(named string) bool { return named != project })
 }
 
-// roleHiddenFromASender says whether somebody who wrote what was sent, or who asked for one of its ended attempts, may not see a
-// project that the role's name gives. A comment about the delivery would tell them whether anybody holds the role
-// (access.ReadsDelivery).
-func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, end rolesend.End) (bool, error) {
+func readUndeliveredSenders(ctx context.Context, tx pgx.Tx, end rolesend.End) ([]model.Actor, error) {
 	rows, err := tx.Query(ctx, undeliveredSendersQuery, end.EventID, end.Post.Kind, end.Post.ID, "role:"+end.Role, end.Attempts)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	senders, err := pgx.CollectRows(rows, pgx.RowTo[model.Actor])
-	if err != nil {
-		return false, err
-	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Actor, error) {
+		var sender model.Actor
+		err := row.Scan(&sender, &sender.CausedBy)
+		return sender, err
+	})
+}
+
+// roleHiddenFromASender says whether one of senders may not see a project that the role's name gives. A comment about the
+// delivery would tell them whether anybody holds the role (access.ReadsDelivery).
+func roleHiddenFromASender(ctx context.Context, tx pgx.Tx, role string, senders []model.Actor) (bool, error) {
 	for _, sender := range senders {
+		if sender.Kind == "system" {
+			continue
+		}
 		viewer, err := access.RecordedViewer(ctx, tx, sender)
 		if err != nil {
 			return false, err
 		}
-		if !access.ReadsDelivery(viewer, "role:"+end.Role, "") {
+		if !access.ReadsDelivery(viewer, "role:"+role, "") {
 			return true, nil
 		}
 	}
@@ -160,7 +175,7 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	}
 	sent = undeliveredSend{
 		owner: core.OwnerOf(event.Owner()), project: event.Project(), what: event.Name(),
-		began: rolesend.FirstTryUnknown, stopped: event.Stopped,
+		began: rolesend.FirstTryUnknown, stopped: event.Stopped, limited: event.limited,
 	}
 	if event.TellsOfAnotherProject() {
 		sent.what = ""

@@ -133,7 +133,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	if err != nil {
 		return nil, sure, err
 	}
-	text, err = frameprojects.WithoutListenerFields(text)
+	text, _, err = frameprojects.WithoutListenerFields(text)
 	return text, sure, err
 }
 

@@ -1048,7 +1048,8 @@ func TestAFrameWhosePublishFailedIsGivenBackAtTheHandOver(t *testing.T) {
 	rig.relays.framesMu.Unlock()
 
 	rig.relays.framePublishFailed(frame)
-	returned, err := rig.relays.release(rig.run)
+	left := rig.relays.takeLeft(rig.run)
+	returned, err := rig.relays.release(rig.run.sessionID, rig.relays.forget(rig.run, relayForgetHandOver), left)
 	if err != nil || returned != 1 || acker.naks.Load() != 1 {
 		t.Fatalf("the hand-over after the failed publish gave back %d messages (%d naks, error %v), want the failed frame's message", returned, acker.naks.Load(), err)
 	}

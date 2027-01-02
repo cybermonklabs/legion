@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID, for a caller that sees every row, and a caller that does not gets the 404 of a " +
 			"conversation it may not read first, whatever the session_id's shape.",
-		Handler:  (&Server{Server: s}).uploadAgentArtifactV2,
+		Recovery: core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadAgentArtifactV2, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV2), KeepsAnswer: true}.On(s),
 		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyUpload, Type: JsonAgentArtifactUpload{}},
 		Shape: core.RouteShape{
@@ -29,7 +29,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: documentkit.UploadPreconditionRefusalAnswers(),
 		},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
-		Replay:   core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
 		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal, core.DocumentPastSizeBoundRefusal),
 	}
 })

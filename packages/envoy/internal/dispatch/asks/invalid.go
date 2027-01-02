@@ -41,7 +41,7 @@ func PlanInvalidReasons(ctx context.Context, q store.Queryer, invalid map[string
 			return nil, fmt.Errorf("read the readability an ask node holds: %w", err)
 		}
 		tuple := graphstore.Tuple{
-			FromKind: graphstore.KindAsk, FromID: ask, Kind: kind, ToKind: graphstore.KindValue,
+			FromKind: graphstore.KindAsk, FromID: ask, Attribute: kind, ToKind: graphstore.KindValue,
 			At: at, Who: who,
 		}
 		reason, flagged := invalid[ask]

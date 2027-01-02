@@ -106,7 +106,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.ReadLegionIssue(r.Context(), key, &parts.Issue)
+		state, err := s.ReadLegionIssue(r.Context(), s.Deps.Store.Pool, key, &parts.Issue)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

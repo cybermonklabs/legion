@@ -283,7 +283,6 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 			h.Kit.Refuse(w, r, err)
 			return
 		}
-		held = nil
 	}
 	include, ok := h.including(w, r, query.Include)
 	if !ok {

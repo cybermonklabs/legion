@@ -130,9 +130,12 @@ export async function dispatchSettings(
     readonly commands?: CommandMode | (() => CommandMode) | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly tokenFiles?: boolean | undefined;
+    readonly brokerFirst?: boolean | undefined;
   } = {}
 ): Promise<DispatchConfigResolution> {
-  const target = await dispatchTarget(env, config, options.tokenFiles === true);
+  const target = await dispatchTarget(env, config, options.tokenFiles === true, {
+    brokerFirst: options.brokerFirst === true,
+  });
   if (!target.enabled) return target;
   const { url, urlSetting, source } = target;
   let credential: RequestCredential;
@@ -387,10 +390,19 @@ function readTradeSetting(env: DispatchEnvironment): ReadTrade | undefined | Sec
   return { asOf: cut };
 }
 
+function brokerTraded(env: DispatchEnvironment): boolean {
+  try {
+    return brokerRouteConfigured(env).traded;
+  } catch {
+    return false;
+  }
+}
+
 async function dispatchTarget(
   env: DispatchEnvironment,
   config: EnvoyConfig,
-  tokenFiles = false
+  tokenFiles = false,
+  prefer: { readonly brokerFirst: boolean } = { brokerFirst: false }
 ): Promise<SectionOff | DispatchTarget> {
   if (config.kind === "failed") return offWithError(config.error);
   const files = tokenFilesTarget(env, config, tokenFiles);
@@ -430,8 +442,9 @@ async function dispatchTarget(
     return offWithError("DISPATCH_URL must be an http or https URL");
   }
 
+  const brokerFirst = prefer.brokerFirst && checkoutServer === undefined && brokerTraded(env);
   let source: BearerSource = { kind: "none" };
-  if (!forced) {
+  if (!forced && !brokerFirst) {
     try {
       source =
         checkout !== null && checkoutServer !== undefined

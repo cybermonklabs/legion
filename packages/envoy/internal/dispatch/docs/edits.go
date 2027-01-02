@@ -1429,7 +1429,11 @@ func refuseRepeatedWrittenBlockID(before, spliced, fragment *pmdoc.Node) error {
 }
 
 func settleBlockReplacement(valid pmdoc.ValidDocument, next *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, r, removed pmdoc.Range, fragment *pmdoc.Node, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	next = next.Clone()
+	named := []string{at.Node.ID()}
+	if len(fragment.Children) > 0 {
+		named = append(named, fragment.Children[0].ID())
+	}
+	next = found.ownBlocks(next, named...)
 	trimSplitEdges(splitHalves(valid.Node(), next, writtenBlockOrder(next), at, r, fragment), r, removed)
 	next = settleAccepted(valid, next, found, with, kept)
 	carryReplacedBlockIDs(next, at, r, fragment)

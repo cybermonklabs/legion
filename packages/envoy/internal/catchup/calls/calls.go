@@ -1,6 +1,6 @@
-// Package calls answers what a session asks about its mail. It also takes the steps that package duties asks for: through
-// an open look (Calls.GoThrough), and through the names of a renewed list (Calls.NamesStand). It knows no subject of a
-// call, no login and no metric.
+// Package calls answers what a session asks about its mail, and what an operator asks about the mail of a session. It also
+// takes the steps that package duties asks for: through an open look (Calls.GoThrough), and through the names of a renewed
+// list (Calls.NamesStand). It knows no subject of a call, no login and no metric.
 //
 // A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.
@@ -67,6 +67,11 @@ type Settings struct {
 	// Seen gives what the service's own record and the presence say of a session, and when it was last heard. That is
 	// zero where the store has forgotten the session.
 	Seen func(ctx context.Context, session string) (facts mailrules.PresenceFacts, last time.Time)
+	// Heard gives the programs of a session too, for a report. An error says that the presence was not read.
+	Heard func(ctx context.Context, session string) (Heard, error)
+	// OldSilent says for a report whether the consumer of the reader of old copies gives no answer or is not there. Only
+	// the replica that reads old copies knows it.
+	OldSilent func(ctx context.Context) (silent, known bool)
 }
 
 // Fate is what became of a copy.

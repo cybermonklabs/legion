@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -50,7 +50,7 @@ export function SpecToolbar({
   // 24 px between children, so the spec's first line stands below them as it did in the tab row.
   return (
     <div
-      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${CLEARANCE_FOR_28}`}
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${XL_CLEARANCE_FOR_28}`}
       data-spec-toolbar=""
     >
       <MultiSelect

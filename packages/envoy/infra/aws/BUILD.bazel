@@ -163,6 +163,7 @@ go_test(
             "command": "envoy-infra",
         },
     ])},  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",

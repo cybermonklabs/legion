@@ -9,6 +9,7 @@ export interface UseListboxOptions {
   readonly onPick: (row: string) => void;
   readonly options: readonly string[];
   readonly startOn?: string | undefined;
+  readonly startQuery?: string | undefined;
 }
 
 export interface ListboxKeys {
@@ -37,8 +38,9 @@ export function useListbox({
   onPick,
   options,
   startOn,
+  startQuery,
 }: UseListboxOptions): ListboxState {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(startQuery ?? "");
   const [marked, setMarked] = useState<string | null | undefined>(startOn);
   const words = query.trim();
   const needle = normalize(words);

@@ -92,6 +92,7 @@ go_test(
     data = [":files_migrations_any"],  # keep
     embed = [":store"],
     services = ["postgres"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

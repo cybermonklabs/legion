@@ -29,7 +29,10 @@
 // throws; on a reader that gives one rule and key more than once over either side while an entry
 // of them has a size, since a size is held to its base only where its rule and key name one entry;
 // and on a git or tar command that fails. Under the change base state `none` (CI_COMPARISON_KIND=none,
-// a run with no base) it compares nothing and exits 0.
+// a run with no base) it compares nothing and exits 0. Where the base holds no
+// web/scripts/ratchets/ratchets.ts, the base is older than this rule, so it prints that, compares
+// nothing and exits 0: main's cache run takes as its base the last commit whose every check
+// passed, which can be older than this command.
 import { spawnSync } from "node:child_process";
 import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,6 +59,9 @@ export interface RatchetReader {
 
 // The directory of the readers, from the repository root.
 const READERS = "packages/dispatch/web/scripts/ratchets/readers";
+
+// This file, from the repository root: a base that holds no such file is older than this rule.
+const COMMAND = "packages/dispatch/web/scripts/ratchets/ratchets.ts";
 
 const BASE_STATE = "RATCHETS_BASE_STATE";
 
@@ -88,11 +94,13 @@ interface Keyed {
   size?: number;
 }
 
-// The base tree to read, the text that names it, and the registry directories it holds.
+// The base tree to read, the text that names it, the registry directories it holds, and whether
+// the base holds this command (a base that does not is older than this rule).
 interface BaseTree {
   readonly tree: string;
   readonly label: string;
   readonly registry: ReadonlySet<string>;
+  readonly holdsCommand: boolean;
 }
 
 function messageOf(error: unknown): string {
@@ -302,6 +310,12 @@ export function judge(
 
 async function compare(head: string, base: BaseTree, readers: readonly RatchetReader[]) {
   console.log(`base: ${base.label}`);
+  if (!base.holdsCommand) {
+    console.log(
+      `ratchets: PASS, compared no baseline: the base holds no ${COMMAND}, so this rule is younger than the base`
+    );
+    return 0;
+  }
   console.log(`readers: ${readers.map((reader) => reader.name).join(", ")}`);
   const reads: Read[] = [];
   for (const reader of readers) {
@@ -327,11 +341,11 @@ async function againstCommit(head: string, ref: string, readers: readonly Ratche
     await git(["worktree", "add", "--detach", tree, commit], head);
     added = true;
     const registry = await registryAtCommit(head, commit);
-    return await compare(
-      head,
-      { tree, label: `${ref} = ${commit}, checked out at ${tree}`, registry },
-      readers
-    );
+    // From the commit, not the worktree: a sparse checkout leaves tracked files out of it.
+    const holdsCommand =
+      (await git(["ls-tree", "--name-only", commit, "--", COMMAND], head)).trim() !== "";
+    const label = `${ref} = ${commit}, checked out at ${tree}`;
+    return await compare(head, { tree, label, registry, holdsCommand }, readers);
   } finally {
     try {
       if (added) await git(["worktree", "remove", "--force", tree], head);
@@ -374,7 +388,12 @@ async function againstChangeBase(head: string, readers: readonly RatchetReader[]
       );
     }
     const label = `the change base snapshot ${archive}, unpacked at ${tree}`;
-    return await compare(head, { tree, label, registry: registryInTree(tree) }, readers);
+    const holdsCommand = existsSync(join(tree, COMMAND));
+    return await compare(
+      head,
+      { tree, label, registry: registryInTree(tree), holdsCommand },
+      readers
+    );
   } finally {
     rmSync(tree, { recursive: true, force: true });
   }
