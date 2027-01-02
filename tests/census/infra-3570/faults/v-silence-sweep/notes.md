@@ -1,0 +1,1 @@
+Fault 2 uses the same suppression of task reads as fault 1 to hold the plugin recovery path closed. Its separate assertion checks the start that the daemon queues for the silent implementer. The controlled supervision cycle checks the durable start before a launcher consumes it.

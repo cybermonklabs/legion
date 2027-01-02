@@ -2,3 +2,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 65f8ac03720387d19917b2ba4b87dbb190565686d59699d6a8e16a9ffd0cd91c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_76	TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline	-	treatment	-	-
 65f8ac03720387d19917b2ba4b87dbb190565686d59699d6a8e16a9ffd0cd91c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_76	TestReconcileOrphansSendsASilentPhaseWorkerNothing	-	treatment	-	-
 65f8ac03720387d19917b2ba4b87dbb190565686d59699d6a8e16a9ffd0cd91c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_76	TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce	-	treatment	-	-
+65f8ac03720387d19917b2ba4b87dbb190565686d59699d6a8e16a9ffd0cd91c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_76	TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline	-	control	2	tests/census/infra-3570/faults/v-silence-sweep/2.patch
