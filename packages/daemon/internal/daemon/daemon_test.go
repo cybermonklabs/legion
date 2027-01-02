@@ -2562,6 +2562,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
 	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 		body = map[string]any{"grants": []any{}}
+	case r.URL.Path == "/api/v2/projects/"+project+"/workflow-wait-candidates":
+		body = map[string]any{"issues": []any{}}
 	default:
 		return false
 	}
