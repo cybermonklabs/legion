@@ -25,7 +25,7 @@ type wordsBlock struct {
 	Changes   []wordsChange   `json:"changes"`
 	Footnotes []string        `json:"footnotes,omitempty"`
 	PieceOnly bool            `json:"pieceOnly"`
-	Inside    *insideBlock    `json:"inside,omitempty"`
+	Inside    insideBlock     `json:"inside"`
 }
 
 type insideBlock struct {
@@ -75,8 +75,8 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 				return
 			}
 			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), first: len(request.Blocks)}
-			blocks, err := a.blocks(next, definedOutside(next, r.notes))
-			if err != nil {
+			blocks, ok := a.blocks(next, definedOutside(next, r.notes))
+			if !ok {
 				return
 			}
 			asked = append(asked, a)
@@ -99,7 +99,7 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 		return err
 	}
 	for _, a := range asked {
-		if last := a.first + max(1, len(a.cuts)); last <= len(answer.Parts) {
+		if last := a.first + len(a.cuts); last <= len(answer.Parts) {
 			a.take(answer.Parts[a.first:last])
 		}
 	}
@@ -114,7 +114,7 @@ type wordsAsked struct {
 	first  int
 }
 
-func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, error) {
+func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, bool) {
 	parts := textparts.Words(a.stored, next)
 	changed := make([]textparts.Range, len(parts))
 	for index, part := range parts {
@@ -122,15 +122,14 @@ func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, error) {
 	}
 	cuts, ok := blockcut.OfUpload(a.block, a.stored, changed)
 	if !ok {
-		block, err := pmdoc.ValidDocument{}.BlockJSON(a.block)
-		return []wordsBlock{{Block: block, Markdown: a.stored, Changes: inUnits(a.stored, next, parts), Footnotes: notes, PieceOnly: true}}, err
+		return nil, false
 	}
 	a.cuts = cuts
 	out := make([]wordsBlock, len(cuts))
 	for index, cut := range cuts {
 		block, err := pmdoc.ValidDocument{}.BlockJSON(cut.Content)
 		if err != nil {
-			return nil, err
+			return nil, false
 		}
 		own := slices.Clone(parts[cut.First:cut.Last])
 		for at := range own {
@@ -140,31 +139,24 @@ func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, error) {
 		markdown := a.stored[cut.Text.Start:cut.Text.End]
 		out[index] = wordsBlock{
 			Block: block, Markdown: markdown, Changes: inUnits(markdown, next, own), Footnotes: notes, PieceOnly: true,
-			Inside: &insideBlock{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested},
+			Inside: insideBlock{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested},
 		}
 	}
-	return out, nil
+	return out, true
 }
 
 func (a *wordsAsked) take(answers []wordsPart) {
-	var pieces []wordsPiece
-	places := bytesOf(a.stored)
+	pieces := make([]wordsPiece, len(answers))
 	for index, answer := range answers {
-		if !answer.Same || a.cuts != nil && len(answer.Pieces) != 1 {
+		if !answer.Same || len(answer.Pieces) != 1 {
 			return
 		}
-		for _, piece := range answer.Pieces {
-			if a.cuts == nil {
-				piece.Written = pmdoc.Range{From: places(piece.Written.From), To: places(piece.Written.To)}
-			} else {
-				cut := a.cuts[index]
-				within := bytesOf(a.stored[cut.Text.Start:cut.Text.End])
-				piece.Start = cut.Start
-				piece.Inner = pmdoc.Range{From: cut.Inner.From + piece.Inner.From, To: cut.Inner.From + piece.Inner.To}
-				piece.Written = pmdoc.Range{From: cut.Text.Start + within(piece.Written.From), To: cut.Text.Start + within(piece.Written.To)}
-			}
-			pieces = append(pieces, piece)
-		}
+		cut, piece := a.cuts[index], answer.Pieces[0]
+		within := bytesOf(a.stored[cut.Text.Start:cut.Text.End])
+		piece.Start = cut.Start
+		piece.Inner = pmdoc.Range{From: cut.Inner.From + piece.Inner.From, To: cut.Inner.From + piece.Inner.To}
+		piece.Written = pmdoc.Range{From: cut.Text.Start + within(piece.Written.From), To: cut.Text.Start + within(piece.Written.To)}
+		pieces[index] = piece
 	}
 	a.s.takeWords(a.block, pieces)
 }

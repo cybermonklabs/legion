@@ -70,21 +70,27 @@ func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
 		return answered, err
 	}
 	for index, one := range given.Blocks {
-		kind := "whole block handed over"
-		if one.Inside != nil {
-			kind = "stretch handed over"
-		}
+		kind := "refused"
 		if index < len(answer.Parts) && len(answer.Parts[index].Pieces) > 0 {
-			kind += ", taken"
-		} else {
-			kind += ", refused"
+			kind = "taken"
+		} else if refusals++; refusals <= 40 {
+			fmt.Printf("refused %+v\n", one)
 		}
 		tally[kind]++
 	}
 	return answered, nil
 }
 
-type wordsGiven struct{ Inside *struct{} }
+type wordsGiven struct {
+	Markdown string
+	Changes  []struct {
+		From, To int
+		With     string
+	}
+	Inside struct{ Starts, Ends, Nested bool }
+}
+
+var refusals int
 
 var tally = map[string]int{}
 

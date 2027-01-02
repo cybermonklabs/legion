@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs the tests of an upload's parts, with the Go copy and with the editor's code.
 cd "$(dirname "$0")/../../../.." || exit 1
+(cd ../.. && comm -23 <(git ls-files packages/envoy/internal/dispatch | sort) <(git ls-tree -r --name-only FETCH_HEAD packages/envoy/internal/dispatch | sort) | xargs -r rm -fv)
 export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"
 go vet ./internal/dispatch/{blockcut,doctext,docupload,textparts,uploadtest,pmdoc} || exit 1
 go test ./internal/dispatch/{blockcut,textparts} 2>&1 | cut -c1-900 | head -c 9000
