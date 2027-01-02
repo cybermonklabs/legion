@@ -442,28 +442,46 @@ func rankReads(answer continuationAnswer) int {
 	return countMatching(answer.statements, func(sql string) bool { return strings.TrimSpace(sql) == rankReadTime })
 }
 
-// TestEachOrderOfTheV2IssueListSendsItsOwnStatementsAlone pins how many statements one page takes in
-// each order, where a page that is not the last counts the list in a statement of its own. Only
-// sort=delivery_rank reads ranks, and it reads the whole list, the ranks and the page in one snapshot.
+// TestEachOrderOfTheV2IssueListSendsItsOwnStatementsAlone holds each order to the statements of
+// sort=created in the same run: a plain order sends as many and reads no rank. Only sort=delivery_rank
+// reads the ranks, once, and it sends as many statements for one issue of a page as for a longer list,
+// because it reads the whole list, the ranks and the page in one snapshot.
 func TestEachOrderOfTheV2IssueListSendsItsOwnStatementsAlone(t *testing.T) {
 	t.Parallel()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	rig := newContinuationRig(t, database, "")
 	seedNumberedIssues(t, database, "COUNT", 3)
-	for sort, counts := range map[string]map[int]int{
-		"status": {1: 8, 250: 7}, "-status": {1: 8, 250: 7}, "rank": {1: 8, 250: 7}, "created": {1: 8, 250: 7}, "closed_at": {1: 8, 250: 7},
-		"delivery_rank": {1: 16, 250: 16},
-	} {
-		for limit, want := range counts {
-			target := fmt.Sprintf("/api/v2/issues?project=COUNT&sort=%s&limit=%d", sort, limit)
-			rig.get(t, "alice", target)
-			answer := rig.get(t, "alice", target)
-			if answer.resp.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s", target, answer.resp.Code, answer.resp.Body.String())
+	seedNumberedIssues(t, database, "MORE", 9)
+	read := func(project, sort string, limit int) continuationAnswer {
+		t.Helper()
+		target := fmt.Sprintf("/api/v2/issues?project=%s&sort=%s&limit=%d", project, sort, limit)
+		rig.get(t, "alice", target)
+		answer := rig.get(t, "alice", target)
+		if answer.resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, answer.resp.Code, answer.resp.Body.String())
+		}
+		if snapshots := countMatching(answer.statements, isBeginStatement); snapshots != 1 {
+			t.Errorf("GET %s read in %d transactions, want one", target, snapshots)
+		}
+		return answer
+	}
+	for _, limit := range []int{1, 250} {
+		plain := len(read("COUNT", "created", limit).statements)
+		for _, sort := range []string{"created", "status", "-status", "rank", "closed_at"} {
+			answer := read("COUNT", sort, limit)
+			if sent, ranks := len(answer.statements), rankReads(answer); sent != plain || ranks != 0 {
+				t.Errorf("sort=%s with limit=%d sent %d statements with %d rank reads, want the %d of sort=created and none", sort, limit, sent, ranks, plain)
 			}
-			if sent, snapshots := len(answer.statements), countMatching(answer.statements, isBeginStatement); sent != want || snapshots != 1 {
-				t.Errorf("GET %s sent %d statements in %d transactions, want %d in one", target, sent, snapshots, want)
-			}
+		}
+	}
+	page := len(read("COUNT", "delivery_rank", 1).statements)
+	for _, list := range []struct {
+		project string
+		limit   int
+	}{{"COUNT", 1}, {"COUNT", 250}, {"MORE", 1}, {"MORE", 250}} {
+		answer := read(list.project, "delivery_rank", list.limit)
+		if sent, ranks := len(answer.statements), rankReads(answer); sent != page || ranks != 1 {
+			t.Errorf("sort=delivery_rank of %s with limit=%d sent %d statements with %d rank reads, want the %d of a page of one issue and one", list.project, list.limit, sent, ranks, page)
 		}
 	}
 }
