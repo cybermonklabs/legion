@@ -275,6 +275,7 @@ func TestAKeyFillGrowsAgainAfterAHardBlock(t *testing.T) {
 	requireCrowdedBlockFilledOnce(t, database, 1100)
 }
 
+//nolint:paralleltest // it sets the oracle of the process.
 func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 	database := openTestStore(t)
 	limit := keyFillDeadlockTimeout(t, database) / 2
@@ -286,10 +287,13 @@ func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
 		insert into steady_blocks select n, repeat('p', 5000) from generate_series(1, 12) n`)
 	var place blockPlace
 	var batches, committed int
+	restoreOracle := SetWriteOracleForTest(nil)
+	defer restoreOracle()
 	err := database.walkBlocks(testwait.Context(t), blockWalk{
 		over:      "steady_blocks",
 		load:      func(context.Context, pgx.Tx) (blockPlace, error) { return place, nil },
 		committed: func(reached blockPlace) { place = reached; committed++ },
+		settings:  `; set transaction read only`,
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
 			batches++
 			_, err := tx.Exec(ctx, `select pg_sleep($1::float8 * count(*)) from steady_blocks where ctid >= $2::tid and ctid < $3::tid`, limit.Seconds()*0.23, first, past)
