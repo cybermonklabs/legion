@@ -674,8 +674,20 @@ func goingReversalArtifactVisible(ctx context.Context, reader *PlanBackend, effe
 		if effect.Read == "" {
 			return true, nil
 		}
-		status, _, _, err := reader.Get(ctx, effect.Read)
-		return err == nil && status == http.StatusOK, err
+		status, body, _, err := reader.Get(ctx, effect.Read)
+		var read struct {
+			Anchor *struct {
+				ArtifactID string `json:"artifact_id"`
+			} `json:"anchor"`
+		}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, &read) != nil || read.Anchor == nil || read.Anchor.ArtifactID == "" {
+			return err == nil && status == http.StatusOK, err
+		}
+		document, err := core.LoadArtifactRowByID(ctx, reader.Q, read.Anchor.ArtifactID)
+		if _, refused := errors.AsType[*apicode.Refused](err); refused {
+			return false, nil
+		}
+		return err == nil && document.DeletedAt == nil && !document.Retired, err
 	}
 	return true, nil
 }
