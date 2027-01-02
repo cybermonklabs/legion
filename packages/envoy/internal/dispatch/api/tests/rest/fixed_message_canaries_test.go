@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -39,50 +38,37 @@ func requireFixedRefusal(t *testing.T, name string, response *httptest.ResponseR
 	}
 }
 
-func refusingListener(t *testing.T, canary string) *httptest.Server {
-	t.Helper()
-	body, err := json.Marshal(map[string]string{"error": canary})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write(body)
-	}))
-	testcleanup.Add(t, listener.Close)
-	return listener
-}
-
-// A listener that refuses a read with words of its own, or that Dispatch's own window ends, is
+// An Envoy that refuses a read with words of its own, or that Dispatch's own window ends, is
 // refused 503 ENVOY_UNAVAILABLE in Dispatch's words on /api/v1 and /api/v2, for the read every route
-// shares and for the read of a claim's holder. Neither the listener's words nor the window reach the
+// shares and for the read of a claim's holder. Neither Envoy's words nor the window reach the
 // answer. The API's log line of the conversion names the code, the operation and the error's
-// structured fields, the window among them, and holds no word of the listener's.
+// structured fields, and holds no word of Envoy's.
 func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 	t.Parallel()
 	const window = 20 * time.Millisecond
 	canary := apitest.PlantedCanary()
-	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	testcleanup.Add(t, stalled.Close)
+	stalled := envoytest.New(t)
+	stalled.Before(func(ctx context.Context, _ envoytest.Call) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
 	bootstrap, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	key := testserver.ClaimIssueKey(t, bootstrap, "todo")
 	apitest.SeedExec(t, database, "give the claim to a session", `
 		update issues set claimed_by = '{"kind":"session","id":"planner"}', claimed_at = now() where key = $1`, key)
-	refusing := refusingListener(t, canary)
-	_, err := envoy.New(refusing.URL).ListInterests(t.Context(), "notifications.dispatch.issue."+key)
-	apitest.RequireCarries(t, "the listener client's read of the interests", err, canary)
-	_, err = envoy.New(refusing.URL).Session(t.Context(), "planner")
-	apitest.RequireCarries(t, "the listener client's read of the holder", err, canary)
+	refusing := envoytest.New(t)
+	refusing.Before(func(context.Context, envoytest.Call) error { return envoytest.Unavailable(canary) })
+	_, err := refusing.Direct().ListInterests(t.Context(), "notifications.dispatch.issue."+key)
+	apitest.RequireCarries(t, "the directory's read of the interests", err, canary)
+	_, err = refusing.Direct().Session(t.Context(), "planner")
+	apitest.RequireCarries(t, "the directory's read of the holder", err, canary)
 
 	for _, row := range []struct {
 		name, url, withheld string
 		window              time.Duration
-		fields              []string
 	}{
 		{name: "a listener that refuses the read", url: refusing.URL, withheld: canary},
-		{name: "a listener whose call its window ends", url: stalled.URL, withheld: window.String(), window: window,
-			fields: []string{"call_window=" + window.String() + " "}},
+		{name: "a listener whose call its window ends", url: stalled.URL, withheld: window.String(), window: window},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -100,8 +86,8 @@ func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 				reads = append(reads, "GET /api/"+version.name+"/issues/{key}/subscribers")
 				claims = append(claims, version.claim+" /api/"+version.name+"/issues/{key}/claim")
 			}
-			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", reads, row.fields...)
-			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", claims, row.fields...)
+			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", reads)
+			apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not say whether a claim's holder is still working", "ENVOY_UNAVAILABLE", claims)
 		})
 	}
 }

@@ -3,8 +3,10 @@
 package testserver
 
 import (
+	"cmp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -21,7 +23,7 @@ func directoryOf(t testing.TB, options TestServerOptions, clk clock.Clock) func(
 	if options.EnvoyDirectory != nil || options.SessionsAtListener {
 		return options.EnvoyDirectory
 	}
-	return directoryAt(t, options.EnvoyURL, clk)
+	return directoryAt(t, options.EnvoyURL, clk, options.EnvoyTimeout)
 }
 
 // DirectoryAt is the directory of a server whose EnvoyURL is envoyURL, for a test that builds its own
@@ -29,15 +31,15 @@ func directoryOf(t testing.TB, options TestServerOptions, clk clock.Clock) func(
 func DirectoryAt(t testing.TB, envoyURL string) envoy.Directory {
 	t.Helper()
 	client := envoy.New(envoyURL)
-	if direct := directoryAt(t, envoyURL, nil); direct != nil {
+	if direct := directoryAt(t, envoyURL, nil, 0); direct != nil {
 		return direct(client)
 	}
 	return client
 }
 
 // directoryAt refuses a URL that is no envoytest.Envoy: a server of it would ask the listener's HTTP routes of
-// sessions, which SessionsAtListener has to say.
-func directoryAt(t testing.TB, envoyURL string, clk clock.Clock) func(*envoy.Client) envoy.Directory {
+// sessions, which SessionsAtListener has to say. A window of 0 is envoy.CallWindow.
+func directoryAt(t testing.TB, envoyURL string, clk clock.Clock, window time.Duration) func(*envoy.Client) envoy.Directory {
 	t.Helper()
 	if strings.TrimSpace(envoyURL) == "" {
 		return nil
@@ -46,5 +48,5 @@ func directoryAt(t testing.TB, envoyURL string, clk clock.Clock) func(*envoy.Cli
 	if !found {
 		t.Fatalf("no envoytest.Envoy is at the EnvoyURL %s, and the server has no EnvoyDirectory and no SessionsAtListener", envoyURL)
 	}
-	return stand.Directory(clk)
+	return stand.DirectoryWithin(clk, cmp.Or(window, envoy.CallWindow))
 }

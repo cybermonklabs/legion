@@ -255,9 +255,13 @@ func At(url string) (*Envoy, bool) {
 // Directory makes the directory of a server at DISPATCH_SESSION_DELIVERY=envoy, on the server's clock. A nil
 // clk is the real one.
 func (e *Envoy) Directory(clk clock.Clock) func(*envoy.Client) envoy.Directory {
-	return func(client *envoy.Client) envoy.Directory {
-		return envoy.NewDirect(client, e.Sessions(clk), e.Stream(clk))
-	}
+	return e.DirectoryWithin(clk, envoy.CallWindow)
+}
+
+// DirectoryWithin is Directory for a server whose calls end after window.
+func (e *Envoy) DirectoryWithin(clk clock.Clock, window time.Duration) func(*envoy.Client) envoy.Directory {
+	calls := endpoints{envoy: e, clock: cmp.Or(clk, clock.Real()), window: window}
+	return func(client *envoy.Client) envoy.Directory { return envoy.NewDirect(client, calls, calls) }
 }
 
 // Direct is the directory for a test that builds its own dependencies.
@@ -268,12 +272,12 @@ func (e *Envoy) Direct(options ...envoy.Option) *envoy.Direct {
 // Sessions is the stand-in's side of the endpoints and the presence records. A session at work has a record
 // of clk's present moment.
 func (e *Envoy) Sessions(clk clock.Clock) envoy.SessionsClient {
-	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real())}
+	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real()), window: envoy.CallWindow}
 }
 
 // Stream is the stand-in's side of the stream that Dispatch stores its messages in.
 func (e *Envoy) Stream(clk clock.Clock) envoy.PublisherClient {
-	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real())}
+	return endpoints{envoy: e, clock: cmp.Or(clk, clock.Real()), window: envoy.CallWindow}
 }
 
 // Set adds each session, or takes the place of the one with its id.
@@ -380,8 +384,8 @@ func (e *Envoy) Undecided(pending bool) {
 }
 
 // Before has hook see each call before the Envoy answers it. The first error of the hooks is what Dispatch
-// gets, and the call then does nothing. A hook may wait until its ctx ends, which is envoy.CallWindow after the
-// call came at the latest.
+// gets, and the call then does nothing. A hook may wait until its ctx ends, which is the directory's window after
+// the call came at the latest.
 func (e *Envoy) Before(hook func(ctx context.Context, call Call) error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -499,14 +503,15 @@ func (e *Envoy) everySession(ctx, caller context.Context) ([]Session, error) {
 func listed(words []string) []string { return append([]string{}, words...) }
 
 type endpoints struct {
-	envoy *Envoy
-	clock clock.Clock
+	envoy  *Envoy
+	clock  clock.Clock
+	window time.Duration
 }
 
 // serve is the time of one call, which the real clients end after the same window.
 func (s endpoints) serve(ctx context.Context) (window context.Context, done func()) {
 	served := s.envoy.serving()
-	window, cancel := s.clock.WithTimeout(ctx, envoy.CallWindow)
+	window, cancel := s.clock.WithTimeout(ctx, s.window)
 	return window, func() {
 		cancel()
 		served()
