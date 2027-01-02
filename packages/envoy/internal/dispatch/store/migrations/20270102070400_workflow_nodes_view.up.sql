@@ -1,6 +1,6 @@
--- 20270102110400_workflow_nodes_view.up.sql — workflow_nodes becomes a view of graph_nodes.
+-- 20270102070400_workflow_nodes_view.up.sql — workflow_nodes becomes a view of graph_nodes.
 --
--- The same as 20270102110200_priority_nodes_view, for the steps, the plans, the milestones and the three
+-- The same as 20270102070200_priority_nodes_view, for the steps, the plans, the milestones and the three
 -- kinds of attestation. Eight columns of the old table are not in graph_nodes, and the view gives each as a
 -- constant of its type, because builds read them by name. Seven of them are keys that the database computes
 -- from other columns. The eighth, plan_cancellation_answers, held answers that now have a table of their own,

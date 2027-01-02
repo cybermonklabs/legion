@@ -48,7 +48,7 @@ func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visi
 
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
 // never ran with an empty list. It reads every issue's runs in one statement: the `part_of` tuples
-// into those issues through graph_tuples_as_of_in, whose predicate the literal to_kind implies,
+// into those issues through graph_tuples_moved_links_in, whose predicate the literal kinds imply,
 // each joined to its node row, so it costs their own runs and nothing else.
 func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
 	runs, err := readSteps(ctx, q, keys)
@@ -396,8 +396,8 @@ func compareRuns(left, right Step) int {
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands.
 //
-// It reads the `part_of` tuples into the issue through graph_tuples_as_of_in, a partial index whose
-// predicate the literal to_kind implies, and then the tuples of each run by the run's own kind and
+// It reads the `part_of` tuples into the issue through graph_tuples_moved_links_in, a partial index whose
+// predicate the literal kinds imply, and then the tuples of each run by the run's own kind and
 // id. So the count costs the issue's own runs' tuples and nothing else; a read that named no to_kind
 // would read the whole table.
 func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {

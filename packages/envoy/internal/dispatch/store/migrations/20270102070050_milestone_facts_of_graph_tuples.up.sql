@@ -1,4 +1,4 @@
--- 20270102110050_milestone_facts_of_graph_tuples.up.sql — graph_tuples refuses a fact of a milestone that has the wrong shape.
+-- 20270102070050_milestone_facts_of_graph_tuples.up.sql — graph_tuples refuses a fact of a milestone that has the wrong shape.
 --
 -- It is the rule that 20270102040523_milestone_member_facts gives workflow_tuples. That table becomes a
 -- view, which holds no rule of its own, and each fact is then a row of graph_tuples alone.

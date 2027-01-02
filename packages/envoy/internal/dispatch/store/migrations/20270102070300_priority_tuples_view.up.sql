@@ -1,6 +1,6 @@
--- 20270102110300_priority_tuples_view.up.sql — priority_tuples becomes a view of graph_tuples.
+-- 20270102070300_priority_tuples_view.up.sql — priority_tuples becomes a view of graph_tuples.
 --
--- The same as 20270102110200_priority_nodes_view, for the facts of the priorities and the links of the
+-- The same as 20270102070200_priority_nodes_view, for the facts of the priorities and the links of the
 -- issues that advance one. The numbers of these facts in graph_tuples are their old ones and 10^12.
 --
 -- The triggers that kept priority_members go with the table. The two that wait on graph_tuples
