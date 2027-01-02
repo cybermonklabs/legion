@@ -194,8 +194,6 @@ func cosineDistance(a, b []float32) float64 {
 	return 1 - product/math.Sqrt(ofA*ofB)
 }
 
-// halfPrecision rounds x to the nearest number of half precision, ties to even, as a copy in
-// meaning_vectors holds it.
 func halfPrecision(x float32) float32 {
 	bits := math.Float32bits(x)
 	sign, magnitude := bits&0x80000000, bits&^0x80000000
@@ -471,9 +469,10 @@ func TestTheNearestReadSaysThatItFailed(t *testing.T) {
 }
 
 // TestTheNearestReadSaysThatItFailedWhileTheFillRuns holds the read of the nearest answered
-// questions to an error while the fill of meaning_vectors has not ended, because a question can
-// lack its copy then: the near-copy comparison is then recorded as not made, not made over part of
-// the questions. The control is the same read once the fill has ended, which finds the question.
+// questions to an error while the fill of meaning_vectors has not ended, and while no read of the
+// fill's record has answered, because a question can lack its copy then: the near-copy comparison is
+// then recorded as not made, not made over part of the questions. The control is the same read once
+// the fill has ended, which finds the question.
 func TestTheNearestReadSaysThatItFailedWhileTheFillRuns(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
@@ -481,12 +480,22 @@ func TestTheNearestReadSaysThatItFailedWhileTheFillRuns(t *testing.T) {
 	if found := w.nearest(t, w.sought); !slices.Contains(found, answered) {
 		t.Fatalf("control: once the fill has ended the read gives %v, want %s among them", found, answered)
 	}
-	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
 	deps := w.deps
 	deps.Embedder = w.embedder
+	const unfilled = "no read says that the fill of meaning_vectors has ended"
+	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
 	found, err := nearestTo(t.Context(), testserver.DirectServer(deps).Server, w.sought)
-	if err == nil || !strings.Contains(err.Error(), "the fill of meaning_vectors has not ended") {
+	if err == nil || !strings.Contains(err.Error(), unfilled) {
 		t.Errorf("while the fill runs the read gives %v and the error %v, want the error that the fill has not ended", found, err)
+	}
+
+	apitest.SeedExec(t, w.database, "the fill ended", `update public.meaning_vectors_fill set done = true`)
+	unread := testserver.DirectServer(deps).Server
+	core.FillRecordReadLastForTest(&unread.MeaningVectorsFill).Store(int32(core.FillUnread))
+	core.FillRecordReadRereadAtForTest(&unread.MeaningVectorsFill).Store(math.MaxInt64)
+	found, err = nearestTo(t.Context(), unread, w.sought)
+	if err == nil || !strings.Contains(err.Error(), unfilled) {
+		t.Errorf("while no read of the fill's record has answered the read gives %v and the error %v, want the error that no read says the fill has ended", found, err)
 	}
 }
 

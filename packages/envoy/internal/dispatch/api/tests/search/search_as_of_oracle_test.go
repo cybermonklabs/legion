@@ -275,7 +275,6 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchkit.SearchWordsParamForTest-1]}
 	asRun := explaintest.Statement{SQL: asRunSQL, Args: main.Args}
-	full := live
 	raw := cutWalkRawCounts(t, database, cut, live)
 	for _, every := range []int{2, 3} {
 		cutReadsChangeEvery(t, database, every, "")
@@ -283,8 +282,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	label, kinds := "changed=2/3 reader=all", searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 	cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
 	sampler := cutReadsSampler{database: database}
-	headReads, _ := cutReadsHold(t, sampler, full, asRun, label)
-	cutControlReadsDoubledCheck(t, sampler, full, headReads, label)
+	headReads, _ := cutReadsHold(t, sampler, live, asRun, label)
+	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
 }
 
 // Each text that holds neither word has one rank, so the last change of its issue decides whether it
@@ -564,14 +563,13 @@ func holdCutCase(t *testing.T, database *store.Store, crossing bool, c cutReadsC
 			cutKeepsEventlessIssuePosts(t, arms, eventless, label)
 			cutControlEventlessIssue(t, database, scoped, arms, cut, label)
 		}
-		full := scoped.live
-		headReads, mainReads := cutReadsHold(t, sampler, full, scoped.mainAsRun, label)
+		headReads, mainReads := cutReadsHold(t, sampler, scoped.live, scoped.mainAsRun, label)
 		if controls {
 			cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
 			cutControlReadsMainAsHead(t, sampler, scoped.mainAsRun, mainReads, label)
-			cutControlReadsExtraScan(t, sampler, full, mainReads, label, crossing)
+			cutControlReadsExtraScan(t, sampler, scoped.live, mainReads, label, crossing)
 		}
-		cutControlReadsDoubledCheck(t, sampler, full, headReads, label)
+		cutControlReadsDoubledCheck(t, sampler, scoped.live, headReads, label)
 	}
 	if crossing {
 		holdScoped(t)

@@ -544,8 +544,10 @@ func requireMainsSearches(t *testing.T, past bool) {
 				mark := mode.mark(target)
 				got, items := beforeArmsAnswer(t, target, body, mark)
 				if mark != "" {
-					if len(items) == 0 {
-						t.Errorf("%s answered no item by its words", form.name)
+					alone := target + "&keywords_only=true"
+					words, _ := mode.send(t, http.MethodGet, alone, nil, walkTwinReader)
+					if _, wordItems := beforeArmsAnswer(t, alone, words, ""); len(items) == 0 || !slices.Equal(items, wordItems) {
+						t.Errorf("%s answered the items %v, want the items %v that its words alone answer", form.name, items, wordItems)
 					}
 					return
 				}
@@ -605,7 +607,7 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 // shows that the walk does leave them out.
 // A search at a past time reads on a second connection whichever way the vector arms are set, so it
 // alone may export its snapshot. While the meaning_vectors fill is not done, a search at a past time
-// answers by its words alone and is marked embedder_unavailable.
+// is marked embedder_unavailable and answers the items that the same search with keywords_only answers.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)

@@ -521,8 +521,9 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 }
 
 // TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns: while the fill of meaning_vectors has not
-// ended, a text can lack its copy, so a search by meaning at a past time answers by its words alone and is
-// marked. The control is the same search once the fill has ended.
+// ended, and while no read of the fill's record has answered, a text can lack its copy, so a search by meaning
+// at a past time answers by its words alone and is marked. The control is the same search once the fill has
+// ended.
 func TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASFR", "Rig the schooner", "The rigging plan.")
@@ -535,15 +536,25 @@ func TestAMeaningSearchAtACutAnswersByItsWordsAloneWhileTheFillRuns(t *testing.T
 	if done := w.searchAt(t, meaning(searchAtCutQuery), cut); done.Degraded != "" || done.hit("message", meant) == nil || done.hit("message", worded) == nil {
 		t.Fatalf("control: once the fill has ended the search at the cut is marked %q and answers %+v, want both messages and no mark", done.Degraded, done.Results)
 	}
-	apitest.SeedExec(t, w.database, "the fill not ended", `update public.meaning_vectors_fill set done = false`)
-	core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDone))
-	core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
-	running := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if running.Degraded != contracts.SearchDegradedEmbedderUnavailable {
-		t.Errorf("while the fill runs the search at the cut is marked %q, want %q", running.Degraded, contracts.SearchDegradedEmbedderUnavailable)
-	}
-	if running.hit("message", worded) == nil || running.hit("message", meant) != nil {
-		t.Errorf("while the fill runs the search at the cut answers %+v, want the message with the word and not the one its meaning alone finds", running.Results)
+	for _, stage := range []struct {
+		name  string
+		done  bool
+		state core.FillState
+		held  int64
+	}{
+		{"while the fill runs", false, core.FillNotDone, 0},
+		{"while no read of the fill's record has answered", true, core.FillUnread, math.MaxInt64},
+	} {
+		apitest.SeedExec(t, w.database, "the fill's record", `update public.meaning_vectors_fill set done = $1`, stage.done)
+		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(stage.state))
+		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(stage.held)
+		running := w.searchAt(t, meaning(searchAtCutQuery), cut)
+		if running.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+			t.Errorf("%s the search at the cut is marked %q, want %q", stage.name, running.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+		}
+		if running.hit("message", worded) == nil || running.hit("message", meant) != nil {
+			t.Errorf("%s the search at the cut answers %+v, want the message with the word and not the one its meaning alone finds", stage.name, running.Results)
+		}
 	}
 }
 
