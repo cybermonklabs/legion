@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -505,7 +506,81 @@ func scanHeldItemBlockLinks(rows pgx.Rows, kind ItemKind, itemID string) ([]item
 
 //carry:part item_block_rows.go
 
+// itemBlockPairs is each distinct link the mentions in located write from the block of next
+// (whose ids are ids) whose [From, To) holds the mention's start. A mention no block holds, and
+// an external URL, write none. next's blocks are top-level, apart and in body order, and located
+// is in offset order, so blockPairs' innermost holder is the one block holding each start.
+func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Located) []blockPair {
+	nodes := make([]pmdoc.BlockOffset, len(next))
+	for index, block := range next {
+		nodes[index] = pmdoc.BlockOffset{ID: ids[index], From: block.From, To: block.To}
+	}
+	return blockPairs(everyBlock(nodes), located, nil)
+}
+
+//carry:part item_block_rows.go
+
 //carry:part owed_item_blocks.go
+
+// LockItemOwner takes the lock of the owner of comment or ask itemID - its issue, or
+// the document a comment or an ask on a document hangs on - which every writer of the item
+// takes, and returns it with whether the item is still there: one deleted since it was listed took
+// its state row with it (on delete cascade), so nothing is owed of it. A direct post, whose
+// conversation is no owner, has none: it takes the post's row instead (LockCommentOwners), the
+// lock its drains (readSourceUnderOwner) and its api writers (lockDirectPost) take.
+//
+// It is the lock every writer of a comment, an ask or one of their block-state rows
+// takes before it writes that row, inside and outside this package: the window arm here
+// (WriteItemWindows), the serving routes through their own helpers (api's lockedComment and
+// lockCommentOwner, docs' lockArtifactOwner), and the anchor artifact spelling fill, which
+// takes it here, one row at a time (docs.respellAnchorArtifact). A writer that reads what it writes reads
+// it in a statement after this one, never in the same one.
+//
+// It takes no row lock of an item an owner holds. main took the item's row `for no key update`
+// where this lock now stands, which gives the transaction a transaction id to hold through
+// everything it then reads and plans; an advisory lock gives it none (store.LockOwner,
+// IndexOwedItemBlocks). The reads this lock guards come in the statements after it, so each sees
+// what the lock's previous holder committed.
+//
+// What main's row lock covered and this lock does not: the row lock excluded every writer of
+// that row, whether or not that writer held the owner's lock, where an advisory lock excludes
+// exactly the writers that take it. So this lock rests on an invariant of the whole server -
+// every writer of a comment, an ask or one of their block-state rows takes that
+// item's owner lock first. TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites (api's
+// item_row_owner_lock_test.go) holds the serving writers its table lists to it: it takes an item's
+// owner lock, or a direct post's row, in a transaction of its own and requires each to queue behind
+// it with nothing written yet. Nothing finds a writer the table leaves out. The writers that write
+// inside a transaction their caller opened - docs' helpers that a version write, a settlement or a
+// route calls, this package's block-index statements, the drain's settle and the stamp - take no
+// lock of their own: they rest on the lock that caller took, which that table does not drive.
+//
+// Five writers take no owner lock, in three exceptions, and cost this one nothing:
+// cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
+// api's WriteBroadcast writes new direct posts, whose conversation is no owner (store.OwnerOf) and
+// which no other writer reaches before it commits, while a writer of a direct post that stands
+// takes the post's row; and RebuildAll raises the owed markers of every comment and ask so the
+// index re-derives them, and writes no item row and no other column of a state row. Every other
+// writer holds the owner this takes, by taking it itself or through the lock its caller took.
+//
+// A new writer of one of those rows takes this lock before it reads what it writes:
+// store.HoldOwner or store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as
+// this function, api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take
+// it, and then reads in the statement after it. Where it opens its own transaction, it goes on
+// the lock table.
+func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (store.OwnerLock, bool, error) {
+	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
+	if err != nil || !found {
+		return store.OwnerLock{}, false, err
+	}
+	if owner == nil {
+		if kind != ItemComment {
+			return store.OwnerLock{}, true, nil
+		}
+		return store.OwnerLock{}, true, LockCommentOwners(ctx, tx, []string{itemID})
+	}
+	lock, err := store.HoldOwner(ctx, tx, *owner)
+	return lock, true, err
+}
 
 //carry:part item_window_rows.go
 

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -96,90 +95,6 @@ func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.T
 		return false, err
 	}
 	return indexed, tx.Commit(ctx)
-}
-
-// LockItemOwner takes the lock of the owner of comment or ask itemID - its issue, or
-// the document a comment or an ask on a document hangs on - which every writer of the item
-// takes, and returns it with whether the item is still there: one deleted since it was listed took
-// its state row with it (on delete cascade), so nothing is owed of it. A direct post, whose
-// conversation is no owner, has none: it takes the post's row instead (LockCommentOwners), the
-// lock its drains (readSourceUnderOwner) and its api writers (lockDirectPost) take.
-//
-// It is the lock every writer of a comment, an ask or one of their block-state rows
-// takes before it writes that row, inside and outside this package: the window arm here
-// (WriteItemWindows), the serving routes through their own helpers (api's lockedComment and
-// lockCommentOwner, docs' lockArtifactOwner), and the anchor artifact spelling fill, which
-// takes it here, one row at a time (docs.respellAnchorArtifact). A writer that reads what it writes reads
-// it in a statement after this one, never in the same one.
-//
-// It takes no row lock of an item an owner holds. main took the item's row `for no key update`
-// where this lock now stands, which gives the transaction a transaction id to hold through
-// everything it then reads and plans; an advisory lock gives it none (store.LockOwner,
-// IndexOwedItemBlocks). The reads this lock guards come in the statements after it, so each sees
-// what the lock's previous holder committed.
-//
-// What main's row lock covered and this lock does not: the row lock excluded every writer of
-// that row, whether or not that writer held the owner's lock, where an advisory lock excludes
-// exactly the writers that take it. So this lock rests on an invariant of the whole server -
-// every writer of a comment, an ask or one of their block-state rows takes that
-// item's owner lock first. TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites (api's
-// item_row_owner_lock_test.go) holds the serving writers its table lists to it: it takes an item's
-// owner lock, or a direct post's row, in a transaction of its own and requires each to queue behind
-// it with nothing written yet. Nothing finds a writer the table leaves out. The writers that write
-// inside a transaction their caller opened - docs' helpers that a version write, a settlement or a
-// route calls, this package's block-index statements, the drain's settle and the stamp - take no
-// lock of their own: they rest on the lock that caller took, which that table does not drive.
-//
-// Five writers take no owner lock, in three exceptions, and cost this one nothing:
-// cmd/dispatch-seed's three item loaders fill a database before any server is started on it;
-// api's WriteBroadcast writes new direct posts, whose conversation is no owner (store.OwnerOf) and
-// which no other writer reaches before it commits, while a writer of a direct post that stands
-// takes the post's row; and RebuildAll raises the owed markers of every comment and ask so the
-// index re-derives them, and writes no item row and no other column of a state row. Every other
-// writer holds the owner this takes, by taking it itself or through the lock its caller took.
-//
-// A new writer of one of those rows takes this lock before it reads what it writes:
-// store.HoldOwner or store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as
-// this function, api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take
-// it, and then reads in the statement after it. Where it opens its own transaction, it goes on
-// the lock table.
-func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (store.OwnerLock, bool, error) {
-	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
-	if err != nil || !found {
-		return store.OwnerLock{}, false, err
-	}
-	if owner == nil {
-		if kind != ItemComment {
-			return store.OwnerLock{}, true, nil
-		}
-		return store.OwnerLock{}, true, LockCommentOwners(ctx, tx, []string{itemID})
-	}
-	lock, err := store.HoldOwner(ctx, tx, *owner)
-	return lock, true, err
-}
-
-// currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's indexedBlocks pairs them: the item's current block rows in
-// body order, one for each block, each standing at that block's identity hash. aligned is false
-// where they do not pair - another count of blocks, or a block whose hash moved - which says the
-// rows were written from another reading of the text than this one.
-func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
-	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
-	if err != nil {
-		return nil, false, err
-	}
-	ids := make([]string, 0, len(blocks))
-	for index, block := range blocks {
-		if index >= len(stored) || stored[index].Position != index || stored[index].Hash != block.Hash {
-			return nil, false, nil
-		}
-		ids = append(ids, stored[index].ID)
-	}
-	// A block the text no longer holds, which storedItemBlocks lists after the current ones.
-	if len(stored) > len(blocks) && stored[len(blocks)].Position >= 0 {
-		return nil, false, nil
-	}
-	return ids, true, nil
 }
 
 // markItemBlocksOwed marks the item owed a block index, keeping the time it has been owed since

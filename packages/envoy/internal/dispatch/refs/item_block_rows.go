@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // itemState is an item's state row as the index found it: whether a block-aware build indexed it
@@ -214,18 +212,6 @@ func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, typ
 		makers = append(makers, row.madeBy)
 	}
 	return ids, positions, types, sums, excerpts, makers
-}
-
-// itemBlockPairs is each distinct link the mentions in located write from the block of next
-// (whose ids are ids) whose [From, To) holds the mention's start. A mention no block holds, and
-// an external URL, write none. next's blocks are top-level, apart and in body order, and located
-// is in offset order, so blockPairs' innermost holder is the one block holding each start.
-func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Located) []blockPair {
-	nodes := make([]pmdoc.BlockOffset, len(next))
-	for index, block := range next {
-		nodes[index] = pmdoc.BlockOffset{ID: ids[index], From: block.From, To: block.To}
-	}
-	return blockPairs(everyBlock(nodes), located, nil)
 }
 
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {

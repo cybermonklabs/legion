@@ -150,6 +150,30 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	return itemblocks.Split(body), title, true, nil
 }
 
+// currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
+// splits now, paired as api's indexedBlocks pairs them: the item's current block rows in
+// body order, one for each block, each standing at that block's identity hash. aligned is false
+// where they do not pair - another count of blocks, or a block whose hash moved - which says the
+// rows were written from another reading of the text than this one.
+func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
+	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
+	if err != nil {
+		return nil, false, err
+	}
+	ids := make([]string, 0, len(blocks))
+	for index, block := range blocks {
+		if index >= len(stored) || stored[index].Position != index || stored[index].Hash != block.Hash {
+			return nil, false, nil
+		}
+		ids = append(ids, stored[index].ID)
+	}
+	// A block the text no longer holds, which storedItemBlocks lists after the current ones.
+	if len(stored) > len(blocks) && stored[len(blocks)].Position >= 0 {
+		return nil, false, nil
+	}
+	return ids, true, nil
+}
+
 // ItemsOwedWindows lists the id of at most limit comments, messages or asks of kind whose
 // blocks the index holds - an item can hold none, and such a one is listed too - and whose
 // windows do not stand for those blocks, in id order past after (empty: from the start), for
