@@ -5,6 +5,7 @@ exec "${LEGION_TEST_PYTHON:-python3}" -IS - "$root" "$@" <<'PY'
 import argparse
 from collections import Counter
 from functools import partial
+import json
 import multiprocessing
 import os
 from pathlib import Path
@@ -16,8 +17,8 @@ import tempfile
 
 SCOPES = ('packages', 'docs', 'deploy', 'scripts', '.github')
 TOOL = r'''(?:"(?:[^"\n]*/)?(?:git|jj)"|'(?:[^'\n]*/)?(?:git|jj)'|`(?:[^`\n]*/)?(?:git|jj)`|(?:\w+\.)?(?:git|jj)(?:Bin(?:ary)?|Executable|Program|Path))'''
-CONTEXT = r'(?:[^(),]|\([^()]*\))+'
-GO = re.compile(r'\b(?:exec\.Command\s*\(|exec\.CommandContext\s*\(\s*' + CONTEXT + r',)\s*' + TOOL + r'(?=\s*[,\)])')
+GO = re.compile(r'\bexec\.Command(?P<context>Context)?\s*\(\s*')
+GO_EXECUTABLE = re.compile(r'\s*' + TOOL + r'(?=\s*[,)])')
 TS = re.compile(r'\b(?:Bun\.)?spawn(?:Sync)?\s*\(\s*')
 TS_EXECUTABLE = re.compile(r'\[?\s*' + TOOL + r'(?=\s*[,\])])')
 TS_CMD_PROPERTY = re.compile(r'''\s*(?:cmd|"cmd"|'cmd')\s*:\s*''')
@@ -51,24 +52,25 @@ def raise_walk_error(error):
     raise error
 
 
-def runfiles(root):
+def runfiles(root, source_links):
+    yield from source_links
     for scope in SCOPES:
         for directory, subdirectories, names in os.walk(root / scope, onerror=raise_walk_error):
             relative = os.path.relpath(directory, root)
+            subdirectories[:] = [name for name in subdirectories if f'{relative}/{name}' not in source_links]
             for name in names:
-                yield f'{relative}/{name}'
-            for name in subdirectories:
-                if os.path.islink(os.path.join(directory, name)):
-                    yield f'{relative}/{name}'
+                path = f'{relative}/{name}'
+                if path not in source_links:
+                    yield path
 
 
-def read_source(path, name, from_runfiles):
-    info = path.lstat()
-    if stat.S_ISLNK(info.st_mode):
-        target = path.readlink()
-        if from_runfiles and target.as_posix().endswith('/' + name):
-            path = path.parent / target
-            info = path.lstat()
+def read_source(path, name, source_links):
+    if source_links is not None:
+        if name in source_links:
+            return os.fsencode(source_links[name])
+        info = path.stat()
+    else:
+        info = path.lstat()
         if stat.S_ISLNK(info.st_mode):
             return os.fsencode(path.readlink())
     if not stat.S_ISREG(info.st_mode):
@@ -96,6 +98,16 @@ def delimited_tokens(source, start):
             break
 
 
+def git_exec(source, match):
+    if not match['context']:
+        return GO_EXECUTABLE.match(source, match.end()) is not None
+    start = source.find('(', match.start(), match.end())
+    for token, depth in delimited_tokens(source, start):
+        if depth == 1 and token[0] == ',':
+            return GO_EXECUTABLE.match(source, token.end()) is not None
+    return False
+
+
 def git_spawn(source, match):
     start = match.end()
     if source[start:start + 1] != '{':
@@ -116,12 +128,12 @@ def command_text(source, match):
     return source[match.start():match.end()]
 
 
-def inspect_file(name, *, root, from_runfiles):
+def inspect_file(name, *, root, source_links):
     path = root / name
     try:
-        data = read_source(path, name, from_runfiles)
+        data = read_source(path, name, source_links)
     except FileNotFoundError:
-        if from_runfiles:
+        if source_links is not None:
             raise
         return None, []
     matches = []
@@ -142,6 +154,8 @@ def inspect_file(name, *, root, from_runfiles):
         source = data.decode('utf-8', errors='surrogateescape')
         for pattern in patterns:
             for match in pattern.finditer(source):
+                if pattern is GO and not git_exec(source, match):
+                    continue
                 if pattern is TS and not git_spawn(source, match):
                     continue
                 line = source.count('\n', 0, match.start()) + 1
@@ -163,10 +177,10 @@ def collect_findings(results):
     return examined, sorted(seen)
 
 
-def hits(root, from_runfiles, workers):
-    files = runfiles(root) if from_runfiles else git_files(root)
+def hits(root, source_links, workers):
+    files = runfiles(root, source_links) if source_links is not None else git_files(root)
     files = (name for name in files if not name.startswith(SCANNER))
-    inspect = partial(inspect_file, root=root, from_runfiles=from_runfiles)
+    inspect = partial(inspect_file, root=root, source_links=source_links)
     if workers == 1:
         return collect_findings(map(inspect, files))
     with multiprocessing.get_context('fork').Pool(workers) as pool:
@@ -179,47 +193,58 @@ def read_allowlist(path):
         if not line.strip() or line.startswith('#'):
             continue
         columns = line.split('\t')
-        if len(columns) != 3 or not all(columns):
-            raise ValueError(f'{path}:{n}: expected path, match and reason separated by tabs')
-        key = tuple(columns[:2])
+        if len(columns) != 4 or not all(column.strip() for column in columns):
+            raise ValueError(f'{path}:{n}: expected path, match, count and reason separated by tabs')
+        name, match, count, reason = columns
+        if match == '*' or not re.fullmatch(r'[1-9][0-9]*', count):
+            raise ValueError(f'{path}:{n}: expected an exact match and a positive decimal count')
+        key = name, match
         if key in allowed:
             raise ValueError(f'{path}:{n}: duplicate exception for {key}')
-        allowed[key] = columns[2]
+        allowed[key] = int(count), reason
     return allowed
 
 
-def scan(root, allowed, from_runfiles, report=print, *, workers=1):
-    examined, matches = hits(root, from_runfiles, workers)
+def scan(root, allowed, from_runfiles, report=print, *, workers=1, source_links=None):
+    examined, matches = hits(root, (source_links or {}) if from_runfiles else None, workers)
     unexpected = 0
-    used = set()
+    counts = Counter()
     for path, line, match in matches:
-        key = (path, match) if (path, match) in allowed else (path, '*')
-        reason = allowed.get(key)
-        if reason is None:
+        key = path, match
+        counts[key] += 1
+        limit, reason = allowed.get(key, (0, ''))
+        accepted = counts[key] <= limit
+        if not accepted:
             unexpected += 1
-        else:
-            used.add(key)
+            reason = f'occurrence {counts[key]} exceeds allowed count {limit}' if limit else ''
         location = f'{path}:{line}' if line else path
-        report(f'{"allowed" if reason else "unexpected"}\t{location}\t{match}\t{reason or ""}')
-    stale = allowed.keys() - used
+        report(f'{"allowed" if accepted else "unexpected"}\t{location}\t{match}\t{reason}')
+    stale = {key for key, (limit, _) in allowed.items() if counts[key] < limit}
     for path, match in sorted(stale):
-        report(f'stale\t{path}\t{match}\t{allowed[path, match]}')
+        limit, reason = allowed[path, match]
+        report(f'stale\t{path}\t{match}\texpected {limit}, found {counts[path, match]}\t{reason}')
     report(f'{sum(examined.values())} text files across {len(examined)} roots; '
-           f'{len(matches)} matches, {unexpected} not allowed, {len(stale)} unused allow rows')
+           f'{len(matches)} matches, {unexpected} not allowed, {len(stale)} stale allow rows')
     return int(bool(unexpected or stale))
 
 
-def self_test(from_runfiles):
+def self_test(from_runfiles, source_root):
     clean = 'packages/daemon/internal/daemon/provision.go'
+    provision_call = 'exec.Command("git", "clone", url, dir)'
     plugin = 'packages/pi-shared/src/provision.ts'
     plugin_call = 'Bun.spawn(["git", "clone", url], {cwd: fixtureDir})'
-    allowed = {
-        (clean, 'exec.Command("git", "clone", url, dir)'): 'provision a new worktree',
-        (plugin, plugin_call): 'provision the plugin test fixture',
-    }
+    upgrade = 'packages/daemon/internal/daemon/sandbox_cutover_upgrade_test.go'
+    history = read_allowlist(source_root / SCANNER / 'allow.txt')
+    allowed = {key: value for key, value in history.items() if key[0] == upgrade}
+    allowed[clean, provision_call] = (1, 'provision a new worktree')
+    allowed[plugin, plugin_call] = (1, 'provision the plugin test fixture')
     cases = (
         ('daemon Git status read', {
             'packages/daemon/internal/daemon/inspect.go': '\nexec.Command("git", "status")\n',
+        }),
+        ('Git status read with a nested Go context', {
+            'packages/daemon/internal/daemon/inspect.go':
+                '\nexec.CommandContext(wrap(withCancel(ctx)), "git", "status")\n',
         }),
         ('daemon record', {
             'packages/daemon/internal/record/bundle.go': 'const issueBundle = "issue_bundle"\n',
@@ -245,7 +270,10 @@ def self_test(from_runfiles):
             (root / scope / 'control.txt').write_text('A file in the scan domain.\n')
         provision = root / clean
         provision.parent.mkdir(parents=True)
-        provision.write_text('cmd := exec.Command("git", "clone", url, dir)\n')
+        provision.write_text(f'cmd := {provision_call}\n')
+        upgrade_source = root / upgrade
+        upgrade_content = (source_root / upgrade).read_bytes()
+        upgrade_source.write_bytes(upgrade_content)
         plugin_source = root / plugin
         plugin_source.parent.mkdir(parents=True)
         plugin_source.write_text(plugin_call + '\n')
@@ -254,6 +282,23 @@ def self_test(from_runfiles):
             s.startswith(f'allowed\t{clean}:1\t') for s in observed
         ):
             raise ValueError('the supported provisioning command was not enumerated and allowed')
+        status = 'exec.Command("git", "status")'
+        upgrade_source.write_bytes(upgrade_content + f'\nvar _ = {status}\n'.encode())
+        observed.clear()
+        if scan(root, allowed, from_runfiles, observed.append) != 1 or not any(
+            s.startswith(f'unexpected\t{upgrade}:') and s.split('\t')[2] == status for s in observed
+        ):
+            raise ValueError('the historical upgrade test allowed a new Git command')
+        print(f'caught added Git status in the historical upgrade test: {upgrade}')
+        upgrade_source.write_bytes(upgrade_content)
+        provision.write_text(f'cmd := {provision_call}\nvar _ = {provision_call}\n')
+        observed.clear()
+        if scan(root, allowed, from_runfiles, observed.append) != 1 or not any(
+            s.startswith(f'unexpected\t{clean}:2\t{provision_call}\t') for s in observed
+        ):
+            raise ValueError('a duplicate Go provisioning command reused an existing exception')
+        print(f'caught a second identical allowed Git command: {clean}')
+        provision.write_text(f'cmd := {provision_call}\n')
         changed_call = plugin_call.replace('fixtureDir', 'workerDir')
         plugin_source.write_text(changed_call + '\n')
         observed.clear()
@@ -276,30 +321,32 @@ def self_test(from_runfiles):
             print(f'caught {name}: {", ".join(sorted(paths))}')
             for path in files:
                 (root / path).unlink()
-        alias = root / 'docs/control-link.md'
-        if from_runfiles:
-            staged = root / 'declared' / alias.relative_to(root)
-            staged.parent.mkdir(parents=True)
-            staged.symlink_to('workspace-read.md')
-            alias.symlink_to(staged)
-        else:
-            alias.symlink_to('workspace-read.md')
+        source_links = {
+            'docs/control-link.md': 'workspace-read.md',
+            'docs/control-directory': '../workspace-read',
+        }
+        if not from_runfiles:
+            (root / 'workspace-read').mkdir()
+            (root / 'docs/control-link.md').symlink_to(source_links['docs/control-link.md'])
+            (root / 'docs/control-directory').symlink_to(source_links['docs/control-directory'])
         observed.clear()
-        if scan(root, allowed, from_runfiles, observed.append) != 1 or not any(
-            s.startswith('unexpected\tdocs/control-link.md:1\tworkspace-read\t') for s in observed
-        ):
-            raise ValueError('the old operation in a link target was not found')
-        print('caught the retired link target: docs/control-link.md')
-        alias.unlink()
+        if scan(root, allowed, from_runfiles, observed.append, source_links=source_links) != 1:
+            raise ValueError('the old operation in source link targets was not found')
+        for path in source_links:
+            if not any(s.startswith(f'unexpected\t{path}:1\tworkspace-read\t') for s in observed):
+                raise ValueError(f'the source link at {path} was not scanned')
+            if not from_runfiles:
+                (root / path).unlink()
+        print('caught the retired targets of a source file link and a source directory link')
         if scan(root, allowed, from_runfiles, observed.append):
             raise ValueError('the known working tree stopped passing after the controls')
         observed.clear()
-        expired = (clean, 'exec.Command("git", "status")')
-        if scan(root, {**allowed, expired: 'an obsolete exception'}, from_runfiles, observed.append) != 1 or not any(
-            s.startswith(f'stale\t{clean}\t{expired[1]}\t') for s in observed
+        inflated = {**allowed, (clean, provision_call): (2, 'old count')}
+        if scan(root, inflated, from_runfiles, observed.append) != 1 or not any(
+            s.startswith(f'stale\t{clean}\t{provision_call}\texpected 2, found 1\t') for s in observed
         ):
-            raise ValueError('an unused allow row did not fail the scan')
-        print('caught an unused allow row')
+            raise ValueError('a mismatch with fewer occurrences did not fail the scan')
+        print('caught a stale allow count')
     return 0
 
 
@@ -307,11 +354,16 @@ parser = argparse.ArgumentParser(description='Find sandbox inspection commands a
 parser.add_argument('root', type=Path)
 parser.add_argument('--self-test', action='store_true')
 parser.add_argument('--runfiles', action='store_true', help='read the declared Bazel runfiles tree')
+parser.add_argument('--source-links', type=Path, help='declared source symlink targets from the Git index')
 args = parser.parse_args()
 try:
     if args.self_test:
-        sys.exit(self_test(args.runfiles))
-    sys.exit(scan(args.root, read_allowlist(args.root / SCANNER / 'allow.txt'), args.runfiles, workers=4))
+        sys.exit(self_test(args.runfiles, args.root))
+    if args.runfiles != bool(args.source_links):
+        parser.error('--runfiles and --source-links are required together')
+    source_links = json.loads(args.source_links.read_text()) if args.source_links is not None else None
+    sys.exit(scan(args.root, read_allowlist(args.root / SCANNER / 'allow.txt'), args.runfiles,
+                  workers=4, source_links=source_links))
 except (OSError, ValueError, subprocess.CalledProcessError) as error:
     print(f'census could not run: {error}', file=sys.stderr)
     sys.exit(2)

@@ -30,14 +30,14 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
-def _tracked_go_mod_files(ctx):
+def _workspace_source_metadata(ctx):
     git_entry = ctx.workspace_root.get_child(".git")
     ctx.watch(git_entry)
     if not git_entry.exists:
-        return ""
+        return "", {}
     git = ctx.which("git")
     if not git:
-        fail("git is required to enumerate the workspace's tracked go.mod files")
+        fail("git is required to enumerate the workspace's tracked sources")
     root = str(ctx.workspace_root)
     index = ctx.execute([git, "rev-parse", "--path-format=absolute", "--git-path", "index"], working_directory = root)
     if index.return_code:
@@ -46,7 +46,21 @@ def _tracked_go_mod_files(ctx):
     manifests = ctx.execute([git, "ls-files", "-z", "--deduplicate", "--", "go.mod", "*/go.mod"], working_directory = root)
     if manifests.return_code or not manifests.stdout:
         fail("could not enumerate the workspace's tracked go.mod files: %s" % manifests.stderr)
-    return manifests.stdout
+    sources = ctx.execute([git, "ls-files", "-z", "--stage", "--", "packages", "docs", "deploy", "scripts", ".github"], working_directory = root)
+    if sources.return_code:
+        fail("could not enumerate the sandbox scan's source links: %s" % sources.stderr)
+    links = {}
+    for row in sources.stdout.split("\000"):
+        if row.startswith("120000 "):
+            fields, _, path = row.partition("\t")
+            _, blob, stage = fields.split(" ")
+            if stage != "0":
+                fail("the sandbox scan's source link has an unresolved merge: %s" % path)
+            target = ctx.execute([git, "cat-file", "blob", blob], working_directory = root)
+            if target.return_code or not target.stdout:
+                fail("could not read the sandbox scan's source link %s: %s" % (path, target.stderr))
+            links[path] = target.stdout
+    return manifests.stdout, links
 
 def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
@@ -107,8 +121,10 @@ def _workspace_packages_repository_impl(ctx):
         level = below
     if level or "" not in packages:
         fail("could not enumerate the main repository's Bazel packages")
-    ctx.file("BUILD.bazel", 'exports_files(["tracked-go-mod-files"])')
-    ctx.file("tracked-go-mod-files", _tracked_go_mod_files(ctx), executable = False)
+    go_mod_files, links = _workspace_source_metadata(ctx)
+    ctx.file("BUILD.bazel", 'exports_files(["tracked-go-mod-files", "sandbox-scan-links.json"])')
+    ctx.file("tracked-go-mod-files", go_mod_files, executable = False)
+    ctx.file("sandbox-scan-links.json", json.encode(links), executable = False)
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 

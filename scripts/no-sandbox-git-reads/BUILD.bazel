@@ -2,6 +2,8 @@ load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+_SOURCE_LINKS = "@legion_workspace_packages//:sandbox-scan-links.json"
+
 tree_files(
     name = "scan_inputs",
     srcs = ["//:tree"],
@@ -19,10 +21,12 @@ tool_harness_test(
     size = "small",
     timeout = "short",
     src = "check.test.sh",
+    args = ["$(rlocationpath %s)" % _SOURCE_LINKS],
     data = [
         "allow.txt",
         "check.sh",
         ":scan_inputs",
+        _SOURCE_LINKS,
     ],
     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
     tags = [

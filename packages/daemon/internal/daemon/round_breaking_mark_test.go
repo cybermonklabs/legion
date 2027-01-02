@@ -23,7 +23,7 @@ func (r *podUpdateRig) answerAskedRound(answering ...claim.Role) {
 		r.awaitInRound(role, podUpdateRound)
 	}
 	for _, role := range answering {
-		r.signal(role, "a1b2c3d")
+		r.signal(role)
 	}
 	r.settleAll()
 }
