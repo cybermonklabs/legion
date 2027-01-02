@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "rolemovetest_test",
+    size = "small",
     srcs = ["stores_test.go"],
     deps = [
         ":rolemovetest",

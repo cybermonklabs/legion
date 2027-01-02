@@ -3,6 +3,7 @@ package rolemove_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +83,11 @@ func TestTwoDifferentRecordsAreMendedByAMove(t *testing.T) {
 				if e := rolemovetest.NewMessage(builder, sender, "a late one", s.now); s.w.Side(side).Send(e, before[i].Revision).State != rolemove.WriteRefused {
 					s.fail("the %s takes a late write before step 1", side)
 				}
+			}
+			s.until(r, atStep(rolemove.StepClean))
+			opened := s.waiting(to)
+			if slices.Sort(opened); !slices.Equal(opened, []string{"here", "there"}) {
+				s.fail("the %s opens with %v", to, opened)
 			}
 			if d := s.runs(r); d.End != rolemove.EndDone {
 				s.fail("to the %s: %q, %s", to, d.End, d.Cause)
@@ -185,6 +191,60 @@ func TestTwoStartsMendTwoDifferentRecordsOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAStopGivenUpAfterTwoRecordsLeavesAMoveToDo kills the mover of two different records in its stop. The side that it
+// left serves again then, and what senders stored on the other one waits there for a move that opens it.
+func TestAStopGivenUpAfterTwoRecordsLeavesAMoveToDo(t *testing.T) {
+	t.Parallel()
+	for _, to := range sides {
+		s := apart(t, 10, 20)
+		s.stops(s.start(to))
+		s.check()
+		s.now = s.now.Add(2 * time.Second)
+		s.giveUp()
+		s.stays(other(to))
+		says := "1 messages wait unread on the side " + string(to)
+		if got := s.status(); !strings.Contains(got.Difference, says) {
+			s.fail("the status says %+v", got)
+		}
+		if d := s.runs(s.start(other(to))); d.End != rolemove.EndDone || !d.Alarm || !strings.Contains(d.Cause, says) {
+			s.fail("a start to the %s: %q, %s", other(to), d.End, d.Cause)
+		}
+		if d := s.runs(s.start(to)); d.End != rolemove.EndDone || d.Alarm {
+			s.fail("a start to the %s: %q, %s", to, d.End, d.Cause)
+		}
+		s.isWhole(to, sessionB)
+		if got := s.status(); got.Difference != "" {
+			s.fail("after the move the status says %+v", got)
+		}
+	}
+}
+
+func TestWhatASideTookBeforeTheFirstStoreWasLostStays(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 1)
+	r := s.start(rolelease.SideService)
+	s.until(r, func(d rolemove.Decision) bool {
+		return record(roles.GroupService)(d) && first(d).Note.Store == 1
+	})
+	s.put(rolelease.SideService, builder, "new")
+	s.w.Notes.Answer(0, rolemove.ReadMissing)
+	r = s.start(rolelease.SideService)
+	r.State.FirstGone = true
+	if d := s.runs(r); d.End != rolemove.EndDone || !d.Alarm || !strings.Contains(d.Cause, "1 messages wait unread on the side service") {
+		s.fail("%q: %s", d.End, d.Cause)
+	}
+	for _, group := range []string{bus.RoleGroupRest, bus.RoleGroupSmall} {
+		s.w.Notes.PutText(0, group, nil)
+	}
+	if d := s.runs(s.start(rolelease.SideService)); d.End != rolemove.EndDone || d.Alarm {
+		s.fail("%q: %s", d.End, d.Cause)
+	}
+	got := s.waiting(rolelease.SideService)
+	if slices.Sort(got); !slices.Equal(got, []string{"m2", "new"}) {
+		s.fail("at the service wait %v", got)
 	}
 }
 

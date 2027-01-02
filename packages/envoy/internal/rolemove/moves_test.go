@@ -41,7 +41,7 @@ func served(t *testing.T, from rolelease.Side, waiting int) *stage {
 		s.send(from)
 	}
 	s.check()
-	s.opens = 0
+	s.opens, s.stopped = 0, 0
 	return s
 }
 
@@ -81,8 +81,8 @@ func TestAMoveTakesTheUnreadMessagesAndTheHolder(t *testing.T) {
 			before, _ := s.w.Side(from).Holder(builder)
 			to := other(from)
 			began := s.now
-			if d := s.finish(s.start(to)); d.End != rolemove.EndDone || d.Alarm {
-				t.Fatalf("the move ended with %q: %s", d.End, d.Cause)
+			if d := s.finish(s.start(to)); d.End != rolemove.EndDone || d.Alarm || s.stopped != 1 {
+				t.Fatalf("the move ended with %q after %d stops: %s", d.End, s.stopped, d.Cause)
 			}
 			if got := s.waiting(to); !slices.Equal(got, []string{"m2", "m3", "m4"}) {
 				t.Errorf("at the side %s wait %v", to, got)

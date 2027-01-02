@@ -2,6 +2,7 @@ package rolemove_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,7 @@ func TestAStepCountsOnceBothStoresHaveIt(t *testing.T) {
 				s := served(t, from, 2)
 				r, tries := s.start(other(from)), map[uint64]int{}
 				for !s.step(r) {
+					s.check()
 					s.w.Fate = nil
 					if !r.waits {
 						continue
@@ -261,9 +263,12 @@ func TestEachCutoffStandsBeforeAStepRestsOnIt(t *testing.T) {
 							s.fail("for a moment no cutoff stands in %s", c.Store)
 						}
 					}
-					if first(r.last).Kind == rolemove.ActionCutoff {
-						if writes++; writes%2 > 0 {
-							s.fate(fate)
+					kind := first(r.last).Kind
+					if kind == rolemove.ActionCutoff {
+						if r.waits {
+							if writes++; writes%2 > 0 {
+								s.fate(fate)
+							}
 						}
 						continue
 					}
@@ -272,7 +277,7 @@ func TestEachCutoffStandsBeforeAStepRestsOnIt(t *testing.T) {
 						ahead = true
 						s.guarded(other(from), r.State.Number)
 						isRefused(other(from))
-					case r.State.Step == rolemove.StepRest && !rest:
+					case r.State.Step == rolemove.StepRest && !rest && len(r.last.Actions) > 0 && kind != rolemove.ActionDelete:
 						rest = true
 						s.guarded(from, r.State.Number+1)
 						isRefused(from)
@@ -295,7 +300,7 @@ func TestACutoffAboveTheMoversNumberEndsIt(t *testing.T) {
 				high := uint64(s.now.Unix()) + 5000
 				s.w.Side(side).WriteCutoff(t.Context(), rolemove.CutoffWrite{Store: c.Store, Number: high, Over: s.w.Side(side).Cutoff(c.Store).Revision})
 				r := s.start(goal)
-				s.ends(r, rolemove.EndSuperseded, c.Store.String(), "1798863")
+				s.ends(r, rolemove.EndSuperseded, c.Store.String(), fmt.Sprint(high))
 				if got := s.w.Side(side).Cutoff(c.Store).Number; got != high || r.sent > 0 {
 					s.fail("the cutoff of %s has the number %d, after %d writes", c.Store, got, r.sent)
 				}
@@ -346,6 +351,33 @@ func TestALateDeleteTakesNoCopyOfALaterMover(t *testing.T) {
 	s.check()
 	if got := s.waiting(rolelease.SideService); !slices.Equal(got, []string{"m2", "m3"}) {
 		s.fail("there wait %v", got)
+	}
+}
+
+func TestStepThreeTakesEachCopyOfAnEarlierTry(t *testing.T) {
+	t.Parallel()
+	for name, fate := range fates {
+		for i := range 2 {
+			s := served(t, rolelease.SideListener, 2)
+			s.stops(s.start(rolelease.SideService))
+			r := s.start(rolelease.SideService)
+			s.until(r, func(d rolemove.Decision) bool {
+				return first(d).Kind == rolemove.ActionDelete && !strings.HasPrefix(first(d).Delete.Subject, "cutoff")
+			})
+			if i > 0 {
+				s.act(r)
+				s.step(r)
+			}
+			s.give(rolelease.SideListener)
+			s.confirm(s.mail[1])
+			s.fate(fate)
+			s.act(r)
+			s.w.Fate = nil
+			s.ends(r, rolemove.EndDone)
+			if got := s.waiting(rolelease.SideService); !slices.Equal(got, []string{"m3"}) {
+				s.fail("the delete %d %s, and %v wait", i, name, got)
+			}
+		}
 	}
 }
 
@@ -464,19 +496,69 @@ func TestTheLastPlaceCoversOnlyWhatWasFound(t *testing.T) {
 	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"later"}) {
 		s.fail("the place leaves %v open", got)
 	}
+	s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
+	if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "late", "later"}) {
+		s.fail("after the way back wait %v", got)
+	}
+}
+
+func TestTheNumberStandsAboveEachRecord(t *testing.T) {
+	t.Parallel()
+	for store := range 2 {
+		s := served(t, rolelease.SideListener, 1)
+		g := s.group()
+		g.Number = uint64(s.now.Unix()) + 5000
+		s.w.Notes.Put(store, bus.RoleGroupRest, g)
+		r := s.start(rolelease.SideService)
+		s.until(r, writes(rolemove.ActionCopy))
+		if r.State.Number != g.Number+1 {
+			s.fail("after the number %d in the store %d comes %d", g.Number, store, r.State.Number)
+		}
+		s.ends(r, rolemove.EndDone)
+	}
+}
+
+func TestTheSecondLookLeavesNoStoreOut(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		s := served(t, from, 0)
+		r := s.start(other(from))
+		s.until(r, looksOnceMore)
+		want := map[string]bool{}
+		for _, role := range fourRoles() {
+			s.put(from, role, "late for "+role.Name)
+			want["late for "+role.Name] = true
+		}
+		s.ends(r, rolemove.EndDone)
+		for _, id := range s.waiting(other(from)) {
+			delete(want, id)
+		}
+		if len(want) > 0 {
+			s.fail("from the %s nobody carried %v", from, want)
+		}
+	}
 }
 
 func TestTheSecondLookEndsOnceAnotherMoveHasBegun(t *testing.T) {
 	t.Parallel()
 	for _, from := range sides {
-		s := served(t, from, 1)
-		r := s.start(other(from))
-		s.until(r, looksOnceMore)
-		s.ends(s.start(from), rolemove.EndDone)
-		now, sent := s.stored(), r.sent
-		s.ends(r, rolemove.EndSuperseded)
-		if after := s.stored(); r.sent != sent || !after[0].Equal(now[0]) || !after[1].Equal(now[1]) {
-			s.fail("after %d writes the records say %+v", r.sent-sent, after)
+		for name, is := range map[string]func(rolemove.Decision) bool{
+			"has copied": writes(rolemove.ActionHolder), "has stopped the group": atStep(rolemove.StepRest), "has ended": nil,
+		} {
+			s := served(t, from, 1)
+			r, second := s.start(other(from)), s.start(from)
+			s.until(r, looksOnceMore)
+			if is != nil {
+				s.until(second, is)
+			} else {
+				s.ends(second, rolemove.EndDone)
+			}
+			now, sent := s.stored(), r.sent
+			for !s.step(r) {
+			}
+			if after := s.stored(); r.last.End != rolemove.EndSuperseded || r.sent != sent || !after[0].Equal(now[0]) || !after[1].Equal(now[1]) {
+				s.fail("the second mover %s: %q after %d writes, the records say %+v", name, r.last.End, r.sent-sent, after)
+			}
 		}
 	}
 }
@@ -635,16 +717,15 @@ func TestTheTimesOfAMove(t *testing.T) {
 		}
 		s.until(r, writes(rolemove.ActionCutoff))
 		began := s.now
-		for !writes(rolemove.ActionCopy)(r.last) {
+		for !writes(rolemove.ActionCopy)(r.last) && !record(roles.GroupMoving)(r.last) {
 			if s.step(r); first(r.last).Kind == rolemove.ActionCutoff {
 				lost = s.now
 			}
 		}
 		if from == rolelease.SideService {
-			lasts("the first copy", lost, 2*time.Minute)
-		}
-		s.until(r, record(roles.GroupMoving))
-		if from == rolelease.SideListener {
+			lasts("the first step after the cutoffs", lost, 2*time.Minute)
+		} else {
+			s.until(r, record(roles.GroupMoving))
 			lasts("the stop", began, 10*time.Second)
 		}
 		s.until(r, atStep(rolemove.StepClean))

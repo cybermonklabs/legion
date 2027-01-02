@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "rolemove_test",
+    size = "small",
     srcs = [
         "apart_test.go",
         "moves_test.go",

@@ -65,8 +65,8 @@ type Action struct {
 type EndReason string
 
 const (
-	// EndDone says that the goal serves the group, and that no move of it is left unfinished. With a cause, it names
-	// messages on the other side that no move has brought over.
+	// EndDone says that the goal serves the group, and that no move of it is left unfinished. A cause then counts messages
+	// that wait on the other side.
 	EndDone EndReason = "done"
 	// EndSuperseded says that the group's record or a cutoff shows another mover, or another writer.
 	EndSuperseded EndReason = "superseded"
@@ -76,6 +76,8 @@ const (
 	EndOperator EndReason = "operator"
 	// EndBlocked says that something stands in the way of a move, which is not stopped then.
 	EndBlocked EndReason = "blocked"
+	// EndUnanswered says that a store gave no answer before a move began. A later start can find it.
+	EndUnanswered EndReason = "unanswered"
 	// EndHolderLost says that the write of a holder had no answer after the new side was open. A new start finishes.
 	EndHolderLost EndReason = "holder_write_without_answer"
 	// EndStops says that the mover had to give up three stops.
@@ -100,8 +102,8 @@ type Copied struct {
 // Number is the number of this try's first record, and Leaving the side that the group leaves. Own is the record that
 // stands by the mover's last knowledge, and Wants the one that it is writing. Plan are the writes that the last reading
 // asks for, Sent says how many of the first ones wait for their answers, and Busy how often in a row a store had another
-// write on the same cutoff. Cuts are the mover's own cutoffs, Empty the empty ones
-// that it wrote, and Looked says that the record was still its own after the last of those.
+// write on the same cutoff. Cuts are the mover's own cutoffs, Empty the empty ones that it wrote, and Looked says that
+// the record was still its own after the last of those.
 type State struct {
 	Group     string
 	Goal      rolelease.Side
@@ -152,8 +154,8 @@ type Input struct {
 
 // Decision is what a mover does next: writes that go out together, a reading, or its end. Until is when it does so at the
 // earliest. Notes, Sides and Check say what it reads, of the sides first the listeners' and then the role service's.
-// Cause says in words why a try was given up or begun anew, what the mover waits for, or why it ends. Alarm says that somebody has to look
-// at the cause.
+// Cause says in words why a try was given up or begun anew, what the mover waits for, or why it ends. Alarm says that
+// somebody has to look at the cause.
 type Decision struct {
 	State   State
 	Actions []Action
@@ -515,10 +517,10 @@ func (m *mover) cutReceiving() Decision {
 			}
 		}
 	}
-	m.Step, m.CutAt = StepAhead, m.in.Now
 	if len(plan) > 0 {
 		return m.plans(plan)
 	}
+	m.Step, m.CutAt = StepAhead, m.in.Now
 	return m.copyAhead()
 }
 
@@ -590,7 +592,7 @@ func (m *mover) checks(sides ...rolelease.Side) (Decision, bool) {
 		d.Check = true
 		return d, true
 	case len(*m.in.Checked) > 0:
-		return m.blocked(sentences(*m.in.Checked)), true
+		return m.holdsBack(EndBlocked, sentences(*m.in.Checked)), true
 	}
 	m.CheckedAt = m.in.Now
 	return Decision{}, false
