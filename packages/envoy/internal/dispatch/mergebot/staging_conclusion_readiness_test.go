@@ -534,18 +534,20 @@ func landsRedFailures(t *testing.T) mergebot.RunFailures {
 // reads leaves while the window's input moves on and the bot holds no evaluation that can judge the
 // members' readiness. Before, the red run waited for readiness and ended stalled, as staging
 // 01a2d19c did. A red run whose cause lets the group land (R5) is a merge, and readiness still
-// decides it as it decides a green run: the control row, whose member #1 failed a required check,
-// ends not ready.
+// decides it as it decides a green run: the control rows, whose member #1 failed a required check,
+// end not ready, also where the bot cannot record the run's cause.
 func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		lands bool
-		want  mergebot.StagingVerdict
-		left  map[int]string
+		name       string
+		lands      bool
+		unrecorded bool
+		want       mergebot.StagingVerdict
+		left       map[int]string
 	}{
-		{"culprit_leaves_while_the_window_moves_on", false, mergebot.StagingLeaves, map[int]string{2: mergebot.LeftOwnFailure}},
-		{"control_lands_after_readiness", true, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
+		{"culprit_leaves_while_the_window_moves_on", false, false, mergebot.StagingLeaves, map[int]string{2: mergebot.LeftOwnFailure}},
+		{"control_lands_after_readiness", true, false, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
+		{"control_lands_after_readiness_with_its_cause_not_recorded", true, true, mergebot.StagingNotReady, map[int]string{1: mergebot.LeftNotReady}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -553,6 +555,9 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			r.step(t)
 			r.g.jobs[100] = redStagingJobs()
+			if row.unrecorded {
+				r.b.Store = failingRunCauses{r.b.Store}
+			}
 			if row.lands {
 				r.g.failures[100] = landsRedFailures(t)
 				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
