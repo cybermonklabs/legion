@@ -3318,7 +3318,9 @@ for (const width of [1440, 1024, 390]) {
     await expect(refusal).toContainText("Could not open spec.md.");
     const asked = await boxOf(card.locator("[data-ask-byline]"), "who asked");
     const reason = await boxOf(refusal, "the reason");
-    expect(Math.round(asked.top - reason.bottom), "the step under the reason").toBe(12);
+    expect(Math.round(asked.top - reason.bottom), "the step under the reason").toBe(
+      width < 768 ? 8 : 12
+    );
     await expect(card.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(card.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
     expect((await copiesOf(card, LEASE_QUESTION)).all, "the question's copies").toBe(1);

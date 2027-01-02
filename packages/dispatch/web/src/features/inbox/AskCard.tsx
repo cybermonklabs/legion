@@ -439,7 +439,7 @@ export const AskCard = memo(function AskCard({
   const content = (
     <>
       {documentFailure === undefined ? null : (
-        <div className="mb-3 max-md:mb-5">
+        <div className="mb-3 max-md:mb-4">
           <QueryError
             error={documentFailure.error}
             message={documentFailure.reason}
