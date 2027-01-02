@@ -297,15 +297,8 @@ func TestTheSocketIsPrivateAndAStaleSocketIsReplaced(t *testing.T) {
 	if info, err := os.Stat(filepath.Dir(path)); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("socket directory %v, %v; want mode 0700", info.Mode(), err)
 	}
-	var warned []string
-	options := term.options("session-x")
-	options.Warn = func(text string) { warned = append(warned, text) }
-	second, err := Start(t.Context(), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Close()
-	if second.SocketPath() != "" || len(warned) != 1 || !strings.Contains(warned[0], "another claude-envoy server already serves this session at "+path) {
+	second, warnings := term.startWarning("session-x")
+	if warned := warnings.all(); second.SocketPath() != "" || len(warned) != 1 || !strings.Contains(warned[0], "another claude-envoy server already serves this session at "+path) {
 		t.Fatalf("a second server for a served session: socket %q, warnings %q", second.SocketPath(), warned)
 	}
 	if got := health(t, path); got.Link != mod.HealthMarker {
@@ -322,15 +315,8 @@ func TestASocketDirectoryOthersCanEnterIsRefused(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	var warned []string
-	options := term.options("session-x")
-	options.Warn = func(text string) { warned = append(warned, text) }
-	sink, err := Start(t.Context(), options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sink.Close()
-	if sink.SocketPath() != "" || exists(path) || len(warned) != 1 || !strings.Contains(warned[0], "is mode 750, which lets another user into this session's socket; chmod 700 it") {
+	sink, warnings := term.startWarning("session-x")
+	if warned := warnings.all(); sink.SocketPath() != "" || exists(path) || len(warned) != 1 || !strings.Contains(warned[0], "is mode 750, which lets another user into this session's socket; chmod 700 it") {
 		t.Fatalf("socket %q, warnings %q", sink.SocketPath(), warned)
 	}
 }

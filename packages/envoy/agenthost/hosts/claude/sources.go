@@ -39,7 +39,11 @@ var (
 )
 
 type transcriptSearch struct {
-	mu         sync.Mutex
+	mu     sync.Mutex
+	served cloudSearch
+}
+
+type cloudSearch struct {
 	id         string
 	transcript string
 	inode      uint64
@@ -70,14 +74,15 @@ func configDir(getenv func(string) string) string {
 func (t *transcriptSearch) stated(config, id, own string) abi.Source {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.id != id || t.transcript == "" || !exists(t.transcript) {
-		found := t.id == id && t.found
-		*t = transcriptSearch{id: id, transcript: placeOf(config, id), found: found}
+	served := &t.served
+	if served.id != id || served.transcript == "" || !exists(served.transcript) {
+		found := served.id == id && served.found
+		*served = cloudSearch{id: id, transcript: placeOf(config, id), found: found}
 	}
-	kept, known := readKept(t.transcript)
+	kept, known := readKept(served.transcript)
 	complete := known && kept.complete
 	if complete {
-		complete = t.holdsNoCloudRow(time.Now().Add(sourcesSearch))
+		complete = served.holdsNoCloudRow(time.Now().Add(sourcesSearch))
 	}
 	return transcriptSources(slices.DeleteFunc(kept.sessions, func(session string) bool { return session == own }), complete)
 }
@@ -164,7 +169,7 @@ func readKept(transcript string) (keptSources, bool) {
 	return kept, true
 }
 
-func (t *transcriptSearch) holdsNoCloudRow(deadline time.Time) bool {
+func (t *cloudSearch) holdsNoCloudRow(deadline time.Time) bool {
 	if t.found {
 		return false
 	}

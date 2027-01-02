@@ -266,3 +266,33 @@ func (e *evidence) statuses() string {
 	defer e.mu.Unlock()
 	return strings.Join(e.seen, ",")
 }
+
+type warnings struct {
+	mu   sync.Mutex
+	said []string
+}
+
+func (w *warnings) warn(text string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.said = append(w.said, text)
+}
+
+func (w *warnings) all() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.said...)
+}
+
+func (term *terminal) startWarning(session string) (*Sink, *warnings) {
+	term.t.Helper()
+	warned := &warnings{}
+	options := term.options(session)
+	options.Warn = warned.warn
+	sink, err := Start(term.t.Context(), options)
+	if err != nil {
+		term.t.Fatal(err)
+	}
+	term.t.Cleanup(func() { _ = sink.Close() })
+	return sink, warned
+}
