@@ -2,7 +2,11 @@
 
 |Commit|What ran|Result|
 |---|---|---|
-|`cfa050636d4b`, this head|20 targets that the last repairs and the last join reach: the web tests of the conversation, the live test of the API document, both checks of it, the delivery tests, two document targets with a short time limit, the contracts and `packages/pi-legion`|All passed|
+|@HEAD@, this head|@GO@|@GOR@|
+|@HEAD@, this head|@TS@|@TSR@|
+|`db4a3ad3a8a9`, the last join|40 targets that the join reaches: the role prompts, `packages/pi-legion`, the checks' tests, the picture comparison `//packages/dispatch:e2e_visual`, the types of the web app, and the web tests of the components, a document, a project and the references|39 passed. `settle_stops_test` ran out of its time beside other tests and passed at the head above|
+|`cfa050636d4b`|The whole `ci` of the pull request, with the targets of `packages/pi-legion` that only `ci` runs, and `//packages/claude-envoy:bun_test_codex`, which was red at `f43f2ab57415`|Passed|
+|`cfa050636d4b`|20 targets that the last repairs and the last join reach: the web tests of the conversation, the live test of the API document, both checks of it, the delivery tests, two document targets with a short time limit, the contracts and `packages/pi-legion`|All passed|
 |`02bef17a83a1`|The picture comparison `//packages/dispatch:e2e_visual`, and browser shards 1076 and 1077|All passed|
 |`02bef17a83a1`|20 type and test targets of the web app, the command, the plugins and the contracts, with `//:release_paths_test` and `//packages/claude-envoy:bun_test_codex`, which were red in `ci`|19 passed. The other one wanted "A session advertises none"; it is in the row above|
 |`02bef17a83a1`|Nine targets of the order of a role's messages (`outbox_role_orders_*`)|All passed. They had run out of time beside other tests|
