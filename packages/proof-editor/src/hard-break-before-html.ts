@@ -2,7 +2,7 @@ import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { edgedTextHandler, spellMarkEdges } from "./mark-edge-spaces.js";
+import { writingMarkEdges } from "./mark-edge-spaces.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
@@ -109,9 +109,10 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
-  spellMarkEdges(node);
-  breakLineHtml.set(state, htmlOnBreakLines(node));
-  return defaultHandlers.root(node, parent, state, info);
+  return writingMarkEdges(node, state, info, () => {
+    breakLineHtml.set(state, htmlOnBreakLines(node));
+    return defaultHandlers.root(node, parent, state, info);
+  });
 }
 
 function firstLineEnds(value: string, parent: Parent, next: Phrasing | undefined): boolean {
@@ -234,5 +235,4 @@ export const hardBreakHandlers = {
   root: rootHandler,
   break: breakBeforeHtmlHandler,
   html: htmlAfterBreakHandler,
-  edgedText: edgedTextHandler,
 };

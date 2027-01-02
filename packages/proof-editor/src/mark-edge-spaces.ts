@@ -1,4 +1,4 @@
-import type { Handle } from "mdast-util-to-markdown";
+import type { Handle, Info, State } from "mdast-util-to-markdown";
 import { unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
 import { endsInAnEscape } from "./proof-mark-writer.js";
 
@@ -11,10 +11,15 @@ interface TreeNode {
 
 type Edge = "first" | "last";
 
-interface Leaf {
+interface Run {
   readonly node: TreeNode;
   readonly parent: TreeNode;
-  readonly runs: readonly TreeNode[];
+  readonly sign: string;
+}
+
+interface Leaf {
+  readonly node: TreeNode;
+  readonly runs: readonly Run[];
   first: boolean;
   last: boolean;
 }
@@ -25,21 +30,26 @@ interface Sign {
   opens: boolean;
 }
 
-interface EdgedText extends TreeNode {
-  readonly type: "edgedText";
-  readonly value: string;
-  readonly first: string;
-  readonly last: string;
+interface EdgedText extends Readonly<Record<Edge, boolean>> {
+  readonly meetsReference: boolean;
+}
+
+interface Writer {
+  readonly signOf: (mark: TreeNode) => string;
+  readonly edgedTexts: Map<TreeNode, EdgedText>;
 }
 
 const DELIMITED_BY_RUNS: ReadonlySet<string> = new Set(["strong", "emphasis", "delete"]);
 const ATTENTION_SIGNS = "*_~";
 const ANY_PUNCTUATION = ")";
 const READ_AS_REPLACED = /[\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
-const CHARACTER_AT = { first: /^./su, last: /.$/su };
-const SPACES_AT = { first: /^\s+/, last: /\s+$/ };
+const ADDRESS_START = /(^|[\s(*_[\]~])(www)\./gi;
 
-const characterAt = (text: string, edge: Edge) => CHARACTER_AT[edge].exec(text)?.[0] ?? "";
+function characterAt(text: string, edge: Edge): string {
+  const found = edge === "first" ? /^./su.exec(text.slice(0, 2)) : /.$/su.exec(text.slice(-2));
+  return found?.[0] ?? "";
+}
+
 const childAt = (node: TreeNode, edge: Edge) => node.children?.at(edge === "first" ? 0 : -1);
 const hasReference = (character: string) =>
   "\t\n\f\r".includes(character) || !READ_AS_REPLACED.test(character);
@@ -57,9 +67,9 @@ const wordsOf = ({ type, value }: TreeNode) =>
 
 function holdsSpaceAt(node: TreeNode | undefined, edge: Edge): boolean {
   const child = node && childAt(node, edge);
-  return child
-    ? holdsSpaceAt(child, edge)
-    : node !== undefined && SPACES_AT[edge].test(wordsOf(node));
+  if (child) return holdsSpaceAt(child, edge);
+  const character = node ? characterAt(wordsOf(node), edge) : "";
+  return character !== "" && kindOf(character) === "space";
 }
 
 function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
@@ -71,37 +81,41 @@ function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
   return edge === "first" && ATTENTION_SIGNS.includes(character) ? "\\" : character;
 }
 
-function leavesOf(parent: TreeNode, inComment: boolean): Leaf[] {
+function leavesOf(parent: TreeNode, { signOf }: Writer): Leaf[] {
   const leaves: Leaf[] = [];
-  const collect = (within: TreeNode, runs: readonly TreeNode[]) => {
+  const collect = (within: TreeNode, runs: readonly Run[]) => {
     for (const node of within.children ?? []) {
-      if (DELIMITED_BY_RUNS.has(node.type)) collect(node, [...runs, node]);
-      else if (inComment && node.type === "dispatchMark") collect(node, runs);
+      if (DELIMITED_BY_RUNS.has(node.type))
+        collect(node, [...runs, { node, parent: within, sign: signOf(node) }]);
       else if (node.type !== "text" || node.value !== "")
-        leaves.push({ node, parent: within, runs, first: false, last: false });
+        leaves.push({ node, runs, first: false, last: false });
     }
   };
   collect(parent, []);
   return leaves;
 }
 
+const runsEndingAt = (leaf: Leaf | undefined, beside: Leaf | undefined) =>
+  leaf?.runs.filter((run) => !beside?.runs.includes(run)) ?? [];
+
 function signsBetween(left: Leaf | undefined, right: Leaf | undefined): Sign[] {
   const signs: Sign[] = [];
-  const add = (run: TreeNode, closes: boolean) => {
-    const written = run.type === "delete" ? "~" : (run.marker ?? "*");
+  const add = (written: string, closes: boolean) => {
     const last = signs.at(-1);
     if (last?.written !== written) signs.push({ written, closes, opens: !closes });
     else if (closes) last.closes = true;
     else last.opens = true;
   };
-  for (const run of [...(left?.runs ?? [])].reverse())
-    if (!right?.runs.includes(run)) add(run, true);
-  for (const run of right?.runs ?? []) if (!left?.runs.includes(run)) add(run, false);
+  for (const run of runsEndingAt(left, right).reverse()) add(run.sign, true);
+  for (const run of runsEndingAt(right, left)) add(run.sign, false);
   return signs;
 }
 
-const needsNoLetterAcross = ({ written }: Sign, inside: string) =>
-  kindOf(inside) === "punctuation" && !(written === "*" && ATTENTION_SIGNS.includes(inside));
+function needsNoLetterAcross({ written }: Sign, inside: string, letter: string): boolean {
+  if (written === "_") return true;
+  if (kindOf(inside) !== "punctuation") return false;
+  return !(written === "*" && ATTENTION_SIGNS.includes(inside) && hasReference(letter));
+}
 
 function spell(leaf: Leaf | undefined, edge: Edge): boolean {
   if (leaf?.node.type !== "text") return true;
@@ -113,14 +127,16 @@ function spell(leaf: Leaf | undefined, edge: Edge): boolean {
 }
 
 function spellLetter(
+  sign: Sign,
+  next: Sign | undefined,
   [outside, across]: readonly [Leaf | undefined, Edge],
-  [inside, edge]: readonly [Leaf | undefined, Edge],
-  needed: boolean
+  [inside, edge]: readonly [Leaf | undefined, Edge]
 ): boolean {
   const letter = writtenAt(outside, across);
   if (kindOf(letter) !== "letter") return true;
   const besideReference = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
   if (letter.length === 2 && besideReference) return spell(outside, across);
+  const needed = needsNoLetterAcross(sign, next?.written ?? writtenAt(inside, edge), letter);
   return !needed || isSymbolOfTwoUnits(letter) || spell(outside, across);
 }
 
@@ -133,94 +149,158 @@ function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean
   let spelled = true;
   if (first.closes && isSpace(left, "last")) spelled = spell(left, "last");
   if (last.opens && isSpace(right, "first")) spelled = spell(right, "first") && spelled;
-  if (first.opens) {
-    const after = signs.at(1)?.written ?? writtenAt(right, "first");
-    const needed = needsNoLetterAcross(first, after);
-    spelled = spellLetter([left, "last"], [right, "first"], needed) && spelled;
-  }
-  if (last.closes) {
-    const before = signs.at(-2)?.written ?? writtenAt(left, "last");
-    const needed = needsNoLetterAcross(last, before);
-    spelled = spellLetter([right, "first"], [left, "last"], needed) && spelled;
-  }
+  if (first.opens)
+    spelled = spellLetter(first, signs.at(1), [left, "last"], [right, "first"]) && spelled;
+  if (last.closes)
+    spelled = spellLetter(last, signs.at(-2), [right, "first"], [left, "last"]) && spelled;
   return spelled;
 }
 
-function spellBoundaries(leaves: readonly Leaf[]): boolean {
-  let spelled = true;
-  for (let index = 0; index <= leaves.length; index++)
-    spelled = spellBoundary(leaves[index - 1], leaves[index]) && spelled;
-  for (let index = leaves.length; index >= 0; index--)
-    spelled = spellBoundary(leaves[index - 1], leaves[index]) && spelled;
-  return spelled;
+function boundariesNotSpelled(leaves: readonly Leaf[]): ReadonlySet<number> {
+  const failed = new Set<number>();
+  const visit = (index: number) => {
+    if (!spellBoundary(leaves[index - 1], leaves[index])) failed.add(index);
+  };
+  for (let index = 0; index <= leaves.length; index++) visit(index);
+  for (let index = leaves.length; index >= 0; index--) visit(index);
+  return failed;
 }
+
+const canGiveSpaces = ({ type }: TreeNode) => DELIMITED_BY_RUNS.has(type) || type === "link";
+const isEmptied = (node: TreeNode) =>
+  node.type === "text" ? node.value === "" : canGiveSpaces(node) && !node.children?.length;
 
 function takeSpaces(node: TreeNode, edge: Edge): string {
-  let taken = "";
-  for (let child = childAt(node, edge); child?.type === "text"; child = childAt(node, edge)) {
-    const words = wordsOf(child);
-    const spaces = SPACES_AT[edge].exec(words)?.[0] ?? "";
-    taken = edge === "first" ? taken + spaces : spaces + taken;
-    child.value =
-      edge === "first" ? words.slice(spaces.length) : words.slice(0, -spaces.length || undefined);
-    if (child.value !== "") break;
-    node.children?.splice(node.children.indexOf(child), 1);
+  const first = edge === "first";
+  if (node.type === "text") {
+    const words = wordsOf(node);
+    const kept = first ? words.trimStart() : words.trimEnd();
+    node.value = kept;
+    return first ? words.slice(0, words.length - kept.length) : words.slice(kept.length);
   }
+  if (!canGiveSpaces(node) || node.children === undefined) return "";
+  let taken = "";
+  let emptied = 0;
+  for (; emptied < node.children.length; emptied++) {
+    const child = node.children[first ? emptied : node.children.length - 1 - emptied];
+    const spaces = takeSpaces(child, edge);
+    taken = first ? taken + spaces : spaces + taken;
+    if (!isEmptied(child)) break;
+  }
+  node.children.splice(first ? 0 : node.children.length - emptied, emptied);
   return taken;
 }
 
-function withSpacesOutside(node: TreeNode): TreeNode[] {
-  node.children = node.children?.flatMap(withSpacesOutside);
-  if (!DELIMITED_BY_RUNS.has(node.type) && node.type !== "link") return [node];
-  const spaces = (edge: Edge) => {
-    const value = takeSpaces(node, edge);
-    return value === "" ? [] : [{ type: "text", value }];
+function moveSpacesOut(leaves: readonly Leaf[], boundaries: Iterable<number>): boolean {
+  const marks: { readonly run: Run; readonly depth: number; readonly edge: Edge }[] = [];
+  const add = (leaf: Leaf | undefined, beside: Leaf | undefined, edge: Edge) => {
+    const [run] = runsEndingAt(leaf, beside);
+    if (run !== undefined) marks.push({ run, depth: leaf?.runs.indexOf(run) ?? 0, edge });
   };
-  const before = spaces("first");
-  const after = spaces("last");
-  return [...before, ...(node.children?.length ? [node] : []), ...after];
+  for (const index of boundaries) {
+    add(leaves[index - 1], leaves[index], "last");
+    add(leaves[index], leaves[index - 1], "first");
+  }
+  marks.sort((one, other) => one.depth - other.depth);
+  const spacesBeside = new Map<TreeNode, Record<Edge, string>>();
+  const holders = new Set<TreeNode>();
+  for (const { run, edge } of marks) {
+    const value = takeSpaces(run.node, edge);
+    if (value === "") continue;
+    spacesBeside.set(run.node, {
+      ...(spacesBeside.get(run.node) ?? { first: "", last: "" }),
+      [edge]: value,
+    });
+    holders.add(run.parent);
+  }
+  const text = (value: string) => (value === "" ? [] : [{ type: "text", value }]);
+  for (const holder of holders)
+    holder.children = holder.children?.flatMap((child) => {
+      const spaces = spacesBeside.get(child);
+      if (spaces === undefined) return [child];
+      return [...text(spaces.first), ...(isEmptied(child) ? [] : [child]), ...text(spaces.last)];
+    });
+  return holders.size > 0;
 }
 
-function edged({ node, first, last }: Leaf): EdgedText {
-  const words = wordsOf(node);
-  const start = first ? characterAt(words, "first") : "";
-  const rest = words.slice(start.length);
-  const end = last ? characterAt(rest, "last") : "";
-  return {
-    type: "edgedText",
-    value: rest.slice(0, rest.length - end.length),
-    first: start,
-    last: end,
-  };
+function withoutAsks(nodes: readonly TreeNode[]): TreeNode[] {
+  return nodes.flatMap((node) => {
+    if (node.type === "proofMark" || node.children === undefined) return [node];
+    node.children = withoutAsks(node.children);
+    return node.type === "dispatchMark" ? node.children : [node];
+  });
 }
 
-export function spellMarkEdges(parent: TreeNode, inComment = false): void {
+function spellMarkEdges(parent: TreeNode, writer: Writer): void {
   if (parent.children === undefined) return;
-  let leaves = leavesOf(parent, inComment);
-  if (!spellBoundaries(leaves)) {
-    parent.children = parent.children.flatMap(withSpacesOutside);
-    leaves = leavesOf(parent, inComment);
-    spellBoundaries(leaves);
+  if (parent.type === "proofMark") parent.children = withoutAsks(parent.children);
+  let leaves = leavesOf(parent, writer);
+  if (moveSpacesOut(leaves, boundariesNotSpelled(leaves))) {
+    leaves = leavesOf(parent, writer);
+    boundariesNotSpelled(leaves);
   }
-  const spelled = new Map<TreeNode, TreeNode>();
-  for (const leaf of leaves) {
-    const escapedOnlyHere = parent.type === "link" && holdsSpaceAt(leaf.node, "last");
-    if (leaf.node.type !== "text")
-      spellMarkEdges(leaf.node, inComment || leaf.node.type === "proofMark");
-    else if (leaf.first || leaf.last || escapedOnlyHere) spelled.set(leaf.node, edged(leaf));
+  for (const [index, { node, first, last }] of leaves.entries()) {
+    if (node.type !== "text") {
+      spellMarkEdges(node, writer);
+      continue;
+    }
+    const next = leaves[index + 1];
+    const endsInSpace = holdsSpaceAt(node, "last");
+    const meetsSpaceInside =
+      next?.first || (next?.node.type === "link" && holdsSpaceAt(next.node, "first"));
+    const meetsReference = last || (!endsInSpace && meetsSpaceInside === true);
+    const endsLinkInSpace = parent.type === "link" && next === undefined && endsInSpace;
+    if (first || meetsReference || endsLinkInSpace)
+      writer.edgedTexts.set(node, { first, last, meetsReference });
   }
-  for (const { parent: holder } of leaves)
-    holder.children = holder.children?.map((child) => spelled.get(child) ?? child);
 }
 
 const reference = (character: string) => (character ? `&#${character.codePointAt(0)};` : "");
 
-export const edgedTextHandler: Handle = ({ value, first, last }: EdgedText, _, state, info) => {
-  const words = state.safe(value, {
+function withAddressEscaped(written: string): string {
+  let at = written.length;
+  while (at > 0 && !unicodeWhitespace(written.charCodeAt(at - 1))) at--;
+  return written.slice(0, at) + written.slice(at).replace(ADDRESS_START, "$1$2\\.");
+}
+
+function edgedText(text: string, edged: EdgedText, state: State, info: Info): string {
+  const first = edged.first ? characterAt(text, "first") : "";
+  const rest = text.slice(first.length);
+  const last = edged.last ? characterAt(rest, "last") : "";
+  let words = state.safe(rest.slice(0, rest.length - last.length), {
     ...info,
     before: first || info.before,
     after: last || info.after,
   });
-  const ended = last && endsInAnEscape(words) ? `${words}\\` : words;
-  return reference(first) + ended + reference(last);
-};
+  if (edged.meetsReference) words = withAddressEscaped(words);
+  if (last && endsInAnEscape(words)) words += "\\";
+  return reference(first) + words + reference(last);
+}
+
+export function writingMarkEdges(
+  root: TreeNode,
+  state: State,
+  info: Info,
+  write: () => string
+): string {
+  const edgedTexts: Writer["edgedTexts"] = new Map();
+  const signOf = (mark: TreeNode) => {
+    const handle: Handle & { readonly peek?: Handle } =
+      state.handlers[mark.type as keyof State["handlers"]];
+    const chosen = mark.marker || state.options[mark.type as "strong" | "emphasis"] || "*";
+    return handle.peek?.(mark, undefined, state, info) ?? chosen;
+  };
+  spellMarkEdges(root, { signOf, edgedTexts });
+  const ownText = state.handlers.text;
+  state.handlers.text = (node, parent, textState, textInfo) => {
+    const edged = edgedTexts.get(node);
+    return edged === undefined
+      ? ownText(node, parent, textState, textInfo)
+      : edgedText(node.value, edged, textState, textInfo);
+  };
+  try {
+    return write();
+  } finally {
+    state.handlers.text = ownText;
+  }
+}

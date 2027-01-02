@@ -262,8 +262,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 74. `src/lib.ts` and `src/lib-headless.ts` import `hardBreakHandlers` from `./hard-break-before-html` and spread it in their markdown writer's `handlers`, as its `root`, `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
-    The module's `root` handler first calls `spellMarkEdges` from `./mark-edge-spaces`, legion's own: a space at the edge of bold, italic or strikethrough, and a letter that keeps its delimiter from closing or opening, become `edgedText` nodes, which the fourth of `hardBreakHandlers` writes with character references.
-    Where such a letter has no reference, as a control character has none, the spaces at the edges of the marks around it go outside them.
+    The module's `root` handler writes the document inside `writingMarkEdges` from `./mark-edge-spaces`, legion's own, which puts its own `text` handler around the one in use for that one write.
+    There a space at the edge of bold, italic or strikethrough, and a letter that keeps its delimiter from closing or opening, are written as character references.
+    The delimiter is the one the mark's own handler writes.
+    Where such a character has no reference, as a control character has none, the marks that close or open beside it give up their spaces at that place.
     The `break` and `html` handlers have one more rule.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 

@@ -1,6 +1,9 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { Node as PMNode, Schema } from "@milkdown/kit/prose/model";
+import { Transform } from "@milkdown/kit/prose/transform";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
+import { parsedWithinCostBounds } from "./cpu-time";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 
 let engine: HeadlessProofEditor;
@@ -11,11 +14,58 @@ beforeAll(async () => {
 const onThePage = (seed: string, run: (editor: MarksEditor) => void) =>
   withMarksEditor(seed, run, { blockSchema: serverBlockSchema });
 
-async function expectWritten(text: string, written: string): Promise<void> {
-  expect(engine.serializeMarkdown(engine.parseMarkdown(text))).toBe(`${written}\n`);
-  await onThePage(text, ({ handle }) => expect(handle.getMarkdown()).toBe(`${written}\n`));
-  expect(engine.serializeMarkdown(engine.parseMarkdown(written))).toBe(`${written}\n`);
+const marks = {
+  bold: { type: "strong" },
+  bold_: { type: "strong", attrs: { marker: "_" } },
+  italic: { type: "emphasis" },
+  italic_: { type: "emphasis", attrs: { marker: "_" } },
+  struck: { type: "strike_through" },
+  link: { type: "link", attrs: { href: "u" } },
+};
+
+type Part = string | readonly [words: string, ...marks: readonly (keyof typeof marks)[]];
+
+function blockOf(parts: readonly Part[], heading?: number): PMNode {
+  const content = parts.map((part) => {
+    if (part === "\n") return { type: "hardbreak" };
+    const [text, ...names] = typeof part === "string" ? [part] : part;
+    return { type: "text", text, marks: names.map((name) => marks[name]) };
+  });
+  const block = heading
+    ? { type: "heading", attrs: { level: heading }, content }
+    : { type: "paragraph", content };
+  return engine.schema.nodeFromJSON({ type: "doc", content: [block] });
 }
+
+const everything = (doc: PMNode) =>
+  JSON.stringify(doc, (key, value) =>
+    key === "blockId" || key === "marker" ? undefined : value
+  );
+const allButLinks = (doc: PMNode) =>
+  everything(new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks.link).doc);
+const itsWords = (doc: PMNode) => doc.textBetween(0, doc.content.size, "\n", "\n");
+
+const inSchema = (doc: PMNode, schema: Schema) => schema.nodeFromJSON(doc.toJSON());
+
+async function expectReadBack(
+  doc: PMNode,
+  onPage: string,
+  { onServer = onPage, keeps = everything } = {}
+): Promise<void> {
+  const onServerNow = engine.serializeMarkdown(doc);
+  expect(onServerNow).toBe(`${onServer}\n`);
+  expect(keeps(engine.parseMarkdown(onServerNow))).toBe(keeps(doc));
+  await onThePage("", ({ view, handle }) => {
+    const { tr, doc: empty, schema } = view.state;
+    view.dispatch(tr.replaceWith(0, empty.content.size, inSchema(doc, schema).content));
+    const onPageNow = handle.getMarkdown();
+    expect(onPageNow).toBe(`${onPage}\n`);
+    expect(keeps(engine.parseMarkdown(onPageNow))).toBe(keeps(doc));
+  });
+}
+
+const expectWritten = (text: string, written: string) =>
+  expectReadBack(engine.parseMarkdown(text), written);
 
 test.each([
   ["**a <b> b**", "**a&#32;**<b>**&#32;b**"],
@@ -53,7 +103,54 @@ test.each([
   ["bold around a link that ends in it, before italic", "**x[w ](u)***&#233;&#32;*"],
   ["after a backslash and a letter", "a\\\\&#98;**&#32;z**"],
   ["after a backslash inside the mark", "**a\\\\&#32;**&#98;"],
+  ["an address in angle brackets", "<https://a\u00a0>"],
 ])("a space at a mark's edge is read back: %s", (_, text) => expectWritten(text, text));
+
+test.each<[string, readonly Part[], page: string, server: string]>([
+  [
+    "after bold, before it",
+    [["a ", "bold"], ["b", "italic_"]],
+    "**a&#32;**_b_",
+    "**a&#32;***&#98;*",
+  ],
+  [
+    "before bold",
+    [["a", "italic_"], [" b", "bold"]],
+    "_a_**&#32;b**",
+    "*&#97;***&#32;b**",
+  ],
+  [
+    "in bold of two, before italic",
+    [["a ", "bold_"], ["b", "italic"]],
+    "__a&#32;__*b*",
+    "**a&#32;***&#98;*",
+  ],
+  ["after a letter", ["a", ["b ", "italic_"]], "&#97;_b&#32;_", "a*b&#32;*"],
+  [
+    "between two letters",
+    ["x", [" a", "italic_"], "b"],
+    "&#120;_&#32;a_&#98;",
+    "&#120;*&#32;a*b",
+  ],
+  ["beside no space", ["a", ["b", "italic_"], "c"], "&#97;_b_&#99;", "a*b*c"],
+])("a mark that the page writes with a low line is read back: %s", (_, parts, page, server) =>
+  expectReadBack(blockOf(parts), page, { onServer: server })
+);
+
+test.each<[string, readonly Part[], string]>([
+  ["a brace", [":0{a", [" z", "bold"]], "\\:0{&#97;**&#32;z**"],
+  ["a name", [":a", [" z", "bold"]], "\\:&#97;**&#32;z**"],
+])("a colon before %s keeps its backslash beside a mark's space", (_, parts, written) =>
+  expectReadBack(blockOf(parts), written)
+);
+
+test("a heading of two lines whose words are all references stays one heading", () => {
+  const line: readonly Part[] = ["a", ["\u00a0", "italic"]];
+  return expectReadBack(
+    blockOf([...line, "\n", ...line], 1),
+    "&#97;*&#160;*\\\n&#97;*&#160;*\n============="
+  );
+});
 
 test.each([
   ["a full stop in strikethrough", "~~x.~~&#116;wo"],
@@ -65,6 +162,7 @@ test.each([
 
 test.each([
   ["spaces beside marks", "a **b** c *d* ~~e~~ [f](u) g"],
+  ["low lines beside spaces", "a _b_ c __d__ _e **f**_"],
   ["letters beside marks", "a**b**c*d*e~~f~~g[h](u)i"],
   ["a letter after bold around strikethrough", "**~~x.~~**a"],
   ["a letter before italic around strikethrough", "b*~~\\*~~*"],
@@ -74,36 +172,38 @@ test.each([
   onThePage(text, ({ handle }) => expect(handle.getMarkdown()).toBe(`${text}\n`))
 );
 
-test.each([
-  ["after it", "a \u0001z", [1, 3, "strong"], "**a** \u0001z"],
-  ["before it", "z\u0001 a", [3, 5, "strong"], "z\u0001 **a**"],
-  ["that is no character, after it", "a \ufffez", [1, 3, "strong"], "**a** \ufffez"],
-  ["of two code units", "a \u{1fffe}z", [1, 3, "emphasis"], "*a* \u{1fffe}z"],
-  ["beside a space alone in it", "a \u0001z", [2, 3, "strong"], "a \u0001z"],
-  ["behind a letter of its own", "b a \u0001z", [3, 5, "strike_through"], "b ~~a~~ \u0001z"],
-  ["beside a link in it", "x[w ](u)\u0001z", [1, 4, "strong"], "**x[w](u)** \u0001z"],
-] as const)(
+test.each<[string, readonly Part[], string]>([
+  ["after it", [["a ", "bold"], "\u0001z"], "**a** \u0001z"],
+  ["before it", ["z\u0001", [" a", "bold"]], "z\u0001 **a**"],
+  ["that is no character, after it", [["a ", "bold"], "\ufffez"], "**a** \ufffez"],
+  ["of two code units", [["a ", "italic"], "\u{1fffe}z"], "*a* \u{1fffe}z"],
+  ["beside a space alone in it", ["a", [" ", "bold"], "\u0001z"], "a \u0001z"],
+  ["behind a letter of its own", ["b ", ["a ", "struck"], "\u0001z"], "b ~~a~~ \u0001z"],
+  ["beside a link in it", [["x", "bold"], ["w ", "bold", "link"], "\u0001z"], "**x[w](u)** \u0001z"],
+  ["before two marks", ["x\u0001", [" b", "bold", "struck"]], "x\u0001 **~~b~~**"],
+  [
+    "and a link behind it holds one",
+    [["x ", "bold"], "\u0001", ["\u00a0", "link"], "y"],
+    "**x** \u0001[\u00a0](u)y",
+  ],
+  [
+    "and another mark behind it ends in one",
+    [["x ", "bold"], "\u0001 and ", ["two ", "bold"], "three"],
+    "**x** \u0001 and **two&#32;**&#116;hree",
+  ],
+])(
   "a mark's space goes outside it where a character has no reference: %s",
-  (_, seed, [from, to, mark], written) =>
-    onThePage(seed, ({ view, handle }) => {
-      view.dispatch(view.state.tr.addMark(from, to, view.state.schema.marks[mark].create()));
-      expect(handle.getMarkdown()).toBe(`${written}\n`);
-      const held = engine.schema.nodeFromJSON(view.state.doc.toJSON());
-      expect(engine.serializeMarkdown(held)).toBe(`${written}\n`);
-    })
+  (_, parts, written) => expectReadBack(blockOf(parts), written, { keeps: itsWords })
 );
 
-test.each([
-  ["www.a", "strong", "www\\.&#97;**&#32;z**"],
-  ["WWW.b", "strike_through", "WWW\\.&#98;~~&#32;z~~"],
-] as const)("a space marked after the typed address %s is read back", (address, mark, written) =>
-  onThePage("", ({ view, handle }) => {
-    const end = address.length + 1;
-    view.dispatch(view.state.tr.insertText(`${address} z`, 1));
-    view.dispatch(view.state.tr.addMark(end, end + 2, view.state.schema.marks[mark].create()));
-    expect(handle.getMarkdown()).toBe(`${written}\n`);
-    expect(engine.parseMarkdown(written).textContent).toBe(`${address} z`);
-  })
+test.each<[string, readonly Part[], string]>([
+  ["www.a", ["www.a", [" z", "bold"]], "www\\.&#97;**&#32;z**"],
+  ["WWW.b", ["WWW.b", [" z", "struck"]], "WWW\\.&#98;~~&#32;z~~"],
+  ["www.é", ["www.é", [" z", "bold"]], "www\\.&#233;**&#32;z**"],
+  ["www.éa", ["www.éa", [" z", "bold"]], "www\\.é&#97;**&#32;z**"],
+  ["www.é", ["www.é", [" z", "link"]], "www\\.é[ z](u)"],
+])("the typed address %s ends before a marked space", (_, parts, written) =>
+  expectReadBack(blockOf(parts), written, { keeps: allButLinks })
 );
 
 test("bold in an ask inside a comment stays bare beside a letter", async () => {
@@ -120,11 +220,14 @@ test.each([
   ["words that end in punctuation", "Done!😀", 6, "**Done!**😀"],
   ["code", "`a`😀", 2, "**`a`**😀"],
   ["a picture", "![x](y)😀", 2, "**![x](y)**😀"],
-] as const)("an emoji beside bold %s is written as it stands", (_, seed, end, written) =>
-  onThePage(seed, ({ view, handle }) => {
-    view.dispatch(view.state.tr.addMark(1, end, view.state.schema.marks.strong.create()));
-    expect(handle.getMarkdown()).toBe(`${written}\n`);
-  })
+] as const)(
+  "bold %s before an emoji is written as it stands, which is not yet read as bold",
+  (_, seed, end, written) =>
+    onThePage(seed, ({ view, handle }) => {
+      view.dispatch(view.state.tr.addMark(1, end, view.state.schema.marks.strong.create()));
+      expect(handle.getMarkdown()).toBe(`${written}\n`);
+      expect(engine.parseMarkdown(written).textContent).toStartWith("**");
+    })
 );
 
 test("an emoji after a bold letter that is written as a reference is one too", () =>
@@ -143,3 +246,29 @@ test("a comment over a space at a word's edge leaves the space outside its tag",
   const tag = '<span data-proof="comment" data-id="c1" data-by="user:alice">';
   expect(written(`a${tag} b </span>c`)).toBe(`a ${tag}b</span> c\n`);
 });
+
+test.each([
+  {
+    name: "a link whose text holds a run of spaces",
+    grow: (size: number) => `[\\*${" ".repeat(size)}x](u)\n`,
+    full: 80_000,
+  },
+  {
+    name: "bold with a run of spaces before an emoji",
+    grow: (size: number) => `**a${" ".repeat(size)}b&#32;**&#128512;\n`,
+    full: 80_000,
+  },
+  {
+    name: "many short paragraphs",
+    grow: (size: number) => "word\n\n".repeat(size),
+    full: 20_000,
+  },
+])("$name are written at a cost proportional to their length", (shape) => {
+  const read = new Map<string, PMNode>();
+  const written = parsedWithinCostBounds(`the writing of ${shape.name}`, shape, (body) => {
+    const doc = read.get(body) ?? engine.parseMarkdown(body);
+    read.set(body, doc);
+    return engine.serializeMarkdown(doc);
+  });
+  expect(written.trim()).toBe(shape.grow(shape.full).trim());
+}, 300_000);
