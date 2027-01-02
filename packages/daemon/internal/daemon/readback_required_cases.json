@@ -73,6 +73,36 @@
   "//packages/daemon/internal/daemon:daemon_readback_retrying_notice_test": [
     "TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_current_current_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputCurrentClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_current_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientCurrentListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_flag_test": [
+    "TestReadbackRoleWakeEarlierWakeNamesTheRetentionFlagOnlyOnAKept202EarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_live_test": [
+    "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_stopped_test": [
+    "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientEarlierListener"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_role_wake_earlier_earlier_unretained_test": [
+    "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientEarlierListener"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_stored_approver_test": [
     "TestReadbackOpensTheGateOnlyForTheStoredPersonsApproval"
   ],

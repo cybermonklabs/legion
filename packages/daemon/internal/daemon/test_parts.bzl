@@ -211,6 +211,26 @@ _READBACK_DEPENDENCY_EARLIER = [
 _EARLIER_DEPENDENCY_DISPATCH = "//packages/envoy/scripts:dispatch_dependency_wake_earlier_release"
 
 _READBACK_ROLE_WAKE = {
+    "daemon_readback_role_wake_current_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageCurrentClientCurrentListener",
+    "daemon_readback_role_wake_current_current_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedCurrentClientCurrentListener",
+    "daemon_readback_role_wake_current_current_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputCurrentClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_current_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientCurrentListener",
+    "daemon_readback_role_wake_earlier_earlier_flag_test": "TestReadbackRoleWakeEarlierWakeNamesTheRetentionFlagOnlyOnAKept202EarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_live_test": "TestReadbackRoleWakeLiveRoleFirstInputIsItsMessageEarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_stopped_test": "TestReadbackRoleWakeStoppedRoleStaysUnclaimedEarlierClientEarlierListener",
+    "daemon_readback_role_wake_earlier_earlier_unretained_test": "TestReadbackRoleWakeUnretainedOfferSuppliesNoInputEarlierClientEarlierListener",
+}
+
+_READBACK_ROLE_WAKE_UNLISTED = {
+    "daemon_readback_role_wake_earlier_earlier_flag_omitted_test": "TestReadbackRoleWakeEarlierWakeOmitsTheRetentionFlagForBoth202And404EarlierClientEarlierListener",
+}
+
+_READBACK_ROLE_WAKE_BUILDS = {
+    "DISPATCH_RELEASE_ONE_LISTENER_BUILD": "//packages/envoy/scripts:dispatch_release_one_listener_release",
+    "READBACK_RELEASE_ONE_BASE_CLIENT": "//packages/envoy-client:readback_publish_release_one_base",
+    "READBACK_TREE_CLIENT": "//packages/envoy-client:readback_publish_tree",
 }
 
 _READBACK_BACKLOG = {
@@ -246,6 +266,7 @@ PART_TESTS = (
     + sorted(_READBACK_CLOSE_RANK.values())
     + sorted(_READBACK_DEPENDENCY.values())
     + sorted(_READBACK_ROLE_WAKE.values())
+    + sorted(_READBACK_ROLE_WAKE_UNLISTED.values())
     + sorted(_READBACK_BACKLOG.values())
 )
 
@@ -836,19 +857,27 @@ def daemon_test_parts(daemon_test_env):
             ],
         )
 
-    for name, test in _READBACK_ROLE_WAKE.items():
+    for name, test in dict(_READBACK_ROLE_WAKE, **_READBACK_ROLE_WAKE_UNLISTED).items():
         go_test_part(
             name = name,
             size = "small",
             timeout = "short",
             of = "daemon_test",
-            check = _READBACK_CASES_CHECK,
+            check = None if name in _READBACK_ROLE_WAKE_UNLISTED else _READBACK_CASES_CHECK,
             args = [
                 "-test.run",
                 anchored([test]),
                 "-test.v",
             ],
+            data = _READBACK_ROLE_WAKE_BUILDS.values() + [
+                "//packages/envoy-client:srcs",
+                "//packages/envoy/scripts:dispatch-build-pins.txt",
+            ],
             deadline = 60,
+            env = dict(daemon_test_env, **{
+                variable: "$(rlocationpath %s)" % build
+                for variable, build in _READBACK_ROLE_WAKE_BUILDS.items()
+            }),
             images = [],
             services = [
                 "nats_jetstream_pool",
@@ -860,6 +889,7 @@ def daemon_test_parts(daemon_test_env):
                 "x86_64",
             ],
             tools = [
+                "bun",
                 "jj",
                 "tmux",
             ],
