@@ -186,8 +186,8 @@ export const issueFieldWrites = ({
         "On PARENT_STATUS_CONFLICT, read the issues listed in the refusal before changing status or parent. " +
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
-        "In listed projects and projects with proven sessions enabled, that architect may park an active child in backlog, but not one waiting in todo. " +
-        "The same architect session may resume its own park if the child is still under that parent and can run. " +
+        "In listed projects and projects with proven sessions enabled, that architect may move an active child to backlog, but not one waiting in todo. " +
+        "The same architect session may move that child back to todo if the child is still under that parent and can run. " +
         "Where proven sessions are enabled, an agent other than the project's controller cannot otherwise move Legion work to triage, icebox, backlog or done, " +
         "or change its parent (clear it, set it, or take off an open child with unlink_children). " +
         "A person or the controller can make these writes. " +
