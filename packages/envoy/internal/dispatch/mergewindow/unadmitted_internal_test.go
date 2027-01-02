@@ -64,3 +64,38 @@ func TestAReplayWorldRecordsNoOmission(t *testing.T) {
 		t.Errorf("the window's omissions = %+v; want its own draft alone", w.omitted)
 	}
 }
+
+// A member left out because it shares its head with a sibling that its head's check does not free
+// is refused only where the sibling's final verdict is Held. The replay can turn a hold that admit
+// saw into Not judged, and a later pass that reads the sibling's fact can then admit the member.
+func TestASharedHeadRefusesOnlyWhereTheSiblingsFinalVerdictHoldsIt(t *testing.T) {
+	t.Parallel()
+	const shared = "it shares its head with #2, which its head's check does not free"
+	for _, tc := range []struct {
+		name    string
+		final   VerdictKind
+		refused bool
+	}{
+		{"the replay turned the hold Not judged", NotJudged, false},
+		{"the hold stands", Held, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", Bot: &BotFacts{}, PullRequests: []PullRequest{
+				{Number: 1, Head: "h", HeadRef: "b1", BaseRef: "main", StackKnown: true},
+				{Number: 2, Head: "h", HeadRef: "b2", BaseRef: "main", StackKnown: true},
+			}}
+			w := newWindow(s)
+			w.omitShared(headJudgement{head: "h", members: []int{0, 1}, judged: []judgement{{kind: Free}, {kind: Held}}}, 1)
+			verdicts := []HeadVerdict{{Head: "h", PullRequests: []PullRequestVerdict{
+				{Number: 1, Kind: Free},
+				{Number: 2, Kind: tc.final, Line: "#2 is not free"},
+			}}}
+			rows := w.unadmitted(verdicts, nil)
+			want := Unadmitted{Number: 1, Head: "h", Kind: Free, Reason: shared, Refused: tc.refused}
+			if len(rows) != 2 || rows[0] != want {
+				t.Fatalf("unadmitted = %+v; want first %+v", rows, want)
+			}
+		})
+	}
+}
