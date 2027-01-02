@@ -601,7 +601,7 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 			started <- struct{}{}
 			reply := replyWait()
 			<-reply.Done()
-			if write.Err() != nil {
+			if errors.Is(context.Cause(reply), errTotalsReplyBound) && write.Err() != nil {
 				return runtime.LaunchTotals{}, errors.New("the write's context ended with the wait for the answer")
 			}
 			return runtime.LaunchTotals{}, context.Cause(reply)
