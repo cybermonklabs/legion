@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_tagged_test", "go_test")
+
+# gazelle:build_tags testhooks,editorengine
+
+go_test(
+    name = "inboxspeed_test",
+    size = "medium",  # keep
+    srcs = ["inbox_speed_test.go"],
+    services = ["postgres_dispatch"],  # keep
+    tags = ["resources:memory:6000"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/editorengine",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "inboxspeed_v8_test",
+    timeout = "long",
+    of = "inboxspeed_test",
+    tag = "editorengine",
+    tags = [
+        "cpu:4",
+        "resources:memory:6000",
+    ],
+)
