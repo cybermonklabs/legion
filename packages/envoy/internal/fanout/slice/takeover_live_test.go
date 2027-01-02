@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -22,6 +23,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+type secondAnswers struct {
+	jetstream.JetStream
+	asked *sync.Map
+}
+
+func (s secondAnswers) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if _, again := s.asked.LoadOrStore(name, true); !again {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+func TestASliceIsTakenWhereEachStoreAnswersOnlyTheSecondQuestion(t *testing.T) {
+	rig := newRig(t)
+	rig.begun()
+	stores := secondAnswers{JetStream: rig.js, asked: new(sync.Map)}
+	takeover := rig.takeover("first")
+	takeover.Log, takeover.Mailboxes = stores, stores
+	if _, err := Take(rig.ctx, Config{Slice: rig.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, takeover); err != nil {
+		t.Fatalf("the slice isn't taken: %v", err)
+	}
+	for _, name := range []string{"KV_" + native.FanoutBucket, bus.Stream, native.MailboxStream} {
+		if _, asked := stores.asked.Load(name); !asked {
+			t.Errorf("the start did not ask for the state of %s", name)
+		}
+	}
+}
 
 func TestANewOwnerReadsEachRowsNewestCopyOnceBeforeItsFirstWrite(t *testing.T) {
 	rig := newRig(t)

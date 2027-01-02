@@ -28,22 +28,34 @@ type Pass struct {
 	indexes []bus.StreamInfo
 }
 
-// Begin asks the leader which sessions have a record of replaced names, so that a Pass reads none that is missing.
+// Begin asks the leader which sessions have a record of replaced names, so that a Pass reads none that is missing. It
+// takes no state from before the highest one that the process has seen of the same store: after a broken link a former
+// leader still answers for up to 20 seconds, and where the state and the names both come from there, End finds nothing
+// wrong with them. A store that gives lower numbers for 30 seconds has lost its end, and counts. No names at all look
+// like the answer to a question for the state alone, so they count only when the leader gives none twice.
 func (s *Store) Begin(ctx context.Context) (*Pass, error) {
 	p := &Pass{s: s, connection: s.connection(), replaced: make(map[string]bool)}
+	highest := s.highestInfo(recordsStream)
 	var err error
 	if p.before, err = s.recordsInfo(ctx); err != nil {
 		return nil, err
 	}
+	if highest.ID != "" {
+		if err := sameStore(highest, p.before); err != nil {
+			return nil, err
+		}
+	}
 	prefix := recordsSubject + "replaced."
-	subjects, names, err := bus.ListSubjectsInfo(ctx, s.api, recordsStream, prefix+"*")
-	if err != nil {
-		return nil, err
+	for asked := 0; asked < 2 && len(p.replaced) == 0; asked++ {
+		subjects, names, err := bus.ListSubjectsInfo(ctx, s.api, recordsStream, prefix+"*")
+		if err != nil {
+			return nil, err
+		}
+		for _, subject := range subjects {
+			p.replaced[strings.TrimPrefix(subject, prefix)] = true
+		}
+		p.names = names
 	}
-	for _, subject := range subjects {
-		p.replaced[strings.TrimPrefix(subject, prefix)] = true
-	}
-	p.names = names
 	return p, nil
 }
 

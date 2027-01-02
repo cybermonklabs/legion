@@ -486,7 +486,7 @@ func (s *Start) await(ctx context.Context, cfg Config, d Takeover, cause string)
 
 func (s *Start) awaitSettings(ctx context.Context, cfg Config, d Takeover) (storeInfo, error) {
 	for {
-		log, err := storeOf(ctx, d.Log, bus.Stream)
+		log, err := awaitStore(ctx, d.Log, bus.Stream)
 		if err != nil {
 			return storeInfo{}, err
 		}
@@ -626,6 +626,6 @@ func digestOf(known look.Known, m *route.Message) string {
 }
 
 func bucketID(ctx context.Context, d Takeover) (string, error) {
-	info, err := storeOf(ctx, d.Mailboxes, "KV_"+native.FanoutBucket)
+	info, err := awaitStore(ctx, d.Mailboxes, "KV_"+native.FanoutBucket)
 	return info.id, err
 }

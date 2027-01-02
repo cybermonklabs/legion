@@ -37,6 +37,8 @@ Memory is bounded by the look-ahead: the slice reads at most `Config.Window` log
 ## A takeover
 
 `Take` claims first, and only then reads the place, the rows and the marks.
+After a server's sudden end a store can get its new leader only once the slice has asked for the store's state, and nobody answers that question then.
+So a start asks again each second within the time of one request (`logread.AwaitInfo`), and a start that gets no answer names the store in its error.
 While the log's settings allow a removal other than by age, it waits, and the place says `settings`.
 What a former owner stores between a reading and the claim would stay hidden from the new one.
 A place, a mark or a mark's end of the former owner that lands after the claim is refused by the server.
@@ -56,7 +58,7 @@ A session that came back leads nowhere by its newest entry, so the comparison le
 A duty whose record cannot be read counts as one that has not compared them.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
-`Entries` reads the records of all its sessions in one pass (`stores.Pass`): it asks for the state of the session records once before and once after, and once for the sessions that replaced others.
+`Entries` reads the records of all its sessions in one pass (`stores.Pass`): it asks for the state of the session records once before and once after, and once for the sessions that replaced others, or twice where the first answer names none.
 Asked for after each record, those answers alone would hold up a slice of thousands of sessions for more than ten seconds, since the servers give them one at a time.
 Where the store or a connection changed on the way, the whole pass counts for nothing, and the slice reads again.
 A slice without a place starts where `look` says, and its place gets a new `began`.
@@ -127,6 +129,8 @@ A session for which nothing waits gets no mark.
 
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
 That list then gives `subagent_mail_before_list` before the first copy.
+The list at which the slice takes the start of a move gives none: the old way delivered the messages from before the move's number, and the start copies those from it on.
+A session that comes back later can name its move again, and that list gives the gap, since nothing copied what its subagents got in between.
 The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 

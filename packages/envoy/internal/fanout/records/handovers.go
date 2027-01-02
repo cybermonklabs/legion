@@ -23,15 +23,18 @@ import (
 // Handovers finds the handovers of the log that no record names. Session records that came back from a backup lack
 // the name of each session that was replaced since, and the comparison of the lists gives the names back only once
 // every slice has come far enough in the log. So a slice that starts before that looks for the handovers in the log.
-// One value serves all slices of a process, which share one pass over the log.
+// One value serves all slices of a process, which share one pass over the log, and the limit of their own passes.
 type Handovers struct {
+	reads chan struct{}
 	turn  chan struct{}
 	of    string
 	leads map[string][]string
 }
 
 // NewHandovers reads nothing.
-func NewHandovers() *Handovers { return &Handovers{turn: make(chan struct{}, 1)} }
+func NewHandovers() *Handovers {
+	return &Handovers{reads: make(chan struct{}, processReads), turn: make(chan struct{}, 1)}
+}
 
 // leading gives, for each session, the names whose handover leads to it and that its record can lack. A comparison whose
 // record cannot be read counts as one that is not done. One that is done gives a name back by the newest list of that

@@ -4,11 +4,14 @@ package slice
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -109,6 +112,98 @@ func TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail(t *testing.T
 			if len(gaps) != 1 || gaps[0].LastLostLogSeq != 0 || gaps[0].Since != uint64(note.StoredAt/1e6) {
 				t.Errorf("the gaps are %+v, want one without a number that counts from the first reply", gaps)
 			}
+		})
+	}
+}
+
+func TestAMoveTellsNoGapForItsSubagentsMail(t *testing.T) {
+	for _, row := range []struct {
+		name                 string
+		before, stops, again bool
+	}{
+		{name: "mail on both sides of the move's number", before: true},
+		{name: "mail after the move's number alone"},
+		{name: "a new owner before the row tells of the move", before: true, stops: true},
+		{name: "a new owner that reads the move again", before: true, again: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			parent := rig.name(0)
+			now := rig.identities(0, 0)
+			held := make(chan struct{}, 1)
+			run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+				if row.stops {
+					d.State = heldRows{State: rig.states, held: held, holds: func(_ string, row native.FanoutRow) bool { return row.FromChange == 2 }}
+				}
+			})
+			run.begin()
+			if row.before {
+				rig.publish(childOf(parent), "a reply that the old way delivers")
+			}
+			from := look.Known{LogID: now, Seq: rig.mail(rig.foreign(), "where the session moves")}
+			reply := rig.publish(childOf(parent), "a reply after the move's number")
+			rig.passed(reply)
+			if noted, _ := rig.row(parent); noted.SubagentBeforeList == nil {
+				t.Fatal("the place passed a reply from before the parent's list, and the row notes none")
+			}
+			rig.moved(parent, 2, from)
+			if row.stops {
+				testwait.Receive(t, "the held row of the move", held)
+				run.stop()
+				run = rig.served(rig.take("second"), nil)
+				run.begin()
+			}
+			testwait.Until(t, "the row that tells of the move", func() (native.FanoutRow, bool) {
+				row, _ := rig.row(parent)
+				return row, row.FromChange == 2
+			})
+			rig.passed(rig.moved(parent, 2, from, topic))
+			run.stop()
+			if row.again {
+				rig.putPlace(rig.placeAt(from.Seq))
+			}
+			rig.served(rig.take("last"), nil).begin()
+			live := rig.publish(childOf(parent), "a reply after the move")
+			rig.untilEntries(parent, jsonNumber(reply), jsonNumber(live))
+			if row, _ := rig.row(parent); row.SubagentBeforeList != nil {
+				t.Errorf("after the move the row still notes %+v", row.SubagentBeforeList)
+			}
+		})
+	}
+}
+
+func TestAListThatIsNoFirstOneTellsItsGapWithoutWaitingForMail(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run("moved_"+strconv.FormatBool(moved), func(t *testing.T) {
+			rig := newRig(t)
+			parent := rig.name(0)
+			from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "where the session moves")}
+			list := func() uint64 { return rig.list(parent) }
+			if moved {
+				list = func() uint64 { return rig.moved(parent, 2, from) }
+			}
+			run := rig.served(rig.take("first"), nil)
+			run.begin()
+			list()
+			before := rig.mail(parent, "before the absence")
+			rig.untilEntries(parent, jsonNumber(before))
+			rig.passed(before)
+			run.stop()
+			row, _ := rig.row(parent)
+			row.List.StoredAt = time.Now().Add(-73 * time.Hour).UnixNano()
+			rig.put(rig.rowKey(parent), row)
+			rig.keeping.Lock()
+			for i := range rig.stored {
+				rig.stored[i].Entry.StoredAt = row.List.StoredAt
+			}
+			rig.keeping.Unlock()
+			rig.served(rig.take("second"), nil).begin()
+			rig.passed(rig.publish(childOf(parent), "a reply while its agent is away"))
+			if noted, _ := rig.row(parent); noted.SubagentBeforeList == nil {
+				t.Fatal("the place passed a reply after the parent's list had ended, and the row notes none")
+			}
+			rig.passed(list())
+			rig.untilEntries(parent, jsonNumber(before), native.FanoutGapRowLost, native.FanoutGapSubagentMailBeforeList)
 		})
 	}
 }

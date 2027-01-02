@@ -40,6 +40,7 @@ go_test(
         "reads_live_test.go",
         "row_test.go",
         "rows_live_test.go",
+        "rows_test.go",
         "size_live_test.go",
         "state_live_test.go",
         "unanswered_live_test.go",

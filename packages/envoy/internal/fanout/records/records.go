@@ -26,6 +26,7 @@ import (
 const (
 	sessionReads = 16
 	passReads    = 64
+	processReads = 96
 )
 
 // State reads the places, the rows, the marks and the loss values; *state.State is one.
@@ -375,6 +376,12 @@ func (r *Reader) Entries(ctx context.Context, of int, logID string, place uint64
 			continue
 		}
 		gets.Go(func() error {
+			select {
+			case r.cfg.Handovers.reads <- struct{}{}:
+				defer func() { <-r.cfg.Handovers.reads }()
+			case <-at.Done():
+				return at.Err()
+			}
 			names, err := r.leads(at, pass, session, leading)
 			var failed []error
 			if err != nil {

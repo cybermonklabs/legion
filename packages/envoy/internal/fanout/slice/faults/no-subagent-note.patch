@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -459,7 +459,7 @@
- 		work.open++
+@@ -552,7 +552,7 @@
  		c.rowOwed(s, due{work: work})
+ 		c.send(s)
  	}
 -	for _, name := range verdict.BeforeList {
 +	for _, name := range verdict.BeforeList[len(verdict.BeforeList):] {

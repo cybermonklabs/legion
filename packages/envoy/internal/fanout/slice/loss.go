@@ -140,7 +140,7 @@ func readLosses(ctx context.Context, cfg Config, d Takeover) (*losses, error) {
 		return nil, err
 	}
 	for _, s := range []*lossOf{l.log, l.mailboxes} {
-		if now, err := s.leader.Info(ctx); err != nil {
+		if now, err := s.leader.AwaitInfo(ctx); err != nil {
 			return nil, err
 		} else if now.LogID != s.info.LogID {
 			return nil, ErrStoreChanged
@@ -165,7 +165,7 @@ func (l *losses) stands(s *lossOf) bool {
 
 func (s *lossOf) readInfo(ctx context.Context) error {
 	var err error
-	if s.info, err = s.leader.Info(ctx); err != nil {
+	if s.info, err = s.leader.AwaitInfo(ctx); err != nil {
 		return err
 	}
 	s.before = s.info.Config.Metadata[recoveryBefore]
