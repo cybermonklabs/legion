@@ -153,7 +153,7 @@ func meaningQueueArms(parameters SearchParameters, run core.MeaningVectorArms) [
 	var kinds, arms []*meaningVectorArmKind
 	switch run {
 	case core.MeaningVectorArmsOn:
-		kinds = searchMeaningVectorArms
+		kinds = meaningVectorArmKinds
 	case core.MeaningVectorArmsAll:
 		kinds = meaningVectorArmKinds
 	}

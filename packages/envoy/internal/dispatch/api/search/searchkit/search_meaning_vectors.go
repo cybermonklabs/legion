@@ -121,7 +121,7 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
 }
 
 func (s *Server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters SearchParameters) bool {
-	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) == core.MeaningVectorArmsAll &&
+	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) != core.MeaningVectorArmsOff &&
 		s.meaningVectorArmsFill(ctx, q, parameters.VectorArms) != core.FillNotDone
 }
 
