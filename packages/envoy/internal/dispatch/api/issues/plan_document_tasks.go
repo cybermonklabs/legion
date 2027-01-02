@@ -43,7 +43,7 @@ func (s *Server) readDocumentTasks(ctx context.Context, issue string, input core
 	if err != nil {
 		return input, err
 	}
-	tasks, err := planTasksOfDocument(issue, ref, blocks)
+	tasks, _, err := planTasksOfDocument(issue, ref, blocks)
 	if err != nil {
 		return input, err
 	}
@@ -58,8 +58,9 @@ func (s *Server) readDocumentTasks(ctx context.Context, issue string, input core
 // plan_task block under another one is a detail of that task, and no task of its own. A task that attests others and
 // names no role is a reviewer's where another task names a role. The refusal names every task that cannot run, up to
 // mostPlanDocumentReasons.
-func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) ([]report.PlanTaskInput, error) {
-	read := planDocumentReading{issue: issue, document: document, held: map[string]bool{}, parents: map[string]string{}, roles: map[string]map[string]string{}}
+func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) ([]report.PlanTaskInput, map[string]planRoleTyping, error) {
+	read := planDocumentReading{issue: issue, document: document, held: map[string]bool{}, parents: map[string]string{},
+		roles: map[string]map[string]string{}, typing: map[string]planRoleTyping{}}
 	for _, block := range blocks {
 		read.add(block)
 	}
@@ -79,9 +80,27 @@ func planTasksOfDocument(issue, document string, blocks []model.ArtifactBlock) (
 		if read.omitted != 0 {
 			read.reasons = append(read.reasons, fmt.Sprintf("This answer names the first %d reasons. It omits %d.", mostPlanDocumentReasons, read.omitted))
 		}
-		return nil, core.Errorf(apicode.PlanInput, "%s", strings.Join(read.reasons, " "))
+		return nil, nil, core.Errorf(apicode.PlanInput, "%s", strings.Join(read.reasons, " "))
 	}
-	return tasks, nil
+	return tasks, read.typing, nil
+}
+
+type planRoleTyping int
+
+const (
+	roleTypedByPlan planRoleTyping = iota
+	roleTypedByName
+	roleTypedByDeployment
+)
+
+func (typing planRoleTyping) admits(given, resolved string) bool {
+	switch typing {
+	case roleTypedByDeployment:
+		return true
+	case roleTypedByName:
+		return given == resolved || given == ""
+	}
+	return given == resolved
 }
 
 type planDocumentBlock struct {
@@ -97,6 +116,7 @@ type planDocumentReading struct {
 	parents  map[string]string
 	tasks    []planDocumentBlock
 	roles    map[string]map[string]string
+	typing   map[string]planRoleTyping
 	runnable bool
 	reasons  []string
 	omitted  int
@@ -215,13 +235,16 @@ func (d *planDocumentReading) task(block planDocumentBlock) report.PlanTaskInput
 func (d *planDocumentReading) defineRole(task *report.PlanTaskInput) {
 	kind, legion := legionRoleTypes[task.Role]
 	if legion {
-		task.Type = kind
+		task.Type, d.typing[task.ID] = kind, roleTypedByName
 		return
 	}
-	planned := d.roles[task.Role]
+	planned, declared := d.roles[task.Role]
 	task.Type = planned["type"]
-	if task.Role == "joiner" {
-		task.Type = "joining"
+	switch {
+	case task.Role == "joiner":
+		task.Type, d.typing[task.ID] = "joining", roleTypedByName
+	case !declared:
+		d.typing[task.ID] = roleTypedByDeployment
 	}
 	if task.Model == "" {
 		task.Model = planned["model"]
