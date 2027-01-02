@@ -44,10 +44,11 @@ import (
 
 type podWithADisk struct {
 	*fake.Runtime
-	pods      *sandbox.Runtime
-	cluster   *issueSandboxAPI
-	name, uid string
-	evictions chan reportRoundEviction
+	pods        *sandbox.Runtime
+	cluster     *issueSandboxAPI
+	name, uid   string
+	evictions   chan reportRoundEviction
+	launcherLog *syncBuffer
 }
 
 type reportRoundEviction struct {
@@ -369,7 +370,7 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 			t.Logf("the launchers wrote:\n%s", logs.String())
 		}
 	})
-	return podWithADisk{Runtime: rig.rt, pods: pods, cluster: cluster, name: pod.name, uid: pod.uid, evictions: evictions}
+	return podWithADisk{Runtime: rig.rt, pods: pods, cluster: cluster, name: pod.name, uid: pod.uid, evictions: evictions, launcherLog: logs}
 }
 
 func writeRoleFile(t *testing.T, file, content string) {
