@@ -72,16 +72,14 @@ type provenSessionsEvent struct {
 }
 
 func (p *provenSessionsRun) setting() error {
-	var projects struct {
-		Items []struct {
-			Key            string `json:"key"`
-			ProvenSessions bool   `json:"proven_sessions"`
-		} `json:"items"`
-	}
+	var projects wholeList[struct {
+		Key            string `json:"key"`
+		ProvenSessions bool   `json:"proven_sessions"`
+	}]
 	if err := p.personRead("/api/v2/projects?limit=200", &projects); err != nil {
 		return err
 	}
-	for _, project := range projects.Items {
+	for _, project := range projects {
 		if project.Key == p.cfg.Project {
 			p.say("GET /api/v2/projects lists %s with proven_sessions %t; Dispatch runs with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s", project.Key, project.ProvenSessions, p.cfg.Project)
 			if project.ProvenSessions != p.on {
@@ -133,7 +131,7 @@ func (p *provenSessionsRun) architectTodo() error {
 	if err != nil {
 		return err
 	}
-	status, answer := p.provenAs(p.architect.session, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
+	status, answer := p.provenAs(p.architect.session, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
 	p.say("the architect %s on a broker token of its session: PATCH %s status todo = %d %s", p.architect.session, child, status, answerNote(answer))
 	if status != http.StatusOK {
 		return fmt.Errorf("Dispatch refused the managing architect's todo on %s: %d %s", child, status, answerNote(answer))
@@ -187,7 +185,7 @@ func (p *provenSessionsRun) forgedArchitectTodo() error {
 		return err
 	}
 	return p.refusedTodo(child, "the forged architect "+p.forged+" on a broker token of its session", func() (int, []byte) {
-		return p.provenAs(p.forged, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
+		return p.provenAs(p.forged, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
 	})
 }
 
@@ -197,7 +195,7 @@ func (p *provenSessionsRun) namedArchitectTodo() error {
 		return err
 	}
 	return p.refusedTodo(child, "the shared token naming the architect "+p.architect.session, func() (int, []byte) {
-		return p.agent(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+		return p.agent(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
 			"status": "todo", "actor": map[string]string{"kind": "session", "id": p.architect.session},
 		})
 	})
@@ -216,7 +214,7 @@ func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []
 	var issue struct {
 		Status string `json:"status"`
 	}
-	if err := p.personRead("/api/v1/issues/"+child, &issue); err != nil {
+	if err := p.personRead("/api/v2/issues/"+child, &issue); err != nil {
 		return err
 	}
 	p.say("%s: PATCH %s status todo = %d %s; %s stands %s with %d events, %d before", who, child, status, answerNote(answer), child, issue.Status, len(after), len(before))
@@ -231,7 +229,7 @@ func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []
 }
 
 func (p *provenSessionsRun) child(title string) (string, error) {
-	status, answer := p.dispatchRequest(http.MethodPost, "/api/v1/issues", map[string]any{"project": p.cfg.Project, "title": title, "parent": p.key},
+	status, answer := p.dispatchRequest(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": p.cfg.Project, "title": title, "parent": p.key},
 		"X-Dispatch-User", "step-records")
 	var created struct {
 		Key    string `json:"key"`
@@ -245,8 +243,8 @@ func (p *provenSessionsRun) child(title string) (string, error) {
 }
 
 func (p *provenSessionsRun) events(key string) ([]provenSessionsEvent, error) {
-	var events []provenSessionsEvent
-	err := p.personRead("/api/v1/issues/"+key+"/events", &events)
+	var events wholeList[provenSessionsEvent]
+	err := p.personRead("/api/v2/issues/"+key+"/events", &events)
 	return events, err
 }
 

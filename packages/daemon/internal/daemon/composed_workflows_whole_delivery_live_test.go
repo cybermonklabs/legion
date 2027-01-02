@@ -334,7 +334,7 @@ func (f *composedOutside) documentOnlyDependency() composedWorker {
 	if !hasHandover(revision) {
 		f.t.Fatal("the original document is absent from the recorded default-branch commit")
 	}
-	status, answer := dispatchAnswerAs(f.t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/results",
+	status, answer := dispatchAnswerAs(f.t, f.board.base, http.MethodPost, "/api/v2/issues/"+source.Key+"/results",
 		map[string]any{
 			"check": "document", "verdict": "pass", "commit": revision,
 			"observed":         "handover.md is in the recorded default-branch Git tree",

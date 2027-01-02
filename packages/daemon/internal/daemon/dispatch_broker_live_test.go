@@ -150,7 +150,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
-	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
+	r.call(http.MethodGet, "/api/v2/me", true, nil, http.StatusOK, nil)
 	seed(r)
 	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s",
 		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP)
@@ -288,7 +288,7 @@ func (r *dispatchBrokerRig) setUp() {
 		"The issue every role write of the rig addresses.\n\n:::requirement{#r1}\nA role writes every kind with its own token.\n:::\n")
 	r.pDaemon = r.createIssue(rigP, "The daemon's own reads and writes on an issue of its project", "")
 	r.qIssue = r.createIssue(rigQ, "An issue of the other project", "")
-	r.call(http.MethodPost, "/api/v1/issues/"+r.pIssue+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+r.pIssue+"/artifacts", false, map[string]any{
 		"name": "verification.md", "actor": rigSetupActor,
 		"content": fmt.Sprintf("How %s is proved.\n\n:::check{#%s serves=\"dispatch://%s/spec#b-r1\" surface=\"api\" run=\"bash scripts/e2e/dispatch-broker.sh\" negative_control=\"A token of another session is refused 403 SESSION_SCOPE on an upload into the conversation of this role.\"}\nA role records a result with its own token.\n:::\n",
 			r.pIssue, rigCheck, r.pIssue),
@@ -304,14 +304,14 @@ func (r *dispatchBrokerRig) createProject(key, name string) {
 
 func (r *dispatchBrokerRig) createIssue(project, title, spec string) string {
 	r.t.Helper()
-	body := map[string]any{"project": project, "title": title, "actor": rigSetupActor}
+	body := map[string]any{"project": project, "title": title, "actor": rigSetupActor, "force": true}
 	if spec != "" {
 		body["spec"] = spec
 	}
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues", false, body, http.StatusCreated, &created)
+	r.call(http.MethodPost, "/api/v2/issues", false, body, http.StatusCreated, &created)
 	if created.Key == "" {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
 	}
@@ -370,11 +370,11 @@ func (r *dispatchBrokerRig) call(method, path string, person bool, body any, wan
 
 func (r *dispatchBrokerRig) askID(issue, question string) string {
 	r.t.Helper()
-	var asks []struct {
+	var asks wholeList[struct {
 		ID       string `json:"id"`
 		Question string `json:"question"`
-	}
-	r.call(http.MethodGet, "/api/v1/issues/"+issue+"/asks?state=all", false, nil, http.StatusOK, &asks)
+	}]
+	r.call(http.MethodGet, "/api/v2/issues/"+issue+"/asks?state=all&limit=200", false, nil, http.StatusOK, &asks)
 	for _, ask := range asks {
 		if strings.HasPrefix(ask.Question, question) {
 			return ask.ID
@@ -386,12 +386,12 @@ func (r *dispatchBrokerRig) askID(issue, question string) string {
 
 func (r *dispatchBrokerRig) artifacts(issue string) map[string]string {
 	r.t.Helper()
-	var listed []struct {
+	var listed wholeList[struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		Slug string `json:"slug"`
-	}
-	r.call(http.MethodGet, "/api/v1/issues/"+issue+"/artifacts", false, nil, http.StatusOK, &listed)
+	}]
+	r.call(http.MethodGet, "/api/v2/issues/"+issue+"/artifacts?limit=200", false, nil, http.StatusOK, &listed)
 	ids := map[string]string{}
 	for _, artifact := range listed {
 		ids[artifact.Name], ids[artifact.Slug] = artifact.ID, artifact.ID
@@ -404,7 +404,7 @@ func (r *dispatchBrokerRig) directMessage(session string) string {
 	var message struct {
 		ID string `json:"id"`
 	}
-	r.call(http.MethodPost, "/api/v1/agents/"+session+"/messages", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/agents/"+session+"/messages", true, map[string]any{
 		"body": "Send me a picture of what you see.", "delivery": "btw",
 	}, http.StatusCreated, &message)
 	if message.ID == "" {
@@ -427,7 +427,7 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
 	if message.ID == "" || len(message.Deliveries) != 1 {
@@ -437,12 +437,10 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	settled := fmt.Sprintf("attempt %d of message %s to role:%s to settle", attempt, message.ID, rigDaemonRole)
 	delivery := testwait.Until(r.t, settled, func() (rigDelivery, bool) {
 		var read struct {
-			Message struct {
-				Deliveries []rigDelivery `json:"deliveries"`
-			} `json:"message"`
+			Deliveries []rigDelivery `json:"deliveries"`
 		}
-		r.call(http.MethodGet, "/api/v1/messages/"+message.ID, true, nil, http.StatusOK, &read)
-		deliveries := read.Message.Deliveries
+		r.call(http.MethodGet, "/api/v2/messages/"+message.ID, true, nil, http.StatusOK, &read)
+		deliveries := read.Deliveries
 		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
 			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
 		}
@@ -461,7 +459,7 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/comments", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+issue+"/comments", true, map[string]any{
 		"body": "Which branch does this run stand on?", "mentions": []map[string]string{{"target": target}},
 	}, http.StatusCreated, &comment)
 	if comment.ID == "" || len(comment.Deliveries) != 1 || comment.Deliveries[0].Target != target {
@@ -471,12 +469,10 @@ func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
 	var deliveries []rigDelivery
 	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		var read struct {
-			Comment struct {
-				Deliveries []rigDelivery `json:"deliveries"`
-			} `json:"comment"`
+			Deliveries []rigDelivery `json:"deliveries"`
 		}
-		r.call(http.MethodGet, "/api/v1/comments/"+comment.ID, true, nil, http.StatusOK, &read)
-		deliveries = read.Comment.Deliveries
+		r.call(http.MethodGet, "/api/v2/comments/"+comment.ID, true, nil, http.StatusOK, &read)
+		deliveries = read.Deliveries
 		for _, delivery := range deliveries {
 			if delivery.Target != target || delivery.Attempt != attempt || delivery.State == "pending" {
 				continue
@@ -2084,7 +2080,7 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 		wakeAt: time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond),
 	}
 	for _, issue := range []string{refs.issue, refs.steps, refs.imported, refs.outside} {
-		r.call(http.MethodPatch, "/api/v1/issues/"+issue, true,
+		r.call(http.MethodPatch, "/api/v2/issues/"+issue, true,
 			map[string]any{"labels": []string{"legion"}, "status": "in_progress"}, http.StatusOK, nil)
 	}
 	for _, task := range []string{"wait", "mismatch", "release", "handback"} {
@@ -2122,13 +2118,13 @@ func (r *dispatchBrokerRig) daemonTaskFixtures(worker string) *daemonTaskRefs {
 			}},
 		},
 	})
-	r.call(http.MethodPatch, "/api/v1/issues/"+refs.delivery, true,
+	r.call(http.MethodPatch, "/api/v2/issues/"+refs.delivery, true,
 		map[string]any{"repo": rigDeliveryRepository}, http.StatusOK, nil)
-	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/artifacts", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/artifacts", false, map[string]any{
 		"actor": rigSetupActor, "name": "verification.md",
 		"content": ":::check{#delivered when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, http.StatusCreated, nil)
-	r.call(http.MethodPost, "/api/v1/issues/"+refs.delivery+"/results", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/issues/"+refs.delivery+"/results", true, map[string]any{
 		"check": "delivered", "commit": rigCommit, "verdict": "pass", "surface": "api",
 		"run": "bash scripts/e2e/dispatch-broker.sh", "observed": "The document is present on the default branch.",
 		"negative_control": "Removing the standing check result prevents verified close.",
@@ -2538,11 +2534,11 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
 		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
 	}, http.StatusOK, nil)
-	var projectEvents []struct {
+	var projectEvents pageRows[struct {
 		ID            int64 `json:"id"`
 		Type, Project string
-	}
-	r.call(http.MethodGet, "/api/v1/events/log?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
+	}]
+	r.call(http.MethodGet, "/api/v2/events?after=0&limit=1000", false, nil, http.StatusOK, &projectEvents)
 	var projectEvent int64
 	for _, event := range projectEvents {
 		if event.Type == "project.updated" && event.Project == rigP {
@@ -2552,10 +2548,10 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	if projectEvent == 0 {
 		t.Fatal("the privileged project patch left no project.updated event to read back")
 	}
-	var foreignEvents []struct {
+	var foreignEvents pageRows[struct {
 		ID int64 `json:"id"`
-	}
-	r.call(http.MethodGet, "/api/v1/issues/"+r.qIssue+"/events?after=0&limit=1", false, nil, http.StatusOK, &foreignEvents)
+	}]
+	r.call(http.MethodGet, "/api/v2/issues/"+r.qIssue+"/events?after=0&limit=1", false, nil, http.StatusOK, &foreignEvents)
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
@@ -2781,8 +2777,8 @@ const proxyClient = `# The tool run of TestTheProxyServesAToolRunWithOneTradeFor
 #
 # It reads its orders from input.json beside it and writes what it was answered to output.json
 # beside it. In order: one read of a file's version 1, whose bytes it hashes; one comment POST,
-# sent twice under one Idempotency-Key; then pages of GET /api/v1/issues?project=<project> and of
-# GET /api/v1/issues/<key>/events for each issue those pages list, over and over, until the
+# sent twice under one Idempotency-Key; then pages of GET /api/v2/issues?project=<project> and of
+# GET /api/v2/issues/<key>/events for each issue those pages list, over and over, until the
 # orders' seconds have passed since its start. It starts at most one request each pace seconds.
 # A request the socket fails is written with status 0 and its error, and is not sent again.
 import hashlib
@@ -2832,7 +2828,7 @@ def main():
         return answer.status, answer, data
 
     try:
-        status, answer, data = send("GET", "/api/v1/artifacts/%s/versions/1" % orders["artifact"])
+        status, answer, data = send("GET", "/api/v2/artifacts/%s/versions/1" % orders["artifact"])
         out["version"] = {
             "status": status,
             "bytes": len(data),
@@ -2843,7 +2839,7 @@ def main():
         for _ in range(2):
             status, answer, data = send(
                 "POST",
-                "/api/v1/issues/%s/comments" % orders["issue"],
+                "/api/v2/issues/%s/comments" % orders["issue"],
                 body=comment,
                 headers={"Content-Type": "application/json", "Idempotency-Key": orders["key"]},
             )
@@ -2858,24 +2854,24 @@ def main():
             while time.monotonic() < deadline:
                 status, _, data = send(
                     "GET",
-                    "/api/v1/issues?project=%s&limit=%d&offset=%d" % (orders["project"], orders["issue_page"], offset),
+                    "/api/v2/issues?project=%s&limit=%d&offset=%d" % (orders["project"], orders["issue_page"], offset),
                 )
                 if status != 200:
                     break
                 page = json.loads(data)
-                keys.extend(issue["key"] for issue in page["issues"])
-                offset += len(page["issues"])
-                if not page["issues"] or offset >= page["total"]:
+                keys.extend(issue["key"] for issue in page["items"])
+                offset += len(page["items"])
+                if not page["items"] or offset >= page["total"]:
                     break
             for key in keys:
                 after = 0
                 while time.monotonic() < deadline:
                     status, _, data = send(
-                        "GET", "/api/v1/issues/%s/events?after=%d&limit=%d" % (key, after, orders["event_page"])
+                        "GET", "/api/v2/issues/%s/events?after=%d&limit=%d" % (key, after, orders["event_page"])
                     )
                     if status != 200:
                         break
-                    events = json.loads(data)
+                    events = json.loads(data)["items"]
                     if events:
                         after = events[-1]["seq"]
                     if len(events) < orders["event_page"]:
@@ -2926,7 +2922,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	role := r.registeredRole("proxy")
 	env := r.environment(role, "")
 	for i := range 30 {
-		r.call(http.MethodPost, "/api/v1/issues", false, map[string]any{
+		r.call(http.MethodPost, "/api/v2/issues", false, map[string]any{
 			"project": rigP, "title": fmt.Sprintf("Issue %d of the pages the proxy's client reads", i+1),
 			"actor": rigSetupActor, "force": true,
 		}, http.StatusCreated, nil)
@@ -3033,10 +3029,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		}
 		posts[i] = fmt.Sprintf("%d with Idempotency-Replayed %s, comment %s", post.Status, replayed, post.ID)
 	}
-	var onIssue []struct {
+	var onIssue wholeList[struct {
 		Body string `json:"body"`
-	}
-	r.call(http.MethodGet, "/api/v1/issues/"+r.pIssue+"/comments", false, nil, http.StatusOK, &onIssue)
+	}]
+	r.call(http.MethodGet, "/api/v2/issues/"+r.pIssue+"/comments?limit=200", false, nil, http.StatusOK, &onIssue)
 	held := 0
 	for _, each := range onIssue {
 		if strings.TrimSpace(each.Body) == comment {
