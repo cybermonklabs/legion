@@ -16,8 +16,9 @@ const (
 	Public Document = "/api/v2/openapi"
 	// Internal is the document of GET /api/internal/openapi, which lists each /api/internal route.
 	Internal Document = "/api/internal/openapi"
-	// Unlisted marks an /api/v1 route. No document that the server serves lists /api/v1 routes, so
-	// the client compares such a route with none and sends it unchecked.
+	// Unlisted marks an /api/v1 route. The client's route check reads no document for it and sends
+	// it unchecked; the declaration test finds it in the /api/v1 document that a server of the same
+	// tree renders.
 	Unlisted Document = "unlisted"
 )
 
@@ -49,16 +50,19 @@ const (
 // holds the routes of INFRA-2946's route table, version 23, that take the place of Route, declared as
 // the step's alternative: one route, or more where the table gives the act to several; it is empty
 // when Route is already final. The client sends them only after a change moves the step to them.
-// Writes is true for a write. Condition says in words when the step runs, and is empty for a step
-// that always runs. BuiltFrom names the earlier read step whose answer builds this step's request;
-// when that answer changed since the first run, the step does not run and the command stops with
-// conflict.
+// Writes is true for a step whose method is not GET or HEAD, and only for such a step: the write
+// mode and the guards apply to it. Keyless marks a write step whose route takes no key (no
+// Idempotency-Key header), and the client sends none on it.
+// Condition says in words when the step runs, and is empty for a step that always runs. BuiltFrom
+// names the earlier read step whose answer builds this step's request; when that answer changed
+// since the first run, the step does not run and the command stops with conflict.
 type Step struct {
 	Name      string  `json:"name"`
 	Role      Role    `json:"role"`
 	Route     Route   `json:"route"`
 	Final     []Route `json:"final,omitempty"`
 	Writes    bool    `json:"writes"`
+	Keyless   bool    `json:"keyless,omitempty"`
 	Condition string  `json:"condition,omitempty"`
 	BuiltFrom string  `json:"built_from,omitempty"`
 }
@@ -86,13 +90,25 @@ type Operand struct {
 // the path implies, each value as JSON. Targets are the flags, written with their dashes, that send
 // a call of a path that several tools share to this tool, such as --session for the agent post of
 // comment create; they are empty for the one tool that takes a shared path's other calls. Examples
-// are whole command lines, each starting with dispatch and the path.
+// are whole command lines, each starting with dispatch and the path. Right is the right that this
+// path needs where it differs from its declaration's Right, such as RightNone for setting view of a
+// declaration whose other paths write settings, and empty where the declaration's Right holds.
 type Command struct {
 	Path     []string                   `json:"path"`
 	Operands []Operand                  `json:"operands,omitempty"`
 	Fixed    map[string]json.RawMessage `json:"fixed,omitempty"`
 	Targets  []string                   `json:"targets,omitempty"`
 	Examples []string                   `json:"examples"`
+	Right    string                     `json:"right,omitempty"`
+}
+
+// RightOf returns the right that the command needs: its own Right, or the declaration's Right when
+// the command names none.
+func (d Declaration) RightOf(c Command) string {
+	if c.Right != "" {
+		return c.Right
+	}
+	return d.Right
 }
 
 // Going is a tool's entry in the server's going catalogue. Excluded holds the reason that the

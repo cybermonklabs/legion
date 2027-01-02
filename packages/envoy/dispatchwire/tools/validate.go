@@ -8,8 +8,10 @@ import (
 
 // Validate returns each fault of a catalogue of declarations: no declaration at all, a tool with no
 // name or declared twice, a step with no name, role, method, path or document, a route in a document
-// that does not list its prefix, a declaration with no main step, a step built from no earlier step,
-// a guard of no step or with neither a server twin nor a notice, a missing or unknown right, a
+// that does not list its prefix, a step whose writes mark disagrees with its method, a keyless step
+// that is no write, a final route that pages by offset or sends next, a declaration with no main
+// step, a step built from no earlier step, a guard of no step or with neither a server twin nor a
+// notice, a missing or unknown right, a command right that is unknown or equal to its tool's, a
 // command path with no words or more than three, a path that two tools claim without disjoint
 // targets, an operand with no binding, an argument bound twice, and an example that is missing,
 // claimed twice, starts with another path or names none of its command's flag targets.
@@ -49,6 +51,9 @@ func Validate(decls []Declaration) []error {
 			key := strings.Join(cmd.Path, " ")
 			claims[key] = append(claims[key], claim{tool: name, targets: cmd.Targets})
 			errs = append(errs, validateBindings(where, cmd)...)
+			if cmd.Right != "" && (cmd.Right == decl.Right || !slices.Contains(Rights(), cmd.Right)) {
+				fault("%s: the command's right %q is none of %s other than the declaration's right %q", where, cmd.Right, strings.Join(Rights(), ", "), decl.Right)
+			}
 			if len(cmd.Examples) == 0 {
 				fault("%s: the command has no example", where)
 			}
@@ -109,8 +114,19 @@ func validateSteps(name string, decl Declaration) []error {
 			fault("%s: the role %q is neither %s nor %s", where, step.Role, Main, Support)
 		}
 		errs = append(errs, validateRoute(where, step.Route)...)
+		if write := step.Route.Method != "GET" && step.Route.Method != "HEAD"; step.Writes != write {
+			fault("%s: writes is %t, and a %s step is a write when and only when its method is not GET or HEAD", where, step.Writes, step.Route.Method)
+		}
+		if step.Keyless && !step.Writes {
+			fault("%s: keyless, and the step is no write", where)
+		}
 		for j, final := range step.Final {
 			errs = append(errs, validateRoute(fmt.Sprintf("%s final route %d", where, j+1), final)...)
+			for _, key := range final.QueryKeys {
+				if key == "offset" || key == "next" {
+					fault("%s final route %d: the query key %q; a final list takes limit and page_token and names next in its answer (INFRA-2946 R1.4)", where, j+1, key)
+				}
+			}
 		}
 		if step.BuiltFrom != "" && !seen[step.BuiltFrom] {
 			fault("%s: built from %q, which is no earlier step", where, step.BuiltFrom)

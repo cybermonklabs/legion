@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// valid returns a small catalogue that Validate accepts: two tools, one of which shares its path
-// with the other through a target flag, with a read step, a write step built from it and a guard.
 func valid() []Declaration {
 	return []Declaration{
 		{
@@ -58,7 +56,6 @@ func TestValidateAcceptsAValidCatalogue(t *testing.T) {
 	}
 }
 
-// Each case plants one fault in a copy of the valid catalogue. Validate must name it.
 func TestValidateNamesEachPlantedFault(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -74,10 +71,23 @@ func TestValidateNamesEachPlantedFault(t *testing.T) {
 		{"step with an unknown document", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = "/openapi"; return c }, "document"},
 		{"route in the wrong document", func(c []Declaration) []Declaration { c[2].Steps[0].Route.Document = Public; return c }, "document"},
 		{"unlisted route outside /api/v1", func(c []Declaration) []Declaration { c[0].Steps[0].Route.Document = Unlisted; return c }, "document"},
+		{"POST step not marked as a write", func(c []Declaration) []Declaration { c[1].Steps[0].Writes = false; return c }, "a POST step is a write"},
+		{"GET step marked as a write", func(c []Declaration) []Declaration { c[0].Steps[0].Writes = true; return c }, "a GET step is a write"},
+		{"keyless read step", func(c []Declaration) []Declaration { c[0].Steps[0].Keyless = true; return c }, "keyless"},
 		{"second final route with no path", func(c []Declaration) []Declaration {
 			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public}, {Method: "GET", Document: Public}}
 			return c
 		}, "final route 2"},
+		{"final list paged by offset", func(c []Declaration) []Declaration {
+			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"limit", "offset"}}}
+			return c
+		}, `query key "offset"`},
+		{"final list that sends next", func(c []Declaration) []Declaration {
+			c[0].Steps[0].Final = []Route{{Method: "GET", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"next"}}}
+			return c
+		}, `query key "next"`},
+		{"command right that is unknown", func(c []Declaration) []Declaration { c[1].Commands[0].Right = "admin"; return c }, "command's right"},
+		{"command right equal to the declaration's", func(c []Declaration) []Declaration { c[1].Commands[0].Right = c[1].Right; return c }, "command's right"},
 		{"step with no name", func(c []Declaration) []Declaration { c[0].Steps[1].Name = ""; return c }, "no name"},
 		{"step name twice", func(c []Declaration) []Declaration { c[0].Steps[1].Name = "read-issue"; return c }, "twice"},
 		{"step with no role", func(c []Declaration) []Declaration { c[0].Steps[0].Role = ""; return c }, "role"},
