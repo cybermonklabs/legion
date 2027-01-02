@@ -387,6 +387,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
+		var superseded *workflowstore.TaskTakeSuperseded
+		if errors.As(err, &superseded) {
+			return nil, false, core.Errorf(apicode.TaskTakeSuperseded, "%s", superseded.Reason)
+		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale

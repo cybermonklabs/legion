@@ -170,7 +170,8 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if opening, err := taskLaunchOpeningPull(workflow, attempt); opening != nil || err != nil {
 			return nil
 		}
-		if _, required := workflow.InheritedReviewPull(attempt); required {
+		assignment := workflow.ResolveReviewPullAssignment(attempt)
+		if assignment.RequiresInherited {
 			return nil
 		}
 		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
@@ -180,6 +181,10 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
+		if err != nil {
+			return err
+		}
+		requested, err = taskReviewLaunchRepository(requested, assignment.IssueRepository)
 		if err != nil {
 			return err
 		}

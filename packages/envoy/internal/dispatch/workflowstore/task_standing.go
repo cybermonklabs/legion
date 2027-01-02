@@ -211,11 +211,11 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 func (w *TaskWorkflow) TaskTakeRepository(task PlanTask) string {
 	if w.usesIssueRepository(task) && report.IsReviewTaskRole(task.Role, task.Type) {
 		if inputs, ready := w.CurrentInputs(task); ready {
-			if pull, required := w.inheritedReviewPull(inputs); required {
-				if pull == nil {
+			if assignment := w.resolveReviewPullAssignment(inputs); assignment.RequiresInherited {
+				if assignment.Inherited == nil {
 					return ""
 				}
-				return pull.Repository
+				return assignment.Inherited.Repository
 			}
 		}
 	}

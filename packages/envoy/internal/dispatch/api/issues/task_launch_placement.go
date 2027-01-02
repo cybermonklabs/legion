@@ -88,6 +88,16 @@ func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return strings.ToLower(requested), nil
 }
 
+func taskReviewLaunchRepository(requested, issueRepository string) (string, error) {
+	if issueRepository == "" {
+		return requested, nil
+	}
+	if !launchRepositoryMatches(requested, issueRepository, "", "") {
+		return "", core.ErrReportStale
+	}
+	return issueRepository, nil
+}
+
 func checkTaskCorrectionRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, repository string) error {
 	if corrected, requires := workflow.TaskCorrectionRepository(attempt); requires && !strings.EqualFold(repository, corrected) {
 		return core.ErrReportStale
@@ -189,8 +199,9 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	var inheritedReview *workflowstore.TaskPull
 	if assigned == nil {
-		pull, required := workflow.InheritedReviewPull(a)
-		if required {
+		assignment := workflow.ResolveReviewPullAssignment(a)
+		if assignment.RequiresInherited {
+			pull := assignment.Inherited
 			repositoryHint := requested
 			if input.PullRequest == 0 && workflow.Repository != nil && strings.EqualFold(requested, *workflow.Repository) {
 				repositoryHint = ""
@@ -201,6 +212,11 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 				return nil, core.ErrReportStale
 			}
 			inheritedReview, requested = pull, pull.Repository
+		} else {
+			requested, err = taskReviewLaunchRepository(requested, assignment.IssueRepository)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if capabilityRepository != "" && (assigned == nil && !launchRepositoryMatches(requested, capabilityRepository, "", "") ||

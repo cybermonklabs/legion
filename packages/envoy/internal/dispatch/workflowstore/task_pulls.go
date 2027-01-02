@@ -45,17 +45,28 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 	return w.reviewInputPull(review.Inputs, placement.Repository, placement.Revision, placement.PullRequest)
 }
 
+type ReviewPullAssignment struct {
+	Inherited         *TaskPull
+	RequiresInherited bool
+	IssueRepository   string
+}
+
 // InheritedReviewPull resolves a review that needs a pull outside the issue's repository.
 // The second return value is true even when the evidence cannot identify one current pull.
 func (w *TaskWorkflow) InheritedReviewPull(review *TaskAttempt) (*TaskPull, bool) {
-	if !w.usesIssueRepository(PlanTask(review.Definition)) ||
-		!report.IsReviewTaskRole(review.Definition.Role, review.Definition.Type) {
-		return nil, false
-	}
-	return w.inheritedReviewPull(review.Inputs)
+	assignment := w.ResolveReviewPullAssignment(review)
+	return assignment.Inherited, assignment.RequiresInherited
 }
 
-func (w *TaskWorkflow) inheritedReviewPull(inputs []AttemptInput) (*TaskPull, bool) {
+func (w *TaskWorkflow) ResolveReviewPullAssignment(review *TaskAttempt) ReviewPullAssignment {
+	if !w.usesIssueRepository(PlanTask(review.Definition)) ||
+		!report.IsReviewTaskRole(review.Definition.Role, review.Definition.Type) {
+		return ReviewPullAssignment{}
+	}
+	return w.resolveReviewPullAssignment(review.Inputs)
+}
+
+func (w *TaskWorkflow) resolveReviewPullAssignment(inputs []AttemptInput) ReviewPullAssignment {
 	foreign := slices.ContainsFunc(inputs, func(edge AttemptInput) bool {
 		source := w.Attempt(edge.Attempt)
 		if !edge.Attests || source == nil || !w.TaskForAttempt(source).ProducesWork() {
@@ -65,7 +76,21 @@ func (w *TaskWorkflow) inheritedReviewPull(inputs []AttemptInput) (*TaskPull, bo
 		return named != nil && (w.Repository == nil || !strings.EqualFold(named.Repository, *w.Repository))
 	})
 	if !foreign {
-		return nil, false
+		return ReviewPullAssignment{}
+	}
+	if w.Repository != nil {
+		// Keep repository-filtered placement when the review has verified work in the issue repository.
+		for i, edge := range inputs {
+			source := w.Attempt(edge.Attempt)
+			if !edge.Attests || source == nil {
+				continue
+			}
+			named := ResultPullRequest(source)
+			if named != nil && strings.EqualFold(named.Repository, *w.Repository) &&
+				w.reviewInputPull(inputs[i:i+1], *w.Repository, "", named.Number) != nil {
+				return ReviewPullAssignment{IssueRepository: *w.Repository}
+			}
+		}
 	}
 	pull := w.reviewInputPull(inputs, "", "", 0)
 	if pull != nil {
@@ -74,7 +99,7 @@ func (w *TaskWorkflow) inheritedReviewPull(inputs []AttemptInput) (*TaskPull, bo
 			pull = nil
 		}
 	}
-	return pull, true
+	return ReviewPullAssignment{Inherited: pull, RequiresInherited: true}
 }
 
 func (w *TaskWorkflow) reviewInputPull(inputs []AttemptInput, repository, revision string, hint int) *TaskPull {
