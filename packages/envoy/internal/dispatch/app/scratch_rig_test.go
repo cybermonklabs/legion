@@ -181,7 +181,12 @@ func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, erro
 
 func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
 	t.Helper()
-	server := httptest.NewServer(forms.operations)
+	return calledAs(t, "alice", forms.operations)
+}
+
+func calledAs(t *testing.T, person string, served http.Handler) (*http.Client, string) {
+	t.Helper()
+	server := httptest.NewServer(served)
 	testcleanup.Add(t, server.Close)
-	return &http.Client{Transport: signedIn{"alice"}}, server.URL
+	return &http.Client{Transport: signedIn{person}}, server.URL
 }

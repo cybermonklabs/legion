@@ -15,9 +15,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -46,7 +46,7 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 	set := routing.NewSet("scratch", routing.Policy{})
 	policy := routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindCollection, Key: "{name}",
-		Orders: []keyset.Order{{Name: "name", Columns: []keyset.Column{{SQL: "t.name"}}}},
+		Orders: resource.PagedBy(scratchhandlers.ByName(false)).Orders(),
 		Read:   routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	}
 	var bindings []routing.Binding
@@ -57,8 +57,7 @@ func TestAnOperationReadsThePageThatItsQueryNames(t *testing.T) {
 		})
 		bindings = append(bindings, routing.Bind(operation, func(_ context.Context, in *listedInput) (*listedOutput, error) {
 			output := &listedOutput{}
-			output.Body.Items, output.Body.Next = keyset.Sort(*in.Page(), []string{"ecru", "amber", "dun", "blue", "cyan"},
-				func(name string) keyset.Place { return keyset.Place{keyset.TextValue(name)} })
+			output.Body.Items, output.Body.Next = scratchhandlers.PageOfNames(*in.Page(), []string{"ecru", "amber", "dun", "blue", "cyan"})
 			return output, nil
 		}, scratchHooks))
 	}
@@ -118,7 +117,7 @@ type kitListInput struct {
 // policy is the answer to a request.
 func TestAListOfTheKitRefusesAsItsPolicySays(t *testing.T) {
 	t.Parallel()
-	paging := resource.PagedBy(keyset.Order{Name: "name", Fixed: true, Columns: []keyset.Column{{SQL: "t.name", Type: keyset.Text}}})
+	paging := resource.PagedBy(scratchhandlers.ByName(true))
 	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[kitListInput, listedOutput]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/kit-list", Description: "List the made-up numbers."},
 		Policy: routing.Policy{
@@ -137,7 +136,7 @@ func TestAListOfTheKitRefusesAsItsPolicySays(t *testing.T) {
 			return nil, err
 		}
 		output := &listedOutput{}
-		output.Body.Items, output.Body.Next = keyset.Sort(page.Page, slices.Clone(names), func(name string) keyset.Place { return keyset.Place{keyset.TextValue(name)} })
+		output.Body.Items, output.Body.Next = scratchhandlers.PageOfNames(page.Page, slices.Clone(names))
 		return output, nil
 	}, scratchHooks))))
 	ask := func(address string) *httptest.ResponseRecorder {
