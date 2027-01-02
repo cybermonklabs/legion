@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "projectcmd",
+    srcs = [
+        "add.go",
+        "architecture_source_list.go",
+        "architecture_sync.go",
+        "check_create.go",
+        "check_delete.go",
+        "check_update.go",
+        "handoff_record.go",
+        "inbox_view.go",
+        "limit_list.go",
+        "not_built.go",
+        "priority_list.go",
+        "project_create.go",
+        "project_list.go",
+        "project_update.go",
+        "setting_delete.go",
+        "setting_list.go",
+        "setting_set.go",
+        "setting_view.go",
+        "statement_create.go",
+        "statement_delete.go",
+        "statement_update.go",
+        "step_list.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/projectcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "projectcmd_test",
+    srcs = ["conformance_test.go"],
+    embed = [":projectcmd"],
+    deps = [
+        "//packages/envoy/clitest",
+        "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_rogpeppe_go_internal//testscript",
+    ],
+)
