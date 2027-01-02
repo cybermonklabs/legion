@@ -40,7 +40,7 @@ function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"
     case "held":
       return `the daemon holds it${reason === undefined ? "" : ` (${reason})`}`;
     case "awaiting_daemon":
-      return "the daemon has reported no start and no wait yet";
+      return "the daemon has reported no start, and Dispatch gives no reason for the wait";
   }
 }
 

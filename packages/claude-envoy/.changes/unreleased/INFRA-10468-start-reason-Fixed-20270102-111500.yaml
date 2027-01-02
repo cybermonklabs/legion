@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch read --issue` prints "has not started it: the daemon has reported no start, and Dispatch gives
+  no reason for the wait" where it printed "has not started it: the daemon has reported no start and no
+  wait yet".
+time: 2027-01-02T11:15:00Z
+custom:
+  Issue: INFRA-10468

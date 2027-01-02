@@ -84,9 +84,9 @@ describe("the line Legion of an issue's read", () => {
       "has not started it: the daemon holds it (tree_parked)",
     ],
     [
-      "nothing reported",
+      "a wait without a reason",
       read({ start_wait: "awaiting_daemon" }),
-      "has not started it: the daemon has reported no start and no wait yet",
+      "has not started it: the daemon has reported no start, and Dispatch gives no reason for the wait",
     ],
     [
       "a running issue",
