@@ -41,6 +41,49 @@ func EditorBlock(encoded json.RawMessage) (*pmdoc.Node, error) {
 	return blocks[0], nil
 }
 
+// EditorOffset is where a block stands in a text, in the JSON of the document editor's code.
+type EditorOffset struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+}
+
+// EditorOffsets is offsets, the places in markdown of blocks and of what stands in them, with the
+// attributes of each typed block. It refuses a place that markdown has not, and a typed block that
+// blocks do not hold.
+func EditorOffsets(markdown string, blocks []*pmdoc.Node, offsets []EditorOffset) ([]pmdoc.BlockOffset, error) {
+	typed := map[string]*pmdoc.Node{}
+	for _, block := range blocks {
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if pmdoc.IsTypedBlock(node.Type) {
+				typed[node.ID()] = node
+			}
+			return true
+		})
+	}
+	var placed []pmdoc.BlockOffset
+	for _, offset := range offsets {
+		from, to := offset.From, offset.To
+		if offset.ID == "" || from < 0 || to < from || to > len(markdown) || !startsCharacter(markdown, from) || !startsCharacter(markdown, to) {
+			return nil, fmt.Errorf("doctext: the %q named %q stands at %d to %d of %d bytes", offset.Type, offset.ID, from, to, len(markdown))
+		}
+		own := pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: from, To: to}
+		if pmdoc.IsTypedBlock(offset.Type) {
+			block := typed[offset.ID]
+			if block == nil || block.Type != offset.Type {
+				return nil, fmt.Errorf("doctext: a %q named %q is none of the blocks", offset.Type, offset.ID)
+			}
+			var err error
+			if own.Attributes, err = pmdoc.WrittenAttributes(block); err != nil {
+				return nil, err
+			}
+		}
+		placed = append(placed, own)
+	}
+	return placed, nil
+}
+
 type editorMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs"`

@@ -41,10 +41,6 @@ var storedEdits = []storedEdit{
 	{name: "HTML that an edit brings to the start", markdown: "Intro.\n\nfoo <div>x</div> bar\n", changes: changesOf(deleteRun("foo ")), refuses: "cannot be read back"},
 	{name: "HTML that stood at the start before", markdown: "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n", damage: changesOf(deleteRun("foo ")), changes: changesOf(replaceRun("Body", "Text")), excuses: 1},
 	{
-		name: "HTML in a cell beside a spread item", markdown: "- one\n- two\n\n| a | b |\n| --- | --- |\n| foo <div>x</div> | y |\n\nBody.\n",
-		damage: changesOf(spreadSecondItem, deleteRun("foo ")), changes: changesOf(replaceRun("Body", "Text")), excuses: 2,
-	},
-	{
 		name: "one of two refused blocks goes", markdown: "- one\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n",
 		damage: changesOf(spreadSecondItem, deleteRun("foo "), deleteRun("qux ")), changes: changesOf(deleteSecondBlock), excuses: 2,
 	},

@@ -390,6 +390,7 @@ type ErrInsertDoesNotFit struct {
 	pmdoc.OuterBlock
 	AheadRefused, OutsideRefused error
 	aheadRetry, outsideRetry     *placementRetry
+	aheadEdit, outsideEdit       *editorEdit
 	tried                        bool
 	StandsInside                 string
 }

@@ -108,7 +108,7 @@ func TestAReadingRecordPastTheReadersLimitsSaysNothing(t *testing.T) {
 		t.Fatalf("the reading of %q comes back as %+v, want it known", markdown, got)
 	}
 	nodes, cells := stored, stored
-	nodes.Nodes, cells.Cells = nodeGuard*MaxDocumentElements+1, maxTablePaddingCells+1
+	nodes.Nodes, cells.Cells = nodeGuard*MaxDocumentElements+1, MaxTablePaddingCells+1
 	for what, past := range map[string]ReadingRecord{"nodes": nodes, "cells": cells} {
 		if got := past.Of(markdown); got != (TextReading{}) {
 			t.Errorf("a stored reading with too many %s comes back as %+v, want none", what, got)

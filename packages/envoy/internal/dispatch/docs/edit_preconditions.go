@@ -52,6 +52,10 @@ var unquotedRemovals = map[string]unquotedRemoval{
 	"delete": {
 		removes: "a delete of block %q removes all that the block holds",
 		from: func(tree *batchTree, op model.EditOp) (string, bool) {
+			if tree.editor != nil {
+				deleted, _, _ := tree.editorStep()
+				return deleted.block, deleted.block != ""
+			}
 			target, err := resolveDelete(tree, op)
 			return target.block, err == nil && target.block != ""
 		},
@@ -72,6 +76,13 @@ var unquotedRemovals = map[string]unquotedRemoval{
 	"replace": {
 		removes: "a replace that rewrites block %q around its quote removes the attributes that the block has now",
 		from: func(tree *batchTree, op model.EditOp) (string, bool) {
+			if tree.editor != nil {
+				rewrites := tree.editorGuard().Rewrites
+				if rewrites == nil {
+					return "", false
+				}
+				return *rewrites, true
+			}
 			r, at, _, byMarker, err := findEditQuote(tree, op)
 			if err != nil {
 				return "", false
@@ -90,7 +101,7 @@ func fromNamedBlock(_ *batchTree, op model.EditOp) (string, bool) { return op.Bl
 func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator {
 	return func(tree *batchTree, op model.EditOp) error {
 		removal, can := unquotedRemovals[op.Op]
-		if !can {
+		if !can || tree.editorRefuses() {
 			return nil
 		}
 		block, removes := removal.from(tree, op)
@@ -568,6 +579,9 @@ func readBlockTokens(ids []string, tokens map[string]string) []model.EditBlockPr
 }
 
 func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []string, removed []int, rewritten []string, err error) {
+	if tree.editorRefuses() {
+		return nil, nil, nil, nil
+	}
 	into, inside, err := intoBlock(op)
 	switch {
 	case err != nil:
@@ -580,6 +594,14 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 	}
 	switch op.Op {
 	case "replace":
+		if tree.editor != nil {
+			guard := tree.editorGuard()
+			if guard.Rewrites != nil && *guard.Rewrites != "" {
+				rewritten = []string{*guard.Rewrites}
+			}
+			required, err = guard.quoted()
+			return required, nil, rewritten, err
+		}
 		r, at, _, byMarker, err := findEditQuote(tree, op)
 		if err != nil {
 			return nil, nil, nil, err
@@ -596,6 +618,14 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 		}
 		return required, nil, rewritten, nil
 	case "delete":
+		if tree.editor != nil {
+			guard := tree.editorGuard()
+			required = []string{op.Block}
+			if op.Block == "" {
+				required, err = guard.quoted()
+			}
+			return required, guard.Removes, nil, err
+		}
 		target, err := resolveDelete(tree, op)
 		if err != nil {
 			return nil, nil, nil, err
@@ -656,7 +686,9 @@ func anchoredPreconditionBlocks(tree *batchTree, op model.EditOp) (required []st
 			return nil, nil, err
 		}
 		required = append(required, op.Block)
-		if taken, err = tree.valid.BlockRemoval(op.Block, nil); err != nil {
+		if tree.editor != nil {
+			taken = tree.editorGuard().Removes
+		} else if taken, err = tree.valid.BlockRemoval(op.Block, nil); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -689,6 +721,9 @@ func anchoredPreconditionBlocks(tree *batchTree, op model.EditOp) (required []st
 }
 
 func quotePreconditionBlock(tree *batchTree, field, quote string, occurrence *int) ([]string, error) {
+	if tree.editor != nil {
+		return tree.editorGuard().quoted()
+	}
 	range_, _, _, err := quoteInOneTextblock(tree, field, quote, occurrence)
 	if err != nil {
 		return nil, err
@@ -697,7 +732,10 @@ func quotePreconditionBlock(tree *batchTree, field, quote string, occurrence *in
 }
 
 func rangePreconditionBlock(tree *batchTree, r pmdoc.Range) ([]string, error) {
-	blockID := tree.valid.BlockIDForRange(r)
+	return guardedQuote(tree.valid.BlockIDForRange(r))
+}
+
+func guardedQuote(blockID string) ([]string, error) {
 	if blockID == "" {
 		return nil, &ErrInvalidPrecondition{Reason: "document token is required for a quote spanning blocks"}
 	}

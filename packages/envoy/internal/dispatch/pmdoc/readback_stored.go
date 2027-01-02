@@ -24,11 +24,22 @@ func (s storedReading) misread() misread {
 // ReadWhole reads markdown, the text that doc was rendered as, and answers what it makes. The answer
 // says nothing where the text does not read back as doc.
 func ReadWhole(doc *Node, markdown string) TextReading {
-	read, err := readKept(doc, markdown, nil)
-	if err != nil || !readsAlike(asWritten(doc), read.Tree, skip{}) {
-		return TextReading{}
+	reading, _ := ReadWholeBy(goText{markdown: markdown}, doc, markdown)
+	return reading
+}
+
+// ReadWholeBy is ReadWhole by the reader of text. Its error is one that does not refuse markdown.
+func ReadWholeBy(text StoredText, doc *Node, markdown string) (TextReading, error) {
+	read, err := text.Read(markdown)
+	switch {
+	case errors.Is(err, ErrSchema):
+		return TextReading{}, nil
+	case err != nil:
+		return TextReading{}, err
+	case !readsAlike(asWritten(doc), read.Tree, skip{}):
+		return TextReading{}, nil
 	}
-	return read.reading
+	return read.reading, nil
 }
 
 // StoredText reads and writes the Markdown of stored documents for RefuseMisreadStoredBy. An error

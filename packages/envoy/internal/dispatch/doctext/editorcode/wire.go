@@ -113,18 +113,11 @@ type wireWriting struct {
 	Reason     string            `json:"reason"`
 	Markdown   string            `json:"markdown"`
 	Starts     []int             `json:"starts"`
-	Offsets    []wireBlockOffset `json:"offsets"`
+	Offsets    []doctext.EditorOffset `json:"offsets"`
 	Same       bool              `json:"same"`
 	Misread    string            `json:"misread"`
 	Unreadable string            `json:"unreadable"`
 	Counts     *wireCounts       `json:"counts"`
-}
-
-type wireBlockOffset struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
 }
 
 func encode(request wireRequest) ([]byte, error) {

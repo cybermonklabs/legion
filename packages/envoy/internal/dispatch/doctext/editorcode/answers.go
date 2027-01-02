@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -288,44 +287,6 @@ func (w wireWriting) writing(blocks []*pmdoc.Node) (doctext.Writing, error) {
 	if err := markdown.holdsStarts(w.Starts, len(blocks)); err != nil {
 		return writing, err
 	}
-	typed := typedBlocksOf(blocks)
-	for _, offset := range w.Offsets {
-		if offset.ID == "" || offset.From < 0 {
-			return writing, fmt.Errorf("a %q has no id or no place", offset.Type)
-		}
-		if err := markdown.holds(offset.From, offset.To); err != nil {
-			return writing, err
-		}
-		placed := pmdoc.BlockOffset{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
-		if pmdoc.IsTypedBlock(offset.Type) {
-			if placed.Attributes, err = typed.attributesOf(offset); err != nil {
-				return writing, err
-			}
-		}
-		writing.Offsets = append(writing.Offsets, placed)
-	}
-	return writing, nil
-}
-
-type typedBlocks map[string]*pmdoc.Node
-
-func typedBlocksOf(blocks []*pmdoc.Node) typedBlocks {
-	typed := typedBlocks{}
-	for _, block := range blocks {
-		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-			if pmdoc.IsTypedBlock(node.Type) {
-				typed[node.ID()] = node
-			}
-			return true
-		})
-	}
-	return typed
-}
-
-func (t typedBlocks) attributesOf(offset wireBlockOffset) ([]blockwire.BlockAttributeValue, error) {
-	block := t[offset.ID]
-	if block == nil || block.Type != offset.Type {
-		return nil, fmt.Errorf("a %q named %q is none of the blocks", offset.Type, offset.ID)
-	}
-	return pmdoc.WrittenAttributes(block)
+	writing.Offsets, err = doctext.EditorOffsets(w.Markdown, blocks, w.Offsets)
+	return writing, err
 }

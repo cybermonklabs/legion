@@ -97,8 +97,8 @@ type prevalidatedBatch struct {
 	asRead    []tableAnchorSnapshot
 }
 
-func (p *prevalidatedBatch) serves(start *pmdoc.Node) bool {
-	return p.schema == pmdoc.ServedSchema() && p.batch.beforeTree.EqualWithBlockIDs(start)
+func (p *prevalidatedBatch) serves(start *batchTree) bool {
+	return p.schema == pmdoc.ServedSchema() && p.batch.beforeTree.EqualWithBlockIDs(start.node) && p.batch.editor.writes(start.rendered)
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, start *batchTree, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {

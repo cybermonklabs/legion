@@ -42,7 +42,7 @@ func countsOf(budget *WriteBudget) textCounts {
 }
 
 func readingOf(schema Schema, markdown string, counts textCounts) TextReading {
-	if counts.nodes > nodeGuard*MaxDocumentElements || counts.cells > maxTablePaddingCells || strings.ContainsAny(markdown, "\x00\r") {
+	if counts.nodes > nodeGuard*MaxDocumentElements || counts.cells > MaxTablePaddingCells || strings.ContainsAny(markdown, "\x00\r") {
 		return TextReading{}
 	}
 	return TextReading{schema: schema, counts: counts, known: true}
@@ -81,6 +81,16 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 	with := *l
 	with.reading = reading
 	return &with
+}
+
+// WithoutReading is l without a reading of the text it was made with.
+func (l *Layout) WithoutReading() *Layout {
+	if l == nil {
+		return nil
+	}
+	without := *l
+	without.reading = TextReading{}
+	return &without
 }
 
 // ReadChanges reads the blocks of after that an edit of d changed, each with the next block on both
@@ -159,6 +169,12 @@ func laidOutOf(d *RenderedDocument) laidOut {
 type blockSpan struct{ first, end int }
 
 func (s blockSpan) empty() bool { return s.first == s.end }
+
+// ReadsAcrossBlocks reports whether the text of d can read otherwise than its blocks do one by one:
+// where d repeats a footnote's name, and where its text opens as front matter that it does not hold.
+func (d *RenderedDocument) ReadsAcrossBlocks() bool {
+	return d.Layout == nil || laidOutOf(d).readsAcrossBlocks()
+}
 
 func (d laidOut) readsAcrossBlocks() bool {
 	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || d.layout.sharesFootnoteKeys() {

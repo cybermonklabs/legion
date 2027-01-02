@@ -61,7 +61,8 @@ func unescapeCodeSpanPipes(span ast.Node, source []byte) {
 	}
 }
 
-const maxTablePaddingCells = 10_000
+// MaxTablePaddingCells is how many cells one text may make beside those that its tables write.
+const MaxTablePaddingCells = 10_000
 
 var ErrTablePadding = fmt.Errorf("%w: table padding", ErrSchema)
 
@@ -93,7 +94,7 @@ type WriteBudget struct {
 func (b *WriteBudget) ReadLinkDefinition() bool { return b.definitions }
 
 func NewWriteBudget() *WriteBudget {
-	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
+	return &WriteBudget{limit: MaxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
 }
 
 func readBackBudget() *WriteBudget {
