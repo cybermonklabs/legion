@@ -9,10 +9,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/projects/{key}/architecture-sources",
-	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:       routing.SightPath,
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/projects/{key}/architecture-sources",
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath, OnRequestPool: true,
 	Description: "A project's architecture sources, one per repository, in the order they were added; [] when it has none. The project's component model is every source's components together.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listProjectArchitectureSources(arg0, arg1)

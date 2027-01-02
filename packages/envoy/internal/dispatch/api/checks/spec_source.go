@@ -141,7 +141,7 @@ func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sources, err := querySpecSources(r.Context(), pool, `where project_key = $1 order by repo`, key)
+	sources, err := querySpecSources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 order by repo`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
