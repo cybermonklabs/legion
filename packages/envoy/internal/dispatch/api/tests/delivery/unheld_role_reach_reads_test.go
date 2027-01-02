@@ -312,3 +312,88 @@ func TestARoleDispatchDoesNotHoldReachesNeitherWayASendGoes(t *testing.T) {
 		})
 	}
 }
+
+// A project controller's role (legion-<project>-controller) of a project that Dispatch holds and whose settings name no Legion
+// daemon is kept for the role on every way a post can go, as every controller's role is: such a project gets no project-part check
+// (the spec's R3), so the token's project is the one whose key it spells (legion.ControllerProject). That project is still the one
+// the writer rule judges. Bob, a full member who owns the private PRIV, writes a message to, and mentions in a comment on TEST-1,
+// the controllers of TEST and of PRIV, neither of which names a daemon, through the listener's way, through the role service, and
+// through the role service with no listener: each post is queued by one keep for its role. Controls, on the same server: carol,
+// restricted and listed on TEST alone, does the same for the controller of PRIV, which she does not see, and bob for the
+// controller of ACME, a project Dispatch does not hold; each of their posts fails with the no-holder text and nothing is kept.
+func TestAControllerOfAProjectThatNamesNoDaemonIsKeptEitherWayASendGoes(t *testing.T) {
+	t.Parallel()
+	const ofTest, ofPrivate, ofNone = "legion-test-controller", "legion-priv-controller", "legion-acme-controller"
+	for _, row := range []struct {
+		name                  string
+		atService, noListener bool
+	}{
+		{name: "the listener's way"},
+		{name: "the role service", atService: true},
+		{name: "the role service, with no listener", atService: true, noListener: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.NewStoppedAgentListener(t)
+			listener.NotAnswering.Store(true)
+			sender := &toldRoleSender{}
+			options := testserver.TestServerOptions{EnvoyURL: listener.URL}
+			if row.noListener {
+				options.EnvoyURL = ""
+			}
+			if row.atService {
+				options.RoleSender, options.RolesAtService = sender, true
+			}
+			handler, database, deps := testserver.NewTestServer(t, options)
+			apitest.SeedRestrictedCarol(t, handler, database, deps)
+			stored := rolesend.Answer{Outcome: rolesend.Stored}
+			sender.tell(stored, stored, stored, stored)
+			kept := func(role string) int {
+				if !row.atService {
+					return len(apitest.RolePublishes(t, listener, role))
+				}
+				count := 0
+				for _, request := range sender.requests() {
+					if request.Role == role {
+						count++
+					}
+				}
+				return count
+			}
+			for _, send := range []struct {
+				name, role, writer string
+				keeps              bool
+			}{
+				{"bob's posts to the controller of TEST", ofTest, "bob", true},
+				{"bob's posts to the controller of PRIV, which he owns", ofPrivate, "bob", true},
+				{"control: carol's posts to the controller of PRIV, which she does not see", ofPrivate, apitest.RestrictedCarol, false},
+				{"control: bob's posts to the controller of ACME, a project Dispatch does not hold", ofNone, "bob", false},
+			} {
+				before := kept(send.role)
+				_, message := testserver.MessageRole(t, handler, database, "TEST-1", send.role, send.writer)
+				_, mention := testserver.MentionRole(t, handler, database, "TEST-1", send.role, send.writer)
+				took := kept(send.role) - before
+				refused := listenerwire.NoRoleHolderError(send.role)
+				for _, attempt := range []struct {
+					what, state       string
+					failure, envelope *string
+				}{
+					{"message", message.State, message.Error, message.EnvelopeID},
+					{"mention", mention.State, mention.Error, mention.EnvelopeID},
+				} {
+					switch {
+					case send.keeps && (attempt.state != model.DeliveryStateQueued || attempt.envelope == nil):
+						t.Errorf("%s: the %s of role:%s is %s (error %q), want it queued under its kept copy's envelope",
+							send.name, attempt.what, send.role, attempt.state, core.DerefForTest(attempt.failure))
+					case !send.keeps && (attempt.state != model.DeliveryStateFailed || core.DerefForTest(attempt.failure) != refused || attempt.envelope != nil):
+						t.Errorf("%s: the %s of role:%s is %s (error %q, envelope %q), want it failed %q with nothing kept",
+							send.name, attempt.what, send.role, attempt.state, core.DerefForTest(attempt.failure), core.DerefForTest(attempt.envelope), refused)
+					}
+				}
+				if want := map[bool]int{true: 2, false: 0}[send.keeps]; took != want {
+					t.Errorf("%s: %d posts were kept for role:%s, want %d", send.name, took, send.role, want)
+				}
+			}
+		})
+	}
+}
