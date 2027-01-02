@@ -295,12 +295,21 @@ func TestAHarnessEnrollmentProofServesOnlyItsClaimNonceAndRoute(t *testing.T) {
 		}
 		return p
 	}
+	otherScheme := "https://" + strings.TrimPrefix(ts.URL, "http://")
+	if strings.HasPrefix(ts.URL, "https://") {
+		otherScheme = "http://" + strings.TrimPrefix(ts.URL, "https://")
+	}
 	for _, c := range []struct{ name, proof string }{
 		{"another claim", sign(http.MethodPost, ts.URL+harnessPath("issue-4821-reviewer", nonce))},
 		{"another nonce, another connection's", sign(http.MethodPost, ts.URL+harnessPath(harnessClaim, newHarnessNonce(t)))},
 		{"another route", sign(http.MethodGet, ts.URL+"/v1/enrollments/self")},
 		{"another method", sign(http.MethodGet, ts.URL+path)},
 		{"another host", sign(http.MethodPost, "https://secrets.other.example"+path)},
+		// A pod or daemon configured with a broker URL that is not byte for byte the broker's
+		// public URL signs a target the broker must refuse.
+		{"the broker's host under another scheme", sign(http.MethodPost, otherScheme+path)},
+		{"the broker's URL with a trailing slash", sign(http.MethodPost, ts.URL+"/"+path)},
+		{"an in-cluster name of the broker", sign(http.MethodPost, "http://broker.example-ns.svc.cluster.local"+path)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			status, body := ts.askHarness(t, harnessAccount, path, c.proof)
