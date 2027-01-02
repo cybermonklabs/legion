@@ -123,7 +123,7 @@ Where neither sign-in serves the work, a person mints a personal token:
    The environment variables `DISPATCH_URL` and `DISPATCH_TOKEN` override the file's other fields,
    but a `dispatch.enabled: false` in the file keeps Dispatch off. The file's token goes only to
    the server written beside it, so a `DISPATCH_URL` naming another server needs `DISPATCH_TOKEN`
-   as well. An agent that reaches Dispatch at an address people cannot open, such as a Legion pod's
+   as well. An agent that reaches Dispatch at an address people cannot open, such as an
    in-cluster one, also needs `DISPATCH_PUBLIC_URL`, Dispatch's dashboard as people open it: every
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
    resolves. Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and

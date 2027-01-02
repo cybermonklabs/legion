@@ -111,8 +111,8 @@ every other request waits for its person exactly as it does today
 ([Concepts](/legion/broker/concepts/#the-model-judge)).
 
 On a machine, `agent-secrets-helper` holds each agent session's key and signs for it. In a
-container (a **box**) the container holds its own key, and in Kubernetes each Legion worker pod
-does; the request flow is the same. [Run an agent in a
+container (a **box**) the container holds its own key, in Kubernetes each pod does, and in a
+Legion actor each role does; the request flow is the same. [Run an agent in a
 container](/legion/broker/guides/run-an-agent-in-a-container/) shows a box's setup.
 
 ## The pieces
@@ -123,7 +123,7 @@ container](/legion/broker/guides/run-an-agent-in-a-container/) shows a box's set
 | `agent-secrets` | The command an agent runs to use a secret, the tool people and launchers use to log machines in and inspect sessions, the tool people list and revoke their machine logins and live grants with (`machine list`, `grant list`), and the tool that manages the secrets themselves, under whatever cloud credential the store's IAM lets write them. | Wherever agents run, and a person's own machine. |
 | `agent-secrets-helper` | A per-user daemon that holds each host agent session's key, enrolls it, and signs for it. | Each machine that runs agents directly. |
 | Dispatch | Shows people the requests waiting on them, each secret request linking to its page on the broker; takes a machine login's typed code and relays the person's decision; lists each person's live grants (those whose approver is the person or their group, and those of the sessions that act for them now) and relays the person's revokes; and answers the broker's judge with the issue a request's reason names and that issue's spec document. | Dispatch's server and web app. |
-| Legion | Enrolls every worker pod it runs on Kubernetes, so a phase worker can use `agent-secrets` like any other session. | Legion's daemon. |
+| Legion | Tells each role of an actor the broker's URL and the directory of the role's broker key, so a phase worker can use `agent-secrets` like any other session. | Legion's daemon. |
 
 ## How it fits with Legion and Dispatch
 
@@ -140,10 +140,10 @@ pod's request for a shared secret the broker reads the assignee of the issue the
 names; and the token exchange reads a person's project access. None of them reads anything that
 belongs to a person.
 
-[Legion](/legion/legion/) runs agents. When its Kubernetes runtime is configured with the broker,
-the Legion daemon logs itself in with its own Kubernetes ServiceAccount token, which no person
-approves, and enrolls every worker pod it starts, so each pod's agent gets only the grants of that
-pod. See [how Legion, Dispatch and the broker fit together](/legion/how-it-fits/).
+[Legion](/legion/legion/) runs agents. Under its actors runtime, the daemon tells each role of an
+actor the broker's URL and the directory that keeps the role's broker key, and the role's clients
+trade the actor token for the broker's audience, which the actor's launcher keeps fresh, at the
+broker's token exchange. See [how Legion, Dispatch and the broker fit together](/legion/how-it-fits/).
 
 ## Where to go next
 

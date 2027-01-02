@@ -35,13 +35,13 @@ The client reads only compact ID tokens as unverified email labels.
 It adds none of the internal-proof requirements to an outside issuer's ID token.
 
 A **launcher** is the program that enrolls sessions: `agent-secrets-helper`, a per-user daemon on
-a machine, for that machine's sessions, the Legion daemon for the pods it runs, or a Kubernetes
+a machine, for that machine's sessions, a service's launcher for the pods it runs, or a Kubernetes
 pod for itself. An enrollment has one of two kinds:
 
 | Kind | What it is | Who holds its key | Who enrolls it |
 | --- | --- | --- | --- |
 | `session` | An agent session on a machine a person logged in: running directly on the machine, or in a container on it (a **box**). | For a session on the machine, the machine's helper, in memory; for a box, the container, in `key.pem` under `AGENT_SECRETS_KEY_DIR`. | The machine's helper: when the session registers with `agent-secrets register`, or, for a box, when whoever starts the container runs `agent-secrets enroll --helper` ([run an agent in a container](/legion/broker/guides/run-an-agent-in-a-container/)). |
-| `pod` | A Kubernetes pod: a Legion worker pod, or one an operator launches by hand. | The pod, in its key directory. | The Legion daemon, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names or it is [a person's pod](#a-persons-pod) of a role namespace. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
+| `pod` | A Kubernetes pod: one a service's launcher runs, or one an operator launches by hand. | The pod, in its key directory. | A service's launcher, which proves the pod with a projected service-account token that the broker verifies against the issuer of `BROKER_K8S_OIDC_ISSUER` that the token names, one issuer for each cluster; or the pod itself, with `agent-secrets enroll --pod`, when its ServiceAccount is one `BROKER_SERVICE_LOGINS` names or it is [a person's pod](#a-persons-pod) of a role namespace. An enrollment's runtime id must be the pod UID of the token presented with it, which the broker verifies against that issuer and refuses otherwise, so a pod enrolling itself enrols the pod whose token it holds. While the broker cannot read the token's issuer, it answers `503 ISSUER_UNAVAILABLE` with `Retry-After`, which decides nothing about the pod, and the daemon tries the enrollment again once that wait has passed. |
 
 A machine holding a Google identity token enrols a `session` too: it trades that token at the
 broker's token exchange, which answers a Dispatch access token and the machine login that trade
@@ -280,8 +280,7 @@ renewing anything once it expires. It stays open for the UID of a pod on an olde
 whose `agent-secrets renew` never sends a token: such a pod renews as it did before, the broker
 logging each such renewal, until the release that requires the token. One window is left even for a
 current-image pod: a copied token used to renew before the pod's own first renewal with its token.
-That is seconds while the Legion daemon holds an approved machine login, but after a daemon restart
-its pods enroll only once a person approves the daemon's new login, and a pod that ends before it
+That is seconds while the pod's launcher holds a live login, but a pod that ends before it
 enrolls never renews with its token, so its UID stays open as an old-image pod's does. A grant lasts
 until its session ends, so a copy that keeps renewing keeps the grant one approval gave it.
 
@@ -349,8 +348,8 @@ grant no enrollment comes back for.
 Every `session` enrollment records an **operator**: the person whose machine it runs on. The
 operator is the person who approved the machine login that enrolled it, never a value the launcher
 chooses. A `pod` enrollment records the service account the pod's projected token proved. It
-records no operator when a service's login enrolled it, since the Legion daemon logs in as a
-service with its own Kubernetes token rather than as a person. [A person's pod](#a-persons-pod)
+records no operator when a service's login enrolled it, since a service logs in with its own
+Kubernetes token rather than as a person. [A person's pod](#a-persons-pod)
 records its person as its operator as well.
 
 ### A sign-in's renewal
@@ -627,7 +626,7 @@ A bound helper also confirms its enrollment in each signing reply, including the
 
 ## Machine login
 
-A launcher (a person's machine helper, or the Legion daemon) cannot enroll anything until the
+A launcher (a person's machine helper, or a service's launcher) cannot enroll anything until the
 broker has issued it a **launcher credential**: a credential bound to a key the launcher holds, never
 a token, which the launcher uses by signing with that key. A person's machine gets one when that
 person approves a **machine login**, an OAuth 2.0 device authorization grant (RFC 8628) on the
@@ -663,7 +662,7 @@ and the helper holding it drops it at its next refresh. A newer login of the sam
 retires the one it replaced: that login can no longer refresh or enroll a session, and the
 sessions it enrolled keep running.
 
-A service, such as the Legion daemon, logs in with its own projected Kubernetes ServiceAccount
+A service logs in with its own projected Kubernetes ServiceAccount
 token instead, and no person approves it: the broker verifies the token as it verifies a pod's,
 refuses one that lives longer than an hour from its issue, and issues the credential when the
 token's account is one `BROKER_SERVICE_LOGINS` names for that service and the token's issuer is
@@ -1036,7 +1035,7 @@ An owner may also be a service the broker is configured with. `BROKER_SERVICES` 
 service's name to the Kubernetes service accounts its pods run as, one entry per account, for
 example `legion-daemon=system:serviceaccount:legion:legion-worker`. A service's own sessions are the
 pods that a launcher logged in as that service enrolled, and whose projected token proved one of
-that service's accounts: the Legion daemon's worker pods, for `legion-daemon`. A launcher logs in
+that service's accounts. A launcher logs in
 as a service with its own token, for an account `BROKER_SERVICE_LOGINS` names; the pod's own token
 proving the pods' account is what makes a pod the service's. A launcher of a service that
 `BROKER_SERVICE_ENROLLERS` lists with another service, as `legion-daemon=legion-worker` lists
@@ -2233,7 +2232,7 @@ An approval given after the move lands on the session as it stands then, because
 the enrollment the request row names
 (`packages/envoy/internal/cipher/requests/machine_state.go`, `ApplyDecision`).
 That is how a grant follows a session to the next box it comes up on: a helper restarts, a machine is
-rebuilt, a person signs in on a second machine, a Legion pod is replaced.
+rebuilt, a person signs in on a second machine, a pod is replaced.
 Each move is in the audit record, one `enrollment.adopted` row naming both enrollments and how much
 moved, and one `grant.moved` row per grant, naming the grant, the enrollment holding it now and the
 one it came from.
@@ -2438,17 +2437,14 @@ grant a person has just taken back never waits on the session's next box
 A request is wider than its session: it belongs to the principal that made it, which the broker
 records on every enrollment when it is made, from what the enrolling box proved and, for a pod, the
 claim its launcher states (`enroll.go`, `ownerKey`).
-That owner is the person, for a box of theirs and for their sign-in on a machine; the Legion claim
-under the account the launcher's own login proved, for a pod the Legion daemon enrols, which states
-the role's claim token (`legion-<project>-<issue>-<role>`) for every generation and every
-replacement pod of the role; and the machine itself, by the subject its credential proved, for a
+That owner is the person, for a box of theirs and for their sign-in on a machine; the claim the
+launcher states, under the account the launcher's own login proved, for a pod whose launcher states
+one; and the machine itself, by the subject its credential proved, for a
 machine's own session.
-Every project's daemon logs in under an account of its own, as the service its
-`runtime.kubernetes.agent_secrets.launcher_service` names (`legion-daemon` where it names none), so
-a daemon whose pod states another project's claim token is another owner and takes nothing of that
+A launcher of another account that states the same claim is another owner and takes nothing of that
 claim's.
-A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
-pod, is its own slot's, so the claims of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it is its own slot's, so the slots of
+one pod read none of each other's requests.
 Any enrollment of the same owner can read a request (`agent-secrets status`). Status shows its
 session, reason, secret names and creation time. Cancelling with the current CLI also requires
 the same session when the caller has a session ID. A caller with no session ID on its enrollment
@@ -2524,12 +2520,10 @@ own role's, so a pod of one project's account can claim a name a shared account 
 project's role.
 It takes none of what that session holds, because a pair moves what a session holds only between
 the two accounts' pods one daemon launched (`enroll.go`, `adopt`).
-Two things bound this for Legion's pods: the daemon gives each role only its own name, and a name
-leaves the shared account once its role's pod has moved.
 Remove a pair once no live pod runs as the old account.
 
 A claim is asserted the same way: it rides in the enrollment's body, and it is the launcher's word,
-so a holder of the Legion daemon's login can state any claim of the daemon's service and take what a
+so a holder of a service launcher's login can state any claim of that service and take what a
 pod of that claim leaves, whether it enrols after that pod went dormant or runs when that pod ends.
 A pod enrolling itself states none, `400 INVALID_CLAIM`, because a claim it picked for itself
 would make it a sibling pod's owner, and neither does a pod under a service login a person

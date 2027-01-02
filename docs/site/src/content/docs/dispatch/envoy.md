@@ -73,9 +73,8 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-The daemon subscribes to this subject so it can recheck the affected value on demand, and passes each notice to the repository's cache, which fetches from GitHub on it.
+The daemon subscribes to this subject so it can recheck the affected value on demand.
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
-A repository cache then fetches when an issue pod names a tip it lacks, or one hour after its last fetch.
 
 An agent session receives `ci`, `stream`, `readiness`, `body` and `pr_workflow` topics only when its subscription names that kind in the kind position, the token after the repository.
 For example, `notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository events other than those kinds,
@@ -511,7 +510,7 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 its files, and `files`, a list of the first ten, each an object of the file's `id`, `name`,
 `mimetype` and `url_private`: the payload never holds a file's content or a token.
 
-An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
+An agent of Legion's own (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
 holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
 `SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
@@ -519,17 +518,15 @@ holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for th
 `SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
 session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
 older client asks the broker for the whole word, and the tool reports that nothing was posted.
-The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+The operator sets the variable under `runtime.actors.env`, as in
 `SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
 `runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
-`agent` and `--requesters` naming the service the daemon's pods prove, such as
-`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
-Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+`agent` and `--requesters` naming who may have it. Under the tmux runtime a
 pane's token acts for the person its box's exchange entry names and proves no service, so there
 the list names that person, which also admits that person's other sessions. Without that list, the
 broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
 empty or not an uppercase secret name (capital letters and digits joined by single underscores),
-the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own agents: a
 deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
 or leaves it unset there and names another Slack tool in its instructions. The app needs the
 `chat:write` bot scope and must be added to each channel it answers in. A request still waiting
@@ -1077,7 +1074,7 @@ read its subjects, does not capture the hand-off subject itself, as during a hub
 the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
-once the stream captures the subject again. Each Legion daemon with an `envoy_url` writes its agents to the registry, and its answering record every minute, under its `envoy_token_file` bearer or, with none and with `runtime: kubernetes` and an `exchange_audience`, its own secrets-broker token, which a listener other than an edge one takes for its own project's entries and record alone; a daemon with neither presents no credential, and every other session's broker token is refused. The record says the
+once the stream captures the subject again. Each Legion daemon with an `envoy_url` writes its agents to the registry, and its answering record every minute, under its `envoy_token_file` bearer or, with none and with `runtime: actors`, its own secrets-broker token, which a listener other than an edge one takes for its own project's entries and record alone; a daemon with neither presents no credential, and every other session's broker token is refused. The record says the
 daemon does not answer, as no daemon runs an answer loop, so the listener hands nothing off. A
 role is handed off to its newest session whether its issue has left the workflow or not. A
 message handed off raises

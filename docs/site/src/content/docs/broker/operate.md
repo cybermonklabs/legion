@@ -148,7 +148,7 @@ one of them cannot be read. Until it reads an issuer, it answers the tokens of t
 cannot read: the token names a key that the broker does not hold from its last good read of the
 issuer's key set, and the key set cannot be read now. A token whose key the broker holds still
 verifies. It reads a discovery document or a key set that failed again at most once in 5 seconds,
-however many tokens arrive. A 503 decides nothing about the token, so the Legion daemon and a
+however many tokens arrive. A 503 decides nothing about the token, so a service's launcher and a
 pod's renewer try again. At its start the broker logs one line for each issuer, saying whether it
 read it. After that it logs one line when it first answers a token of an issuer it had read
 `503 ISSUER_UNAVAILABLE`, and one line when an issuer it could not read, at its start or since,
@@ -944,8 +944,8 @@ that is neither a socket directory nor an IP address (`host=db:5432`; give the p
 A secret owned by a service rather than a person needs that service registered.
 `BROKER_SERVICES` lists each service with the Kubernetes service accounts its pods run as,
 whitespace-separated `name=<service account>` entries, for example
-`BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-worker` for the Legion daemon's
-worker pods. A service whose pods run as several accounts gets one entry for each, for example
+`BROKER_SERVICES=legion-daemon=system:serviceaccount:legion:legion-worker` for the pods of a
+service named `legion-daemon`. A service whose pods run as several accounts gets one entry for each, for example
 `legion-daemon=system:serviceaccount:legion:legion-worker legion-daemon=system:serviceaccount:legion:legion-controller`.
 An entry names no issuer: a pod of a listed account enrolls with a token of any issuer
 `BROKER_K8S_OIDC_ISSUER` names, so one entry serves the account's pods in every cluster.
@@ -1088,7 +1088,7 @@ and a refused declaration with a mismatched holder logs at WARN
 ([Health and logs](#health-and-logs)). That holder stays in the operator log, not the caller's
 `invalid_grant` response.
 
-A service's launcher, such as the Legion daemon, logs in with its own projected ServiceAccount
+A service's launcher logs in with its own projected ServiceAccount
 token, and no person approves it. `BROKER_SERVICE_LOGINS` lists which ServiceAccounts may log in
 as which service, whitespace-separated `<service>=<service account>[=<issuer name>[,<issuer
 name>…]]` entries, for example
@@ -1188,8 +1188,8 @@ such a registrar cannot call the route, so it registers nothing, and the boot lo
 set.
 
 The broker refuses an unlisted pair with `403 POD_REGISTRAR_NOT_LISTED`, which the Legion
-daemon retries. Configure either a legacy pair or a restricted entry before setting a daemon's
-`exchange_audience`.
+daemon retries. Configure either a legacy pair or a restricted entry before a daemon registers pod
+sessions.
 
 Use `BROKER_RESTRICTED_POD_SERVICES` when a worker account must enroll and register only through
 one daemon and one cluster issuer. Its entries are whitespace-separated `service=pod account=registrar
@@ -1432,28 +1432,18 @@ is the separate list of the callers that relay a person's decisions and read tok
 A registration may also name the thumbprint of the key that session's own role proves
 (`thumbprint`, 43 base64url characters, else `400 THUMBPRINT_INVALID`). The broker then admits a
 trade for that session only with a DPoP proof of that key, and refuses one proved with another
-`invalid_grant`, naming the session. The roles of one Legion issue pod read one exchange token and
-are registered for one pod, so this is what keeps one role from trading for another role's
-session; the Legion daemon names each role's key. A later write by the same registrar that names
+`invalid_grant`, naming the session. Where the roles of one pod read one exchange token and are
+registered for one pod, this is what keeps one role from trading for another role's session. A
+later write by the same registrar that names
 no key keeps the one the registration names, unless that registrar released the registration
 (below), and a registration that names none, as a session pod's is, admits any key of that pod.
-A Legion daemon's `exchange_audience` waits for three changes of plan E, and this release holds all
-three. In the daemon and its worker image, t-e-53 makes a role trade with its own key, and t-e-39
-has the daemon choose each Oh My Pi role's session id rather than take its agent's report. Before
-t-e-53, a role's own trade is refused. In this broker, t-e-41 (dispatch://INFRA-4424) is the
-registrar list above, and the session-name binding and the release below. Before t-e-41, any
-`BROKER_SERVICE_LOGINS` account can register a pod, its own daemon's among them, for another
-claim's session. So a deployment sets `exchange_audience` only once its daemon, the daemon's worker
-image and this broker run this release or a later one, and only once `BROKER_POD_REGISTRARS` is
-set. The daemon already holds each session id to the claim of its project that first recorded it
-(t-e-54) and registers no session another of its claims holds.
 
 A registration may also name its `generation` (0 or more, 0 when absent; a negative one is
 `400 GENERATION_INVALID`), the registrar's own order of its writes for that pod and session. The
 broker applies a registrar's write to a registration of its own that it has not released only when
 its generation is at least the registration's, and answers the registration as it stands after the
-write, its generation included when it is not 0. The Legion daemon sends a role's launch
-generation, so a write its old incarnation sent, which the broker commits only after the new
+write, its generation included when it is not 0. When a registrar sends a role's launch
+generation, a write its old incarnation sent, which the broker commits only after the new
 incarnation's, changes nothing and cannot put the old key back. A registrar that sends none, as a
 session watch does, writes 0 as before and is answered no generation, exactly as before. A write
 that takes a registration whole (below) is applied whatever its generation.
@@ -1501,13 +1491,11 @@ name bound to no registrar, the line is `broker: the token exchange refused a po
 session name bound to no daemon`, naming the principal, the pod, the session and the registrar
 that wrote the registration.
 
-The registrar is the daemon's login account, never its service, which every Legion daemon shares,
+The registrar is the daemon's login account, never its service, which several daemons can share,
 nor its pod, which a restart changes. So a daemon whose login ServiceAccount changes is a new
 registrar, and it cannot register the names its old account bound: the broker refuses it
 `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR` for each of them, for good, after the old account's
-registrations lapse or are released too. No route moves a binding to another account yet. Today's
-Legion daemon reads that `409` as permanent: it logs it and does not write that registration again
-for that role's process.
+registrations lapse or are released too. No route moves a binding to another account yet.
 
 A daemon releases the session names it registered at `POST /v1/oauth/exchange/pod-sessions/release`,
 with the same login as the registration route, which answers `401` for a token that does not verify,
@@ -1522,15 +1510,7 @@ what it registered, unless `BROKER_POD_OPERATORS` then maps its account to a per
 refuses that account `403 PERSON_ACCOUNT`, so a registrar that is to be mapped releases its
 registrations before it is mapped. A release is that account's, not the caller's pod's. So every pod
 of an account paired with itself can release every registration that account wrote, by session name
-alone (above). The Legion daemon calls this route from an operator's `legion claims release-names`
-when its `exchange_audience` is set: before it frees any of a claim's names, it sends the session
-ids among them in one call, tries it up to three times, a second and then two apart, and frees them
-only after a `200` whose `sessions` counts the distinct names it sent. Any other answer frees
-nothing: the daemon refuses the release `503`, which a run again can change, or `502` for a `4xx`
-other than `404`, `405` and `429`, which a run again answers the same. No try goes before the wait a
-`503`'s `Retry-After` asks for, read as at most a minute, has passed, and a try the release's bound
-leaves no room for is not sent. A daemon with no
-`exchange_audience` registers no pod session and makes no release call.
+alone (above).
 
 The body is `{"sessions": ["<name>", ...]}`. A list that is missing, `null` or empty, or that holds
 more than 4096 entries counted as sent, is `400 SESSIONS_INVALID`, and a body over 1 MiB is
@@ -1592,8 +1572,8 @@ while the broker rolls, or from a rollback.
 Rolling the broker back past the release that brought migration 0032 drops the binding without a
 word: an older broker reads no key or generation, so it admits a trade for a bound session proved
 with any key of that pod, and its route refuses a body naming `thumbprint` or `generation` with
-`400`, so the daemon's registrations fail. Unset `exchange_audience` in every Legion daemon before
-you roll the broker back past this release.
+`400`, so a daemon's registrations fail. Stop every daemon's registrations before you roll the
+broker back past this release.
 
 Rolling the broker back past the release that brought migrations 0038 and 0039 drops the
 session-name binding and the release without a word: an older broker reads neither the binding,
@@ -1601,8 +1581,8 @@ the registrar nor the release mark, so its exchange honours a released registrat
 registration of any registrar, and its route takes a registration from every account
 `BROKER_SERVICE_LOGINS` lists. The table
 `pod_session_registrars` stays, and an older broker neither reads nor writes it, so a roll forward
-finds each binding as it stood before the rollback. Unset `exchange_audience` in every Legion
-daemon before you roll the broker back past this release. In a roll either way, the binding holds
+finds each binding as it stood before the rollback. Stop every daemon's registrations before you
+roll the broker back past this release. In a roll either way, the binding holds
 only once no broker replica of an older build takes registrations, because such a replica's write
 neither checks the binding nor sets the registrar, and another daemon's write through it can
 extend a lapsed registration that the daemon a name is bound to wrote, which the newer replicas'
@@ -5700,26 +5680,25 @@ A pod enrollment is not required to renew with its projected token yet. The brok
 pod UID instead: every enrollment starts unmarked, its first renewal carrying the pod's token marks
 it, and once any enrollment naming a pod UID, live or ended, is marked, a renewal without the token
 from every enrollment naming that pod, whichever machine login made it, is refused
-`POD_TOKEN_REQUIRED`. A pod on a worker image whose `agent-secrets renew` sends the token
+`POD_TOKEN_REQUIRED`. A pod on an image whose `agent-secrets renew` sends the token
 (`--pod-token-file`) marks its UID on its first renewal, so the copied-token gap closes for every
 pod UID a current-image pod has renewed under. Until that first renewal a copied token is used
-without refusal: seconds, since the Legion daemon logs in with its own token at every start and
-enrolls a pod as soon as it is up. A pod that ends before it enrolls never renews with its token,
+without refusal: seconds, while the pod's launcher enrolls it as soon as it is up. A pod that ends before it enrolls never renews with its token,
 so its UID stays open as an old-image pod's does. A
 pod on an older image never marks its UID: it renews as before, each renewal logged as the first
 WARN line above, and the gap stays open for it until the release that requires the token. A pod
 UID names one pod for ever, so a mark refuses nothing of another pod, and it keeps refusing a copy
-between the pod's role generations and after the pod is gone.
+after the pod is gone.
 
 Every deploy order keeps every pod renewing: an older broker ignores the token a newer renewer
 sends, and this broker accepts a renewal without one from a pod no enrollment of which has sent
 one. That is liveness, not exposure. A grant lasts until its session ends, so a copy renewing an
 old-image pod's UID keeps the grant one approval gave it for as long as it renews. So, before or
-right after the broker deploys, replace every old-image issue pod: a new worker image does not
-replace a running issue pod, so list the pods' images to find them.
+right after the broker deploys, replace every pod on an old image: a new image does not replace a
+running pod, so list the pods' images to find them.
 
 ```sh
-kubectl get pods -n <namespace> -l legion.dev/issue \
+kubectl get pods -n <namespace> \
   -o custom-columns=POD:.metadata.name,UID:.metadata.uid,IMAGE:.spec.containers[*].image
 ```
 
@@ -5746,7 +5725,7 @@ where e.id = '<the line''s enrollment>'
 order by o.created_at;
 ```
 
-Whose login the line's enrollment came from is its `subject`. A Legion daemon logs in only with
+Whose login the line's enrollment came from is its `subject`. A service's daemon logs in only with
 its own ServiceAccount's token, so its login's `subject` is an account `BROKER_SERVICE_LOGINS`
 names for its service; a login whose `subject` is none, or an account the setting does not name,
 is never the daemon's. A login with no `subject` is one a person approved through a code: a
@@ -5781,14 +5760,11 @@ order by at;
 and compare `pod_uid` with the daemon's pod (`kubectl get pods -n <daemon namespace> -l <the
 daemon's labels> -o custom-columns=POD:.metadata.name,UID:.metadata.uid`). A login with a copy of
 the daemon's own token moves the daemon's credential to the copy's key, so it also turns the
-daemon's next call into a refusal and a fresh login of its own, logged by the daemon as
-`agent-secrets: the token login failed; retrying` or `logged in with the daemon's ServiceAccount
-token`; a run of those while nothing restarted the daemon is a copy fighting it. A copy of a token
+daemon's next call into a refusal and a fresh login of its own; a run of those while nothing
+restarted the daemon is a copy fighting it. A copy of a token
 bound to another pod, or to none, logs in under a credential of its own: a `credential_id` above
-whose logins name a pod that is not the daemon's. Replacing the line's pod makes the daemon revoke
-its enrollment as it lets the process go. If the pod is gone and the enrollment is still live (the
-daemon logs `supervise: agent-secrets: enrollment not revoked after every attempt; the lease ends
-it`, which a copy that keeps renewing never lets happen), or a copy holds a token for the
+whose logins name a pod that is not the daemon's. If the pod is gone and the enrollment is still
+live, or a copy holds a token for the
 daemon's account, end the login that made the enrollment at once: revoke it on Dispatch's
 machine-login page by its **Credential** (the first query's `credential_id`, **Approved by**
 reading `No one:` and the daemon's account), which ends every pod it enrolled, and revoke each
@@ -5829,9 +5805,7 @@ hold:
 
 - the broker has logged no `broker: pod enrollment renewed without its projected token` line for
   one full `BROKER_LEASE_SECONDS`.
-- the command above lists no issue pod on a worker image older than the one whose renewer sends
-  the token. An old-image issue pod between role generations holds no enrollment, so it counts as
-  0 and logs nothing, yet its next phase enrolls an unmarked row.
+- the command above lists no pod on an image older than the one whose renewer sends the token.
 
 That release refuses every pod renewal without a token, so it also removes what only the ratchet
 needs: the pod-UID lookup in `Renew` (`podTokenRatcheted`) and its partial index

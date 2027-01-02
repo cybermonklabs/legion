@@ -8,7 +8,7 @@ sidebar:
 A machine that runs agent sessions directly needs `agent-secrets-helper`, a per-user daemon that
 holds each session's key, and a **machine login**: a credential, approved by the machine's
 operator (the person whose agents it runs), that lets the helper enroll that operator's sessions.
-The Legion daemon logs itself in with its own Kubernetes ServiceAccount token instead, which no
+A service logs itself in with its own Kubernetes ServiceAccount token instead, which no
 person approves.
 
 This whole guide needs the broker to serve the device grant, which it does only while it is given
@@ -125,18 +125,18 @@ listed under **Live logins** on the same page, where you can
 shell on a logged-in machine, `agent-secrets machine list` lists your own machines' logins among
 them.
 
-A Legion daemon does not log in this way: it logs in with its own Kubernetes ServiceAccount token,
-which no person approves ([Concepts](/legion/broker/concepts/#machine-login)), so no daemon login
+A service does not log in this way: it logs in with its own Kubernetes ServiceAccount token,
+which no person approves ([Concepts](/legion/broker/concepts/#machine-login)), so no service login
 waits on this page. A pending login that names a service is one a broker opened before services
 logged in with their tokens; the page says no one can approve it, and you may deny it or let it
 expire. A pod acts for no person unless the broker's `BROKER_POD_OPERATORS` maps its account to a
 person, or it runs as the `agent-session` account, which no setting names, of a role namespace that
 `BROKER_PERSON_ROSTER_GROUPS` names, with an owner label naming a person that namespace's roster
-group lists. So a Legion worker pod's requests for your secrets come to you for approval. A pod
+group lists. So a service's pod's requests for your secrets come to you for approval. A pod
 that acts for you acts as you, on the terms of your dev box
-([Concepts](/legion/broker/concepts/#a-persons-pod)). When the broker binds `legion-daemon` to the
+([Concepts](/legion/broker/concepts/#a-persons-pod)). When the broker binds a service to the
 service accounts its pods run as (`BROKER_SERVICES`), each of its pods running as one of those
-accounts gets every secret `legion-daemon` owns at once, with no further approval
+accounts gets every secret that service owns at once, with no further approval
 ([Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret)).
 
 Back on the machine, `agent-secrets machine login` exits 0 and the helper logs

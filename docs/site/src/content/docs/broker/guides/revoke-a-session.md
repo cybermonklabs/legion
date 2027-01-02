@@ -218,13 +218,12 @@ session while the helper that renews it runs. (A machine's own session, enrolled
 its Google identity traded for, is the exception above: it renews only while that login is live.)
 A login
 can be ended, with every session it enrolled,
-at any time: for a machine that is lost, compromised or no longer used, or a Legion daemon whose pods
+at any time: for a machine that is lost, compromised or no longer used, or a service's daemon whose pods
 must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Live
 logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
 the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
-label named you when it logged in), and every service's login, such as the Legion daemon's,
-shown as `<service> on <host>` (`legion-daemon on <host>` for a daemon that sets no
-`launcher_service`), each with its **Credential** id, who approved it (`No one:`
+label named you when it logged in), and every service's login,
+shown as `<service> on <host>`, each with its **Credential** id, who approved it (`No one:`
 and the ServiceAccount that logged in, for a daemon's token login), when its login was issued and
 when it expires. The host is the name its machine reported, so two logins can share it; the
 credential id is the one every enrollment the login made names, and it tells them apart. A login
@@ -245,9 +244,8 @@ The broker refuses anyone else `NOT_APPROVER` too.
 The broker's operator [may end both for the person](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), for when Dispatch is away.
 Any signed-in full member may revoke a service's login.
 A revoked login stays revoked: the machine runs `agent-secrets machine login`
-again and its person approves the new code, while the Legion daemon logs in again with its own
-Kubernetes token, which no person approves, and enrolls the pods it launches from then on. A worker
-pod already running when its login was revoked stays without secrets until the daemon replaces it.
+again and its person approves the new code, while a service logs in again with its own
+Kubernetes token, which no person approves.
 A pod that acts for you logs in again with its own token, under a new credential, the next time it
 enrolls, so revoking its login does not keep it out; a person's pod of a role namespace stays out
 once the namespace's roster group no longer lists you. To keep a daemon from logging in again,
@@ -306,7 +304,7 @@ $ agent-secrets machine revoke a2df6d16-adc1-434e-b479-496defb3a5c8
 revoked a2df6d16-adc1-434e-b479-496defb3a5c8 at the broker AGENT_SECRETS_URL names
 ```
 
-The machine-login page lists the services' logins, the Legion daemon's, beside them, and revokes
+The machine-login page lists the services' logins beside them, and revokes
 them. This one a person approved before services logged in with their own Kubernetes token; a
 daemon's token login is listed the same way with `approved_by` empty and `subject` naming its
 ServiceAccount. `person` is null on both rows. Only a person's pod login, a token login of an
@@ -349,13 +347,10 @@ expired
 agent-secrets machine login-status: the broker refused the launcher credential (expired or revoked, or a proof it could not verify, such as clock skew or an AGENT_SECRETS_URL mismatch); run: agent-secrets machine login, and have a human approve it
 ```
 
-The Legion daemon finds out when it next enrolls or ends a pod: the broker refuses its credential
-`LAUNCHER_INVALID`, and the
-daemon logs in again with its Kubernetes token, under a new credential, unless its account is no
-longer in the broker's `BROKER_SERVICE_LOGINS`. The pods it had enrolled do not wait for that:
+A service's daemon finds out when it next enrolls or ends a pod: the broker refuses its credential
+`LAUNCHER_INVALID`. The pods it had enrolled do not wait for that:
 their sessions ended with the revoke, so their agents' `agent-secrets` calls are refused
-`PROOF_INVALID` from then on. The daemon does not enroll a running pod again: each stays without
-secrets until the daemon replaces it, and only the pods launched after its new login are enrolled.
+`PROOF_INVALID` from then on.
 
 Stopping the helper stops the machine from enrolling sessions until it starts again, but it ends
 none, and the helper resumes its login when it starts. A machine session lapses within
