@@ -103,7 +103,7 @@ var GateOpenAsksAtCut = GateArtifactsTerms + OpenApprovalAsksAtCutFor(gateDocume
 // GateSpecFacts reads, for the spec document of each gate issue, its id, the issue's spec digest and
 // whether the issue holds a settled criterion: the spec facts applyApprovals takes.
 var GateSpecFacts = GateArtifactsTerms + `
-	select d.id::text, ` + specquery.DigestSQL(`d.key`) + `, ` + specquery.SettledCriterionSQL(`d.key`) + `
+	select d.id::text, ` + specquery.FactSQL(`d.key`) + `
 	from gate_artifacts d where d.kind = 'doc' and d.is_primary
 `
 

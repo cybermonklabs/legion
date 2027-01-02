@@ -445,6 +445,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, gateKeys)+`) review)`,
 		`array(select row(request.*) from (`+bindFragment(openRequests, gateKeys)+`) request)`,
 		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, gateKeys)+`) version)`,
+		`array(select row(spec.*) from (`+bindFragment(inboxsql.GateSpecFacts, gateKeys)+`) spec)`,
 		`array(select row(i.key, i.labels) from issues i where i.key = any(`+keys+`) and cardinality(i.labels) > 0)`,
 	)
 	if asks {

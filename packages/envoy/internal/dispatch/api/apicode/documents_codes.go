@@ -158,6 +158,9 @@ var (
 
 var (
 	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The review would record another version of the document than the one the caller read. Read that version and review it.")
+	// SpecChanged refuses an approval of an issue's spec document that names the spec digest its
+	// caller read, where the issue's spec digest is no longer that one.
+	SpecChanged = both("SPEC_CHANGED", http.StatusConflict, "The spec changed since you opened it. Read it again, then approve.")
 )
 
 var SpecForm = both("SPEC_FORM", http.StatusConflict, "The document of an approval request or an approval breaks the form of The Spec; the answer lists the findings.")

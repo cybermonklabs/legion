@@ -250,7 +250,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps core.D
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return new(docs.Ledger).QueueReview(b, deps.Events, artifact, 1, "approved", docs.ReviewKindPlanReview,
-			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil, nil, func(model.ArtifactReview, model.Event) {})
+			model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil, nil, nil, func(model.ArtifactReview, model.Event) {})
 	}); err != nil {
 		t.Fatalf("record the plan review of the file: %v", err)
 	}

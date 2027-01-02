@@ -26,6 +26,7 @@ type AnswerAskInput struct {
 	ExpectedEditedAt json.RawMessage `json:"expected_edited_at" required:"true"`
 	ExpectedAnswerAt json.RawMessage `json:"expected_answer_at"`
 	Actor            *model.Actor    `json:"actor"`
+	SpecDigest       *string         `json:"spec_digest" description:"For an approval request, the spec digest of its issue that the person read, the approval read's spec_digest: an approval of the issue's spec document that names it is 409 SPEC_CHANGED, with nothing written, once the issue's spec changed."`
 }
 
 // Answer answers an ask on /api/v1.
@@ -84,7 +85,7 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 // AnswerOf is the answer that a request gives, or why its form is refused. Whether it is ApproveOnly is
 // the credential's to say.
 func AnswerOf(input AnswerAskInput) (asking.Answer, error) {
-	answer := asking.Answer{Selected: input.Selected}
+	answer := asking.Answer{Selected: input.Selected, SpecDigest: input.SpecDigest}
 	if input.Text != nil {
 		answer.Text = new(pmdoc.LineFeeds(*input.Text))
 		if length := text.Units16(*answer.Text); length > contracts.DispatchEventBodyMax {

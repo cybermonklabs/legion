@@ -59,6 +59,7 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"failedAttemptTimesSQL":        conversationkit.FailedAttemptTimesSQLForTest,
 		"inboxsql.GateReviews":         inboxsql.GateReviews, "inboxsql.GateVersions": inboxsql.GateVersions,
 		"inboxsql.GateOpenAsks": inboxsql.GateOpenAsks, "inboxsql.GateOpenAsksAtCut": inboxsql.GateOpenAsksAtCut,
+		"inboxsql.GateSpecFacts":    inboxsql.GateSpecFacts,
 		"itemBlockRowsQuery":        conversations.ItemBlockRowsQueryForTest,
 		"asks.ThreadPageStatements": asks.ThreadPageStatements[asks.StateAll],
 		"asks.SnapshotTime":         asks.SnapshotTime,

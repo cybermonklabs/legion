@@ -176,7 +176,7 @@ func KeepOpenedAsk(recovery core.RecoveryHandle[core.AskRecovery]) asking.KeepOp
 }
 
 func (s askServer) ReviewRequested(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor, specDigest *string,
 ) ([]*model.Event, error) {
 	state, reason, err := asking.ReviewOf(answer.Selected, answer.Text)
 	if err != nil {
@@ -186,7 +186,7 @@ func (s askServer) ReviewRequested(
 	if err != nil {
 		return nil, err
 	}
-	_, reviews, err := documentkit.Of(s.Server).QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID)
+	_, reviews, err := documentkit.Of(s.Server).QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID, specDigest)
 	return reviews, err
 }
 

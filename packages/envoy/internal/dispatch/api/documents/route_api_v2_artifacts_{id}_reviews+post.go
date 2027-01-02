@@ -21,7 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every " +
 			"document it named, each at the version it names. version is the version the caller read, a guard: a review " +
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
-			"written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
+			"written. spec_digest is the spec digest of the issue the caller read, the approval read's spec_digest: an " +
+			"approval of the issue's spec document that names another than the issue holds is 409 SPEC_CHANGED, with " +
+			"nothing written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
 			"its rule, changes_reason the " +
 			"text that a request for changes sends to the author; the form check does not refuse a request for " +
@@ -42,6 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ValuePastBoundRefusal, NoSettledVersionRefusal, reviewInvalidRefusal,
 			core.ReasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
+			{Condition: apicode.SpecChangedSinceRead, Code: apicode.SpecChanged},
 			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
 		}...)...),
 	}

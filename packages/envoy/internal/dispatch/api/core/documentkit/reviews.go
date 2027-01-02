@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
@@ -50,6 +51,11 @@ func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
 	return latest, true, nil
 }
 
+// QueueApprovalReviews queues the review of each document that document's review covers, the
+// documents of request where one is open. read is the spec digest of the issue that the caller
+// read, nil where it names none. An approval of the issue's spec document takes the issue's node
+// row, is refused with SPEC_CHANGED and nothing written where read names a digest the issue no
+// longer holds, and records read.
 func (s *Server) QueueApprovalReviews(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -61,6 +67,7 @@ func (s *Server) QueueApprovalReviews(
 	actor model.Actor,
 	reason *string,
 	askID *string,
+	read *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
 	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
 		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, core.HoldTerms(tx), request, document, state)
@@ -79,13 +86,24 @@ func (s *Server) QueueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
+		var specDigest *string
+		if state == "approved" && core.IsSpecDocument(reviewed) {
+			spec, err := core.TakeSpecFact(ctx, tx, *reviewed.IssueKey)
+			if err != nil {
+				return nil, nil, err
+			}
+			if read != nil && *read != spec.Digest {
+				return nil, nil, core.Errorf(apicode.SpecChanged, "The spec of %s changed since you opened it. Read it again, then approve.", *reviewed.IssueKey)
+			}
+			specDigest = read
+		}
 		if err := core.TaskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
 			return nil, nil, err
 		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.Deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
-				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
+				actor, reason, askID, specDigest, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
 		}); err != nil {

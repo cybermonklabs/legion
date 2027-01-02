@@ -28,6 +28,9 @@ type Answer struct {
 	Replaces *time.Time
 	// ApproveOnly says that the person's credential answers approval requests alone.
 	ApproveOnly bool
+	// SpecDigest is the spec digest of the issue that the person read, for an answer to an approval
+	// request, or nil where they name none.
+	SpecDigest *string
 }
 
 // Decline is a person's decline of an ask, with their trimmed note. Read is the version of the ask that
@@ -101,7 +104,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if ask.Kind != "approval" {
 			return nil
 		}
-		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
+		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who, answer.SpecDigest)
 		appended = append(appended, reviews...)
 		return err
 	})

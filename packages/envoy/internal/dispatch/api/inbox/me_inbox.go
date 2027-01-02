@@ -534,7 +534,7 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 	if len(records.Versions) == 0 {
 		return nil, nil
 	}
-	facts := core.ApprovalFacts{Reviews: map[string]model.ArtifactReview{}, Requests: map[string]core.OpenApprovalRequest{}}
+	facts := core.ApprovalFacts{Reviews: map[string]model.ArtifactReview{}, Requests: map[string]core.OpenApprovalRequest{}, Specs: map[string]core.SpecFact{}}
 	for _, record := range records.Reviews {
 		review, err := docs.ScanReview(record)
 		if err != nil {
@@ -548,6 +548,13 @@ func decodeInboxGates(records inbox.Gates) (map[string][]displaymodel.ApprovalGa
 			return nil, err
 		}
 		facts.Requests[artifactID] = request
+	}
+	for _, record := range records.Specs {
+		artifactID, spec, err := core.ScanSpecFact(record)
+		if err != nil {
+			return nil, err
+		}
+		facts.Specs[artifactID] = spec
 	}
 	inputs := map[string]*documentkit.GateInput{}
 	for _, record := range records.Versions {

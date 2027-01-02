@@ -79,6 +79,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AnswerMoved, Code: apicode.AskAnswerChanged},
 			apicode.Refusal{Condition: apicode.ApprovalAnsweredBefore, Code: apicode.AskApprovalReview},
 			apicode.Refusal{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
+			apicode.Refusal{Condition: apicode.SpecChangedSinceRead, Code: apicode.SpecChanged},
 			apicode.Refusal{Condition: apicode.ApprovalDeclined, Code: apicode.AskNotDeclinable},
 			apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.AskRevisionRequired},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},

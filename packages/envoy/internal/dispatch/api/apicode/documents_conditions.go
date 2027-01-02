@@ -80,6 +80,9 @@ var (
 	// ReviewedVersionMoved is a review naming the version its caller read, where the review would
 	// record another.
 	ReviewedVersionMoved = Condition{"reviewed version moved"}
+	// SpecChangedSinceRead is an approval of an issue's spec document naming the spec digest its
+	// caller read, where the issue holds another.
+	SpecChangedSinceRead = shared("spec changed since read", SpecChanged)
 )
 
 var (

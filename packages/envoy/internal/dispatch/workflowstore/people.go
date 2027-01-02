@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -70,13 +71,16 @@ type WorkflowStatus struct {
 	Role          *string               `json:"writer_role,omitempty"`
 }
 
-// WorkflowApproval identifies the current document revision and its standing review basis.
+// WorkflowApproval identifies the current document revision and its standing review basis. Current
+// is whether that review approves the document as it stands (specquery.ApprovalCurrent), for an
+// issue's spec document also against the issue's spec now.
 type WorkflowApproval struct {
 	Artifact      string                  `json:"artifact_id"`
 	LatestVersion int                     `json:"latest_version"`
 	Review        *model.ArtifactReview   `json:"review"`
 	Sequence      *int64                  `json:"sequence"`
 	Retired       bool                    `json:"retired"`
+	Current       bool                    `json:"current"`
 	Gates         []WorkflowPublishedGate `json:"gates" nullable:"false"`
 }
 
@@ -141,14 +145,15 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 		           select jsonb_agg(jsonb_build_object('step', g.step, 'holds', g.holds, 'published_at', p.published_at) order by g.step)
 		           from design_gates g left join design_gate_publications p on p.issue = g.issue
 		           where g.issue = $1 and g.artifact_id = a.id::text and g.step <> 'decisions'
-		       ), '[]'::jsonb)
+		       ), '[]'::jsonb),
+		       review.spec_digest, a.is_primary, `+specquery.FactSQL(`a.issue_key`)+`
 		from artifacts a
 		left join lateral (
 			select number from artifact_versions where artifact_id = a.id order by number desc limit 1
 		) v on true
 		left join lateral (
 			select id, artifact_id, version, state, kind, actor, reason, ask_id, created_at,
-			       event_seq, carries_version, content_sha256, content_sha256_source, parent_issue_key
+			       event_seq, carries_version, content_sha256, content_sha256_source, parent_issue_key, spec_digest
 			from artifact_reviews where artifact_id = a.id and `+reviewbasis.CurrentReviewAuthoritySQL+`
 			order by `+reviewbasis.ReviewOrder+` limit 1
 		) review on true
@@ -163,11 +168,17 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 	approvals := []WorkflowApproval{}
 	for rows.Next() {
 		var approval WorkflowApproval
-		if err := rows.Scan(&approval.Artifact, &approval.LatestVersion, &approval.Review, &approval.Sequence, &approval.Retired, &approval.Gates); err != nil {
+		var reviewed *string
+		var spec specquery.Fact
+		var held bool
+		if err := rows.Scan(&approval.Artifact, &approval.LatestVersion, &approval.Review, &approval.Sequence, &approval.Retired, &approval.Gates,
+			&reviewed, &held, &spec.Digest, &spec.SettledCriterion); err != nil {
 			return nil, fmt.Errorf("read approval basis of %s: %w", issue, err)
 		}
 		if approval.Review != nil {
 			approval.Review.Actor = WorkflowPublicActor(approval.Review.Actor)
+			approval.Review.SpecDigest = reviewed
+			approval.Current = specquery.ApprovalCurrent(*approval.Review, approval.LatestVersion, approval.Retired, spec, held)
 		}
 		approvals = append(approvals, approval)
 	}

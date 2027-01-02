@@ -68,9 +68,10 @@ func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 type createArtifactReviewInput struct {
-	Actor  *model.Actor `json:"actor"`
-	State  string       `json:"state" required:"true"`
-	Reason *string      `json:"reason"`
+	Actor      *model.Actor `json:"actor"`
+	State      string       `json:"state" required:"true"`
+	Reason     *string      `json:"reason"`
+	SpecDigest *string      `json:"spec_digest" description:"The spec digest of the document's issue that the caller read, the approval read's spec_digest: an approval of the issue's spec document that names it is 409 SPEC_CHANGED, with nothing written, once the issue's spec changed. An approval that names none reads as changed once the issue holds a settled criterion."`
 }
 
 func (s *Server) createArtifactReview(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +202,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		appended = append(appended, event)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := documentkit.Of(s.Server).QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	review, reviewEvents, err := documentkit.Of(s.Server).QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID, input.SpecDigest)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -587,7 +588,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	reviewEvent := new(model.Event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		return ledger.QueueReview(b, s.Deps.Events, artifact, input.Version, "approved", docs.ReviewKindPlanReview,
-			actor, nil, nil, func(written model.ArtifactReview, event model.Event) {
+			actor, nil, nil, nil, func(written model.ArtifactReview, event model.Event) {
 				review, *reviewEvent = written, event
 			})
 	}); err != nil {

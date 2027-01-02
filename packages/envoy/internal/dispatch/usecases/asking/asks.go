@@ -72,8 +72,8 @@ type Server interface {
 	Mention(ctx context.Context, tx store.Tx, ledger *docs.Ledger, write threads.Write, people []string, named *[]string) error
 
 	// ReviewRequested records the answer to an approval request as a review of each document
-	// that the request names.
-	ReviewRequested(ctx context.Context, tx store.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor) ([]*model.Event, error)
+	// that the request names, given for specDigest, the spec digest the person read, or nil.
+	ReviewRequested(ctx context.Context, tx store.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor, specDigest *string) ([]*model.Event, error)
 
 	// RestoreRefusal returns why a request to approve the documents may not open again with its
 	// issue, or "".

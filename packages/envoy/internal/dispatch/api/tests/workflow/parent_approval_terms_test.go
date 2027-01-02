@@ -160,7 +160,7 @@ func seedLegacyParentTermReview(t *testing.T, tree testserver.SpecFormTree, chil
 	actor := model.Actor{Kind: "session", ID: apitest.BrokerTestSession, Proven: true}
 	var review model.ArtifactReview
 	if err := ledger.PlanParentReview(ctx, tree.Deps.Events, artifact, version, parent, actor,
-		"Approved by the parent architect.", func(written model.ArtifactReview, _ model.Event) { review = written }); err != nil {
+		"Approved by the parent architect.", nil, func(written model.ArtifactReview, _ model.Event) { review = written }); err != nil {
 		t.Fatal(err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

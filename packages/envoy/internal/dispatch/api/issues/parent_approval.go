@@ -110,10 +110,11 @@ func unrecordedParentApproval(message string) parentApprovalResponse {
 }
 
 type parentApprovalDocument struct {
-	artifact model.Artifact
-	version  int
-	existing *model.ArtifactReview
-	reason   string
+	artifact   model.Artifact
+	version    int
+	existing   *model.ArtifactReview
+	reason     string
+	specDigest *string
 }
 
 func (d parentApprovalDocument) named() model.AskApprovalDocument {
@@ -219,6 +220,15 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 				continue
 			}
 			documents = append(documents, parentApprovalDocument{artifact: childDoc, version: target.version})
+			changed := func(model.ArtifactReview) bool { return false }
+			if core.IsSpecDocument(childDoc) {
+				spec, err := core.TakeSpecFact(ctx, tx, *childDoc.IssueKey)
+				if err != nil {
+					return parentJudgment{}, err
+				}
+				documents[len(documents)-1].specDigest = &spec.Digest
+				changed = func(review model.ArtifactReview) bool { return core.SpecChangedSince(review, spec) }
+			}
 			standing, err := readNewestDesignReview(ctx, tx, childDoc.ID)
 			if err != nil {
 				return parentJudgment{}, err
@@ -228,7 +238,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 				refused = documents[len(documents)-1]
 				break
 			}
-			if standing != nil && standing.Version == target.version {
+			if standing != nil && standing.Version == target.version && !changed(*standing) {
 				documents[len(documents)-1].existing = standing
 				continue
 			}
@@ -296,7 +306,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 			return parentApprovalResponse{}, "", err
 		}
 		response.created = true
-		if err := ledger.PlanParentReview(ctx, s.Deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
+		if err := ledger.PlanParentReview(ctx, s.Deps.Events, document.artifact, document.version, parent, actor, document.reason, document.specDigest, func(review model.ArtifactReview, _ model.Event) {
 			response.Reviews[i] = review
 		}); err != nil {
 			return parentApprovalResponse{}, "", err

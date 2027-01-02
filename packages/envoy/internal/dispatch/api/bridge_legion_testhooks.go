@@ -17,7 +17,7 @@ import (
 // names has a package of its own.
 
 var ServerQueueApprovalReviewsForTest = func(s *server, ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, request *model.AskApproval, document model.AskApprovalDocument, state string, actor model.Actor, reason *string, askID *string) (*model.ArtifactReview, []*model.Event, error) {
-	return documentkit.Of(s.Server).QueueApprovalReviews(ctx, tx, ledger, artifact, request, document, state, actor, reason, askID)
+	return documentkit.Of(s.Server).QueueApprovalReviews(ctx, tx, ledger, artifact, request, document, state, actor, reason, askID, nil)
 }
 
 var ServerReadLegionBoardForTest = (*server).ReadLegionBoard

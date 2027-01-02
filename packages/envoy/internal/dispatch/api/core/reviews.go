@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specquery"
@@ -107,31 +108,20 @@ type ApprovalFacts struct {
 	Specs    map[string]SpecFact             `json:"-" dispatch:"private"`
 }
 
-// SpecFact is what the approval of an issue's spec document is read against beside the document's
-// versions: the issue's spec digest now (specquery.DigestSQL) and whether the issue holds a settled
-// criterion (specquery.SettledCriterionSQL). ApprovalFacts.Specs holds one for each spec document
-// it reads, by the document's id, and none for any other document.
-type SpecFact struct {
-	Digest           string
-	SettledCriterion bool
-}
+// SpecFact is the issue's specquery.Fact that the approval of its spec document is read against.
+// ApprovalFacts.Specs holds one for each spec document it reads, by the document's id, and none for
+// any other document.
+type SpecFact = specquery.Fact
 
 // SpecChangedSince is whether the spec of an issue changed after review approved the issue's spec
-// document, spec being the issue's SpecFact now: the approval was given for another spec digest, or
-// it names none, as no approval before spec digests did, and the issue holds a settled criterion.
-// It is the one rule every reader of whether such an approval is current asks.
+// document, spec being the issue's SpecFact now (specquery.ChangedSince).
 func SpecChangedSince(review model.ArtifactReview, spec SpecFact) bool {
-	if review.SpecDigest == nil {
-		return spec.SettledCriterion
-	}
-	return *review.SpecDigest != spec.Digest
+	return specquery.ChangedSince(review.SpecDigest, spec)
 }
 
-// ApprovalCurrent is whether review approves the document as it stands: an approval of its latest
-// version, of a document not retired, whose spec, for an issue's spec document (held), has not
-// changed since (SpecChangedSince).
+// ApprovalCurrent is whether review approves the document as it stands (specquery.ApprovalCurrent).
 func ApprovalCurrent(review model.ArtifactReview, latest int, retired bool, spec SpecFact, held bool) bool {
-	return review.State == "approved" && review.Version == latest && !retired && !(held && SpecChangedSince(review, spec))
+	return specquery.ApprovalCurrent(review, latest, retired, spec, held)
 }
 
 func ApplyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *model.ArtifactApproval {
@@ -202,7 +192,7 @@ func QueueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 }
 
 // specFactsStatement reads the SpecFact of each spec document of $1, document ids.
-var specFactsStatement = `select a.id::text, ` + specquery.DigestSQL(`a.issue_key`) + `, ` + specquery.SettledCriterionSQL(`a.issue_key`) + `
+var specFactsStatement = `select a.id::text, ` + specquery.FactSQL(`a.issue_key`) + `
 	from artifacts a where a.id = any($1::uuid[]) and a.is_primary and a.issue_key is not null`
 
 // QueueApprovalFacts queues the reads of the facts ApplyApprovals takes, each statement taking keys:
@@ -233,14 +223,34 @@ func ScanSpecFacts(rows pgx.Rows, specs map[string]SpecFact) error {
 		return fmt.Errorf("load the spec facts of approvals: %w", err)
 	}
 	for rows.Next() {
-		var id string
-		var spec SpecFact
-		if err := rows.Scan(&id, &spec.Digest, &spec.SettledCriterion); err != nil {
-			return fmt.Errorf("read the spec facts of an approval: %w", err)
+		id, spec, err := ScanSpecFact(rows)
+		if err != nil {
+			return err
 		}
 		specs[id] = spec
 	}
 	return rows.Err()
+}
+
+// ScanSpecFact reads one row of a document id, its issue's spec digest and whether the issue holds
+// a settled criterion.
+func ScanSpecFact(row pgx.Row) (string, SpecFact, error) {
+	var id string
+	var spec SpecFact
+	if err := row.Scan(&id, &spec.Digest, &spec.SettledCriterion); err != nil {
+		return "", SpecFact{}, fmt.Errorf("read the spec facts of an approval: %w", err)
+	}
+	return id, spec, nil
+}
+
+// TakeSpecFact takes the node row of issue, which each write of the issue's spec digest holds, and
+// reads the issue's SpecFact under it, so no such write commits between the read and the caller's
+// commit.
+func TakeSpecFact(ctx context.Context, tx pgx.Tx, issue string) (SpecFact, error) {
+	if err := graphstore.TakeIssueNodes(ctx, tx, []string{issue}); err != nil {
+		return SpecFact{}, err
+	}
+	return specquery.ReadFact(ctx, tx, issue)
 }
 
 func ArtifactMetadata(ctx context.Context, q Queryer, id string) (model.Artifact, error) {
