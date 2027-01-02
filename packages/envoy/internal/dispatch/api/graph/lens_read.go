@@ -522,7 +522,7 @@ func scanRisks(rows pgx.Rows, err error, each func(lens, id string, risk riskRea
 // LensesOn is the id of each lens that stands on the node at address, of those that who sees, and the
 // address that the node names itself by.
 func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (ids []string, named string, err error) {
-	node, on, err := nodeLensesStandOn(ctx, q, who, address)
+	node, on, err := nodeLensesStandOn(ctx, q, who, address, apicode.NodeNotFound)
 	if err != nil {
 		return nil, "", err
 	}
@@ -537,8 +537,8 @@ func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address str
 	return ids, node.Ref, nil
 }
 
-func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (model.GraphNode, graphkit.StoredEnd, error) {
-	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
+func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string, missing apicode.Code) (model.GraphNode, graphkit.StoredEnd, error) {
+	notFound := core.Errorf(missing, "no node %q", address)
 	kind, id, ok := graphkit.DecodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) {
 		return model.GraphNode{}, graphkit.StoredEnd{}, notFound
@@ -559,7 +559,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	if kind, _, _ := graphkit.DecodeNodeAddress(address); wholeChain && kind != graphstore.KindLens {
 		return nodeLenses{}, notFound
 	}
-	node, on, err := nodeLensesStandOn(ctx, q, who, address)
+	node, on, err := nodeLensesStandOn(ctx, q, who, address, apicode.NotFound)
 	if err != nil {
 		return nodeLenses{}, err
 	}
