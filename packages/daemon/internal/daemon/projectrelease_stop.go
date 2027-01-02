@@ -738,6 +738,13 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 		if err != nil {
 			return false, "", err
 		}
+		if take.ReturnBasis != "" {
+			if architect, why := takenTaskWorkerIsArchitect(snapshot, slot); architect || why != "" {
+				unknown = cmp.Or(unknown, fmt.Sprintf("a return of task %s waits for Dispatch's answer, and the attempt Dispatch opens for it decides whether the task roster starts the architect",
+					slot.Key))
+			}
+			continue
+		}
 		if taskSlotTakes(slot, pending) {
 			architect, why := takenTaskWorkerIsArchitect(snapshot, slot)
 			unknown = cmp.Or(unknown, why)
