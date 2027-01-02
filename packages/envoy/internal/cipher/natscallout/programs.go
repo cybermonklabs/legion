@@ -25,7 +25,7 @@ import (
 // AgentAccounts are the accounts that agents' pods run as, with those of Google that such a pod gets a token
 // for. None of them signs in so: each agent of such a pod could, and would read and confirm the mail of one
 // program. The service does not start without one, nor with one that it cannot read, since a deployment that
-// forgot or misspelled them would let every agent's pod in. Nor does it start without Deps.Ended and Deps.Label.
+// forgot or misspelled them would let every agent's pod in. Nor does it start without Deps.SessionEnded and Deps.Label.
 type Programs struct {
 	GoogleProjects []string
 	AgentAccounts  []identity.Account
@@ -48,7 +48,7 @@ func (p *Programs) check(deps Deps) error {
 			return fmt.Errorf("natscallout: programs may sign in from the Google Cloud project %q, which is no project id", project)
 		}
 	}
-	if deps.Ended == nil || deps.Label == nil {
+	if deps.SessionEnded == nil || deps.Label == nil {
 		return errors.New("natscallout: programs may sign in, and the service cannot read both which pods have ended and the key of the labels: a program whose pod has ended could sign in, and nobody could end its connection")
 	}
 	return nil
@@ -88,7 +88,7 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
-	ended, unread := serviceEnded(ctx, deps, caller)
+	ended, unread := hasEnded(ctx, deps, deps.SessionEnded, caller)
 	if ended {
 		return Decision{}, refuse(labelServiceEnded, serviceEndedReason)
 	}

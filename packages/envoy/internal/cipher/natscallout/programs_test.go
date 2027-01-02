@@ -150,10 +150,10 @@ func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 		{"a server of the old set", inCluster(programAccount), func(deps *Deps, req *Request) { deps.NeedsLayout, req.ServerTags = false, []string{firstHoldTag} }, "no_account"},
 		{"a server with no step", inCluster(programAccount), func(deps *Deps, req *Request) { deps.NeedsLayout, req.ServerTags = false, nil }, "no_account"},
 		{"an ended pod or account", inCluster(programAccount), func(deps *Deps, _ *Request) {
-			deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
+			deps.SessionEnded = func(context.Context, string, string, time.Time) (bool, error) { return true, nil }
 		}, "service_ended"},
 		{"an end that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
-			deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return false, errors.New("no answer") }
+			deps.SessionEnded = func(context.Context, string, string, time.Time) (bool, error) { return false, errors.New("no answer") }
 		}, "login_database_unread"},
 		{"a label key that nobody can read", inCluster(programAccount), func(deps *Deps, _ *Request) {
 			deps.Label = func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }
@@ -186,7 +186,7 @@ func TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt(t *testing.T) {
 
 func withReaders(t testing.TB, deps Deps) Deps {
 	t.Helper()
-	deps.Ended = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
+	deps.SessionEnded = func(context.Context, string, string, time.Time) (bool, error) { return false, nil }
 	deps.Label = readLabel(newLabel(t, labelKey(1)))
 	return deps
 }
@@ -210,7 +210,7 @@ func TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne(t *testing.T) {
 		{"an account in another writing", named(inCluster("example-agents/agent-session")), `the account "example-agents/agent-session"`},
 		{"the address of a person", named(identity.Account{Kind: google.Kind, Address: "ada@example.com"}), `the account "ada@example.com"`},
 		{"the name of a project for its id", func(p *Programs, _ *Deps) { p.GoogleProjects = []string{"example-project", "Example Project"} }, `the Google Cloud project "Example Project"`},
-		{"nobody knows which pods have ended", func(_ *Programs, deps *Deps) { deps.Ended = nil }, "which pods have ended"},
+		{"nobody knows which pods have ended", func(_ *Programs, deps *Deps) { deps.SessionEnded = nil }, "which pods have ended"},
 		{"nobody has the key of the labels", func(_ *Programs, deps *Deps) { deps.Label = nil }, "the key of the labels"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

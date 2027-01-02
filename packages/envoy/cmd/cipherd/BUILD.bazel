@@ -216,6 +216,7 @@ _CONNECTION_CUT_LIVE_TESTS = [
 _ENDED_RIGHTS_LIVE_TESTS = [
     "TestARevokedRightIsCutWithinTenSeconds",
     "TestAReadThatHangsHoldsUpNoOtherService",
+    "TestTheReadsOfSessionsHoldUpNoService",
     "TestServicesThatSignInAtTheSameMomentAreAllLetIn",
     "TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName",
     "TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn",

@@ -1,14 +1,14 @@
 # nats-people-ends-read-alone: each service reads by itself whether its pod has ended, so many at once wait for a connection.
 # package: ./cmd/cipherd/
-# must fail: TestServicesThatSignInAtTheSameMomentAreAllLetIn/40-that-ask-for-their-end
+# must fail: TestServicesThatSignInAtTheSameMomentAreAllLetIn/60-that-ask-for-their-end
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -637,7 +637,7 @@
- 		}
+@@ -639,7 +639,7 @@
  		startCut := func() {}
  		if cfg.NATS.ServerNames != nil {
--			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
+ 			reads := ends.Store{Pool: endsPool, Schema: login.Schema}
+-			deps.Ended, deps.SessionEnded = reads.IsEndedTogether(readsOfServices), reads.IsEndedTogether(readsOfSessions)
++			deps.Ended, deps.SessionEnded = reads.IsEnded, reads.IsEndedTogether(readsOfSessions)
  			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
  			fatal(err)
  			startCut = sync.OnceFunc(func() { cut.run(ctx) })

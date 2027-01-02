@@ -6,7 +6,7 @@
 @@ -89,7 +89,7 @@
  		return Decision{}, err
  	}
- 	ended, unread := serviceEnded(ctx, deps, caller)
+ 	ended, unread := hasEnded(ctx, deps, deps.SessionEnded, caller)
 -	if ended {
 +	if ended && false {
  		return Decision{}, refuse(labelServiceEnded, serviceEndedReason)

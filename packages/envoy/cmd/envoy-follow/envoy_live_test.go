@@ -131,9 +131,9 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 			}
 			return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
 		},
-		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
-		Label: func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
-		Log:   slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
+		SessionEnded: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+		Label:        func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
+		Log:          slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
 	}, onNewServers)
 	if err != nil {
 		t.Fatal(err)

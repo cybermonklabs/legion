@@ -1,0 +1,15 @@
+# nats-people-ends-sessions-hold-up-services: sessions and services share the reads of the ended pods and accounts, so a service waits for the reads of sessions.
+# package: ./cmd/cipherd/
+# must fail: TestTheReadsOfSessionsHoldUpNoService
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -639,7 +639,8 @@
+ 		startCut := func() {}
+ 		if cfg.NATS.ServerNames != nil {
+ 			reads := ends.Store{Pool: endsPool, Schema: login.Schema}
+-			deps.Ended, deps.SessionEnded = reads.IsEndedTogether(readsOfServices), reads.IsEndedTogether(readsOfSessions)
++			deps.Ended = reads.IsEndedTogether(readsOfServices)
++			deps.SessionEnded = deps.Ended
+ 			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+ 			fatal(err)
+ 			startCut = sync.OnceFunc(func() { cut.run(ctx) })

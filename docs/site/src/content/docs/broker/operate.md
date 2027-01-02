@@ -5498,8 +5498,8 @@ the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
 of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_NATS_SERVER_NAMES` one of
-3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
-connections per pod for it, two more with the hold and three more with the cut, and more where you raise
+5 for the ended pods and accounts and for the looks that cut connections. So count ten extra
+connections per pod for it, two more with the hold and five more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
 the count here is three again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever

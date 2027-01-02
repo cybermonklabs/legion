@@ -8,8 +8,8 @@
  			return fmt.Errorf("natscallout: programs may sign in from the Google Cloud project %q, which is no project id", project)
  		}
  	}
--	if deps.Ended == nil || deps.Label == nil {
-+	if false && (deps.Ended == nil || deps.Label == nil) {
+-	if deps.SessionEnded == nil || deps.Label == nil {
++	if false && (deps.SessionEnded == nil || deps.Label == nil) {
  		return errors.New("natscallout: programs may sign in, and the service cannot read both which pods have ended and the key of the labels: a program whose pod has ended could sign in, and nobody could end its connection")
  	}
  	return nil
