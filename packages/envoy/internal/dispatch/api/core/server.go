@@ -771,7 +771,7 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	if !s.mountServesServiceToken(r.Context(), issuer, claims.Subject) {
+	if !IsInternalPrivacyAcknowledgement(r.Context()) && !s.mountServesServiceToken(r.Context(), issuer, claims.Subject) {
 		return model.Actor{}, false, ErrServiceTokenOffItsRoute
 	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
@@ -781,6 +781,11 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
 	}
 	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
+}
+
+func IsInternalPrivacyAcknowledgement(ctx context.Context) bool {
+	route, mounted := MountedRoute(ctx)
+	return mounted && route.Method == http.MethodPut && route.Pattern == InternalPrefix+"/projects/{key}/privacy/acks/{store}"
 }
 
 func mountedServiceLists(ctx context.Context) []ServiceList {
