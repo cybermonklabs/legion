@@ -219,17 +219,30 @@ func (r *newsReconcileRig) reconcile(attempts int) error {
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
 }
 
-// holdTaskLaunches gives each worker claim a launch the task path holds, as the daemon's task workflow
-// gives every worker it starts. Design news starts only a worker claim the task path holds
-// (design_news.go taskClaimHeldTx). A claim the case marks left by an earlier release keeps none.
+// holdTaskLaunches gives each worker claim a launch the task path holds and that has ended. Design news
+// starts a worker claim by the legacy news-only start only where the task path holds a launch of it and,
+// but for a merger, none is active (design_news.go settleNews): an active binding leaves the news to the
+// task path. A claim the case marks left by an earlier release keeps none.
 func (r *newsReconcileRig) holdTaskLaunches() {
 	r.t.Helper()
-	holdWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)
+	holdEndedWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)
 }
 
-// holdWorkerLaunches gives each worker claim in the store that has no task launch one, except the claims
-// in left.
+// holdWorkerLaunches gives each worker claim in the store that has no task launch an active one, except the
+// claims in left.
 func holdWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
+	t.Helper()
+	giveWorkerLaunches(t, ctx, pool, left, false)
+}
+
+// holdEndedWorkerLaunches gives each worker claim in the store that has no task launch an ended one, except
+// the claims in left.
+func holdEndedWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
+	t.Helper()
+	giveWorkerLaunches(t, ctx, pool, left, true)
+}
+
+func giveWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool, ended bool) {
 	t.Helper()
 	err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select token, issue from claims c where role <> $1
@@ -257,8 +270,9 @@ func holdWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, lef
 			if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, h.issue); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
-				select $1, 'news-rig', gen_random_uuid(), 1, $2, team_run from task_issue_custody where issue = $1`, h.issue, h.token); err != nil {
+			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run, ended_at)
+				select $1, 'news-rig', gen_random_uuid(), 1, $2, team_run, case when $3 then now() end
+				from task_issue_custody where issue = $1`, h.issue, h.token, ended); err != nil {
 				return err
 			}
 		}

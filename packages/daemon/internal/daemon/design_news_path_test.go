@@ -271,7 +271,7 @@ func (r *newsPathRig) held(match func(pathRow) bool) []pathRow {
 
 func (r *newsPathRig) run(match func(pathRow) bool) []pathRow {
 	r.t.Helper()
-	holdWorkerLaunches(r.t, r.ctx, r.pool, nil)
+	holdEndedWorkerLaunches(r.t, r.ctx, r.pool, nil)
 	rows := r.held(match)
 	for _, row := range rows {
 		if err := r.runner.runRow(r.ctx, record.OutboxRow{ID: row.id, Kind: row.kind, Issue: row.issue}); err != nil {

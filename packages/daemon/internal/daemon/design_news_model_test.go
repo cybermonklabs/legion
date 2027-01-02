@@ -182,8 +182,9 @@ const newsModelCISeed = 35
 const newsModelReplacementSeed = 5
 
 // newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
-// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
-// once that launch takes the step's entry.
+// approves newer versions: the reviewer's step runs on through a task launch, which binds its claim, so from
+// then the news of a newer version waits for the task path (QueueTaskClaimApprovalNews), and the checks hold
+// that nothing credits the reviewer with news it was not told.
 const newsModelReadmissionSeed = 2
 
 var errModelWrite = errors.New("the claim store refused this write")
@@ -971,8 +972,16 @@ func (m *newsModel) quiesce() {
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
-		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && took == m.latest && !told.OpeningOwed {
-			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
+		// A reviewer whose claim holds an active task binding gets no legacy start: its news waits for the task path
+		// (QueueTaskClaimApprovalNews), so it comes to rest owed, and check holds the record to what it was told. It
+		// rests only once its step took the launch's entry and no start of it waits in the outbox, so a relaunch that
+		// delivered nothing, or a legacy start queued before the binding, does not pass for rest.
+		toldLatest := took == m.latest && !told.OpeningOwed
+		bound := !toldLatest && m.taskBound(rev.token) && !m.launchOwed &&
+			rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) >= rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry &&
+			!slices.ContainsFunc(m.r.observe(), reviewerStarts)
+		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && (toldLatest || bound) {
+			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); toldLatest && upper != m.latest {
 				m.fail("at quiescence the record says version %d and the model %d", took, upper)
 			}
 			m.rest()
