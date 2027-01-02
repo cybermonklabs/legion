@@ -1,0 +1,9 @@
+scratch: #20257 joined with the train's group g0102-5 (INFRA-10507)
+
+To read and to test, not to merge. The group removes the published list of the
+advisory locks and the limit for a running holder with its test. It adds two
+statements on merge_window_verdicts to check_writes_test.go, and Git shows one
+of them as a conflict. Both write check_run_verdicts here.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

@@ -13,7 +13,10 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
   4. The deadlock test in SQL is green, and the control is red at `4c1ec4f8` for point 1.
 - **My runs:** the lock's tests and controls at `7d5b59ea` first. They have to be red for `WithoutABound` and `WithABoundForEachStatement` in `...NoWriteWaitsThreeSeconds...`, and for `PassesASlowHolder` in `...NoWritePasses...`. Then the six labels at `0eaea3ca`.
 - **The text:** `tools/body7.py` makes it from `notes/body.m6.md`. `notes/body.m7.md` shows the result with its open places. Then tell tester-4, reviewer-4 and the architect.
-- `0eaea3ca` has no conflict with `main` at `eeefd052`. The groups 4 and 5 of the train are still to compare.
+- `0eaea3ca` has no conflict with `main` at `eeefd052`. It conflicts with the train's groups 4 (2 files) and 5 (5 files), and so does `4c1ec4f8`. Group 5 holds the members of group 4.
+- **The join with group 5** is `aadf93b4` on `scratch/INFRA-10507-join-g5` (`tools/join_g5.py`, and `running_holder_test.go` goes). Not compiled yet. Group 5 also brings two statements on `merge_window_verdicts` in `check_writes_test.go`; Git shows one of them.
+- The architect knows (10:26Z). Unless they say otherwise: push `0eaea3ca` once the four points hold, and after group 5 has landed merge `main` and give tester-4 and reviewer-4 the difference to `aadf93b4` alone.
+- The run of the lock's tests and controls is `20270102T101601Z-7d5b59ea82b7-1d42`, Job `legion-rt-7tsh4`.
 
 ## 2. The deletion
 
