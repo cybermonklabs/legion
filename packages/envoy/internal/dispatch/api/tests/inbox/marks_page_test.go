@@ -54,9 +54,10 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
 		`insert into asks (id, issue_key, author, question, project_key)
 			select md5('ask ' || n)::uuid, `+issue+`, '{"kind":"user","id":"alice"}', 'Why?', `+project+targets,
-		`insert into comments (id, issue_key, direct_session_id, author, body)
-			select md5('message ' || n)::uuid, case when n % 4 < 2 then `+issue+` end, case when n % 4 >= 2 then `+either(agentsOf[countsPrivateProject], agentsOf[countsPublicProject])+` end,
-				'{"kind":"user","id":"alice"}', 'Ready?'`+targets,
+		`insert into comments (id, direct_session_id, author, body)
+			select md5('message ' || n)::uuid, `+either(agentsOf[countsPrivateProject], agentsOf[countsPublicProject])+`, '{"kind":"user","id":"alice"}', 'Ready?'`+targets,
+		`insert into comments (direct_session_id, author, body, reply_to)
+			select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'Yes.', id from comments where direct_session_id is not null`,
 		`insert into session_projects (session_id, project_key) values
 			('`+agentsOf[countsPrivateProject]+`', '`+countsPrivateProject+`'), ('`+agentsOf[countsPublicProject]+`', '`+countsPublicProject+`')`,
 		`insert into session_projects (session_id, project_key) select 'agent ' || n, `+project+targets,

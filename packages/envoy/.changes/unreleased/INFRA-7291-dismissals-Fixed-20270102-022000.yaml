@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A person's dismissal of a conversation with an agent follows the rule that `GET /api/v1/messages/{id}` has for messages: it covers the replies that the person may read.
+time: 2027-01-02T02:20:00Z
+custom:
+  Issue: INFRA-7291

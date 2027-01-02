@@ -79,7 +79,7 @@ func DocumentClause(alias, viewerParam string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the post. An agent that began a conversation
 // with a hidden one is neither for its answers, and does not read them.
 func CommentPartiesSQL(idExpr string) string {
-	return fragment("CommentPartiesSQL", directPartiesSQL(idExpr, `(`+writingSession("direct_post.author")+`, true, true),`))
+	return fragment("CommentPartiesSQL", directPartiesSQL(idExpr, `(`+WritingSession("direct_post.author")+`, true, true),`))
 }
 
 // ConversationPartiesSQL names those whom a reader of what the session that a direct conversation is addressed to answered in it
@@ -94,7 +94,7 @@ func directPartiesSQL(idExpr, writer string) string {
 			else held.parties || array(
 				select distinct stands.party
 				from (values ` + writer + `
-					(` + writingSession("direct_root.author") + `, true, false),
+					(` + WritingSession("direct_root.author") + `, true, false),
 					(direct_root.direct_session_id, false, true)) named(session, wrote, reads)
 				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
 				where named.session is not null and stands.holds and stands.party <> all(held.parties)
@@ -114,7 +114,8 @@ func directPartiesSQL(idExpr, writer string) string {
 		where direct_post.id = (` + idExpr + `))::text[]`
 }
 
-func writingSession(actor string) string {
+// WritingSession is the session that wrote as the stored actor, or null.
+func WritingSession(actor string) string {
 	return `coalesce(nullif(` + actor + `->'act'->>'session', ''), case when ` + actor + `->>'kind' = 'session' then nullif(` + actor + `->>'id', '') end)`
 }
 
@@ -168,7 +169,7 @@ func ConversationClause(alias, viewerParam string) string {
 // viewer is held to nothing else, so the clause judges them there: to build the parties of each of thousands of conversations
 // takes longer than to read them.
 func ConversationClauseAmongAsked(alias, viewerParam string) string {
-	writer := writingSession(alias + ".author")
+	writer := WritingSession(alias + ".author")
 	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
 		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
 			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`)
