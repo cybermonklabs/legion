@@ -326,25 +326,6 @@ describe.skipIf(skipped)("over NATS", () => {
           })
         }
         if (routesFn !== undefined) return routesFn.respond(request)
-        if (url.pathname.endsWith("/answers")) {
-          return Response.json({
-            session_id: session,
-            since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-            total: 0,
-            items: [],
-          })
-        }
-        if (url.pathname === "/api/v1/asks/open") {
-          return Response.json({
-            session_id: session,
-            as_of: new Date().toISOString(),
-            opened_since: false,
-            count: 0,
-            waiting_on_human: 0,
-            waiting_on_agent: 0,
-            asks: [],
-          })
-        }
         return new Response("not found", { status: 404 })
       },
     })

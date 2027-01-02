@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -29,16 +28,15 @@ describe.skipIf(!dispatchStackEnabled)(
     });
 
     beforeAll(async () => {
-      useRowGuard(600_000);
       stack = await startDispatchStack({
         work: directories.stack,
         env: { DISPATCH_RECIPIENTS_AT_COMMIT: "on" },
       });
       await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
-    }, 600_000);
+    });
     afterAll(async () => {
       await stack?.stop();
-    }, 60_000);
+    });
 
     async function answers(session: string, args: readonly string[] = []) {
       const { code, stdout, stderr } = await runAs(session, "answers", args);
@@ -74,7 +72,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const past = await answers(SESSION, ["--as-of", written[COMMENTS_AT_CUT - 1] as string]);
       expect(past.head).toStartWith(`${COMMENTS_AT_CUT} items people wrote to this session`);
       expect(past.words).toEqual(newestFirst(COMMENTS_AT_CUT));
-    }, 60_000);
+    });
 
     test("prints a comment that a person sent to this session alone, and to no other session", async () => {
       const session = "session-answers-live-direct";
@@ -88,7 +86,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(sent.head).toStartWith("1 item people wrote to this session");
       expect(sent.words).toEqual([7]);
       expect(await answers(SESSION)).toEqual(before);
-    }, 60_000);
+    });
 
     test("says that no person wrote to a session that got nothing", async () => {
       const none = await answers("session-answers-live-none");

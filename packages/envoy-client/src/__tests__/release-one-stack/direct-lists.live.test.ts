@@ -38,7 +38,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       (
         await live.asPerson<{ items?: AnswersItem[] | null }>(
           "GET",
-          `/api/v1/agents/${encodeURIComponent(sid)}/answers?command_outcomes=true&targeted_comments=true`
+          `/api/v2/agents/${encodeURIComponent(sid)}/answers?command_outcomes=true&limit=200`
         )
       ).items ?? []
     ).filter((item) => ids.includes(item.id));
