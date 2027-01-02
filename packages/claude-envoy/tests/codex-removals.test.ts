@@ -60,12 +60,13 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     }
     await run.start(journal)
     if (how === "as a message") {
+      await run.giveList(FORMS)
       expect(forms(await run.listed())).toEqual(FORMS)
       run.send(removal())
     }
     await run.until("the unfollow of both forms", () => isAsked(run))
     expect(run.unsubscribeReports).toEqual([])
-    await run.native.call("saveList", THREAD)
+    await run.saveList()
     await run.until("the report", () => run.unsubscribeReports.length > 0)
 
     await run.kill()
@@ -80,6 +81,7 @@ async function cutOff() {
   const run = openConversation(THREAD, { follows: FORMS })
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
+  await run.giveList(FORMS)
   run.send(removal())
   await run.until("the unfollow of both forms", () => isAsked(run))
   return { run, journal }
@@ -92,7 +94,7 @@ test("an unsubscribe that a kill cuts off before Envoy's answer brings the topic
 
   await run.start(journal)
   expect(forms(await run.listed())).toEqual([])
-  await run.native.call("saveList", THREAD)
+  await run.saveList()
   await run.until("the report", () => run.unsubscribeReports.length > 0)
   await run.kill()
 

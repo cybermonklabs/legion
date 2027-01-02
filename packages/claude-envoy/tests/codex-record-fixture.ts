@@ -586,9 +586,20 @@ exit "$(cat "$call/exit")"
     const subscribed = (of: string = session()): Promise<boolean> => native.hasOpened(of)
     const libraryOf = async (of: string = session()): Promise<LibrarySeen | undefined> =>
       (await native.look()).libraries.findLast((library) => library.session === of)
+    const envoysList = new Map<string, readonly string[]>()
+    const giveList = async (topics: readonly string[], of: string = session()): Promise<void> => {
+      envoysList.set(of, topics)
+      await native.call("giveList", of, topics)
+    }
+    const saveList = async (of: string = session()): Promise<void> => {
+      const before = envoysList.get(of)
+      const saved = await listed(of)
+      await native.call("saveList", of, before)
+      envoysList.set(of, saved)
+    }
     const listed = async (of: string = session()): Promise<readonly string[]> => {
       const library = await libraryOf(of)
-      const followed = new Set<string>()
+      const followed = new Set(envoysList.get(of))
       for (const { kind, topic } of [
         ...(library?.startChanges ?? []),
         ...(library?.changes ?? []),
@@ -598,6 +609,10 @@ exit "$(cat "$call/exit")"
       }
       return [...followed]
     }
+    const untilListed = (topics: readonly string[]): Promise<true> =>
+      waitUntil(`Envoy's list to be ${JSON.stringify(topics)}`, async () =>
+        Bun.deepEquals(await listed(), topics),
+      )
     const changes = async () => (await libraryOf())?.changes ?? []
     const timesLogged = (text: string): number => (stderr?.text().split(text).length ?? 1) - 1
     const logs = (text: string): boolean => timesLogged(text) > 0
@@ -1092,7 +1107,10 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       subscribed,
       libraryOf,
       changes,
+      giveList,
+      saveList,
       listed,
+      untilListed,
       logs,
       timesLogged,
       takesNoMail,

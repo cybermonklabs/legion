@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { join } from "node:path"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { SHOWN_BEFORE_UPDATE_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { fitArgument } from "../src/codex/codex-cli"
 import {
@@ -174,21 +175,21 @@ async function startedAfterMark(rows: readonly RolloutRow[], torn = "") {
 const COPIES: readonly PersonOptions[] = [{}, { attempt: 2 }, { attempt: 2, mode: "aside" }]
 const TOLD = [SHOWN_BEFORE_UPDATE_REFUSAL]
 
-test.each<readonly [string, "shows" | "is hidden", () => readonly RolloutRow[], torn: string]>([
+test.each<readonly [string, "shows" | "shows as a possible repeat", () => readonly RolloutRow[], torn: string]>([
   ["no line came", "shows", () => [], ""],
   ["only another message's label came", "shows", () => [hookRow(ACCEPTED)], ""],
   ["a start listed what people wrote", "shows", () => [hookContextRow(PEOPLE_WROTE)], ""],
   ["a prompt had begun the turn", "shows", realTurn, ""],
   ["a prompt was typed after it", "shows", () => typedRows("Go on."), ""],
   ["prompts stand on both sides", "shows", () => [...realTurn(), ...typedRows("Go on.")], ""],
-  ["an input holds its words", "is hidden", () => [...realTurn(), ...inputRows(HOOKED)], ""],
+  ["an input holds its words", "shows as a possible repeat", () => [...realTurn(), ...inputRows(HOOKED)], ""],
   [
     "an input holds Dispatch's words",
-    "is hidden",
+    "shows as a possible repeat",
     () => [...realTurn(), ...inputRows(CORRECTED)],
     "",
   ],
-  ["the last line is torn", "is hidden", realTurn, '{"type":"response_item"'],
+  ["the last line is torn", "shows as a possible repeat", realTurn, '{"type":"response_item"'],
 ])(
   "where an earlier release's hook marked a message as taken and %s, a copy of it %s",
   async (_, fate, rows, torn) => {
@@ -196,19 +197,14 @@ test.each<readonly [string, "shows" | "is hidden", () => readonly RolloutRow[], 
       const run = await startedAfterMark(rows(), torn)
       const again = run.person(TAKEN, HOOKED, copy)
       run.person(TAKEN, CORRECTED, copy)
-      const isShown = fate === "shows"
-      if (isShown) {
-        const sent = run.send(again)
-        const queued = await run.nextRun()
-        queued.end()
-        run.journal.append(...inputRows(queued.message, queued.clientId))
-        await run.until("the card's saved row to answer its frame", () => sent.isHandled())
-      } else {
-        expect(await run.relay(again)).toBe("done")
-      }
-      expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual(isShown ? [] : TOLD)
+      const sent = run.send(again)
+      const queued = await run.nextRun()
+      expect(queued.message.includes(MAY_BE_A_REPEAT)).toBe(fate !== "shows")
+      queued.end()
+      run.journal.append(...inputRows(queued.message, queued.clientId))
+      await run.until("the card's saved row to answer its frame", () => sent.isHandled())
       expect(await run.relay(again)).toBe("done")
-      expect(run.dispatch.replies).toHaveLength(isShown ? 0 : 1)
+      expect(run.dispatch.replies).toEqual([])
       await run.kill()
     }
   },
@@ -231,8 +227,13 @@ test("a long input that Codex got cut is known by its beginning once its file is
   const cut = fitArgument(LONG, spills)
   rmSync(spills, { recursive: true })
   const run = await startedAfterMark([...realTurn(), ...inputRows(cut)])
-  expect(await run.relay(run.person(TAKEN, LONG))).toBe("done")
-  expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual(TOLD)
+  run.send(run.person(TAKEN, LONG))
+  const queued = await run.nextRun()
+  queued.end()
+  const files = join(run.state, "codex-long-messages")
+  const [file = ""] = readdirSync(files)
+  expect(readFileSync(join(files, file), "utf8")).toContain(MAY_BE_A_REPEAT)
+  expect(run.dispatch.replies).toEqual([])
 })
 
 test("a marked message waits while Dispatch does not say its present words, and shows once it does", async () => {
@@ -250,7 +251,7 @@ test("a marked command never reaches Codex again, whatever the rollout holds", a
     const run = await startedAfterMark(realTurn())
     expect(await run.relay(run.person(TAKEN, "/model standin", copy))).toBe("done")
     expect(run.dispatch.replies).toHaveLength(1)
-    expect(run.dispatch.replies[0]?.body["body"]).toContain("its result is not known")
+    expect(run.dispatch.replies[0]?.body["body"]).toContain("It may have run before")
     await run.kill()
   }
 })
@@ -560,16 +561,16 @@ test.each(["is gone", "is damaged"] as const)(
       consumer: { follows: { [OLD_TOPIC]: 0 }, resume: RESUME },
     })
     await run.start(journal)
-    expect(await run.listed()).toEqual([OLD_TOPIC])
+    await run.untilListed([OLD_TOPIC])
     await run.kill()
 
     FILE_STATES[state](file)
     await run.start(journal)
-    expect(await run.listed()).toEqual([OLD_TOPIC])
+    await run.untilListed([OLD_TOPIC])
   },
 )
 
-test("Codex without the older plugin's files shows a post that a topic of the listener's row is owed, and hides one that the thread holds", async () => {
+test("Codex without the older plugin's files shows a post on a topic that Envoy's list names, and hides one that the thread holds", async () => {
   const run = open(THREAD, { follows: [ISSUE_MESSAGE_TOPIC] })
   const journal = run.rollout({ made: 1 })
   const storedAt = new Date(Date.now() - HOUR).toISOString()
@@ -579,7 +580,7 @@ test("Codex without the older plugin's files shows a post that a topic of the li
   }
   journal.append(...inputRows(run.card(frames.seen)))
   await run.start(journal)
-  expect(await run.listed()).toContain(ISSUE_MESSAGE_TOPIC)
+  await run.giveList([ISSUE_MESSAGE_TOPIC])
   expect(await run.fates(frames)).toEqual({ seen: "done", owed: "queued" })
 })
 
@@ -599,10 +600,8 @@ test("Codex imports an older writer's new card and replaced follows after a roll
     consumer: { follows: { [ROLLBACK_TOPIC]: 0 }, resume: RESUME },
   })
   await run.start(journal)
-  expect({ showing: await run.relay(shown), topics: await run.listed() }).toEqual({
-    showing: "done",
-    topics: [ROLLBACK_TOPIC],
-  })
+  expect(await run.relay(shown)).toBe("done")
+  await run.untilListed([ROLLBACK_TOPIC])
 })
 
 const OLDER_FILES = {

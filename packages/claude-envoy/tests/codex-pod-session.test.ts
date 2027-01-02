@@ -92,6 +92,7 @@ test("a pod's session keeps what it handled over a restart of its thread", async
   const run = openPod()
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
+  await run.giveList([ISSUE_MESSAGE_TOPIC])
   const frames = {
     card: run.mail("evt-card", "the build is green"),
     asked: run.person(SEND, "Ship it."),

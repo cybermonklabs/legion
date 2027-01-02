@@ -18,9 +18,10 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
 import type { UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
-import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
+import { acceptUnlessStopped, attemptShown, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
 import type { ChannelNotifier } from "./envoy-channel-server"
+import { mayHoldTaken, openTake } from "./taken-lines"
 import type { UserTurnRouter } from "./user-turn-router"
 
 export interface MailHarnessHost {
@@ -38,6 +39,19 @@ export interface MailHarnessHost {
   readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>
   readonly listed: (rendered: RenderInboundResult, identity: HandledIdentity) => void
   readonly warn: (refusal: UserTurnRefusal) => void
+}
+
+export async function mayHaveTakenBefore(
+  { dispatch, runtime }: Pick<MailHarnessHost, "dispatch" | "runtime">,
+  identity: HandledIdentity,
+): Promise<boolean> {
+  const take = openTake(await runtime.read(), identity, runtime.now())
+  if (take === undefined) return false
+  const lines = await runtime.takenLines()
+  const { person } = identity
+  if (lines === undefined || person === undefined) return true
+  const shown = await attemptShown(dispatch, runtime.binding.sessionId, person)
+  return mayHoldTaken(lines, take, shown?.body ?? "")
 }
 
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
