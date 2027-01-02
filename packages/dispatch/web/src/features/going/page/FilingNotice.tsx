@@ -145,6 +145,7 @@ function Notice({
         <Button
           onClick={() => {
             const key = filing.again?.key ?? newSendKey();
+            const lostBefore = filing.again?.lost === true;
             const sent = filingAgain.send(
               {
                 context: filing.context,
@@ -160,7 +161,7 @@ function Notice({
             sent.then(
               (started) => keepFiling({ ...filing, again: undefined, run: started.id }),
               (error: unknown) => {
-                if (refusedOutright(error)) {
+                if (refusedOutright(error) && !lostBefore) {
                   keepFilingAgain(filing.run, undefined);
                   setRefused(errorWords(error, "") || undefined);
                 } else keepFilingAgain(filing.run, { key, lost: true });
