@@ -23,6 +23,8 @@ import (
 
 const relayParentArchitect, relayChildArchitect = "session-parent-architect", "session-child-architect"
 
+const relayGrandparentArchitect = "session-grandparent-architect"
+
 type relayTree struct {
 	parent, child testserver.TaskWorkflowRig
 	artifact      string
@@ -31,15 +33,33 @@ type relayTree struct {
 func newRelayTree(t *testing.T) relayTree {
 	t.Helper()
 	parent := testserver.NewTaskWorkflowRig(t)
-	child := parent
-	child.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
-		apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": core.LegionProjectOfForTest(parent.Issue.Key), "title": "The nested work", "force": true,
+	child := nestRelayIssue(t, parent)
+	startRelayIssue(t, parent)
+	return relayTree{parent: parent, child: child, artifact: uploadRelayPlan(t, child)}
+}
+
+func nestRelayIssue(t *testing.T, above testserver.TaskWorkflowRig) testserver.TaskWorkflowRig {
+	t.Helper()
+	nested := above
+	nested.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
+		apitest.DispatchRequest(t, above.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": core.LegionProjectOfForTest(above.Issue.Key), "title": "The nested work", "force": true,
 		}, "alice"), http.StatusCreated))
-	apitest.WantStatus(t, "nest the parked child under the parent", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+	apitest.WantStatus(t, "nest the parked issue under "+above.Issue.Key, nested.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"parent": above.Issue.Key}), http.StatusOK)
+	return nested
+}
+
+func startRelayIssue(t *testing.T, rig testserver.TaskWorkflowRig) {
+	t.Helper()
+	apitest.WantStatus(t, "start "+rig.Issue.Key+" as a Legion issue", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
+}
+
+func uploadRelayPlan(t *testing.T, rig testserver.TaskWorkflowRig) string {
+	t.Helper()
 	const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
-	return relayTree{parent: parent, child: child, artifact: apitest.UploadVersionsTo(t, child.Handler, child.Issue.Key, "plan.md", authored)}
+	return apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored)
 }
 
 func publishRelayArchitect(t *testing.T, rig testserver.TaskWorkflowRig, session string) {
@@ -114,8 +134,7 @@ func TestSuppliedPlanRelayCreditsTheParentsArchitectOnlyForAChildThatRunsNoArchi
 			tree := newRelayTree(t)
 			publishRelayArchitect(t, tree.parent, relayParentArchitect)
 			if tc.running {
-				apitest.WantStatus(t, "start the child as a Legion issue", tree.child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-					map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
+				startRelayIssue(t, tree.child)
 			}
 			if tc.childHolder != "" {
 				publishRelayArchitect(t, tree.child, tc.childHolder)
@@ -129,6 +148,23 @@ func TestSuppliedPlanRelayCreditsTheParentsArchitectOnlyForAChildThatRunsNoArchi
 			tree.requireChildSelector(t, response, before, tc.selector)
 		})
 	}
+}
+
+func TestSuppliedPlanRelaySkipsTheStaleArchitectOfAParkedParent(t *testing.T) {
+	t.Parallel()
+	grandparent := testserver.NewTaskWorkflowRig(t)
+	parent := nestRelayIssue(t, grandparent)
+	child := nestRelayIssue(t, parent)
+	startRelayIssue(t, grandparent)
+	publishRelayArchitect(t, grandparent, relayGrandparentArchitect)
+	startRelayIssue(t, parent)
+	publishRelayArchitect(t, parent, relayParentArchitect)
+	apitest.WantStatus(t, "park the parent while its architect's holder row stays", parent.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"status": "todo"}), http.StatusOK)
+	tree := relayTree{parent: parent, child: child, artifact: uploadRelayPlan(t, child)}
+	tree.requireNoChildSelection(t, tree.relayChildPlan(t, relayParentArchitect), relayParentArchitect)
+	before := apitest.EventHead(t, child.Database)
+	tree.requireChildSelector(t, tree.relayChildPlan(t, relayGrandparentArchitect), before, relayGrandparentArchitect)
 }
 
 func TestSuppliedPlanRelayReadsTheParentsArchitectUnderTheParentsOwnerLock(t *testing.T) {
