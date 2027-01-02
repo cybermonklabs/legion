@@ -540,6 +540,22 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		e.logOnCommit(ctx, intake.NotAPersonsApprovalLine, fact.NotAPersonsAttrs()...)
 		return intake.Result{}, nil
 	}
+	if fact.Kind == intake.DispatchArtifactApproved {
+		// E control c-routed-actions parked-early-todo: the old person's handover (todo) on a parked root's
+		// main-spec approval is restored, with its executor (outbox.go).
+		root, err := treeRootOf(ctx, tx, e.store, fact.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if root != nil && root.Key == fact.Key && dispatch.Parked(root.Status) {
+			write := record.PersonHandoverStatusWrite("todo", root.Status)
+			write.ApprovalSeq = fact.Mark.Seq
+			if err := e.enqueue(ctx, tx, root.Key, write); err != nil {
+				return intake.Result{}, err
+			}
+			e.logOnCommit(ctx, "admission: queued a person's handover", "issue", root.Key, "source", "approval")
+		}
+	}
 	if err := e.basisArtifact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}

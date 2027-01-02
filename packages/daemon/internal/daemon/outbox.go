@@ -1203,9 +1203,7 @@ func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.
 }
 
 func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
-	if payload.Kind == record.PersonHandoverStatusRow && dispatch.Parked(payload.ObservedStatus) {
-		return nil
-	}
+	// E control c-routed-actions parked-early-todo: the parked handover's executor is restored.
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
