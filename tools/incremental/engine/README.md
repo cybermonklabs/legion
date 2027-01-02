@@ -22,6 +22,8 @@ Your program first says which plug-in it is:
 {"plugin": {"speaks": 3, "name": "toy", "version": "1"}}
 ```
 
+Say it within two minutes of the start, or within the seconds that `INCREMENTAL_GREETING_S` says: else the engine ends your program, and the run ends with an error that says which start of it that was.
+
 Change `version` when your program does the work in another way or names its questions in another way.
 Nothing that another version made is used, so with a new version every unit runs once more.
 
@@ -61,7 +63,7 @@ An answer is a text, `false` where nothing is there, or `null` where you do not 
 The engine only compares it, so a digest will do.
 `null` never equals anything, so it makes the unit run.
 If the answer is a list or a set, its text must change when an item comes, goes or moves.
-Files can change between two `answer` requests, so look again each time and keep nothing that you read before, unless your program loads the project ([A program that loads the project](#a-program-that-loads-the-project)).
+Files can change between two `answer` requests, so look again each time and keep nothing that you read before.
 
 Four questions exist for every language:
 
@@ -120,7 +122,7 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
-- `{"made": null}` and `{"load": "project"}`: all that the units of this run made, and all that your load of the project read; name them only among what an answer rests on.
+- `{"made": null}`: all that the units of this run made; name it only among what an answer rests on.
 
 The answer for a file says nothing of the other rights, the owner or the times of the file.
 If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
@@ -165,10 +167,7 @@ The `asker` of a unit is a name that you choose for whoever asks, such as the pr
 Once the units have run, the engine goes down the whole chain again for each asker: 400 askers over a chain of 400 answers took 0.8 s, 800 over 800 took 3.3 s, and 1,600 over 1,600 took 14 s.
 An answer that names all its files itself has no such chain.
 
-If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
-Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
-While the standpoint and the answer for all are the same, the engine asks nothing for this asker.
-Say for both answers what they rest on, or the engine has to ask the asker each time.
+If an answer depends on the asker, say `"by_asker": true` in the answer for all, and say for it and for the answer of each asker what it rests on, or the engine has to ask the asker each time.
 If they change only when a unit ends, that is `"rests_on": [{"made": null}], "complete": true`.
 Such an answer is asked for again after each unit that ends.
 If it is also read from something that another one than a unit can change, such as a source file, name that too, or an old answer is used after an edit.
@@ -176,7 +175,6 @@ If you leave `made` out, the engine asks more often, and nothing is kept wrongly
 If most of these units change nothing, let the answers for all rest on one more question of your own, which covers all that they are read from, and let only that one rest on `made`.
 A unit has ended when you have written its `ran` line, so let your answers change only after that.
 An asker is asked in the order of the record, and no further than an answer that differs, so put first in `asked` what changes most often.
-The records of units with a standpoint are written together, once a minute at the latest, so an engine that is killed can lose the results of a minute.
 
 ### `run`: do this work
 
@@ -194,7 +192,7 @@ Your program lives until the engine ends, so it can keep workers warm between re
 - `why` says what is wrong with the last record of the unit: `"no_record"`, `{"changed": …}`, `{"used": …}` or `{"output_lost": …}`, each with what it is about, or `{"excluded": …}` where the record may not be used whatever is found now.
   That one has a `kind` for a program and the same in words: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
   The words can change with any version of the engine, so act on the kind.
-  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `load`, `moved` (with `question`), `lacks`, `view` and `output`.
+  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `moved` (with `question`), `lacks`, `view` and `output`.
   `incomplete` and `output` also have a `gap`, with what it is about beside it: `{"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "demo", "why": "…"}`.
   `src/reason.rs` says of each kind and each gap what it means and what stands beside it. A gap that you do not know is one of a later engine.
 
@@ -218,7 +216,7 @@ Your program lives until the engine ends, so it can keep workers warm between re
   The reason: another file at that path for a while, or other bytes written into it in place and then the first ones again with its times put back, all while the unit runs, leave the same names and times, and only the answer that the run got tells.
   In case two, that together with one more name that somebody makes of the file, all while the unit runs, is not seen.
 
-- A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
+- A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, or through a list that it named.
   It does so once at most, however it ended.
   It starts again too where its result can not be used: somebody withdraws it while the run goes on, no result may be used at all, or it can not be put back.
   That can come again, so a unit has at most 18 starts in a run.
@@ -521,47 +519,6 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
   Then name an output there `{"path": ["lib", "words.idx"]}`, and not by its path from the root.
   If the directory is another one next time, the engine puts the kept output there, and the unit does not run.
 
-### A program that loads the project
-
-If your program loads the whole project before it answers, as a pipeline tool reads its pipeline file, its answers rest on all that the load read, and nobody watches your program in an ordinary run.
-Name a program that loads the project in the same way:
-
-```json
-{"plugin": {"speaks": 3, "name": "toy", "version": "1", "load": {"command": ["toy", "--load"], "leaves_out": [".toy"]}}}
-```
-
-- Then say `{"load": "project"}` among what an answer rests on, where the answer comes from your load.
-  The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, in each run.
-- The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
-  It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
-- Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.
-- What the load reads at a path of `leaves_out`, or below it, does not count, such as a directory that each run writes to.
-  Nor does what the recorder can't see there, such as whether another process holds a lock on a file, or how much space is free.
-  A path there that an answer names in `rests_on` counts as any other.
-- Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
-  It compares the answer, or the digest of the value, and not the text or what the answer rests on.
-- What the load read is known only at the end of a run, and nothing keeps it for the next one.
-  So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
-- A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
-  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that was kept on the load runs, after what it needs, and each behind it is decided again.
-  A unit that ran before that stays as it ended, unless your program now answers it otherwise because of what another unit made.
-  The load program starts once more beside it and ends before a unit runs. It answers nothing: the engine learns from it only what the load reads.
-- A unit can make a file anew that the load had read before, so what your program answers can come from the old one.
-  Then no further unit starts, the engine waits for those that run, standard error says `load: the units are decided again: …`, and your program loads the project once more in the same run, at most three times.
-  Where that isn't enough, as with a chain of units that each make what the load reads of the next one, the run ends with an error that names the unit and the file, and the code 2. It never ends as a success with a result made from the old file.
-  Only where the load program does not start or end well does nobody know what the load read: then standard error says that nobody can tell, and such a result can stay until the next run.
-  Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
-  Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.
-  An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
-  Where the load program does not start, no unit that rests on the load is kept in that run.
-- Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
-  So the engine keeps an answer that does not rest on the load for the next run only where nothing that it rests on changed since that start.
-  A unit that it runs from what it read at its start gives, in `asked`, the answer that it got for each such question, never the question alone.
-  An asker of such a program may not have a standpoint that the engine answers, such as a file: the engine ends with an error that says that it does not support that pairing yet. A standpoint that is a question of your own, `own`, is fine.
-- With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
-- `status` starts no load program, so it cannot know about a unit whose record rests on the load.
-  It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.
-
 ### What does not know where it is
 
 A result can be used in another checkout, and an output in another directory, because a record says what is below a place and not where the place is.
@@ -704,7 +661,6 @@ It works on Linux with an x86-64 processor.
 - `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
   It runs nothing.
   A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
-  Of a unit whose record rests on the load of the project it says `unknown`: only a run starts the load.
 
 - `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
   Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.

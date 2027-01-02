@@ -116,11 +116,7 @@ fn main() {
             serve(&units, beside);
         }
         "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
-        // One unit, whose asker has the standpoint that the third argument holds.
-        "standpoint" => {
-            let standpoint: Value = serde_json::from_str(&arguments[2]).unwrap();
-            serve(&json!([{"unit": "u", "asker": "A", "standpoint": standpoint}]), |unit| ran(unit, json!({})));
-        }
+        "one" => serve(&json!([{"unit": "u"}]), |unit| ran(unit, json!({}))),
         "ends" => drop(stdin().lock().lines().next()),
         reply => {
             let reply: Value = serde_json::from_str(reply).unwrap();

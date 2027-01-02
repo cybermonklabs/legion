@@ -2,7 +2,7 @@
 //! and checked when it is read.
 
 use crate::away::{self, Expect, Found, Note, Other, Outcome};
-use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
+use crate::facts::{Facts, Map, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
@@ -84,8 +84,6 @@ pub struct Record {
     pub maker: Rc<Maker>,
     /// When it was written, in milliseconds since 1970.
     pub at_ms: u64,
-    /// The standpoint of its asker, with the answer when it ran.
-    pub standpoint: Option<NoteNo>,
     /// The withdrawal number under which it was decided to run.
     pub under: u64,
     /// How long the run took.

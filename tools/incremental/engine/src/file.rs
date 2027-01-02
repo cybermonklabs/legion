@@ -160,7 +160,7 @@ impl Writer {
             Question::Variables(()) => (17, ["", ""]),
             Question::Arguments(()) => (18, ["", ""]),
             Question::Place(name) => (19, [name, ""]),
-            Question::Load(name) => (20, [name, ""]),
+            // 20 stays reserved: it was `{"load": …}`, which no engine asks any more ([`Reader::question`]).
             Question::View(name) => (21, [name, ""]),
             Question::OnPath(name) => (22, [name, ""]),
             Question::May(path, what) => (23, [path, what]),
@@ -411,10 +411,11 @@ impl<'a> Reader<'a> {
         self.question(form).map(|one| facts.questions.number(one))
     }
 
-    /// The number of the note with this question whose answers come next.
+    /// The number of the note with this question whose answers come next. The answer for all that an older engine wrote beside
+    /// the answer counts for nothing.
     fn note_no(&mut self, facts: &mut Facts, question: QuestionNo) -> Option<NoteNo> {
-        let note = Note { question, answer: self.answer()?, for_all: self.maybe(Reader::answer)? };
-        Some(facts.notes.number(note))
+        let (answer, _) = (self.answer()?, self.maybe(Reader::answer)?);
+        Some(facts.notes.number(Note { question, answer }))
     }
 
     fn question(&mut self, form: Form) -> Option<Question> {
@@ -456,7 +457,8 @@ impl<'a> Reader<'a> {
             17 if first.is_empty() => Question::Variables(()),
             18 if first.is_empty() => Question::Arguments(()),
             19 => Question::Place(first),
-            20 => Question::Load(first),
+            // A note of it never holds: the engine answers this with `false`, which no note of the old question has.
+            20 => Question::Accepted(format!("question {kind} of an older engine")),
             21 => Question::View(first),
             22 => Question::OnPath(first),
             23 => Question::May(first, second),
@@ -530,7 +532,7 @@ impl<'a> Table<'a> {
             let note = self.facts.notes.get(*note);
             to.count(self.question_at[note.question as usize] as usize);
             to.answer(&note.answer);
-            to.maybe(note.for_all.as_ref(), Writer::answer);
+            to.0.push(0); // no answer for all (`Reader::note_no`)
         }
     }
 
@@ -548,8 +550,7 @@ impl<'a> Table<'a> {
 
 /// These records as a file, with its name.
 pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record]) -> (String, Vec<u8>) {
-    let all =
-        records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()).chain(&record.standpoint));
+    let all = records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
     let mut table = Table::new(facts, all.copied());
     let mut lists: Vec<&Notes> = Vec::new();
     let mut list_at: HashMap<*const NoteNo, usize> = HashMap::new();
@@ -558,7 +559,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
     for record in records {
         rest.text(&record.unit);
         rest.maybe(record.of.as_deref(), Writer::text);
-        rest.maybe(record.standpoint, |to, note| to.count(table.note(note)));
+        rest.0.push(0); // no standpoint (`Of::record`)
         rest.number(record.under);
         rest.number(record.took_ms);
         rest.0.push(u8::from(record.ended != Ended::Done) | u8::from(!record.carried.is_empty()) << 1);
@@ -798,8 +799,8 @@ impl Of<'_> {
     /// The record that begins here, with this place in its file. Whether its first list begins with its unit is left to the caller
     /// ([`begins_with_its_unit`]).
     fn record(&self, from: &mut Reader, place: usize) -> Option<Record> {
-        let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
-        let standpoint = from.maybe(|from| from.one_of(self.notes))?;
+        // An older engine wrote the standpoint of the asker here, which counts for nothing.
+        let (unit, of, _) = (from.string()?, from.maybe(Reader::string)?, from.maybe(|from| from.one_of(self.notes))?);
         let (under, took_ms) = (from.number()?, from.number()?);
         let (ended, carries) = match from.byte()? {
             0 => (Ended::Done, false),
@@ -838,7 +839,6 @@ impl Of<'_> {
             unit,
             maker: self.maker.clone(),
             at_ms: self.at_ms,
-            standpoint,
             under,
             took_ms,
             ended,

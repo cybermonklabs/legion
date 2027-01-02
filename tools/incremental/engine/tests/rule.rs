@@ -38,7 +38,6 @@ fn record(store: &mut Store, unit: &str, place: usize, notes: Vec<Notes>) -> Rec
         unit: unit.to_owned(),
         maker: Rc::default(),
         at_ms: 0,
-        standpoint: None,
         under: 0,
         took_ms: 0,
         ended: Ended::Done,
@@ -142,19 +141,19 @@ const ASKERS: usize = 3;
 /// from the answer for all, and from nothing else.
 struct Moment {
     for_all: Vec<Answer>,
-    standpoints: Vec<Answer>,
+    views: Vec<Answer>,
 }
 
 impl Moment {
     fn new(random: &mut Random) -> Self {
         let for_all = (0..QUESTIONS).map(|_| random.answer()).collect();
-        Self { for_all, standpoints: (0..ASKERS).map(|_| random.answer()).collect() }
+        Self { for_all, views: (0..ASKERS).map(|_| random.answer()).collect() }
     }
 
     /// The same, but for a few answers.
     fn later(&self, random: &mut Random) -> Self {
-        let mut later = Self { for_all: self.for_all.clone(), standpoints: self.standpoints.clone() };
-        for answer in later.for_all.iter_mut().chain(&mut later.standpoints) {
+        let mut later = Self { for_all: self.for_all.clone(), views: self.views.clone() };
+        for answer in later.for_all.iter_mut().chain(&mut later.views) {
             if random.below(6) == 0 {
                 *answer = random.answer();
             }
@@ -168,13 +167,13 @@ impl Moment {
 
     fn answer(&self, asker: usize, question: usize) -> Answer {
         let for_all = &self.for_all[question];
-        if !Self::by_asker(question) || *for_all == Answer::Unknown || self.standpoints[asker] == Answer::Unknown {
+        if !Self::by_asker(question) || *for_all == Answer::Unknown || self.views[asker] == Answer::Unknown {
             return for_all.clone();
         }
-        match format!("{:?}{for_all:?}", self.standpoints[asker]).len() % 3 {
+        match format!("{:?}{for_all:?}", self.views[asker]).len() % 3 {
             0 => Answer::Absent,
             1 => for_all.clone(),
-            _ => Answer::Found(format!("{:?} sees {for_all:?}", self.standpoints[asker])),
+            _ => Answer::Found(format!("{:?} sees {for_all:?}", self.views[asker])),
         }
     }
 }
@@ -204,11 +203,9 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
                     let question = random.below(QUESTIONS);
                     let odd = random.below(12) == 0;
                     let answer = if odd { random.answer() } else { then.answer(asker, question) };
-                    let for_all = Some(then.for_all[question].clone());
-                    let for_all = for_all.filter(|one| Moment::by_asker(question) && *one != Answer::Unknown && !odd);
                     told.push(json!([question.to_string(), answer]));
                     let question = store.facts.questions.number(own("q", &question.to_string()));
-                    notes.push(store.facts.notes.number(Note { question, answer, for_all }));
+                    notes.push(store.facts.notes.number(Note { question, answer }));
                 }
                 (Notes::from(notes), Value::from(told))
             };
@@ -228,8 +225,6 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
             entries.insert(0, entry);
             let mut record =
                 record(&mut store, &number.to_string(), 0, lists.into_iter().map(|(list, _)| list).collect());
-            let standpoint = own("standpoint", &asker.to_string());
-            record.standpoint = Some(store.facts.note(standpoint, then.standpoints[asker].clone()));
             record.outputs.insert("made in round".to_owned(), Kept::Text(place.to_string()));
             records.push(record);
         }
@@ -243,7 +238,7 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
     }
     let today = moments.pop().unwrap();
     let answer = |asker: Option<&str>, question: &Question| {
-        let Question::Own(kind, of) = question else {
+        let Question::Own(_, of) = question else {
             return match question {
                 Question::Asks(_) => {
                     let value = Some(serde_json::to_value(Asks::default()).unwrap());
@@ -253,9 +248,6 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
             };
         };
         let of: usize = of.parse().unwrap();
-        if kind == "standpoint" {
-            return Given::Answer(today.standpoints[of].clone());
-        }
         match asker {
             Some(asker) => Given::Answer(today.answer(asker.parse().unwrap(), of)),
             None if Moment::by_asker(of) => {
@@ -264,12 +256,8 @@ fn generated(seed: u64, units: usize) -> Vec<(Value, Value)> {
             None => Given::Answer(today.for_all[of].clone()),
         }
     };
-    let listed: Vec<Unit> = (0..units)
-        .map(|number| Unit {
-            standpoint: Some(own("standpoint", &(number % ASKERS).to_string())),
-            ..asker(&number.to_string(), &(number % ASKERS).to_string())
-        })
-        .collect();
+    let listed: Vec<Unit> =
+        (0..units).map(|number| asker(&number.to_string(), &(number % ASKERS).to_string())).collect();
     let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
     let mut engine =
         Engine::new(World::new(scratch.path("")), scratch.store(), Some(&mut plugin), Maker::default()).unwrap();

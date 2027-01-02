@@ -257,7 +257,7 @@ impl Engine<'_> {
             Seen::Got(question, answer) => {
                 let answer = self.world.hide(question, answer.clone())?;
                 let question = self.store.facts.questions.number_of(question);
-                Ok(Entry::Note(self.store.facts.notes.number(Note { question, answer, for_all: None })))
+                Ok(Entry::Note(self.store.facts.notes.number(Note { question, answer })))
             }
             Seen::Asked(question) => {
                 let number = self.store.facts.questions.number_of(question);
@@ -357,7 +357,7 @@ impl Engine<'_> {
                 self.lists.unanswered.get_or_insert(question);
                 return None;
             };
-            items.push(Item::Note(self.store.facts.notes.number(Note { question, answer, for_all: None })));
+            items.push(Item::Note(self.store.facts.notes.number(Note { question, answer })));
         }
         Some((self.lists.views.number(&self.store.facts, items), is_loose))
     }

@@ -43,8 +43,6 @@
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
-//! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
-//!
 //! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
 //! value of that variable as it got it; `environ:<NAME>`, the same as `/proc/self/environ` has it; or `maps`, the path of its
 //! own file as `/proc/self/maps` names it.
@@ -322,7 +320,6 @@ fn main() {
     let of = |kind: &'static str| words.iter().filter(move |word| word[0] == kind);
     let (sets, hears): (Vec<_>, Vec<_>) = (of("set").collect(), of("hears").map(|word| &word[1]).collect());
     let places: std::collections::BTreeMap<_, _> = of("place").map(|word| (&word[1], &word[2])).collect();
-    let loads = units.iter().any(|unit| unit == "loads");
     // The variable that it hands the program of each unit `start:`, and says nothing of.
     let handed = units.iter().find_map(|unit| match unit.as_str() {
         "hands-where" => Some(format!("{}/x", root_by_a_link())),
@@ -343,9 +340,6 @@ fn main() {
     // Else as a plug-in that knows nothing of it.
     if !hears.is_empty() {
         hello["hears"] = json!(hears);
-    }
-    if loads {
-        hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
     let mut late = Vec::new();

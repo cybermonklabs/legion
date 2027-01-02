@@ -5,13 +5,13 @@ use crate::clock::Clock;
 use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
-    Answer, Asked, Asks, Claim, Complete, Do, Given, Group, Handed, Load, Observer, Output, PutAnswer, Question, Ran,
-    Reply, Request, SPEAKS, ToPut, Two, Unit, Use, Why,
+    Answer, Asked, Asks, Claim, Complete, Do, Given, Group, Handed, Observer, Output, PutAnswer, Question, Ran, Reply,
+    Request, SPEAKS, ToPut, Two, Unit, Use, Why,
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
 use crate::reason::News;
-use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
+use crate::start::{ACCEPTED, PLUG_IN, Plain, Start, Started};
 use crate::store::Record;
 use crate::world::{Stamp, Stamps};
 use crate::{Error, On, Result};
@@ -42,17 +42,11 @@ pub trait Plugin {
     fn places(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
-    /// Since when what it answers may come from what it read, on the steady clock and on the system clock: the start of its
-    /// process where it may answer from what it read then, as a program that names a load may. `None` where it reads at each
-    /// request what an answer rests on.
-    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
-        None
-    }
-    /// What it read of the project before the engine asked it anything, and answers from, such as a file that the load read
-    /// beside its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a
-    /// unit of the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]). An answer about
-    /// a directory above the outputs that changed after these reads and before the run, as where the load wrote into the
-    /// directory, is made anew only by a unit that gives it another answer.
+    /// What it read of the project before the engine asked it anything, and answers from, such as a file that it read beside
+    /// its code; with a moment before the first of these reads, on the steady clock and on the system clock. Where a unit of
+    /// the run makes one of these anew, the run ends with [`Error::read_too_early`] ([`crate::drive`]). An answer about a
+    /// directory above the outputs that changed after these reads and before the run, as where it wrote into the directory,
+    /// is made anew only by a unit that gives it another answer.
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
         None
     }
@@ -333,14 +327,11 @@ pub struct Program {
     version: String,
     takes: usize,
     places: BTreeMap<String, String>,
-    load: Option<Load>,
     abilities: Vec<Ability>,
     ended: u64,
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
     launched: Instant,
-    /// When this process started, by the system clock.
-    launched_at: SystemTime,
     starts: u32,
     /// Where the thread that reads its lines takes the times of each `ran` line.
     clock: Arc<Mutex<Option<Clock>>>,
@@ -365,13 +356,13 @@ impl Program {
     }
 
     /// Starts the program in this way, and does not wait for its first line: that comes when it is first asked something
-    /// ([`Program::greet`]). A load program starts so, beside the plug-in.
+    /// ([`Program::greet`]).
     pub fn launch(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
         if command.is_empty() {
             return Err(Error::new("its command is empty"));
         }
         let clock = Arc::new(Mutex::new(None));
-        let (launched, launched_at) = (Instant::now(), SystemTime::now());
+        let launched = Instant::now();
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();
         Ok(Self {
@@ -388,24 +379,11 @@ impl Program {
             takes: 1,
             places: BTreeMap::new(),
             ended: 0,
-            load: None,
             abilities: Vec::new(),
             launched,
-            launched_at,
             starts: 1,
             clock,
         })
-    }
-
-    /// Lets the program end, and gives how it failed, if it did, with what the recorder saw it and all that it started use
-    /// where it was watched ([`Started::whole`]). Such a program marks no unit. Nothing is missing about a path of
-    /// `leaves_out` or below it.
-    pub fn end_seen(mut self, leaves_out: &[String]) -> Result<(Option<String>, Option<Seen>)> {
-        self.to = None;
-        let failed = self.process.wait()?;
-        // Without a slash at its end, which would be a part of the name.
-        let parts: Vec<PathBuf> = leaves_out.iter().map(|path| self.root.join(path).components().collect()).collect();
-        Ok((failed, self.process.whole(&parts)))
     }
 
     /// Takes the first line of the program, which says which plug-in it is. Where it does not come within
@@ -425,12 +403,12 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin { speaks: SPEAKS, name, version, takes, places, hears, load, abilities } => {
+            Reply::Plugin { speaks: SPEAKS, name, version, takes, places, hears, abilities } => {
                 (self.name, self.version, self.takes) = (name, version, takes.max(1));
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
-                (self.places, self.load, self.abilities) = (places, load, abilities);
+                (self.places, self.abilities) = (places, abilities);
                 Ok(())
             }
             Reply::Plugin { speaks, .. } => {
@@ -438,11 +416,6 @@ impl Program {
             }
             _ => Err(self.wrong("its first line does not say which plug-in it is")),
         }
-    }
-
-    /// Its load program, where its first line names one ([`Reply::Plugin::load`]).
-    pub fn load(&self) -> Option<&Load> {
-        self.load.as_ref()
     }
 
     /// What the program itself used, and counts for no unit ([`Started::beside`]).
@@ -573,10 +546,6 @@ impl Plugin for Program {
         self.ended
     }
 
-    fn reads_from(&self) -> Option<(Instant, SystemTime)> {
-        self.load.as_ref().map(|_| (self.launched, self.launched_at))
-    }
-
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
         let count = questions.len();
         self.answers(&Request::Answer { asker: asker.map(str::to_owned), questions, values }, count)
@@ -612,10 +581,10 @@ impl Plugin for Program {
 
     fn restart(&mut self) -> Result<()> {
         self.process.kill();
-        let (launched, launched_at) = (Instant::now(), SystemTime::now());
+        let launched = Instant::now();
         let (process, to, from) = spawn(&mut *self.starter, &self.command, &self.root, &self.clock)?;
         (self.process, self.to, self.from) = (process, Some(to), from);
-        (self.launched, self.launched_at, self.starts) = (launched, launched_at, self.starts + 1);
+        (self.launched, self.starts) = (launched, self.starts + 1);
         (self.events, self.open) = (VecDeque::new(), HashMap::new());
         let before = (self.name.clone(), self.version.clone(), self.places.clone());
         self.greet()?;

@@ -832,7 +832,6 @@ fn whole(
             given: asked.given,
             accepted: asked.accepted,
             stamps: store.stamps()?,
-            unmarked: false,
             ..Watch::default()
         }))
     } else {
@@ -1871,11 +1870,6 @@ fn is(unit: String, now: Now) -> Told {
         ),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
-        Now::Unknown => told(
-            "unknown",
-            unit,
-            "it rests on the load of the project".to_owned(),
-        ),
         Now::Unplaced(unplaced) => ("unplaced".to_owned(), unit, Reason::Unplaced { unplaced }),
     }
 }

@@ -1292,9 +1292,9 @@ fn a_unit_whose_answer_nobody_knows_at_the_end_is_for_the_next_run() {
 }
 
 /// `looks` asks as somebody who sees `made.txt`, which `writes` makes in the same run, and its run says itself what it was
-/// told. `other` asks the same as somebody who sees the same all the time, so the engine has the answer for all: that it
-/// depends on who asks. That is no answer for `looks`. What its asker is told is another one by the end, so the run says that
-/// the next one starts it.
+/// told. `other` asks the same as somebody who is told the same all the time. The answer for all is that it depends on who
+/// asks, which is no answer for `looks`. What its asker is told is another one by the end, so the run says that the next
+/// one starts it.
 #[test]
 fn a_unit_whose_asker_is_told_something_else_by_the_end_is_for_the_next_run() {
     let scratch = Scratch::new();
@@ -1312,7 +1312,6 @@ fn a_unit_whose_asker_is_told_something_else_by_the_end_is_for_the_next_run() {
         _ => done(name, Vec::new()),
     };
     let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
         (Question::Own(..), None) => {
             let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![file("rules.txt")]);
             Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
@@ -1321,50 +1320,11 @@ fn a_unit_whose_asker_is_told_something_else_by_the_end_is_for_the_next_run() {
         (Question::Own(..), Some(_)) => found("the same"),
         _ => yes(asked),
     };
-    let other = Unit { standpoint: Some(own("view", "O")), ..asker("other", "O") };
-    let units = vec![unit("first"), asker("looks", "L"), other, needs("writes", &["first"])];
+    let units = vec![unit("first"), asker("looks", "L"), asker("other", "O"), needs("writes", &["first"])];
     let mut plugin = Closures::new(units, answer, run);
     let (ends, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!((starts(&plugin, "looks"), starts(&plugin, "other")), (1, 1), "{ends:?}");
     is_for_the_next_run(&scratch, &mut plugin, "looks", &question, &later);
-    assert_eq!(scratch.read("looks.txt"), "new");
-}
-
-/// `looks` asks as somebody whose standpoint is what `sees/it.txt` holds, and `writes` changes that in the same run. For all
-/// together the plug-in says the same before and after, and that it depends on who asks. That spares the asker of `looks` no
-/// question, since its standpoint is another one by the end: it is told something else, and the next run starts `looks`.
-#[test]
-fn an_answer_for_all_spares_nothing_where_the_standpoint_is_another_one_by_the_end() {
-    let scratch = Scratch::new();
-    // Each in a directory in which `looks` writes nothing, so that the engine can tell that its run changed neither.
-    scratch.write("sees/it.txt", "old");
-    scratch.write("rules/all.txt", "x");
-    let seen = || scratch.read("sees/it.txt");
-    let run = |name: &str| match name {
-        "looks" => {
-            scratch.write("looks.txt", &seen());
-            with_path(done(name, vec![got(own("sees", "it"), &seen())]), "text", "looks.txt")
-        }
-        "writes" => {
-            scratch.write("sees/it.txt", "new");
-            with_path(done(name, Vec::new()), "text", "sees/it.txt")
-        }
-        _ => done(name, Vec::new()),
-    };
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => layer(&seen(), &[file("sees/it.txt")]),
-        (Question::Own(..), None) => {
-            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![file("rules/all.txt")]);
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found(&seen()),
-        _ => yes(asked),
-    };
-    let looks = Unit { standpoint: Some(own("view", "L")), ..asker("looks", "L") };
-    let mut plugin = Closures::new(vec![looks, unit("first"), needs("writes", &["first"])], answer, run);
-    let (ends, later) = drive_and_later(&scratch, &mut plugin);
-    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "writes")), (1, 1), "{ends:?}");
-    is_for_the_next_run(&scratch, &mut plugin, "looks", &own("sees", "it"), &later);
     assert_eq!(scratch.read("looks.txt"), "new");
 }
 

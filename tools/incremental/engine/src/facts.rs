@@ -161,8 +161,6 @@ pub struct Note {
     pub question: QuestionNo,
     /// The answer, for the unit whose note it is.
     pub answer: Answer,
-    /// Where the answer depends on who asks: the answer for all at that time.
-    pub for_all: Option<Answer>,
 }
 
 /// All questions and notes that the engine has met.
@@ -179,7 +177,7 @@ impl Facts {
     /// The number of a note.
     pub fn note(&mut self, question: Question, answer: Answer) -> NoteNo {
         let question = self.questions.number(question);
-        self.notes.number(Note { question, answer, for_all: None })
+        self.notes.number(Note { question, answer })
     }
 
     /// The question of a note.

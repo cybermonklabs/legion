@@ -34,8 +34,6 @@ pub enum NotUsed {
     Withdrawn,
     /// Whoever started the run asked for the unit to run.
     Asked,
-    /// It rests on the load of the project, which does not hold in this run.
-    Load,
     /// This changed while the unit was decided.
     Moved {
         /// The question whose answer changed.

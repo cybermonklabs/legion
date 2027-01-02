@@ -8,7 +8,7 @@ use incremental::engine::Engine;
 use incremental::facts::Notes;
 use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::{Kept, Load};
+use incremental::message::Kept;
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -35,8 +35,7 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--forc
        incremental-engine version
 
 run       settles the units, or all where none is given, and what they need
-status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
-          project it says that only a run can know
+status    says of each unit whether it holds now, and why not, and runs nothing
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
           then runs so many units again that hold, and prints each that gives something else.
           With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
@@ -208,30 +207,6 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
-/// How the load program that the plug-in names starts: under the recorder, with the variables and in the directory of the
-/// plug-in, and marking nothing. The digests that the engine knows go in only where it starts.
-fn load_watch(options: &Options) -> Watch {
-    let given = options
-        .given()
-        .unwrap_or_else(|| std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect());
-    let accepted = options.watch.accepted.iter().filter(|one| *one != PLUG_IN).cloned().collect();
-    Watch { given, accepted, unmarked: true, ..Watch::default() }
-}
-
-/// Starts the load program that the plug-in names ([`load_watch`]), beside the plug-in, in each run, and gives it to the
-/// engine, which confirms the load once the units ended ([`incremental::load`]).
-fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Result<()> {
-    let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let Watch { given, accepted, .. } = load_watch(options);
-    let starts = move |stamps| {
-        let (given, accepted) = (given.clone(), accepted.clone());
-        let watch = Watch { given, accepted, stamps, unmarked: true, ..Watch::default() };
-        let program = recorder(watch).and_then(|starter| Program::launch(starter, command.clone(), root.clone()));
-        program.map_err(|error| error.to_string())
-    };
-    engine.begin_load(load, Box::new(starts))
-}
-
 fn run(options: &Options) -> Result<bool> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
@@ -241,13 +216,9 @@ fn run(options: &Options) -> Result<bool> {
         let (name, version) = (plugin.name(), plugin.version());
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
-    let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
-    }
-    if let Some(load) = &load {
-        start_load(options, &mut engine, load, root)?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
@@ -321,7 +292,6 @@ fn say_status(options: &Options) -> Result<()> {
             },
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
-            Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
             Now::Unplaced(unplaced) => println!("fails     {unit}: {unplaced}"),
         }
     }

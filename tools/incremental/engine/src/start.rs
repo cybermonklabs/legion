@@ -33,8 +33,8 @@ pub struct Watch {
     /// itself, is no input: it is the work's own, as the outputs that a unit names are ([`Started::seen`]). A client that
     /// starts one piece of work for itself gives them here, because it has no unit whose outputs say it.
     pub results: Vec<PathBuf>,
-    /// The program marks no unit, such as a load program: it is told no path to mark, and a look at that path is a look at
-    /// a path where nothing is, as any other. So nothing that it used goes to a unit, out of [`Started::whole`].
+    /// The program marks no unit, as a compiler that a plug-in runs for one step of its own: it is told no path to mark, and
+    /// a look at that path is a look at a path where nothing is, as any other.
     pub unmarked: bool,
     /// What the work writes to its standard error comes out of its output pipe too ([`Started::pipes`]), for a client that
     /// keeps the two as one log. Else it goes where this process writes its errors.
@@ -160,12 +160,6 @@ pub trait Started {
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
     fn beside(&mut self) -> Vec<(Question, Answer)>;
-    /// What it and all that it started used, for a program that marks no unit, or `None` where nobody watched. The arguments
-    /// with which it started are not in it: whoever starts it knows them. Nothing is missing about the paths in `parts` or
-    /// below them, as for a unit ([`Started::seen`]).
-    fn whole(&mut self, _parts: &[PathBuf]) -> Option<Seen> {
-        None
-    }
     /// Ends it and all that it started: where it is watched also what left it, else what is still below it.
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
@@ -535,29 +529,6 @@ mod watched {
             let changed_at = seen.changed_at.into_iter().map(real).collect();
             let (names, knows_root) = (seen.names, seen.knows_root);
             Some(Seen { own, lists, names, missing, moved, stamps, knows_root, changed_at })
-        }
-
-        fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
-            let seen = self.process.whole(parts);
-            let missing = seen.missing();
-            let kind = ["moved".to_owned()];
-            let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
-            let mut own = facts(seen.asked, &self.hears);
-            own.extend(self.born.iter().filter(|(question, _)| *question == Question::Variables(())).cloned());
-            let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
-            own.extend(seen.accepted.into_iter().map(accepted));
-            let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
-            let (names, knows_root) = (seen.names, seen.knows_root);
-            Some(Seen {
-                own,
-                lists,
-                names,
-                missing,
-                moved,
-                stamps: Stamps::default(),
-                knows_root,
-                changed_at: Vec::new(),
-            })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

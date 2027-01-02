@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Since, Store, Used, Withdrawal};
+use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Record, Since, Store, Used, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -205,73 +205,6 @@ fn a_value_comes_back_while_its_layer_holds() {
     assert_eq!(fs::read_to_string(handed[1].file.as_ref().unwrap()).unwrap(), "1");
     drop(plugin);
     assert_eq!(asked.get(), 2);
-}
-
-/// A plug-in with one asker, which sees `view` of `all`. `says` is whether it says that only the ends of units change them.
-fn sees<'a>(all: &'a Cell<&'a str>, view: &'a Cell<&'a str>, says: bool) -> Closures<'a> {
-    let made = move |text: &str, by_asker| {
-        let answer = Some(Answer::Found(text.to_owned()));
-        let full = Full { answer, by_asker, ..full() };
-        let rests_on = vec![Question::Made(())];
-        Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
-    };
-    let answer = move |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady(view.get()),
-        (Question::Own(..), None) => made(all.get(), true),
-        (Question::Own(..), Some(_)) => made(view.get(), false),
-        _ => yes(question),
-    };
-    let run = |name: &str| done(name, vec![got(own("who gives", "C"), view.get())]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    Closures::new(units, answer, run)
-}
-
-fn asked_for_an_asker(plugin: &Closures) -> usize {
-    plugin.asked.borrow().iter().filter(|(asker, _)| asker.is_some()).count()
-}
-
-#[test]
-fn a_standpoint_spares_the_questions_of_an_asker() {
-    let scratch = Scratch::new();
-    let (all, view) = (Cell::new("x y"), Cell::new("x"));
-    let mut plugin = sees(&all, &view, true);
-    runs_then_keeps(&scratch, &mut plugin);
-    assert_eq!(asked_for_an_asker(&plugin), 0, "the standpoint and the answer for all are the same");
-    all.set("x y z");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(asked_for_an_asker(&plugin), 1, "the answer for all changed, and the one for the asker did not");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answer for all since it was kept");
-    let count = || names(&scratch.store_dir().join("records")).len();
-    assert_eq!((count(), scratch.store().records("u").len()), (2, 1));
-    view.set("x z");
-    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &own("who gives", "C")));
-    assert_eq!(asked_for_an_asker(&plugin), 2);
-}
-
-#[test]
-fn an_answer_for_all_that_does_not_say_what_changes_it_spares_nothing() {
-    let scratch = Scratch::new();
-    let (all, view) = (Cell::new("x y"), Cell::new("x"));
-    let mut plugin = sees(&all, &view, false);
-    runs_then_keeps(&scratch, &mut plugin);
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(asked_for_an_asker(&plugin), 2, "once for each time that it is kept");
-}
-
-#[test]
-fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
-    let scratch = Scratch::new();
-    let (all, view) = (Cell::new("1"), Cell::new("x"));
-    let mut plugin = sees(&all, &view, true);
-    scratch.drive(&mut plugin);
-    let first = scratch.store().records("u")[0].id.clone();
-    all.set("2");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    let again = scratch.store().records("u")[0].clone();
-    assert_eq!((again.first(), again.id == first, again.took_ms), (first.as_str(), false, 1));
-    scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
-    assert!(ran_without(&scratch.drive(&mut plugin)["u"], "withdrawn", "a doubt"));
 }
 
 #[test]
@@ -1058,6 +991,38 @@ fn a_collection_keeps_the_newest_of_each_text_of_the_callers_key_by_itself() {
     assert_eq!(projects_of(&scratch, "u"), ["b", "b"]);
 }
 
+/// Two projects share one store. A record that is stated anew, as a run of one project does with a record of the version
+/// before that the other one made, keeps the maker that it had first. So a collection counts it under the text of the
+/// project that ran it, and the first statement goes with it.
+#[test]
+fn a_record_stated_anew_counts_under_the_text_of_its_first_maker() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    let mut plugin =
+        Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, vec![Asked::Alone(file("in"))]));
+    drive_by(&scratch, &mut plugin, Some("a"));
+    {
+        let mut store = scratch.store();
+        let record = store.records("u")[0].clone();
+        let again = Record { id: String::new(), of: Some(record.first().to_owned()), ..(*record).clone() };
+        store.write(&record.maker, vec![again]).unwrap();
+    }
+    assert_eq!(names(&scratch.store_dir().join("records")).len(), 2);
+    assert_eq!(projects_of(&scratch, "u"), ["a"]);
+    scratch.write("in", "2");
+    drive_by(&scratch, &mut plugin, Some("b"));
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"], "each keeps its newest");
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(
+        projects_of(&scratch, "u"),
+        ["b"],
+        "the record stated anew is a's, and its first statement goes with it"
+    );
+}
+
 #[test]
 fn a_text_without_a_promise_and_a_record_without_the_key_are_counted_among_all() {
     let scratch = Scratch::new();
@@ -1335,41 +1300,6 @@ fn a_collection_that_would_be_removes_nothing_and_tells_what_the_collection_remo
     assert_eq!(told_some, (true, true), "the cases have files and outputs that go");
 }
 
-/// Two projects that share one store. A run writes at most one file of records for each maker: its own, where a unit of it
-/// ran, and that of each record that it states anew, which keeps the maker that it had first. So a collection counts such a
-/// record under the text of the project that ran it.
-#[test]
-fn a_record_stated_anew_in_a_run_of_another_project_keeps_its_first_maker_in_a_file_of_its_own() {
-    let scratch = Scratch::new();
-    let (all, view) = (Cell::new("1"), Cell::new("x"));
-    let mut plugin = sees(&all, &view, true);
-    let files = || names(&scratch.store_dir().join("records"));
-    drive_by(&scratch, &mut plugin, Some("a"));
-    let first = files();
-    assert_eq!((first.len(), projects_of(&scratch, "u")), (1, vec!["a".to_owned()]));
-
-    // The answer for all changes, and the run of `b` keeps `u`: it states a's record anew.
-    all.set("2");
-    drive_by(&scratch, &mut plugin, Some("b"));
-    let stated = files();
-    assert_eq!(stated.len(), 2, "one file, of a's maker");
-    let again = scratch.store().records("u")[0].clone();
-    assert!(again.of.is_some(), "the record was stated anew: {again:?}");
-    assert_eq!(projects_of(&scratch, "u"), ["a"]);
-
-    // The view changes, and `u` runs in b's run: one more file, of b's own maker.
-    view.set("y");
-    drive_by(&scratch, &mut plugin, Some("b"));
-    assert_eq!(files().len(), 3);
-    assert_eq!(projects_of(&scratch, "u"), ["b", "a"]);
-
-    let month = Duration::from_secs(30 * 24 * 60 * 60);
-    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), &InUse::new()).unwrap();
-    assert_eq!(projects_of(&scratch, "u"), ["b", "a"], "each keeps its newest");
-    scratch.store().collect_by(month, 1, Some(&keeps(&[("b", 1)])), &InUse::new()).unwrap();
-    assert_eq!(projects_of(&scratch, "u"), ["b"], "the record stated anew in b's run is a's");
-}
-
 #[test]
 fn a_record_packed_without_the_callers_key_packs_again_to_the_same_file_after_a_pull() {
     let scratch = Scratch::new();
@@ -1426,28 +1356,6 @@ fn a_file_that_changes_within_one_tick_or_keeps_its_time_is_read_again() {
     scratch.write("in", "c");
     fs::File::options().write(true).open(scratch.path("in")).unwrap().set_modified(time).unwrap();
     assert_ne!(first, answer(), "the file has its old time and size");
-}
-
-#[test]
-fn a_standpoint_that_is_not_known_spares_nothing() {
-    let scratch = Scratch::new();
-    let question = own("who gives", "C");
-    let view = Cell::new("x");
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => Given::Answer(Answer::Unknown),
-        (Question::Own(..), None) => {
-            Given::Full(Full { answer: Some(Answer::Found("x y".to_owned())), by_asker: true, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found(view.get()),
-        _ => yes(asked),
-    };
-    let run = |name: &str| done(name, vec![got(question.clone(), view.get())]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    view.set("y");
-    let ends = scratch.drive(&mut plugin);
-    assert!(ran_for(&ends["u"], &question), "{ends:?}");
 }
 
 #[test]
@@ -1882,8 +1790,8 @@ fn an_answer_is_kept_over_one_that_only_the_ends_of_units_change() {
             yes(asked)
         }
     };
-    let units = vec![Unit { standpoint: Some(sees.clone()), ..asker("m", "M") }];
-    let mut plugin = Closures::new(units, answer, |name| done(name, Vec::new()));
+    let run = |name: &str| done(name, vec![got(sees.clone(), now.get())]);
+    let mut plugin = Closures::new(vec![unit("m")], answer, run);
     runs_then_keeps(&scratch, &mut plugin);
     let first = plugin.times(&sees);
     assert_eq!(scratch.drive(&mut plugin)["m"], KEPT);
@@ -1891,32 +1799,6 @@ fn an_answer_is_kept_over_one_that_only_the_ends_of_units_change() {
     now.set("2");
     scratch.drive(&mut plugin);
     assert_eq!(plugin.times(&sees), first + 1);
-}
-
-#[test]
-fn the_answers_for_all_are_asked_once_for_many_records() {
-    let scratch = Scratch::new();
-    let question = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-        (Question::Own(..), _) => {
-            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
-        }
-        _ => yes(asked),
-    };
-    let run = |name: &str| {
-        std::thread::sleep(Duration::from_millis(30));
-        done(name, vec![got(question.clone(), "x")])
-    };
-    let one = |number: usize| {
-        let name = format!("u{number:02}");
-        Unit { standpoint: Some(own("view", &name)), ..asker(&name, &name) }
-    };
-    let mut plugin = Closures::new((0..50).map(one).collect(), answer, run);
-    scratch.drive(&mut plugin);
-    assert_eq!(plugin.times(&question), 1);
-    assert_eq!(names(&scratch.store_dir().join("records")).len(), 1);
 }
 
 #[test]
@@ -1930,7 +1812,6 @@ fn askers_are_asked_no_further_than_an_answer_that_differs() {
         _ => Answer::Found("same".to_owned()),
     };
     let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady(view.get()),
         (Question::Own(..), None) => by_asker(),
         (Question::Own(_, place), Some(asker)) => Given::Answer(sees(asker, place.parse().unwrap())),
         _ => yes(question),
@@ -1939,8 +1820,7 @@ fn askers_are_asked_no_further_than_an_answer_that_differs() {
         let asked = (0..200).map(|place| Asked::Got(own("q", &place.to_string()), sees(name, place)));
         done(name, asked.collect())
     };
-    let one = |name: &str| Unit { standpoint: Some(own("view", name)), ..asker(name, name) };
-    let mut plugin = Closures::new(["A", "B", "C"].map(one).into(), answer, run);
+    let mut plugin = Closures::new(["A", "B", "C"].map(|name| asker(name, name)).into(), answer, run);
     scratch.drive(&mut plugin);
     view.set("new");
     let ends = scratch.drive(&mut plugin);
@@ -1953,134 +1833,6 @@ fn askers_are_asked_no_further_than_an_answer_that_differs() {
     let first = round(&["A", "B", "C"], 200);
     let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200), ("C".to_owned(), 200)];
     assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last].concat());
-}
-
-#[test]
-fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
-    let scratch = Scratch::new();
-    let all = Cell::new("x y");
-    let answer = |asker: Option<&str>, question: &Question| match question {
-        Question::Own(kind, _) if kind == "view" => steady("the same"),
-        Question::Own(_, of) => {
-            let text = if of == "moves" && asker.is_none() { all.get() } else { "x" };
-            let (answer, rests_on) = (Some(Answer::Found(text.to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
-        }
-        _ => yes(question),
-    };
-    let run = |name: &str| done(name, ["moves", "stays"].map(|of| got(own("q", of), "x")).into());
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    all.set("x y z");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(asked_for_an_asker(&plugin), 1, "only the one that changed for all");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answers for all since it was kept");
-}
-
-/// Contract draft 29, condition 2, for a record that is stated anew. The answer for all of `q` is the text of `in`, and the
-/// answer of `A` its first word; both say that they rest on `in`. Before the third run `in` becomes "q y z", so the answer
-/// for all is another one and `A` is asked; while it is asked, `in` becomes "x k", and `A` says "x", as in the record: `u`
-/// is kept. The engine looked at `in` before that edit. A record stated anew now would pair the answer for all of "q y z"
-/// with `A`'s answer of "x k", and once `in` is "q y z" again it would keep `u` without asking `A`, who says "q".
-#[test]
-fn a_record_is_not_stated_anew_from_two_answers_that_saw_two_states_of_what_they_rest_on() {
-    let scratch = Scratch::new();
-    scratch.write("in", "x y");
-    std::thread::sleep(Duration::from_millis(60));
-    let edit = Cell::new(false);
-    let q = own("q", "word");
-    let first = || scratch.read("in").split(' ').next().unwrap_or_default().to_owned();
-    let answer = |asker: Option<&str>, question: &Question| match question {
-        Question::Own(kind, _) if kind == "view" => steady("the same"),
-        _ if *question == q => {
-            if asker == Some("A") && edit.replace(false) {
-                scratch.write("in", "x k");
-            }
-            let text = if asker.is_none() { scratch.read("in") } else { first() };
-            let (answer, rests_on) = (Some(Answer::Found(text)), vec![file("in")]);
-            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
-        }
-        _ => yes(question),
-    };
-    let run = |name: &str| {
-        let word = first();
-        scratch.write("u.out", &word);
-        with_path(done(name, vec![got(q.clone(), &word)]), "text", "u.out")
-    };
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    scratch.write("in", "q y z");
-    std::thread::sleep(Duration::from_millis(60));
-    edit.set(true);
-    let ends = scratch.drive(&mut plugin);
-    assert!(!edit.get() && ends["u"] == KEPT, "{ends:?}");
-    scratch.write("in", "q y z");
-    let next = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("u.out"), "q", "u is kept on a record of two states of `in`: {ends:?}, then {next:?}");
-}
-
-/// A plug-in that names a load may answer an asker from what it read at its start. The engine does not yet keep that apart
-/// from its own look at a standpoint that it answers itself, so it refuses that pairing, and only that one.
-#[test]
-fn a_plugin_that_names_a_load_may_not_give_an_asker_a_standpoint_that_the_engine_answers() {
-    let load = json!({"command": ["true"]});
-    let cases = [
-        (Some(load.clone()), json!({"file": "view.txt"}), false),
-        (Some(load), json!({"own": ["view", "A"]}), true),
-        (None, json!({"file": "view.txt"}), true),
-    ];
-    for (load, standpoint, is_allowed) in cases {
-        let scratch = Scratch::new();
-        scratch.write("view.txt", "A sees x");
-        let mut greeting = json!({"speaks": 3, "name": "program", "version": "1"});
-        if let Some(load) = &load {
-            greeting["load"] = load.clone();
-        }
-        let command = vec![
-            env!("CARGO_BIN_EXE_test-plugin").into(),
-            "standpoint".into(),
-            greeting.to_string().into(),
-            standpoint.to_string().into(),
-        ];
-        let case = format!("load {load:?}, standpoint {standpoint}");
-        match run(&scratch, command, 1) {
-            Ok(ends) => assert!(is_allowed && ends.iter().any(|(unit, _)| unit == "u"), "{case}: {ends:?}"),
-            Err(error) => assert!(
-                !is_allowed && error.to_string().contains("does not support that pairing yet"),
-                "{case}: {error}"
-            ),
-        }
-    }
-}
-
-#[test]
-fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_changes_it() {
-    let scratch = Scratch::new();
-    let (all, says) = (Cell::new("x y"), Cell::new(true));
-    let made = |text: &str, by_asker, says| {
-        let full = Full { answer: Some(Answer::Found(text.to_owned())), by_asker, ..full() };
-        let rests_on = vec![Question::Made(())];
-        Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
-    };
-    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-        (Question::Own(..), None) => made(all.get(), true, true),
-        (Question::Own(..), Some(_)) => made("x", false, says.get()),
-        _ => yes(question),
-    };
-    let run = |name: &str| done(name, vec![got(own("who gives", "C"), "x")]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    all.set("x y z");
-    for (says_it, asked) in [(false, 1), (false, 2), (true, 3), (true, 3)] {
-        says.set(says_it);
-        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-        assert_eq!(asked_for_an_asker(&plugin), asked, "the two answers belong together only where both say it");
-    }
 }
 
 /// `reads` comes to need `makes` by an edit after the units were listed: itself, by a unit that it needs, or because a unit
@@ -2105,8 +1857,7 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
                     _ => &["other"],
                 };
                 let other = needs("other", if way == "by another" { needed } else { &[] });
-                let view = Some(own("view", "A"));
-                let reads = Unit { standpoint: view, asker: Some("A".to_owned()), ..needs("reads", reads) };
+                let reads = Unit { asker: Some("A".to_owned()), ..needs("reads", reads) };
                 let maker = Unit { makes: true, ..unit("maker") };
                 // `makes` waits for a unit that starts later than what `reads` waits for.
                 let units = [other, unit("first"), reads].into_iter();
@@ -2119,7 +1870,6 @@ fn the_answer_for_all_is_no_word_for_a_unit_that_ran_beside_what_it_needs() {
                 }
                 value(json!({"asks": if way == "by asker" { vec![] } else { vec![file("def")] }}))
             }
-            Question::Own(kind, _) if kind == "view" => steady("the same"),
             _ if *asked == shows => {
                 let (answer, rests_on) = (Some(Answer::Found(scratch.read("def"))), vec![file("def")]);
                 Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
@@ -2175,7 +1925,6 @@ fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
         let scratch = Scratch::new();
         let (sees, edits) = (own("sees", "makes"), Cell::new(true));
         let answer = |asker: Option<&str>, asked: &Question| match asked {
-            Question::Own(kind, _) if kind == "view" => steady("the same"),
             Question::Own(..) => {
                 let (answer, rests_on) = (Some(Answer::Found(scratch.read("made"))), vec![rests_on.clone()]);
                 Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
@@ -2196,8 +1945,7 @@ fn the_answer_for_all_is_no_word_for_an_output_that_was_edited_and_put_back() {
             scratch.write("seen", &saw);
             with_path(done(name, vec![got(sees.clone(), &saw)]), "text", "seen")
         };
-        let reads =
-            Unit { standpoint: Some(own("view", "A")), asker: Some("A".to_owned()), ..needs("reads", &["makes"]) };
+        let reads = Unit { asker: Some("A".to_owned()), ..needs("reads", &["makes"]) };
         let mut plugin = Closures::new(vec![unit("makes"), reads], answer, run);
         scratch.drive(&mut plugin);
         assert_eq!(scratch.read("seen"), "wrong");
@@ -2405,8 +2153,8 @@ fn a_check_compares_no_answer_that_it_did_not_ask_for() {
     assert_eq!(differences, [], "each answer is the same");
 }
 
-/// The host runs `makes` while it asks about `sees`. The plug-in answers for all, then that unit ends, and then it answers
-/// what that rests on.
+/// The host runs `makes` while it asks about `sees`, which asks the answer for all before it runs. The plug-in answers
+/// that, then that unit ends, and then it answers what that rests on.
 #[test]
 fn a_layer_over_what_units_make_while_a_host_runs_one() {
     for others_run in [false, true] {
@@ -2420,6 +2168,8 @@ fn a_layer_over_what_units_make_while_a_host_runs_one() {
                 answer
             } else if *asked == graph {
                 layer(now.get(), &[Question::Made(())])
+            } else if let Question::Asks(_) = asked {
+                value(json!({"asks": [all]}))
             } else {
                 yes(asked)
             }
@@ -2427,8 +2177,7 @@ fn a_layer_over_what_units_make_while_a_host_runs_one() {
         let mut plugin = Closures::new(Vec::new(), answer, |name| done(name, Vec::new()));
         let mut engine = scratch.engine(&mut plugin);
         engine.others_run(others_run);
-        let sees = Unit { standpoint: Some(all.clone()), ..asker("sees", "A") };
-        engine.hold(&[sees]).unwrap();
+        engine.hold(&[asker("sees", "A")]).unwrap();
         let (_, wrong) = engine.check().unwrap();
         assert_eq!(wrong.len(), usize::from(!others_run), "the old answer is not kept over the new graph: {wrong:?}");
     }
@@ -2445,7 +2194,6 @@ fn an_answer_that_says_wrongly_that_only_units_change_it() {
             Given::Full(if says { Full { rests_on, complete: Complete::Yes, ..full } } else { full })
         };
         let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
-            (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
             (Question::Own(..), None) => made(all.get(), true),
             (Question::Own(..), Some(_)) => made(view.get(), false),
             _ => yes(question),
@@ -2457,7 +2205,7 @@ fn an_answer_that_says_wrongly_that_only_units_change_it() {
             view.set("2");
             done(name, vec![got(own("who gives", "C"), saw)])
         };
-        let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+        let units = vec![asker("u", "A")];
         let mut plugin = Closures::new(units, answer, run);
         scratch.drive(&mut plugin);
         let ended = &scratch.drive(&mut plugin)["u"];

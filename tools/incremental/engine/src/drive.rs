@@ -61,11 +61,10 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// the plug-in lists no more in a later round or pass, since another run made it anew, keeps the end that it had
 /// ([`Plugin::leaves`]).
 ///
-/// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
-/// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. So
-/// they are where a unit made something anew that the load had read, and where the project can't be loaded again the run
-/// ends with an error ([`Engine::made_anew`]). And so they are once at most where an output that was put back changed the
-/// answer of a look that served on ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
+/// The units are decided again, all of them, where something was withdrawn while they were settled. Where a unit made
+/// something anew that the plug-in had read before the run, the run ends with an error ([`Engine::made_anew`]). The units are
+/// decided again once at most where an output that was put back changed the answer of a look that served on
+/// ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
 /// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
 /// a later one is told as in the earlier one. For a host that looks back ([`Engine::look_back`]) all is decided once more, once,
@@ -121,7 +120,7 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
         }
         engine.alone.does("writes to its store");
         let is_confirmed = engine.confirm_looks();
-        // What the pass did is written before the load is confirmed, which can take long.
+        // What the pass did is written before what it rests on is looked at again, which can take long.
         engine.close()?;
         engine.ask_who_is_gone()?;
         engine.note_left();
@@ -129,12 +128,7 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
         engine.alone.does("looks whether something changed during the run that it rests on");
         let is_old = engine.takes_old();
         let is_disturbed = engine.starts_disturbed()?;
-        if !is_old
-            && !is_disturbed
-            && engine.confirm_load()?
-            && is_confirmed
-            && engine.store().withdrawn()?.number == number
-        {
+        if !is_old && !is_disturbed && is_confirmed && engine.store().withdrawn()?.number == number {
             match engine.made_anew() {
                 None => {
                     let wrote =
@@ -165,14 +159,13 @@ fn pass(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<
                         Some(_) => went_up = true,
                     }
                 }
-                Some(why) if !engine.loads_again(&why.to_string())? => {
+                Some(why) => {
                     let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                     return Err(Error::read_too_early(Early {
                         restored: restored.map(|(unit, _)| unit).collect(),
                         ..why
                     }));
                 }
-                Some(_) => {}
             }
         }
         settled.extend(ends.clone());
@@ -203,9 +196,6 @@ pub enum Now {
     Runs(Why),
     /// Nobody can say before this unit, which it needs, is settled.
     Waits(String),
-    /// Its record holds only on answers that rest on the load of the project, which only a run starts and compares
-    /// ([`Engine::rests_on_the_load`]). A unit behind it waits.
-    Unknown,
     /// Its result is still good, and an output of it can not be put in its place: the run fails the unit, as with
     /// [`End::Unplaced`].
     Unplaced(Unplaced),
@@ -213,8 +203,7 @@ pub enum Now {
 
 /// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
 /// behind one that has to run only waits: whether that one's outputs come out equal is not known. A unit behind one whose
-/// outputs are put back is decided by what the run puts there, which the store has. Nor is a unit known whose record rests
-/// on the load of the project, as no load starts.
+/// outputs are put back is decided by what the run puts there, which the store has.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     status_from(engine, wanted, Vec::new(), Vec::new())
 }
@@ -248,8 +237,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
     list(engine, &mut plan, None, wanted)?;
     loop {
         // Nothing runs in a status: where units only wait for each other to read, it takes them as the run does once nothing
-        // runs ([`Plan::take`]), also beside a unit that would run or rests on the load, so long as none of them reads from
-        // such a unit.
+        // runs ([`Plan::take`]), also beside a unit that would run, so long as none of them reads from such a unit.
         let ready = plan.take(true, usize::MAX);
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
@@ -269,7 +257,6 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
             let untold = engine.untold(&unit.unit);
             let is = match verdict {
                 _ if untold.is_some() => Now::Waits(untold.unwrap_or_default()),
-                Verdict::Keep { .. } | Verdict::Restore { .. } if engine.rests_on_the_load(&unit.unit) => Now::Unknown,
                 Verdict::Keep { observed_by, .. } => {
                     settles = true;
                     Now::Holds(observed_by)
@@ -615,8 +602,8 @@ struct Drive<'a, 'b> {
     open: HashMap<u64, Open>,
     /// How many units it decides at most the next time ([`FIRST_PORTION`]).
     portion: usize,
-    /// Whether a unit made something anew that the load of the project had read, or another run something on which this pass
-    /// rests. What this pass decides after that can rest on the old one, so it starts nothing more.
+    /// Whether a unit made something anew that the plug-in had read before the run, or another run something on which this
+    /// pass rests. What this pass decides after that can rest on the old one, so it starts nothing more.
     is_late: bool,
     /// The units that another run keeps from being given out, each with what for.
     busy: Vec<(Listed, Use)>,
@@ -927,7 +914,7 @@ impl<'a, 'b> Drive<'a, 'b> {
     /// ([`Engine::answered_otherwise`]). Only where another one did something after it was decided can that be. Such a unit is
     /// decided again, so one that did not run does. One that ran starts again where the answer rests on what another one made,
     /// and once at most. Else the run says that the next one starts it.
-    fn answered_otherwise(&mut self, is_asked: bool) -> Result<BTreeMap<String, Why>> {
+    fn answered_otherwise(&mut self) -> Result<BTreeMap<String, Why>> {
         let mut ends: Vec<usize> = self.settled.values().filter_map(|one| one.did).collect();
         ends.sort_unstable();
         let is_open = |(_, one): &(&String, &Settled)| {
@@ -940,7 +927,7 @@ impl<'a, 'b> Drive<'a, 'b> {
         let open = open.filter_map(|(unit, one)| Some((self.plan.unit(unit)?.clone(), one.decided)));
         let open: Vec<(Unit, usize)> = open.collect();
         let settled = |unit: &str| self.settled.get(unit).map(|one| one.settled);
-        self.engine.answered_otherwise(&open, settled, is_asked)
+        self.engine.answered_otherwise(&open, settled)
     }
 
     /// Asks for all units again, because what ran may have changed which there are and what they need. False where nothing
@@ -951,9 +938,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     fn list_again(&mut self) -> Result<bool> {
         self.engine.alone.does("writes the records of what ran");
         // What each unit made is read from its record.
-        let is_asked = self.engine.flush()?;
+        self.engine.flush()?;
         self.engine.alone.does("asks the plug-in again what the units that ran had asked");
-        let otherwise = self.answered_otherwise(is_asked)?;
+        let otherwise = self.answered_otherwise()?;
         self.engine.alone.does("works out which unit reads what another one made");
         if otherwise.is_empty()
             && self.wrote_over.is_empty()
@@ -1460,7 +1447,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             None if late.is_some_and(|late| late <= Instant::now()) => return self.late(),
             None if is_left && !is_time => return Ok(()),
             // Also where it is only time to ask for a unit again: the other run may wait for what is not written yet.
-            None => return self.engine.flush().map(drop),
+            None => return self.engine.flush(),
         }
         while !self.open.is_empty()
             && let Some(heard) = self.engine.event(Some(Instant::now()))?

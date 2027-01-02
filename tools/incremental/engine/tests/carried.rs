@@ -9,7 +9,7 @@ use incremental::drive::{End, drive};
 use incremental::engine::Engine;
 use incremental::facts::Facts;
 use incremental::file::write_records;
-use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Ran, Verdict, Why};
+use incremental::message::{Asked, Complete, Given, Question, Ran, Verdict, Why};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -524,6 +524,46 @@ fn all_of_form(scratch: &Scratch, form: &str) {
     }
 }
 
+/// Units `u`, which asks the file `probe-of-a-kind`, and `v`, which asks `b`, with the plug-in that runs them.
+fn probe_and_other() -> Closures<'static> {
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => value(json!([{"unit": "u"}, {"unit": "v"}])),
+        _ => yes(asked),
+    };
+    let run = |name: &str| done(name, vec![Asked::Alone(file(if name == "u" { "probe-of-a-kind" } else { "b" }))]);
+    Closures::new(Vec::new(), answer, run)
+}
+
+/// Writes the question of `u` in its file of records with this number, which is reserved: no engine asks it any more. Such
+/// a question reads as one whose note never holds, so `u` runs, and the other record of the file serves.
+fn with_a_reserved_number(kind: u8) {
+    let scratch = Scratch::new();
+    ["probe-of-a-kind", "b"].iter().for_each(|name| scratch.write(name, "1"));
+    let mut plugin = probe_and_other();
+    scratch.drive(&mut plugin);
+    let records = scratch.store_dir().join("records");
+    let [name] = &names(&records)[..] else { panic!("one file for both") };
+    let bytes = fs::read(records.join(name)).unwrap();
+    let end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut body = bytes[end + 1..].to_vec();
+    // The question `{"file": "probe-of-a-kind"}`: its number, then its path with its length.
+    let question = [&[0, 15][..], b"probe-of-a-kind"].concat();
+    let at = body.windows(question.len()).position(|bytes| bytes == question).expect("the question of u");
+    body[at] = kind;
+    let named = incremental::world::digest(&body);
+    fs::remove_file(records.join(name)).unwrap();
+    fs::write(records.join(&named), [format!("incremental records 8 {named}\n").into_bytes(), body].concat()).unwrap();
+    assert!(scratch.store().refused.is_empty(), "{kind}: the file is whole");
+    let ends = scratch.drive(&mut plugin);
+    assert!(matches!(ends["u"], End::Ran(..)) && ends["v"] == KEPT, "{kind}: {ends:?}");
+    assert!(scratch.store().refused.is_empty(), "{kind}");
+}
+
+#[test]
+fn a_record_with_a_question_of_a_reserved_number_never_holds_and_the_rest_of_its_file_serves() {
+    with_a_reserved_number(20);
+}
+
 /// Case 52, where it is the last run whose record is gone. A damaged file says that something was there, and so does a whole
 /// one that another version wrote: a missing record never means fewer questions.
 #[test]
@@ -652,48 +692,6 @@ fn nothing_is_carried_from_a_run_of_another_version_of_the_plugin() {
         let of_a = [(json!(file("a")), now(&scratch, "a"))];
         assert_eq!(carried, if carries { &of_a[..] } else { &[] }, "version {version}");
     }
-}
-
-#[test]
-fn a_record_that_only_states_a_run_anew_is_not_one_of_the_last_n() {
-    let scratch = Scratch::new();
-    scratch.write("a", "1");
-    scratch.write("b", "1");
-    let all = Cell::new("x");
-    let asks = Cell::new(&["a", "b"][..]);
-    let gives = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match asked {
-        Question::Units(None) => {
-            value(json!([{"unit": "u", "asker": "A", "standpoint": own("view", "A"), "older": 2}]))
-        }
-        Question::Own(kind, _) if kind == "view" => steady("x"),
-        Question::Own(..) if asker.is_none() => {
-            let (answer, rests_on) = (Some(Answer::Found(all.get().to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        Question::Own(..) => steady("x"),
-        _ => yes(asked),
-    };
-    let run = |name: &str| {
-        let files = asks.get().iter().map(|path| Asked::Alone(file(path)));
-        done(name, files.chain([got(gives.clone(), "x")]).collect())
-    };
-    let mut plugin = Closures::new(Vec::new(), answer, run);
-    scratch.drive(&mut plugin);
-    asks.set(&["b"]);
-    scratch.write("b", "2");
-    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
-    // The answer for all changes twice and the one for the asker does not: each time the record is stated anew.
-    let files = || names(&scratch.store_dir().join("records")).len();
-    for text in ["x y", "x y z"] {
-        let before = files();
-        all.set(text);
-        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-        assert_eq!(files(), before + 1);
-    }
-    scratch.write("b", "3");
-    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
-    assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("a")), now(&scratch, "a"))]);
 }
 
 /// What the word costs on a project with the size of the tests of one Go package (cistore): 284 units, each of which asks
@@ -1024,6 +1022,41 @@ fn collecting_takes_all_of_a_unit_also_from_a_file_that_another_one_keeps() {
     }
 }
 
+/// States the newest record of a unit anew in a file of its own, as a run does where it takes a record back or writes a
+/// record of the version before in this one: it keeps its name ([`incremental::store::Record::first`]) and its maker.
+fn state_anew(scratch: &Scratch, unit: &str) {
+    let mut store = scratch.store();
+    let record = store.records(unit)[0].clone();
+    let again =
+        incremental::store::Record { id: String::new(), of: Some(record.first().to_owned()), ..(*record).clone() };
+    store.write(&record.maker, vec![again]).unwrap();
+}
+
+/// The first record of `u` is in one file with that of `v`, and a later file states it anew, so only the later statement
+/// counts. When all of `u` goes, the first statement must not count again: `u` has no record then.
+#[test]
+fn collecting_takes_a_record_also_from_where_it_was_stated_first() {
+    let scratch = Scratch::new();
+    ["probe-of-a-kind", "b"].iter().for_each(|name| scratch.write(name, "1"));
+    let mut plugin = probe_and_other();
+    scratch.drive(&mut plugin);
+    state_anew(&scratch, "u");
+    let of_u = scratch.store().records("u").to_vec();
+    assert!(of_u.len() == 1 && of_u[0].of.is_some(), "the second statement takes the place of the first: {of_u:?}");
+    let records = scratch.store_dir().join("records");
+    let old: Vec<PathBuf> = names(&records).iter().map(|name| records.join(name)).collect();
+    assert_eq!(old.len(), 2, "the first of both, and the second statement");
+    long_ago(&old.iter().collect::<Vec<_>>());
+    scratch.write("b", "2");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends["u"] == KEPT && ran_for(&ends["v"], &file("b")), "{ends:?}");
+    long_ago(&old.iter().collect::<Vec<_>>());
+    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap();
+    assert!(scratch.store().records("u").is_empty());
+    assert_eq!(scratch.store().records("v").len(), 2);
+    assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None));
+}
+
 /// A step back: an earlier record is in use, and nobody used the last one for long. Neither goes.
 #[test]
 fn collecting_leaves_all_of_a_unit_where_an_earlier_record_is_in_use() {
@@ -1064,53 +1097,6 @@ fn collecting_leaves_as_many_runs_as_a_unit_rests_on() {
     scratch.write("a", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(matches!(ends["u"], End::Ran(..)), "a changed, which one of its last runs asked: {ends:?}");
-}
-
-/// The first record of `u` is in one file with that of `v`, and it was stated anew after that, so only the later statement
-/// counts. When all of `u` goes, the first one must not count again: the last run asked `b`, which it does not have.
-#[test]
-fn collecting_takes_a_record_also_from_where_it_was_stated_first() {
-    let scratch = Scratch::new();
-    ["a", "b", "c"].iter().for_each(|name| scratch.write(name, "1"));
-    let (all, asks) = (Cell::new("x"), Cell::new(&["a"][..]));
-    let gives = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match asked {
-        Question::Units(None) => {
-            let view = own("view", "A");
-            value(json!([{"unit": "u", "asker": "A", "standpoint": view, "older": 2}, {"unit": "v", "older": 2}]))
-        }
-        Question::Own(kind, _) if kind == "view" => steady("x"),
-        Question::Own(..) if asker.is_none() => {
-            let (answer, rests_on) = (Some(Answer::Found(all.get().to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        Question::Own(..) => steady("x"),
-        _ => yes(asked),
-    };
-    let run = |name: &str| match name {
-        "u" => {
-            let files = asks.get().iter().map(|path| Asked::Alone(file(path)));
-            done(name, files.chain([got(gives.clone(), "x")]).collect())
-        }
-        _ => done(name, vec![Asked::Alone(file("c"))]),
-    };
-    let mut plugin = Closures::new(Vec::new(), answer, run);
-    scratch.drive(&mut plugin);
-    all.set("x y");
-    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
-    asks.set(&["b"]);
-    force(&scratch, scratch.store(), &mut plugin);
-    let records = scratch.store_dir().join("records");
-    let old: Vec<PathBuf> = names(&records).iter().map(|name| records.join(name)).collect();
-    assert_eq!(old.len(), 3, "the first of both, the second statement, and the last run");
-    long_ago(&old.iter().collect::<Vec<_>>());
-    scratch.write("c", "2");
-    assert!(ran_for(&scratch.drive(&mut plugin)["v"], &file("c")));
-    long_ago(&old.iter().collect::<Vec<_>>());
-    scratch.store().collect(Duration::from_secs(30 * 24 * 60 * 60), 16).unwrap();
-    assert_eq!(scratch.store().records("v").len(), 2);
-    scratch.write("b", "2");
-    assert_eq!(scratch.drive(&mut plugin)["u"], End::Ran(Why::NoRecord, None));
 }
 
 /// One collection at a time takes records out, and it goes by what is there then. Else one could write a record of a unit anew

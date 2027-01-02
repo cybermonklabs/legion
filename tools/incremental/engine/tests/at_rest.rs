@@ -6,17 +6,13 @@ mod common;
 
 use common::*;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Load, Question, Ran, Unit, Use, Why};
+use incremental::message::{Answer, Asked, Claim, Ended, Full, Given, Question, Ran, Unit, Use, Why};
 use incremental::store::Withdrawal;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::rc::Rc;
-use std::sync::Mutex;
-
-/// The notes that the engine said.
-static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How often each unit started.
 type Starts = RefCell<BTreeMap<String, usize>>;
@@ -527,68 +523,6 @@ fn a_run_ends_in_which_somebody_withdraws_a_result_before_another_one_is_given_o
             are(&starts, [], &format!("{ends:?}"));
         }
         most_now.set(0);
-        runs_nothing(&scratch, &mut plugin);
-    }
-}
-
-/// As a text and its table of contents: `text` writes a text with what is in `toc`, and `toc`, which needs `text`, makes that file from
-/// the text. That comes to rest in the third round, and then `text` has a result for each state of `toc`. The outputs go, as in a new
-/// checkout, and the program for the load of the project does not start. So no older result of `text` may be used, where what it is asked
-/// rests on the load. It had its two starts when something is withdrawn and all is decided once more: an older result would fit, and may
-/// not be used. `text` does not start a third time for that. It stays as it ended, the run says so, and the next run puts the older one
-/// back.
-#[test]
-fn a_unit_does_not_start_a_third_time_where_an_older_result_rests_on_a_load_that_does_not_hold() {
-    incremental::aside::tell_by(|text| TOLD.lock().unwrap().push(text.to_owned()));
-    for (holds, rests) in [(true, true), (false, false), (false, true)] {
-        let scratch = Scratch::new();
-        let (starts, store, is_last) = (Starts::default(), scratch.store(), Cell::new(false));
-        let there = |path: &str| if scratch.path(path).exists() { scratch.read(path) } else { "none".to_owned() };
-        let most = if holds || !rests { 1 } else { 2 };
-        let run = |name: &str| {
-            count(&starts, name);
-            if name == "toc" {
-                scratch.write("toc", if there("out/text") == "with none" { "1" } else { "2" });
-                return with_path(done(name, vec![Asked::Alone(file("out/text"))]), "text", "toc");
-            }
-            if is_last.get() && starts.borrow()["text"] == most {
-                let id = "of nobody".to_owned();
-                store.withdraw(&Withdrawal::Record { id, why: "a test".to_owned() }).unwrap();
-            }
-            scratch.write("out/text", &format!("with {}", there("toc")));
-            with_path(done(name, vec![got(own("text", "p"), "p"), Asked::Alone(file("toc"))]), "text", "out/text")
-        };
-        let answer = |_: Option<&str>, asked: &Question| match asked {
-            Question::Own(..) if rests => layer("p", &[Question::Load("project".to_owned())]),
-            Question::Own(..) => found("p"),
-            _ => yes(asked),
-        };
-        let mut plugin = Closures::new(vec![unit("text"), needs("toc", &["text"])], answer, run);
-        (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
-        ["toc", "out/text"].iter().for_each(|path| fs::remove_file(scratch.path(path)).unwrap());
-        starts.take();
-        is_last.set(true);
-        let before = TOLD.lock().unwrap().len();
-        let mut engine = scratch.engine(&mut plugin);
-        if !holds {
-            let load = Load { command: vec!["of-a-test".to_owned()], leaves_out: Vec::new() };
-            engine.begin_load(&load, Box::new(|_| Err("a test says so".to_owned()))).unwrap();
-        }
-        let ends = drive(&mut engine, &[], 4).unwrap();
-        drop(engine);
-        let what = format!("the load holds: {holds}, text rests on it: {rests}: {starts:?}, {ends:?}");
-        assert!(ends.values().all(End::is_good), "{what}");
-        assert_eq!(starts.borrow().get("text").copied().unwrap_or_default(), most, "{what}");
-        let told = TOLD.lock().unwrap()[before..].to_vec();
-        let says = "text: it started 2 times in this run and gets no further start, so its result is out of date: the next run";
-        let of_text = told.iter().filter(|line| line.starts_with(says)).count();
-        assert_eq!(of_text, usize::from(most == 2), "{what}: {told:?}");
-        assert_eq!((there("out/text"), there("toc")), (format!("with {}", 3 - most), "2".to_owned()), "{what}");
-        is_last.set(false);
-        starts.take();
-        let ends = scratch.drive(&mut plugin);
-        assert!(starts.borrow().is_empty(), "{what}, {told:?}, and then {starts:?}, {ends:?}");
-        assert_eq!(there("out/text"), "with 2", "{what}");
         runs_nothing(&scratch, &mut plugin);
     }
 }

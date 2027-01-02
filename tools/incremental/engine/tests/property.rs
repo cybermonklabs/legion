@@ -228,7 +228,6 @@ impl Random {
             let output = json!({"output": [need, self.pick(&["text", "tree"])]});
             unit["reads"] = json!([unit["reads"][0], if self.below(2) > 0 { own("result", &need) } else { output }]);
             unit["asker"] = json!(["A", "B"][number % 2]);
-            unit["standpoint"] = own("order", text(&unit["asker"]));
         }
         for _ in 0..1 + self.below(3) {
             let (path, dir) = (self.pick(&FILES), self.pick(&["src", "src/d", "src/e"]));
@@ -241,7 +240,6 @@ impl Random {
                 5 => own("has", self.pick(&["a src/d", "b src/d", "a src/e"])),
                 _ => {
                     unit["asker"] = json!(["A", "B"][number % 2]);
-                    unit["standpoint"] = own("order", text(&unit["asker"]));
                     own("sees", self.pick(&["a", "b", "c"]))
                 }
             };

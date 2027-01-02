@@ -346,196 +346,6 @@ fn an_output_that_was_edited_while_a_unit_read_it() {
     assert_eq!((scratch.read("a.out"), scratch.read("b.out")), ("made".to_owned(), "made".to_owned()), "{ends:?}");
 }
 
-/// The answer for all is asked when the record is written, which is after all 256 records before it or at the end.
-#[test]
-fn an_answer_for_all_that_changed_between_the_run_and_its_record() {
-    let scratch = Scratch::new();
-    scratch.write("who", "x");
-    let question = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-        (Question::Own(..), None) => {
-            Given::Full(Full { answer: Some(Answer::Found(scratch.read("who"))), by_asker: true, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found(&scratch.read("who")),
-        _ => yes(asked),
-    };
-    let run = |name: &str| {
-        if name == "later" {
-            // A person edits a source long after `u` ended, while the engine is busy with something else.
-            scratch.write("who", "y");
-            return done(name, Vec::new());
-        }
-        scratch.write("out", &scratch.read("who"));
-        with_path(done(name, vec![got(question.clone(), &scratch.read("who"))]), "text", "out")
-    };
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }, needs("later", &["u"])];
-    let mut plugin = Closures::new(units, answer, run);
-    scratch.drive(&mut plugin);
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("out"), "y", "{ends:?}");
-}
-
-/// How a plug-in looks at the project when it answers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Looks {
-    /// Once for each request (contract draft 23).
-    Once,
-    /// Only at "the units of the project", as Lean's plug-in did.
-    AtUnits,
-    /// For each answer, but the units are those of the start of the request.
-    Live,
-}
-
-/// When a person edits the project.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum EditAt {
-    /// While a unit that needs `u` runs, after `u` ended.
-    InLater,
-    /// In the request that writes the records, at the answer for all.
-    AtForAll,
-    /// In that request, at the units.
-    AtUnits,
-    /// After the drive.
-    After,
-}
-
-/// What a person edits.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Edit {
-    /// `u` comes to need `w`, whose output is part of what `u`'s asker sees then.
-    Need,
-    /// The same, and the input of `w` changes.
-    NeedAndInput,
-    /// A source of the answer for all.
-    All,
-    /// Nothing: the answer for all in the record spares the asker.
-    Nothing,
-}
-
-/// The answer for all goes into a record with the units, in one request, when the records are written. An edit can come
-/// between the two answers, or before or after that request. Gives how often the asker was asked in the last drive, or what
-/// `u` gives where that is not what a run from nothing gives at the end.
-fn after_an_edit_around_the_answer_for_all(looks: Looks, at: EditAt, edit: Edit) -> std::result::Result<usize, String> {
-    let scratch = Scratch::new();
-    scratch.write("all", "a");
-    scratch.write("need", "no");
-    scratch.write("src", "1");
-    // What the plug-in saw at its last look: the answer for all, whether `u` needs `w`, and `w`'s output.
-    let picture = std::cell::RefCell::new((String::new(), false, String::new()));
-    let now = || (scratch.read("all"), scratch.read("need") == "yes", sees(&scratch, "w.out"));
-    let look = || *picture.borrow_mut() = now();
-    let armed = Cell::new(false);
-    let edits = |when: EditAt| {
-        if when == at && armed.replace(false) {
-            match edit {
-                Edit::Need => scratch.write("need", "yes"),
-                Edit::NeedAndInput => {
-                    scratch.write("need", "yes");
-                    scratch.write("src", "2");
-                }
-                Edit::All => scratch.write("all", "b"),
-                Edit::Nothing => {}
-            }
-        }
-    };
-    let units = |needs_w: bool| {
-        let standpoint = Some(own("view", "A"));
-        let u = Unit { standpoint, needs: if needs_w { vec!["w".to_owned()] } else { Vec::new() }, ..asker("u", "A") };
-        vec![u, unit("w"), needs("later", &["u"])]
-    };
-    let seen = |live: bool| if live { now() } else { picture.borrow().clone() };
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Units(None), _) => {
-            edits(EditAt::AtUnits);
-            if looks == Looks::AtUnits {
-                look();
-            }
-            value(json!(units(picture.borrow().1)))
-        }
-        (Question::Own(kind, _), _) if kind == "view" => {
-            let (_, needs, _) = seen(looks == Looks::Live);
-            layer(if needs { "sees w" } else { "alone" }, &[file("need"), Question::Made(())])
-        }
-        (Question::Own(..), None) => {
-            edits(EditAt::AtForAll);
-            let (all, _, made) = seen(looks == Looks::Live);
-            let answer = Some(Answer::Found(format!("{all}|{made}")));
-            let rests_on = vec![file("all"), Question::Made(())];
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        (Question::Own(..), Some(_)) => {
-            let (all, needs, made) = seen(looks == Looks::Live);
-            found(&format!("{all}|{}", if needs { made } else { String::new() }))
-        }
-        _ => yes(asked),
-    };
-    let truth = || {
-        let (all, needs, made) = now();
-        format!("{all}|{}", if needs { made } else { String::new() })
-    };
-    let run = |name: &str| match name {
-        "w" => {
-            scratch.write("w.out", &scratch.read("src"));
-            with_path(done(name, vec![Asked::Alone(file("src"))]), "text", "w.out")
-        }
-        "u" => {
-            let seen = truth();
-            scratch.write("out", &seen);
-            with_path(done(name, vec![got(own("who gives", "C"), &seen)]), "text", "out")
-        }
-        _ => {
-            armed.set(true);
-            edits(EditAt::InLater);
-            done(name, Vec::new())
-        }
-    };
-    let mut plugin = Closures::new(Vec::new(), answer, run);
-    if looks != Looks::AtUnits {
-        plugin.begin = Some(Box::new(look));
-    }
-    let first = scratch.drive(&mut plugin);
-    armed.set(true);
-    edits(EditAt::After);
-    let mut ends = vec![first];
-    let mut before = 0;
-    for _ in 0..2 {
-        before = plugin.asked.borrow().len();
-        ends.push(scratch.drive(&mut plugin));
-    }
-    let by_asker = plugin.asked.borrow()[before..].iter().filter(|(asker, _)| asker.is_some()).count();
-    let (out, want) = (scratch.read("out"), truth());
-    if out == want {
-        Ok(by_asker)
-    } else {
-        Err(format!("{looks:?} {at:?} {edit:?}: u gives {out:?}, a new run {want:?}: {ends:?}"))
-    }
-}
-
-/// Contract draft 23: all answers of one request come from one look at the project. The engine asks the answer for all and
-/// the units in one request, so they are of one moment, and an edit before, in or after that request keeps nothing that a
-/// new run would give otherwise. Nor where a plug-in looks again between the two answers, either way round: what the units
-/// say is looked at only for what the ends of units changed, and an answer that rests on a file is looked at since the
-/// unit was decided.
-#[test]
-fn an_edit_around_the_request_that_asks_the_answer_for_all_with_the_units() {
-    let mut wrong = Vec::new();
-    for looks in [Looks::Once, Looks::AtUnits, Looks::Live] {
-        let spared = after_an_edit_around_the_answer_for_all(looks, EditAt::After, Edit::Nothing);
-        if looks == Looks::Once {
-            assert_eq!(spared, Ok(0), "without an edit, the answer for all in the record spares the asker");
-        }
-        for at in [EditAt::InLater, EditAt::AtForAll, EditAt::AtUnits, EditAt::After] {
-            for edit in [Edit::Need, Edit::NeedAndInput, Edit::All] {
-                if let Err(why) = after_an_edit_around_the_answer_for_all(looks, at, edit) {
-                    wrong.push(why);
-                }
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
 /// The engine looks at `shared` for `reads` before `writes` runs, and `writes` changes it without naming it as an output.
 /// `after` needs `writes`, so it is decided after that run, and it reads `shared` too: what was seen before the run is no
 /// word for it. A look must never outlive a write.
@@ -1541,26 +1351,6 @@ fn a_unit_that_ended_before_its_plugin_died_has_a_record() {
 }
 
 #[test]
-fn an_answer_that_was_not_known_to_an_asker_that_sees_the_same() {
-    let scratch = Scratch::new();
-    let question = own("who gives", "C");
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-        (Question::Own(..), None) => {
-            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        _ => yes(asked),
-    };
-    let run = |name: &str| done(name, vec![Asked::Got(question.clone(), Answer::Unknown)]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    scratch.drive(&mut plugin);
-    let ends = scratch.drive(&mut plugin);
-    assert!(ran_for(&ends["u"], &question), "{ends:?}");
-}
-
-#[test]
 fn an_output_of_a_unit_that_ran_beside_the_one_that_asked_for_it() {
     let output = Question::Output("p".to_owned(), "text".to_owned());
     for needed in [false, true] {
@@ -1803,14 +1593,14 @@ fn an_output_that_can_not_be_put_back_fails_its_unit_and_no_other() {
 /// failed and why, and ends with 1, as where a unit failed.
 #[test]
 fn a_run_in_which_an_output_can_not_be_put_back_says_so_and_ends_with_1() {
-    // With its load the plug-in's answers hold in the second run, so the engine puts the output back.
+    // The plug-in's answers hold in the second run, so the engine puts the output back.
     let scratch = Scratch::new();
     scratch.write("pipeline.txt", "a=one\n");
     scratch.write("in/a.txt", " two");
     let run = || {
         let mut engine = engine_program();
         engine.arg("run").arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
-        engine.args(["--", env!("CARGO_BIN_EXE_loader-plugin"), "--load"]);
+        engine.args(["--", env!("CARGO_BIN_EXE_pipeline-plugin")]);
         engine.output().unwrap()
     };
     let first = run();
@@ -1889,44 +1679,6 @@ fn two_units_that_end_together_and_were_decided_with_two_answers() {
         let is_complete = |unit: &str| store.records(unit)[0].complete == Complete::Yes;
         assert_eq!((is_complete("early"), is_complete("late")), (false, true));
     }
-}
-
-#[test]
-fn a_standpoint_that_changed_while_the_unit_ran() {
-    let scratch = Scratch::new();
-    let view = Cell::new("1");
-    let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Own(..) => found(view.get()),
-        _ => yes(asked),
-    };
-    let run = |name: &str| {
-        view.set("2");
-        done(name, Vec::new())
-    };
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
-    let mut plugin = Closures::new(units, answer, run);
-    scratch.drive(&mut plugin);
-    assert_eq!(scratch.store().records("u")[0].standpoint, None);
-}
-
-#[test]
-fn a_standpoint_of_a_unit_that_names_no_asker() {
-    let scratch = Scratch::new();
-    let question = own("who gives", "C");
-    let answer = |_: Option<&str>, asked: &Question| match asked {
-        Question::Own(kind, _) if kind == "view" => steady("the same"),
-        Question::Own(..) => {
-            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![Question::Made(())]);
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        _ => yes(asked),
-    };
-    let run = |name: &str| done(name, vec![got(question.clone(), "x")]);
-    let units = vec![Unit { standpoint: Some(own("view", "A")), ..unit("u") }];
-    let mut plugin = Closures::new(units, answer, run);
-    scratch.drive(&mut plugin);
-    let ends = scratch.drive(&mut plugin);
-    assert!(ran_for(&ends["u"], &question), "{ends:?}");
 }
 
 #[test]
@@ -2310,14 +2062,18 @@ fn a_unit_that_ended_between_two_answers_that_rest_on_each_other() {
                 ended.set(u64::from(ends));
                 return layer("1", &[Question::Made(())]);
             }
-            if *asked == sees { layer("1", std::slice::from_ref(&graph)) } else { yes(asked) }
+            match asked {
+                _ if *asked == sees => layer("1", std::slice::from_ref(&graph)),
+                Question::Asks(_) => value(json!({"asks": [sees]})),
+                _ => yes(asked),
+            }
         };
-        let units = vec![Unit { standpoint: Some(sees.clone()), ..asker("m", "M") }];
-        let mut plugin = Watched { inner: Closures::new(units, answer, |name| done(name, Vec::new())), ended: &ended };
+        let mut plugin =
+            Watched { inner: Closures::new(vec![unit("m")], answer, |name| done(name, Vec::new())), ended: &ended };
         let layers = |plugin: &mut Watched| {
             let world = World::new(scratch.path(""));
             let mut engine = Engine::new(world, scratch.store(), Some(plugin), Maker::default()).unwrap();
-            engine.hold(&[Unit { standpoint: Some(sees.clone()), ..asker("m", "M") }]).unwrap();
+            engine.hold(&[unit("m")]).unwrap();
             engine.check().unwrap().0
         };
         assert_eq!(layers(&mut plugin), usize::from(!ends));

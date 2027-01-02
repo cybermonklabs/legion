@@ -468,7 +468,6 @@ fn no_two_that_write_at_once_give_one_time() {
                         unit,
                         maker: Rc::default(),
                         at_ms: 0,
-                        standpoint: None,
                         under: 0,
                         took_ms: 0,
                         ended: Ended::Done,
@@ -744,7 +743,7 @@ fn what_the_plug_in_says_otherwise_since_a_run_is_seen_by_its_own_record() {
     for (says, is_another) in [("1", false), ("2", true)] {
         let answer = |asked: &Question| if *asked == own { steady(says) } else { yes(asked) };
         after_a_run_that_asked_less(&got(own.clone(), "1"), answer, |_, engine, case| {
-            let otherwise = engine.answered_otherwise(&[(unit("u"), 0)], |_| None, false).unwrap();
+            let otherwise = engine.answered_otherwise(&[(unit("u"), 0)], |_| None).unwrap();
             assert_eq!(otherwise.contains_key("u"), is_another, "{case}: it says {says}");
         });
     }

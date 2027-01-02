@@ -40,18 +40,13 @@ path = "tests/programs/forms.rs"
 test = false
 
 [[bin]]
-name = "loader-plugin"
-path = "tests/programs/loader.rs"
-test = false
-
-[[bin]]
 name = "pair-plugin"
 path = "tests/programs/pair.rs"
 test = false
 
 [[bin]]
-name = "loadgen-plugin"
-path = "tests/programs/loadgen.rs"
+name = "pipeline-plugin"
+path = "tests/programs/pipeline.rs"
 test = false
 
 [dependencies]

@@ -8,13 +8,12 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Complete, Full, Given, Observer, Question, Unit, Why};
+use incremental::message::{Answer, Asked, Observer, Question, Why};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::json;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Mutex;
@@ -191,13 +190,7 @@ fn a_program_names_its_abilities_in_its_first_line() {
         if let Some(abilities) = abilities {
             greeting["abilities"] = abilities;
         }
-        let behaves = "standpoint".to_owned();
-        let command = [
-            env!("CARGO_BIN_EXE_test-plugin").to_owned(),
-            behaves,
-            greeting.to_string(),
-            json!({"own": ["view", "A"]}).to_string(),
-        ];
+        let command = [env!("CARGO_BIN_EXE_test-plugin").to_owned(), "one".to_owned(), greeting.to_string()];
         let mut plugin = Program::start(command.map(Into::into).into(), scratch.path("")).unwrap();
         let world = World::new(scratch.path(""));
         let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
@@ -206,7 +199,6 @@ fn a_program_names_its_abilities_in_its_first_line() {
         plugin.end().unwrap();
         ran(&ends).0.len()
     };
-    scratch.write("view.txt", "A sees x");
     let units = run(None);
     assert!(units > 0);
     assert_eq!(run(None), 0);
@@ -298,48 +290,6 @@ fn whoever_writes_a_record_on_takes_along_with_what_it_was_made() {
         drop(engine);
         assert_eq!(told(), [format!("1 unit started once more: {}", lacks("one"))], "{way}");
     }
-}
-
-/// A run writes what it made beside records that it only states anew, since the asker of a unit got another answer. Each of
-/// them has the names of the version that ran its unit, so the two are in files of their own.
-#[test]
-fn a_record_that_is_stated_anew_beside_a_new_one_keeps_the_names_of_its_run() {
-    let _turn = TURN.lock();
-    let scratch = Scratch::new();
-    let all = Cell::new("x y");
-    let answer = |asker: Option<&str>, question: &Question| {
-        let made = |text: &str, by_asker| {
-            let answer = Some(Answer::Found(text.to_owned()));
-            let rests_on = vec![Question::Made(())];
-            Given::Full(Full { answer, by_asker, rests_on, complete: Complete::Yes, ..full() })
-        };
-        match (question, asker) {
-            (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-            (Question::Own(..), None) => made(all.get(), true),
-            (Question::Own(..), Some(_)) => made("x", false),
-            _ => yes(question),
-        }
-    };
-    let run = |name: &str| match name {
-        "u" => done(name, vec![got(own("who gives", "C"), "x")]),
-        _ => done(name, Vec::new()),
-    };
-    let user = Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") };
-    let mut plugin = Closures::new(vec![user], answer, run);
-    scratch.drive(&mut plugin);
-    let first = scratch.store().records("u")[0].id.clone();
-    all.set("x y z");
-    plugin.units.push(unit("new"));
-    plugin.abilities = vec![ability("one", &[])];
-    let ends = scratch.drive(&mut plugin);
-    assert!(ends["u"] == KEPT && matches!(ends["new"], End::Ran(..)), "{ends:?}");
-    let store = scratch.store();
-    let [anew, new] = ["u", "new"].map(|unit| store.records(unit)[0].clone());
-    assert!(anew.id != first && anew.of.is_some(), "it was stated anew: {anew:?}");
-    assert_eq!((anew.maker.by.get(ABILITIES), new.maker.by[ABILITIES].as_str()), (None, "one"));
-    plugin.abilities = vec![ability("one", &[Sign::default()])];
-    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(Why::Excluded(_), _)));
-    told();
 }
 
 /// A plug-in can name the project in its records, beside the names of its abilities. That says whose a record is, and nothing

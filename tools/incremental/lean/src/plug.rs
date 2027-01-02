@@ -160,7 +160,6 @@ impl Shared {
             Some(Unit {
                 unit: node.name.clone(),
                 asker: None,
-                standpoint: None,
                 needs,
                 after: Vec::new(),
                 makes: false,
@@ -183,7 +182,6 @@ impl Shared {
         units.extend(self.steps.iter().map(|step| Unit {
             unit: step.name.clone(),
             asker: None,
-            standpoint: None,
             needs: step.needs.clone(),
             after: Vec::new(),
             makes: false,

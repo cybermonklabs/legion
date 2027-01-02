@@ -165,8 +165,6 @@ pub struct World {
     learned: Cell<bool>,
     /// The kept looks for which it is known whether the rights in [`World::seen`] are of this user ([`World::rights_hold`]).
     rights_of: Cell<Option<u64>>,
-    /// The answer to each [`Question::Load`], as the engine found it.
-    loads: RefCell<BTreeMap<String, Answer>>,
     /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
     not_read: RefCell<HashMap<Question, String>>,
     /// The directories of which it is known whether they left their place ([`World::watch_way`]).
@@ -329,8 +327,7 @@ pub fn path_of(question: &Question) -> Option<&str> {
         | Question::Asks(_)
         | Question::MayKeep(_)
         | Question::View(_)
-        | Question::Own(..)
-        | Question::Load(_) => None,
+        | Question::Own(..) => None,
     }
 }
 
@@ -1172,25 +1169,12 @@ impl World {
             read_by_look: Cell::new(None),
             learned: Cell::new(false),
             rights_of: Cell::new(None),
-            loads: RefCell::default(),
             not_read: RefCell::default(),
             stays: RefCell::default(),
             hidden: OnceCell::new(),
             plain: Vec::new(),
             foreseen: RefCell::default(),
             checkouts: Vec::new(),
-        }
-    }
-
-    /// Sets the answer to the load with this name ([`Question::Load`]): it is the same for the whole run, until it is set
-    /// anew.
-    pub fn set_load(&self, name: &str, answer: Answer) {
-        self.loads.borrow_mut().insert(name.to_owned(), answer);
-        if let Some(looks) = &mut *self.looks.borrow_mut() {
-            let question = Question::Load(name.to_owned());
-            looks.answers.remove(&question);
-            looks.number = self.next();
-            looks.gone.push((looks.number, question));
         }
     }
 
@@ -1955,7 +1939,6 @@ impl World {
             Question::Accepted(what) if accept::takes(&self.accepted, what) => Ok(ACCEPTED.to_owned()),
             Question::Accepted(_) => return Some(Answer::Absent),
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
-            Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
             Question::Program(name) => {
                 self.on_path(name).and_then(|at| Ok(format!("{} {}", said(&at), self.file(&at)?)))
             }
@@ -2489,8 +2472,7 @@ impl World {
         | Question::Variables(())
         | Question::Arguments(())
         | Question::Accepted(_)
-        | Question::Place(_)
-        | Question::Load(_) = question
+        | Question::Place(_) = question
         {
             return Since::Same;
         }
@@ -2554,17 +2536,6 @@ impl World {
             return walk.is == Since::Changed;
         }
         self.there(at, false).map_or_else(|error| !is_answer(&error), |there| walk.is_another(&there, || at.to_owned()))
-    }
-
-    /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
-    /// put into a directory, or taken out, changes no answer that only says that the directory is there.
-    pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
-        let is_older = |path: &String| {
-            let there = fs::metadata(self.place(path)).ok().filter(Metadata::is_dir);
-            there.is_some_and(|there| there.created().is_ok_and(|created| created < moment.time))
-        };
-        self.since(question, moment, false) != Since::Same
-            && !matches!(question, Question::File(path) | Question::Link(path) | Question::May(path, _) if is_older(path))
     }
 
     /// How a right is since a moment, where `then` is the answer of the look at it, and the times of what it is about moved
@@ -4439,7 +4410,6 @@ mod tests {
         fs::create_dir_all(root.join("out/a")).unwrap();
         let world = World::new(&root);
         world.share_looks();
-        world.set_load("project", Answer::Absent);
         world.begin_looks(Moment::now(SystemTime::now()));
         let file = |path: &str| Question::File(path.to_owned());
         let dir = |path: &str| Question::Dir(path.to_owned());
@@ -4456,8 +4426,7 @@ mod tests {
             Question::Link("out".to_owned()),
         ];
         let stays = [file("out/ab"), file("out/a.b"), file("out/a-b/c"), file("outer"), file("lib/a"), dir("/usr")];
-        let of_load = Question::Load("project".to_owned());
-        let all = || gone.iter().chain(&stays).chain([&of_load]);
+        let all = || gone.iter().chain(&stays);
         all().for_each(|question| drop(world.answer(question)));
         let (before, was) = (world.looks_number().unwrap(), world.answered_again());
         assert_eq!(
@@ -4477,11 +4446,8 @@ mod tests {
             assert_eq!(world.put_since(number), Some(vec![root.join("out/a")]));
             all().for_each(|question| drop(world.answer(question)));
         }
-        assert_eq!(world.answered_again() - was, 2 * (stays.len() + 1), "only what stays is not worked out anew");
-        // The load is no look, and its new answer is one too.
+        assert_eq!(world.answered_again() - was, 2 * stays.len(), "only what stays is not worked out anew");
         let number = world.looks_number().unwrap();
-        world.set_load("project", Answer::Unknown);
-        assert_eq!(world.gone_since(number), Some(vec![of_load.clone()]));
         // Only what the file system holds is compared at the end.
         assert_eq!(world.end_looks().len(), gone.len() + stays.len());
         assert_eq!((world.gone_since(number), world.put_since(number)), (None, None));

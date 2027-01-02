@@ -177,9 +177,6 @@ pub enum Question {
     MayKeep(String),
     /// `{"own": ["kind", "of what"]}`: a question of the plug-in. The engine only compares its two texts.
     Own(String, String),
-    /// `{"load": "project"}`: all that the load program read ([`Reply::Plugin::load`]), with what it started. A plug-in
-    /// names it among what an answer rests on, where that answer comes from its load of the project. The engine answers it.
-    Load(String),
     /// `{"view": "name"}`: a list of questions that a unit names ([`Unit::views`]). In another list it stands for all that the
     /// list has. What is known of a unit before it runs can rest on a list that the unit sees: such an answer holds while
     /// each question of the list has the answer that it had, in the same order. The engine answers it.
@@ -236,19 +233,6 @@ pub struct Side {
     pub file: Option<PathBuf>,
 }
 
-/// The program that loads the project, in the first line of the plug-in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Load {
-    /// The program and its arguments. It starts in the root, with the variables of the plug-in. Its first line is that of
-    /// the plug-in, with the same name and version; then it answers `answer` requests until its input ends. It marks nothing.
-    pub command: Vec<String>,
-    /// The paths of what it reads and does not count, each with all below it, such as a directory that each run writes to.
-    /// A path is from the root, or absolute. A question of an answer that names a path there still counts.
-    #[serde(default)]
-    pub leaves_out: Vec<String>,
-}
-
 /// A question with its answer: `[question, answer]`.
 pub type Fact = (Question, Answer);
 
@@ -262,11 +246,6 @@ pub struct Unit {
     /// asker. For a unit without one, no answer may depend on who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
-    /// One question that covers all that makes the view of the asker another one, such as the ordered list of what it can
-    /// see. While its answer is the same, the engine does not ask what depends on the asker again if the answer for all
-    /// ([`Full::by_asker`]) is the same too.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standpoint: Option<Question>,
     /// The units that must be settled before this one, as far as that is known now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
@@ -416,9 +395,8 @@ pub struct TakeOver {
 #[serde(deny_unknown_fields)]
 pub struct Unforced {
     /// How the unit would end, in the words of a status: `["holds", text]`, `["restores", {"restores": [names]}]` with the
-    /// outputs that are not in their places, `["runs", why]`, or `["unknown", text]` where the record rests on the load of
-    /// the project. The plug-in is not asked where outputs go back, nor the store whether it has them, so a restore can
-    /// still fail or run the unit.
+    /// outputs that are not in their places, or `["runs", why]`. The plug-in is not asked where outputs go back, nor the store
+    /// whether it has them, so a restore can still fail or run the unit.
     pub end: (String, Words),
     /// The newest record of this store whose answers hold, where one does.
     pub own: Option<Holding>,
@@ -496,10 +474,6 @@ pub enum Reply {
         /// location of a place in it, by whichever process, counts as one that knows where the place is.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hears: Vec<String>,
-        /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
-        /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        load: Option<Load>,
         /// What it hears and checks that an earlier plug-in of the same version did not. Each record has their names, and one that was
         /// made without an ability that concerns it is not used.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -6,17 +6,16 @@ use crate::away;
 use crate::back;
 use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
-use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
+use crate::facts::{Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::left::{self, Left, Leftover, Leftovers, Marks, Real};
 use crate::links::{self, Had, Known, Link, One};
-use crate::load;
 use crate::makers::Makers;
 use crate::message::{
-    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Fact, Full, Given, Holding, Kept, Load, Lying, Observer,
-    Output, Own, Part, PutAnswer, Question, Ran, TakeOver, ToPut, Unforced, Unit, Unplaced, Use, Verdict, Why, Words,
+    Answer, Asked, Asks, Before, Claim, Complete, Do, Ended, Full, Given, Holding, Kept, Lying, Observer, Output, Own,
+    Part, PutAnswer, Question, Ran, TakeOver, ToPut, Unforced, Unit, Unplaced, Use, Verdict, Why, Words,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Coming, Event, OutOfDate, OwnName, Plugin, Program, ReadInRun, StartsLater, WithoutRun};
+use crate::plugin::{Coming, Event, OutOfDate, OwnName, Plugin, ReadInRun, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
@@ -162,29 +161,21 @@ fn failed() -> Verdict {
     Verdict::Run(Why::Excluded(Excluded::failed()))
 }
 
-/// Why a unit runs whose record rests on the load of the project, where the load does not hold in this run.
-fn load_refused(one: &str, why: String) -> Why {
-    let what = format!("{one} rests on the load of the project, which does not hold in this run");
-    Why::Excluded(Excluded::new(NotUsed::Load, format!("{what}: {why}")))
-}
-
 /// How many records are looked at together with the newest that are not among those. Where none of all these holds, each
 /// other one follows ([`Engine::add_older`]).
 const OLDER: usize = 4;
 
 /// So many records at most wait to be written together, and none for longer than this. One file for each unit would be
-/// many files. For records of units with a standpoint the plug-in has to be asked for the answers for all, and it is asked
-/// the same for each file, so they wait longer.
+/// many files.
 const PENDING: usize = 256;
 const WAITS: Duration = Duration::from_secs(1);
-const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 
 /// Records wait so many times as long as the plug-in took to vouch for the last ones ([`Plugin::vouch`]), so that asking takes
 /// a hundredth of the time at most.
 const WAITS_TO_VOUCH: u32 = 100;
 
 /// A link was there before a run only if it is older than what [`Store::began`] says by this, in milliseconds: a record is written later
-/// than its run ended ([`WAITS_TO_ASK`]).
+/// than its run ended.
 const WRITTEN_WITHIN: u64 = 62_000;
 
 /// The same for who made a link. To take one for somebody's that a unit made costs no file, as what is at its end is looked at then. To
@@ -301,8 +292,6 @@ pub struct Engine<'a> {
     ran: HashMap<String, Over>,
     pending: Vec<Record>,
     pending_since: Instant,
-    /// When the first of the units that wait to be written was decided.
-    pending_at: Option<Moment>,
     /// How long the plug-in took to vouch for what was written last.
     vouched_in: Duration,
     /// What each note comes to by the looks with the number `states_of`, where that is known.
@@ -333,8 +322,6 @@ pub struct Engine<'a> {
     /// The names that the store made itself, and the files that it put back, since the plug-in heard of them last
     /// ([`Plugin::named`]).
     named: RefCell<Vec<OwnName>>,
-    /// The load of the plug-in, where it names one ([`crate::load`]).
-    load: Option<load::State>,
     /// What units see and use in part.
     lists: Lists,
     /// What the plug-in read before this pass and answers from, each with its answer then, or `None` where that is not
@@ -449,7 +436,7 @@ struct AsOf {
 const STARTS: usize = 2;
 
 /// How often a unit can start in one run at all. It starts more often than [`STARTS`] where its result of this run can't be used: it
-/// was withdrawn, no result may be used, it can't be put back, or the load on which its other results rest does not hold. Each of
+/// was withdrawn, no result may be used, or it can't be put back. Each of
 /// these comes from outside of the unit and can come again, so only the number counts, whatever the reason is. Without a limit a run
 /// could go on for ever. This is three times the most that was seen in random projects, which was six. Nobody proved that it is
 /// enough for each run that would come to rest.
@@ -511,7 +498,6 @@ pub struct AllUnits {
 /// A unit about which a decision was made.
 struct Held {
     asker: Option<AskerNo>,
-    standpoint: Option<NoteNo>,
     asks: Asks,
     before: Vec<NoteNo>,
     /// What it sees and may use in part.
@@ -534,8 +520,6 @@ struct Held {
     is_put_back: bool,
     record: Option<Rc<Record>>,
     again: Option<Record>,
-    /// Whether the record on which it holds rests on the load of the project ([`Engine::rests_on_the_load`]).
-    on_load: bool,
     /// Whether it ended since it was decided that it runs.
     ended: bool,
     /// Whether something that it asked for changed while it ran, so that nobody knows what it saw.
@@ -583,7 +567,6 @@ struct Candidate<'u> {
     asker: Option<AskerNo>,
     asks: Asks,
     before: Vec<NoteNo>,
-    standpoint: Option<NoteNo>,
     /// What it sees now and may use in part.
     sight: Sight,
     /// Each with why it may not be used, whatever is found today.
@@ -624,11 +607,6 @@ impl Candidate<'_> {
     /// The place of the first of its records from this place on that may be used.
     fn usable_from(&self, place: usize) -> Option<usize> {
         self.records.iter().skip(place).position(|(_, excluded)| excluded.is_none()).map(|after| place + after)
-    }
-
-    /// Whether its asker sees what it saw when this record was made.
-    fn sees_the_same(&self, record: &Record) -> bool {
-        self.asker.is_some() && self.standpoint.is_some() && self.standpoint == record.standpoint
     }
 }
 
@@ -736,9 +714,7 @@ enum State {
     Holds,
     /// It is another one, or not known.
     Fails,
-    /// It depends on the asker, and the answer for all is the same.
-    SameForAll,
-    /// It depends on the asker, and the answer for all is another one.
+    /// It depends on the asker.
     Depends,
 }
 
@@ -746,8 +722,8 @@ enum State {
 struct Look {
     /// The place of the first note that does not hold, of those that do not depend on the asker.
     fails: Option<usize>,
-    /// The places of the notes before that which do, and whether the answer for all is the same as then.
-    depends: Vec<(usize, bool)>,
+    /// The places of the notes before that which do.
+    depends: Vec<usize>,
 }
 
 impl Look {
@@ -756,8 +732,7 @@ impl Look {
         for (place, note) in list.iter().enumerate() {
             match states[*note as usize] {
                 State::Holds => {}
-                State::SameForAll => depends.push((place, true)),
-                State::Depends => depends.push((place, false)),
+                State::Depends => depends.push(place),
                 State::Fails | State::NotAsked => return Self { fails: Some(place), depends },
             }
         }
@@ -892,7 +867,6 @@ impl<'a> Engine<'a> {
             ran: HashMap::new(),
             pending: Vec::new(),
             pending_since: Instant::now(),
-            pending_at: None,
             vouched_in: Duration::ZERO,
             states: Vec::new(),
             states_of: None,
@@ -908,7 +882,6 @@ impl<'a> Engine<'a> {
             listed: BTreeMap::new(),
             leaves: HashMap::new(),
             named: RefCell::new(Vec::new()),
-            load: None,
             lists: Lists::default(),
             loaded: Vec::new(),
             loaded_at: Places::default(),
@@ -1027,22 +1000,6 @@ impl<'a> Engine<'a> {
     /// The store, once the engine is done.
     pub fn into_store(self) -> Store {
         self.store
-    }
-
-    /// Starts the load program, at the start of the run. Where it does not start, no keep may rest on the load in this run.
-    /// Until the program ends, the answer to the load is one of this run alone, and no layer that rests on it is kept for
-    /// another run ([`Today::close`]).
-    pub fn begin_load(&mut self, load: &Load, starts: load::Starts) -> Result<()> {
-        let (began, answer) = (self.now()?, self.answer_to_the_load());
-        let (program, refused) = match starts(self.stamps()) {
-            Ok(program) => (Some(program), None),
-            Err(why) => {
-                crate::aside::tell(&format!("load: nothing that rests on it is kept: it did not start: {why}"));
-                (None, Some(format!("it did not start: {why}")))
-            }
-        };
-        self.load = Some(load::State { load: load.clone(), answer, program, began, starts, again: 0, refused });
-        Ok(())
     }
 
     /// Notes how that is now which the plug-in read before this run and answers from ([`Plugin::loaded`]).
@@ -1418,12 +1375,6 @@ impl<'a> Engine<'a> {
         let is_of_content = |question: &Question| {
             matches!(question, Question::File(_) | Question::Link(_) | Question::May(..) | Question::Tree(_))
         };
-        // What rests on the load of the project rests on what that read.
-        let of_load = std::cell::OnceCell::new();
-        let is_load_of_theirs = || {
-            let mut read = self.loaded.iter().filter(|read| is_of_content(&read.question));
-            read.any(|read| read.at.as_ref().is_some_and(is_at_theirs))
-        };
         // What the engine put back for another unit after this one was decided, with all that came as it did. It counts for a
         // question that the unit asked itself, of which the engine finds whether it rests on what a result left; that is not
         // known of what an answer of the plug-in rests on, so an older record that rests on such a file could be taken.
@@ -1436,7 +1387,6 @@ impl<'a> Engine<'a> {
             Question::View(_) => self.lists.has(number, is_output),
             // This names no unit, so nobody can say that it is only this one.
             Question::Made(()) => true,
-            Question::Load(_) => *of_load.get_or_init(is_load_of_theirs),
             question if is_of_content(question) || itself && !self.put_in_run.is_empty() => {
                 ways.of(question).is_some_and(|at| {
                     is_of_content(question) && is_at_theirs(&at)
@@ -1786,174 +1736,6 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Loads the project anew because of what a unit made, for one pass more. False where that can't be, or was done
-    /// [`load::AGAIN`] times.
-    pub fn loads_again(&mut self, why: &str) -> Result<bool> {
-        match &mut self.load {
-            Some(state) if state.again < load::AGAIN => state.again += 1,
-            _ => return Ok(false),
-        }
-        crate::aside::tell(&format!("load: the units are decided again: {why}"));
-        self.load_anew(why.to_owned())?;
-        Ok(true)
-    }
-
-    /// Starts the plug-in anew, so that it loads the project again, and its load program beside it, which says what that
-    /// reads. It ends before a unit runs, so what it read is from before all that the pass makes.
-    fn load_anew(&mut self, why: String) -> Result<()> {
-        let stamps = self.stamps();
-        let program = self.load.as_ref().map(|state| (state.starts)(stamps));
-        if let Some(plugin) = self.plugin.as_deref_mut() {
-            plugin.restart()?;
-            // What the old process shared is not what the new one shares, and the new one can have other units.
-            self.shared.clear();
-            self.listed.clear();
-            self.leaves.clear();
-        }
-        self.moved();
-        let answer = self.answer_to_the_load();
-        let Some(state) = &mut self.load else { return Ok(()) };
-        (state.answer, state.refused) = (answer, Some(why));
-        let leaves_out = state.load.leaves_out.clone();
-        let read = program.map_or_else(
-            || Ok(Vec::new()),
-            |program| {
-                let mut program = program?;
-                program.greet().map_err(|error| error.to_string())?;
-                let (_, seen) = program.end_seen(&leaves_out).map_err(|error| error.to_string())?;
-                seen.map(|seen| load::read(seen, self.world.root(), &leaves_out)).ok_or("nobody watched it".to_owned())
-            },
-        );
-        self.loaded_with = None;
-        let loaded = match read {
-            Ok(read) => {
-                read.into_iter().map(|(question, answer)| (question, Some(answer.clone()), Some(answer))).collect()
-            }
-            Err(why) => {
-                crate::aside::tell(&format!(
-                    "load: nobody can tell what it read, so not whether a unit makes that anew: {why}"
-                ));
-                Vec::new()
-            }
-        };
-        self.set_loaded(loaded);
-        Ok(())
-    }
-
-    /// A new answer to the load, of this moment alone: no layer that rests on another one holds.
-    fn answer_to_the_load(&mut self) -> Answer {
-        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let answer = Answer::Found(format!("{} {} {}", load::LOADING, std::process::id(), since.as_nanos()));
-        self.world.set_load(load::PROJECT, answer.clone());
-        answer
-    }
-
-    /// The digests that the engine knows, for a program that it starts beside the plug-in.
-    pub fn stamps(&self) -> Stamps {
-        self.world.seen().clone()
-    }
-
-    /// Confirms the load of this run once the units of a pass ended ([`crate::drive`]): the load program gave each answer
-    /// that rests on the load as the plug-in did, the recorder saw all that it used, and all that it read is still as it
-    /// read it. True where it holds, or where there is nothing to confirm, as after the first pass.
-    ///
-    /// Where it does not hold, standard error says why, and no keep may rest on the load for the rest of the run: the units
-    /// that were kept on it run, after their needs, and those behind them are decided again. The plug-in starts anew, as
-    /// it may answer and run its units from what it read at its start, and so does the answer to the load, so that no layer
-    /// of the old process that rests on the load holds. A layer of it that rests on no load rests on what is the same since
-    /// the old process started ([`Plugin::reads_from`]). False says that the units have to be decided once more.
-    pub fn confirm_load(&mut self) -> Result<bool> {
-        let Some(state) = self.load.as_mut() else { return Ok(true) };
-        let Some(program) = state.program.take() else { return Ok(true) };
-        let (load, answer, run_began) = (state.load.clone(), state.answer.clone(), state.began);
-        let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), answer);
-        let (began, cpu) = (Instant::now(), profile::children_cpu_ms());
-        let settled = self.settle_load(program, &load, old, run_began);
-        profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
-        profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
-        let Err(why) = settled else { return Ok(true) };
-        crate::aside::tell(&format!("load: nothing that rests on it is kept: {why}"));
-        self.load_anew(why)?;
-        Ok(false)
-    }
-
-    /// Whether the load program gave each answer that rests on the load as the plug-in did, the recorder saw all that it
-    /// used, all that it read is still as it read it, and no unit made any of that since `began`, or why not.
-    fn settle_load(
-        &mut self,
-        mut program: Program,
-        load: &Load,
-        old: NoteNo,
-        began: Moment,
-    ) -> std::result::Result<(), String> {
-        program.greet().map_err(|error| format!("it did not say which plug-in it is: {error}"))?;
-        let (name, version) = (program.name().to_owned(), program.version().to_owned());
-        if (name.as_str(), version.as_str()) != (self.maker.plugin.as_str(), self.maker.version.as_str()) {
-            let plugin = format!("{} {}", self.maker.plugin, self.maker.version);
-            return Err(format!("it says that it is {name} {version}, and the plug-in is {plugin}"));
-        }
-        let asked = self.today.resting_on(old);
-        if asked.iter().any(|((asker, _), _)| asker.is_some()) {
-            return Err("an answer that rests on it depends on who asks".to_owned());
-        }
-        let questions: Vec<Question> =
-            asked.iter().map(|((_, question), _)| self.store.facts.questions.get(*question).clone()).collect();
-        if !questions.is_empty() {
-            let given = program.answer(None, questions.clone(), Vec::new()).map_err(|error| error.to_string())?;
-            if given.len() != questions.len() {
-                return Err(format!("it gave {} answers to {} questions", given.len(), questions.len()));
-            }
-            for ((question, (_, kept)), given) in questions.iter().zip(&asked).zip(given) {
-                let given =
-                    self.world.hide(question, load::given(given, question)?).map_err(|error| error.to_string())?;
-                if !holds(kept, &given) {
-                    return Err(format!("the two loads differ: {}", text(question)));
-                }
-            }
-        }
-        let (failed, seen) = program.end_seen(&load.leaves_out).map_err(|error| format!("it did not end: {error}"))?;
-        if let Some(how) = failed {
-            return Err(format!("it ended with {how}"));
-        }
-        let seen = seen.ok_or_else(|| "nobody watched it".to_owned())?;
-        if let Some(missing) = &seen.missing {
-            return Err(format!("the recorder did not see all that it used: {missing}"));
-        }
-        let mut read = load::read(seen, self.world.root(), &load.leaves_out);
-        for (question, answer) in &mut read {
-            *answer = self
-                .world
-                .hide(question, std::mem::replace(answer, Answer::Unknown))
-                .map_err(|error| error.to_string())?;
-        }
-        // What it read is looked at anew, after the units: a change between the two loads, or since, shows here.
-        self.moved();
-        let is_other = |(question, answer): &&Fact| !self.world.answer(question).is_some_and(|now| holds(answer, &now));
-        if let Some((question, _)) = read.iter().find(is_other) {
-            self.note_again(question);
-            return Err(format!("{} is not as it was when it read it", text(question)));
-        }
-        // It can have read after a unit what the plug-in read before that. No answer that was compared shows it, as a unit
-        // that ran had no question to compare.
-        for (question, _) in &read {
-            if self.world.came_since(question, began)
-                && let Some(unit) = self.note_again(question)
-            {
-                return Err(format!("{unit} made {} while the project was loaded", text(question)));
-            }
-        }
-        Ok(())
-    }
-
-    /// Notes that the project is loaded anew because of the unit that makes what this question asks about, where one does.
-    fn note_again(&mut self, question: &Question) -> Option<String> {
-        let unit = self.maker_of(question, None)?;
-        if let Some(state) = &mut self.load {
-            state.again += 1;
-        }
-        Some(unit)
-    }
-
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
     pub fn check(&mut self) -> Result<(usize, Vec<Difference>)> {
         // As in each other command, a plug-in is first asked for its units. It may learn there what it needs for the rest.
@@ -2084,47 +1866,6 @@ impl<'a> Engine<'a> {
         self.held.get(unit)?.record.clone()
     }
 
-    /// Whether the record on which [`Engine::hold`] found this unit to hold rests on the load of the project: one of its
-    /// questions is the load, or an answer that says that it rests on the load, also through other answers. Only a run
-    /// starts the load and compares its answers with the plug-in's.
-    pub fn rests_on_the_load(&self, unit: &str) -> bool {
-        self.held.get(unit).is_some_and(|held| held.on_load)
-    }
-
-    /// Whether each of these units rests on the load of the project, by the answers of this attempt and by the record on which
-    /// it was decided. The answers of an asker are gone through once for all its units.
-    fn rest_on_load<'d>(&self, decided: impl Iterator<Item = (&'d Candidate<'d>, &'d Decided)>) -> Vec<bool> {
-        let mut grounds = Map::default();
-        let on_load = |(candidate, decided): (&Candidate, &Decided)| {
-            let Decided::Is(_, Some(record)) = decided else { return false };
-            // Of a unit that ran and stays, all counts that its run asked.
-            let ran = candidate.ran.as_ref().filter(|_| candidate.is_own(record)).map(|(ran, _)| ran);
-            self.rests_on_load(candidate, ran.unwrap_or(record), &mut grounds)
-        };
-        decided.map(on_load).collect()
-    }
-
-    /// The same for this record of a unit, whether or not it is the one that holds. `grounds` has what was gone through before.
-    fn rests_on_load<'e>(
-        &'e self,
-        candidate: &Candidate,
-        record: &Record,
-        grounds: &mut Map<Option<AskerNo>, Grounds<'e>>,
-    ) -> bool {
-        let facts = &self.store.facts;
-        let is_load = |question: QuestionNo| matches!(facts.questions.get(question), Question::Load(_));
-        let mut rests = |asker: Option<AskerNo>, note: &NoteNo| {
-            let question = facts.notes.get(*note).question;
-            // What the engine answers itself rests on nothing else.
-            match World::answers(facts.questions.get(question)) {
-                true => is_load(question),
-                false => grounds.entry(asker).or_insert_with(|| self.today.grounds(asker)).have(question, is_load),
-            }
-        };
-        record.notes.iter().flat_map(|list| list.iter()).any(|note| rests(candidate.asker, note))
-            || candidate.sight.loose.iter().any(|note| rests(None, note))
-    }
-
     /// The outputs of a unit that is settled.
     pub fn outputs(&self, unit: &str) -> Option<&BTreeMap<String, Kept>> {
         self.settled.get(unit).map(|one| &one.outputs)
@@ -2245,13 +1986,11 @@ impl<'a> Engine<'a> {
     /// one when it got its own. One of which that says nothing can have ended at any time.
     ///
     /// Of a unit that ran, only questions of the plug-in's own count: whether it may be kept, and what it would ask, is for the
-    /// next run. What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now. Where
-    /// `is_asked`, what [`Engine::flush`] just asked for serves, since only the store was written after that.
+    /// next run. What the run itself did not know is not asked: the next run runs the unit for that, whatever is said now.
     pub fn answered_otherwise(
         &mut self,
         units: &[(Unit, usize)],
         settled: impl Fn(&str) -> Option<usize>,
-        is_asked: bool,
     ) -> Result<BTreeMap<String, Why>> {
         let facts = &self.store.facts;
         let askers = units.iter().map(|(unit, _)| unit.asker.as_deref().map(|asker| self.today.asker(asker)));
@@ -2287,7 +2026,6 @@ impl<'a> Engine<'a> {
                 lists.entry(list).or_insert_with(|| sight.loose.clone());
                 by_list.push((unit, list));
             }
-            let stands = record.standpoint.filter(|note| unit.standpoint.as_ref() == Some(facts.question(*note)));
             let mut is_open = |note: &NoteNo| {
                 let Note { question, answer, .. } = facts.notes.get(*note);
                 let is_asked = match facts.questions.get(*question) {
@@ -2302,32 +2040,25 @@ impl<'a> Engine<'a> {
                         || highest(*question, known, &mut last_of, |one, below| grounds.of(one, below)) > *decided)
             };
             let notes = record.notes.iter().flat_map(|list| list.iter()).filter(|note| is_open(note));
-            open.extend(notes.map(|note| (unit, asker, stands, *note)));
+            open.extend(notes.map(|note| (unit, asker, *note)));
         }
         if open.is_empty() && lists.is_empty() || self.plugin.is_none() {
             return Ok(BTreeMap::new());
         }
-        let notes =
-            open.iter().flat_map(|(.., stands, note)| stands.iter().chain([note])).chain(lists.values().flatten());
+        let notes = open.iter().map(|(.., note)| note).chain(lists.values().flatten());
         let all: BTreeSet<QuestionNo> = notes.map(|note| facts.notes.get(*note).question).collect();
         self.begin_looks()?;
-        if !is_asked {
-            self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
-        }
+        self.today.begin(self.began()?, self.ended(), &self.world, &self.store.facts);
         self.find(None, &all.into_iter().collect::<Vec<_>>())?;
         let (mut otherwise, mut of_askers) = (Vec::new(), Vec::new());
-        for (unit, asker, stands, note) in open {
-            let state = |note| self.state(self.store.facts.notes.get(note));
-            match (state(note), asker) {
+        for (unit, asker, note) in open {
+            match (self.state(self.store.facts.notes.get(note)), asker) {
                 (State::Holds, _) => {}
-                // Its asker sees what it saw.
-                (State::SameForAll, Some(_)) if stands.is_some_and(|note| state(note) == State::Holds) => {}
-                (State::SameForAll | State::Depends, Some(asker)) => of_askers.push((unit, asker, note)),
+                (State::Depends, Some(asker)) => of_askers.push((unit, asker, note)),
                 _ => otherwise.push((unit, asker, note)),
             }
         }
-        let is_same =
-            |note: &NoteNo| matches!(self.state(self.store.facts.notes.get(*note)), State::Holds | State::SameForAll);
+        let is_same = |note: &NoteNo| self.state(self.store.facts.notes.get(*note)) == State::Holds;
         let others: BTreeMap<ViewNo, NoteNo> = lists
             .iter()
             .filter_map(|(list, notes)| Some((*list, *notes.iter().find(|note| !is_same(note))?)))
@@ -2620,7 +2351,6 @@ impl<'a> Engine<'a> {
             let notes = held.record.iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
             let own = notes.map(|note| facts.question(*note)).filter(|question| matches!(question, Question::Own(..)));
             all.extend(own.map(|question| (asker.clone(), question.clone())));
-            all.extend(held.standpoint.map(|note| (None, facts.question(note).clone())));
         }
         all
     }
@@ -2893,12 +2623,11 @@ impl<'a> Engine<'a> {
                 let (today, from) = self.sources();
                 today.changed(&from)
             };
-            let is_refused = self.load.as_ref().is_some_and(|state| state.refused.is_some());
             let is_run = |decided: &Decided| matches!(decided, Decided::Is(Verdict::Run(_), _));
             let runs = decided.iter().any(is_run);
             // What was put back since the looks began is a change since their moment, for a unit that runs and for an answer of
             // the plug-in that rests on it. So they serve only where each unit is kept, and else all is found once more.
-            if self.world.has_put() && (runs || is_refused || !changed.is_empty()) {
+            if self.world.has_put() && (runs || !changed.is_empty()) {
                 self.look_anew()?;
                 continue;
             }
@@ -2907,10 +2636,8 @@ impl<'a> Engine<'a> {
                 continue;
             }
             self.runs |= runs;
-            let on_load = self.rest_on_load(candidates.iter().zip(&decided));
             let (mut verdicts, mut later) = (Vec::with_capacity(units.len()), Vec::new());
-            let mut lists = Map::default();
-            for ((candidate, decided), on_load) in candidates.into_iter().zip(decided).zip(on_load) {
+            for (candidate, decided) in candidates.into_iter().zip(decided) {
                 let (mut verdict, mut record) = match decided {
                     Decided::Is(verdict, record) => (verdict, record),
                     Decided::PickedFails(why) => {
@@ -2925,28 +2652,17 @@ impl<'a> Engine<'a> {
                     verdict = Verdict::Run(self.moved_why(question));
                     record = None;
                 }
-                let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
-                let on_load = on_load && record.is_some();
-                // The record of one that ran here says itself whether it is good, and the next run asks anew what rests on the load.
-                let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load && !is_own);
                 let has_all_starts = candidate.own.is_some() && self.had_all_starts(candidate.unit);
-                let one = if has_all_starts { "an older result of it fits, and" } else { "it" };
-                let refused = refused.map(|why| load_refused(one, why));
                 let mut waits = None;
-                match (refused, &candidate.own) {
-                    // Also where an older result would fit and may not be used: from the third start on that is one of this run,
-                    // so each start would be the reason for the next one.
-                    (refused, Some(own)) if has_all_starts => {
-                        let is_good = own.ended == Ended::Done && !self.stay.contains(candidate.unit);
-                        let gives = if is_good { self.in_place(own) } else { failed() };
-                        waits = match std::mem::replace(&mut verdict, gives) {
-                            Verdict::Run(why) => Some(why),
-                            _ => refused,
-                        };
-                        record = Some(own.clone());
+                // Also where an older result would fit and may not be used: from the third start on that is one of this run, so each
+                // start would be the reason for the next one.
+                if has_all_starts && let Some(own) = &candidate.own {
+                    let is_good = own.ended == Ended::Done && !self.stay.contains(candidate.unit);
+                    let gives = if is_good { self.in_place(own) } else { failed() };
+                    if let Verdict::Run(why) = std::mem::replace(&mut verdict, gives) {
+                        waits = Some(why);
                     }
-                    (Some(why), _) => (verdict, record) = (Verdict::Run(why), None),
-                    _ => {}
+                    record = Some(own.clone());
                 }
                 let is_own = record.as_ref().is_some_and(|record| candidate.is_own(record));
                 // Of one that stays failed its end says it all.
@@ -2962,10 +2678,7 @@ impl<'a> Engine<'a> {
                 } else {
                     self.stay_failed.remove(candidate.unit);
                 }
-                let again = record.as_ref().filter(|_| !is_own).and_then(|record| {
-                    let again = self.again(&candidate, record, &looks, &mut lists, at);
-                    again.or_else(|| self.in_this_version(record))
-                });
+                let again = record.as_ref().filter(|_| !is_own).and_then(|record| self.in_this_version(record));
                 // One that may take over a result of another store does so where that result would hold if it were not forced.
                 if self.take_over.contains_key(candidate.unit) {
                     let found = self.unforced(&candidate, &looks, &changed);
@@ -2986,22 +2699,20 @@ impl<'a> Engine<'a> {
                 let is_put_back = matches!(verdict, Verdict::Restore { .. });
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
                 let stamps = if kept.is_none() { self.stamps_of(&candidate.before, &seen) } else { Map::default() };
-                let on_load = on_load && kept.is_some();
                 if kept.is_none() {
                     self.watch_ways(&candidate, &seen, at);
                 }
-                let Candidate { unit, asker, asks, before, standpoint, sight, .. } = candidate;
+                let Candidate { unit, asker, asks, before, sight, .. } = candidate;
                 let (turn, number) = (self.turn, withdrawn.number);
                 // A unit that is held again before it has a record may run already, since the first time. And of one that ran and
                 // does not start again, all that is known is from before that run.
                 let open = self.held.remove(unit).filter(|old| is_own || old.kept.is_none() && !old.ended);
                 let held = match open {
-                    Some(old) => Held { kept, is_put_back, record, again, on_load, ..old },
+                    Some(old) => Held { kept, is_put_back, record, again, ..old },
                     None => {
                         let (ended, moved, meanwhile, own) = (false, false, None, Own::default());
                         Held {
                             asker,
-                            standpoint,
                             asks,
                             before,
                             sight,
@@ -3021,7 +2732,6 @@ impl<'a> Engine<'a> {
                             meanwhile,
                             own,
                             recorded: 0,
-                            on_load,
                         }
                     }
                 };
@@ -3167,7 +2877,7 @@ impl<'a> Engine<'a> {
         for (unit, asker, questions) in carried {
             let note = |(before, question)| {
                 let answer = self.answer(asker, question).clone();
-                (before, self.store.facts.notes.number(Note { question, answer, for_all: None }))
+                (before, self.store.facts.notes.number(Note { question, answer }))
             };
             let notes = questions.into_iter().map(note).collect();
             self.held.entry(unit.clone()).and_modify(|held| held.carried = notes);
@@ -3337,11 +3047,7 @@ impl<'a> Engine<'a> {
         self.find(None, &first)?;
         let mut candidates = Vec::with_capacity(units.len());
         let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        let names_a_load = self.plugin.as_deref().and_then(Plugin::reads_from).is_some();
         for (unit, first) in units.iter().copied().zip(first.chunks(2)) {
-            if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
-                refuse_standpoint(&unit.unit, standpoint)?;
-            }
             let asks: Option<Asks> = self.read(first[1])?;
             let asks = asks.or_else(|| self.plugin.as_deref_mut()?.asks(&unit.unit)).unwrap_or_default();
             let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
@@ -3356,57 +3062,51 @@ impl<'a> Engine<'a> {
                 let own = asked.filter(|question| matches!(facts.questions.get(*question), Question::Own(..)));
                 of_asker.entry(asker).or_default().extend(own);
             }
-            let standpoint = unit.standpoint.clone().map(|question| self.number(question));
-            of_asker.entry(None).or_default().extend(standpoint);
-            candidates.push((unit, asker, asks, questions, standpoint));
+            candidates.push((unit, asker, asks, questions));
         }
         self.find_all(&of_asker)?;
-        let candidates =
-            candidates.into_iter().zip(sights).map(|((unit, asker, asks, questions, standpoint), sight)| {
-                let mut note = |asker, question| {
-                    let answer = self.answer(asker, question).clone();
-                    self.store.facts.notes.number(Note { question, answer, for_all: None })
-                };
-                let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
-                let standpoint = standpoint.map(|question| note(None, question));
-                let standpoint = standpoint.filter(|note| self.store.facts.notes.get(*note).answer != Answer::Unknown);
-                // One that may not be used, such as that of a run that failed, takes no place from one that may.
-                let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
-                let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
-                let records = self.results(&unit.unit).take(LOOKED_AT).chain(older);
-                let lost = self.lost(unit);
-                let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
-                let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
-                let own = self.ran_already(&unit.unit, withdrawn);
-                let its = own.as_ref().and_then(|own| records.iter_mut().find(|(one, _)| one.first() == own.first()));
-                let ran = its.zip(own.clone()).map(|(its, own)| {
-                    let (is_whole, sees) = (own.complete == Complete::Yes, own.sees.clone());
-                    let (record, why) = std::mem::replace(its, (own, None));
-                    its.1 = why.clone().filter(|_| !is_whole);
-                    if record.ended == Ended::Done {
-                        return (record, why);
-                    }
-                    // That it failed is told as its end. What changed since says more. Its record does not say what it saw in part.
-                    (Rc::new(Record { sees, ..Record::clone(&record) }), None)
-                });
-                // A run that failed is never kept, and says nothing of what changed since a good one: it is asked last.
-                let (good, failed): (Vec<_>, Vec<_>) =
-                    records.into_iter().partition(|(record, _)| record.ended == Ended::Done);
-                let records = good.into_iter().chain(failed).collect();
-                Candidate {
-                    unit: &unit.unit,
-                    asker,
-                    asks,
-                    before,
-                    standpoint,
-                    sight,
-                    records,
-                    own,
-                    ran,
-                    carry_runs: unit.carry_runs,
-                    only: None,
+        let candidates = candidates.into_iter().zip(sights).map(|((unit, asker, asks, questions), sight)| {
+            let mut note = |asker, question| {
+                let answer = self.answer(asker, question).clone();
+                self.store.facts.notes.number(Note { question, answer })
+            };
+            let before: Vec<NoteNo> = questions.into_iter().map(|question| note(asker, question)).collect();
+            // One that may not be used, such as that of a run that failed, takes no place from one that may.
+            let may_hold = |record: &&Rc<Record>| self.excluded(record, withdrawn).is_none();
+            let older = self.older_of_same(&unit.unit, &before).filter(may_hold).take(OLDER);
+            let records = self.results(&unit.unit).take(LOOKED_AT).chain(older);
+            let lost = self.lost(unit);
+            let why_not = |record: &Record| self.excluded(record, withdrawn).or_else(|| lost.clone());
+            let mut records: Vec<_> = records.map(|record| (record.clone(), why_not(record))).collect();
+            let own = self.ran_already(&unit.unit, withdrawn);
+            let its = own.as_ref().and_then(|own| records.iter_mut().find(|(one, _)| one.first() == own.first()));
+            let ran = its.zip(own.clone()).map(|(its, own)| {
+                let (is_whole, sees) = (own.complete == Complete::Yes, own.sees.clone());
+                let (record, why) = std::mem::replace(its, (own, None));
+                its.1 = why.clone().filter(|_| !is_whole);
+                if record.ended == Ended::Done {
+                    return (record, why);
                 }
+                // That it failed is told as its end. What changed since says more. Its record does not say what it saw in part.
+                (Rc::new(Record { sees, ..Record::clone(&record) }), None)
             });
+            // A run that failed is never kept, and says nothing of what changed since a good one: it is asked last.
+            let (good, failed): (Vec<_>, Vec<_>) =
+                records.into_iter().partition(|(record, _)| record.ended == Ended::Done);
+            let records = good.into_iter().chain(failed).collect();
+            Candidate {
+                unit: &unit.unit,
+                asker,
+                asks,
+                before,
+                sight,
+                records,
+                own,
+                ran,
+                carry_runs: unit.carry_runs,
+                only: None,
+            }
+        });
         Ok(candidates.collect())
     }
 
@@ -3698,12 +3398,10 @@ impl<'a> Engine<'a> {
     fn ask_askers(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
         let walk = |candidate: &Candidate| {
             let compared = |record: &Record| {
-                let same = candidate.sees_the_same(record);
                 let (mut notes, mut fails) = (Vec::new(), false);
                 for list in record.notes.iter() {
                     let look = &looks[&list.as_ptr()];
-                    let depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
-                    notes.extend(depends.map(|(place, _)| list[*place]));
+                    notes.extend(look.depends.iter().map(|place| list[*place]));
                     fails = look.fails.is_some();
                     if fails {
                         break;
@@ -3746,60 +3444,10 @@ impl<'a> Engine<'a> {
     fn state(&self, note: &Note) -> State {
         match self.today.for_all(note.question) {
             _ if note.answer == Answer::Unknown => State::Fails,
-            Some(now) if now.by_asker => match &note.for_all {
-                Some(then) if holds(then, &now.answer) => State::SameForAll,
-                _ => State::Depends,
-            },
+            Some(now) if now.by_asker => State::Depends,
             Some(now) if holds(&note.answer, &now.answer) => State::Holds,
             _ => State::Fails,
         }
-    }
-
-    /// The record of a unit that holds with today's answers for all, where the asker had to be asked again because one of
-    /// them, or its standpoint, is another one now. Without it the asker would be asked each time until the unit runs.
-    fn again(
-        &mut self,
-        candidate: &Candidate,
-        record: &Record,
-        looks: &Map<*const NoteNo, Look>,
-        lists: &mut Map<*const NoteNo, Notes>,
-        at: Moment,
-    ) -> Option<Record> {
-        candidate.standpoint.and(candidate.asker)?;
-        let same = candidate.sees_the_same(record);
-        let is_spared = |for_all: bool| same && for_all;
-        let spared = |list: &Notes| looks[&list.as_ptr()].depends.iter().all(|(_, for_all)| is_spared(*for_all));
-        if record.notes.iter().all(spared) {
-            return None;
-        }
-        let depends = record.notes.iter().flat_map(|list| {
-            let question = |place: usize| self.store.facts.notes.get(list[place]).question;
-            looks[&list.as_ptr()].depends.iter().map(move |(place, for_all)| (question(*place), is_spared(*for_all)))
-        });
-        let depends: Set<(QuestionNo, bool)> = depends.collect();
-        let mut seen = Map::default();
-        let (today, from) = self.sources();
-        let made = today.made(&from);
-        // This record is for a later run: what it rests on is looked at anew where the kept look is older than the request.
-        let fresh = today.asked_at();
-        let mut is_same =
-            |key| from.world.anew_since(fresh, || today.since(&from, key, at, made, &mut seen)) == Since::Same;
-        // The two answers to a question were found one after the other. They belong together only if nothing changed.
-        // Where the asker was spared, both are as the record has them already.
-        let belong = |(question, is_spared): &(QuestionNo, bool)| {
-            *is_spared || is_same((None, *question)) && is_same((candidate.asker, *question))
-        };
-        if !depends.iter().all(belong) {
-            return None;
-        }
-        let notes = record.notes.iter().map(|list| {
-            let with = || with_for_all(&self.today, &mut self.store.facts, list);
-            lists.entry(list.as_ptr()).or_insert_with(with).clone()
-        });
-        let notes: Vec<Notes> = notes.collect();
-        let is_new = !same || notes != record.notes;
-        let (id, of) = (String::new(), Some(record.first().to_owned()));
-        is_new.then(|| Record { id, of, standpoint: candidate.standpoint, notes, ..record.clone() })
     }
 
     /// The same record for this version of the engine to write, where the version before wrote it. The next version reads this
@@ -3859,15 +3507,11 @@ impl<'a> Engine<'a> {
         let place = self.find_record(candidate, looks, &self.at_doubted()).ok()?;
         let record = &candidate.records[place].0;
         let is_whole = record.ended == Ended::Done && record.complete == Complete::Yes && record.sees.is_none();
-        if !is_whole || record.standpoint.is_some() || self.store.is_own(record) || candidate.is_own(record) {
+        if !is_whole || self.store.is_own(record) || candidate.is_own(record) {
             return None;
         }
         if !matches!(self.in_place(record), Verdict::Keep { .. }) || self.first_of(changed, candidate, record).is_some()
         {
-            return None;
-        }
-        let is_refused = self.load.as_ref().is_some_and(|state| state.refused.is_some());
-        if is_refused && self.rests_on_load(candidate, record, &mut Map::default()) {
             return None;
         }
         // Each of its questions is an own one of the plug-in, in the first list alone, which no other record shares.
@@ -3908,16 +3552,11 @@ impl<'a> Engine<'a> {
     /// would end, and in each store, by itself, the newest record whose answers hold. `changed` is as for
     /// [`Engine::taken_over`].
     fn unforced(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>, changed: &Set<Key>) -> Unforced {
-        let refused = self.load.as_ref().and_then(|state| state.refused.clone());
-        let grounds = RefCell::new(Map::default());
-        let on_load = |record: &Record| self.rests_on_load(candidate, record, &mut grounds.borrow_mut());
-        let is_refused = |record: &Rc<Record>| refused.is_some() && !candidate.is_own(record) && on_load(record);
         // As the decision has it, of the records of one store alone.
         let holds = |(record, excluded): &(Rc<Record>, Option<Excluded>)| {
             excluded.is_none()
                 && self.change(candidate, looks, record).is_none()
                 && self.first_of(changed, candidate, record).is_none()
-                && !is_refused(record)
                 && self.lacks(candidate, record).is_none()
         };
         let holding = |record: &Record| {
@@ -3946,27 +3585,22 @@ impl<'a> Engine<'a> {
         let own = stores.next().flatten();
         let keep_from = stores.collect();
         // The verdict of the decision, as [`Engine::decide`] and [`Engine::hold`] give it to one that is not forced.
-        let (verdict, record) = match self.find_record(candidate, looks, &self.at_doubted()) {
-            Err(why) => (Verdict::Run(*why), None),
+        let verdict = match self.find_record(candidate, looks, &self.at_doubted()) {
+            Err(why) => Verdict::Run(*why),
             Ok(place) => {
                 let record = &candidate.records[place].0;
-                let verdict = match self.first_of(changed, candidate, record) {
+                match self.first_of(changed, candidate, record) {
                     Some(question) => Verdict::Run(self.moved_why(question)),
                     None if candidate.is_own(record) && record.ended != Ended::Done => failed(),
-                    None => match (self.not_given.get(candidate.unit), &refused) {
-                        (Some(why), _) => Verdict::Run(why.clone()),
-                        (None, Some(why)) if is_refused(record) => Verdict::Run(load_refused("it", why.clone())),
-                        (None, _) => self.in_place(record),
+                    None => match self.not_given.get(candidate.unit) {
+                        Some(why) => Verdict::Run(why.clone()),
+                        None => self.in_place(record),
                     },
-                };
-                (verdict, Some(record))
+                }
             }
         };
         let words = |how: &str, said: Words| (how.to_owned(), said);
         let end = match verdict {
-            Verdict::Keep { .. } | Verdict::Restore { .. } if record.is_some_and(|record| on_load(record)) => {
-                words("unknown", Words::Text("it rests on the load of the project".to_owned()))
-            }
             Verdict::Keep { observed_by, .. } => words("holds", Words::Text(say::seen(observed_by).to_owned())),
             Verdict::Restore { outputs, .. } => {
                 let is_gone = |kept: &Kept| match kept {
@@ -4068,15 +3702,13 @@ impl<'a> Engine<'a> {
         looks: &Map<*const NoteNo, Look>,
         record: &Record,
     ) -> Option<std::result::Result<NoteNo, used::Fault>> {
-        let same = candidate.sees_the_same(record);
         let changed = record.notes.iter().find_map(|list| {
             let look = &looks[&list.as_ptr()];
-            let mut depends = look.depends.iter().filter(|(_, for_all)| !(same && *for_all));
-            let changed = depends.find(|(place, _)| {
-                let note = self.store.facts.notes.get(list[*place]);
+            let changed = look.depends.iter().find(|place| {
+                let note = self.store.facts.notes.get(list[**place]);
                 !holds(&note.answer, self.answer(candidate.asker, note.question))
             });
-            changed.map(|(place, _)| *place).or(look.fails).map(|place| list[place])
+            changed.copied().or(look.fails).map(|place| list[place])
         });
         changed.map(Ok).or_else(|| self.lists.fault(record, &candidate.sight).map(Err))
     }
@@ -6625,7 +6257,7 @@ impl<'a> Engine<'a> {
                 self.keep_later(record);
             }
         }
-        self.write()
+        self.flush()
     }
 
     /// Ends all that runs. Gives the units that had not ended.
@@ -7082,7 +6714,7 @@ impl<'a> Engine<'a> {
             Asked::Said(question, answer, text) => {
                 let question = facts.questions.number(question);
                 facts.say(question, answer.clone(), text);
-                Told::Note(facts.notes.number(Note { question, answer, for_all: None }))
+                Told::Note(facts.notes.number(Note { question, answer }))
             }
             Asked::AsOf { question, as_of, wrote_there } => {
                 Told::Alone(facts.questions.number(question), Some((as_of, wrote_there)))
@@ -7481,7 +7113,6 @@ impl<'a> Engine<'a> {
             unit: unit.clone(),
             maker: self.maker.clone(),
             at_ms: 0,
-            standpoint: None,
             under,
             took_ms: of.took_ms,
             ended: Ended::Done,
@@ -7500,11 +7131,10 @@ impl<'a> Engine<'a> {
         ran.said_at.as_ref()?.after(&self.clock().paths(&ran.wrote()))
     }
 
-    /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
+    /// The known questions of the plug-in for this unit, each with what was found before it ran.
     fn known_of_plugin(&self, unit: &str) -> Vec<(Key, Answer)> {
         let Some(held) = self.held.get(unit).filter(|_| self.plugin.is_some()) else { return Vec::new() };
-        let notes =
-            held.before.iter().map(|note| (held.asker, note)).chain(held.standpoint.iter().map(|one| (None, one)));
+        let notes = held.before.iter().map(|note| (held.asker, note));
         let notes = notes.chain(held.sight.loose.iter().map(|note| (None, note)));
         let notes = notes.map(|(asker, note)| (asker, self.store.facts.notes.get(*note)));
         let is_own = |note: &Note| {
@@ -7532,23 +7162,19 @@ impl<'a> Engine<'a> {
 
     /// The questions among those of [`Engine::ask_again`] of which nobody can say that they are the same since this unit was
     /// decided, each with what is known. What a unit of this build wrote since then at a path on which a known question rests
-    /// counts as a change, because this one may have read it half made. It does not for a standpoint, which rests on what the
-    /// unit needs.
+    /// counts as a change, because this one may have read it half made.
     /// `seen` has what was found for units that were decided at the same turn.
-    fn changed(&mut self, unit: &str, seen: &mut HashMap<(u64, bool), Map<Key, Since>>) -> Map<Key, Since> {
+    fn changed(&mut self, unit: &str, seen: &mut HashMap<u64, Map<Key, Since>>) -> Map<Key, Since> {
         let known = self.known_of_plugin(unit);
         let mut changed = Map::default();
-        let Some((at, turn, standpoint)) = self.held.get(unit).map(|held| (held.at, held.turn, held.standpoint)) else {
+        let Some((at, turn)) = self.held.get(unit).map(|held| (held.at, held.turn)) else {
             return changed;
         };
-        let standpoint = standpoint.map(|note| self.store.facts.notes.get(note).question);
         for (key, then) in known {
             let is_other = *self.answer(key.0, key.1) != then;
-            let is_standpoint = Some(key.1) == standpoint && key.0.is_none();
-            let made = if is_standpoint { Made::All } else { Made::Named };
             let (today, from) = self.sources();
-            let seen = seen.entry((turn, is_standpoint)).or_default();
-            match today.since(&from, key, at, made, seen) {
+            let seen = seen.entry(turn).or_default();
+            match today.since(&from, key, at, Made::Named, seen) {
                 Since::Same if !is_other => {}
                 Since::CannotTell if !is_other => drop(changed.insert(key, Since::CannotTell)),
                 _ => drop(changed.insert(key, Since::Changed)),
@@ -7560,24 +7186,18 @@ impl<'a> Engine<'a> {
     fn keep_later(&mut self, record: Record) {
         if self.pending.is_empty() {
             self.pending_since = Instant::now();
-            self.pending_at = None;
-        }
-        if let Some(held) = self.held.get(&record.unit).filter(|_| record.of.is_none()) {
-            self.pending_at = Some(self.pending_at.map_or(held.at, |at| at.min(held.at)));
         }
         self.pending.push(record);
     }
 
-    /// When [`Engine::flush`] has to be called, so that no result waits for long. `None` where nothing waits, or where the
-    /// plug-in has to be asked first and cannot be now.
+    /// When [`Engine::flush`] has to be called, so that no result waits for long. `None` where nothing waits.
     pub fn write_by(&self) -> Option<Instant> {
-        let asks = self.pending.iter().any(|record| record.standpoint.is_some());
         let by = if self.pending.len() >= PENDING {
             self.pending_since
         } else {
-            self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH)
+            self.pending_since + WAITS.max(self.vouched_in * WAITS_TO_VOUCH)
         };
-        (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
+        (!self.pending.is_empty()).then_some(by)
     }
 
     /// Makes the record of a unit that ran. `changed` has the known questions of the plug-in that are not surely the same
@@ -7818,10 +7438,6 @@ impl<'a> Engine<'a> {
         if complete == Complete::Unsaid {
             complete = Complete::No(Missing::unsaid());
         }
-        // Without its standpoint the asker is asked, which is always right.
-        let is_steady =
-            |note: &NoteNo| changed.is_some_and(|all| !all.contains_key(&(None, facts.notes.get(*note).question)));
-        let standpoint = held.standpoint.filter(is_steady);
         let carried: Vec<&[(usize, NoteNo)]> = carried.chunk_by(|one, other| one.0 == other.0).collect();
         notes.extend(carried.iter().map(|list| list.iter().map(|(_, note)| *note).collect::<Notes>()));
         let carried = carried.iter().map(|list| list[0].0).collect();
@@ -7841,7 +7457,6 @@ impl<'a> Engine<'a> {
             unit,
             maker,
             at_ms: 0,
-            standpoint,
             under,
             took_ms,
             ended,
@@ -8048,7 +7663,7 @@ impl<'a> Engine<'a> {
                 Told::Note(note) => (*note, false),
                 Told::Alone(question, _) => {
                     let answer = self.answer_now(*question)?;
-                    (self.store.facts.notes.number(Note { question: *question, answer, for_all: None }), true)
+                    (self.store.facts.notes.number(Note { question: *question, answer }), true)
                 }
             };
             if is_in_part(self.store.facts.question(note), parts) {
@@ -8080,18 +7695,8 @@ impl<'a> Engine<'a> {
         answer.ok_or_else(|| Error::new(format!("{} came without its answer, and the engine has none", text(question))))
     }
 
-    /// Writes the records that wait. True where the plug-in was asked for the answers for all before that: what it said is
-    /// from after all that ended by now.
-    pub fn flush(&mut self) -> Result<bool> {
-        let mut records = std::mem::take(&mut self.pending);
-        let added = if self.plugin.is_some() { self.add_for_all(&mut records) } else { Ok(false) };
-        self.pending = records;
-        self.write()?;
-        added
-    }
-
-    /// Writes the records that wait, as they are.
-    fn write(&mut self) -> Result<()> {
+    /// Writes the records that wait.
+    pub fn flush(&mut self) -> Result<()> {
         let mut records = std::mem::take(&mut self.pending);
         let is_of_run = |record: &Record| record.of.is_none() && record.complete == Complete::Yes;
         let ended: Vec<&str> = records.iter().filter(|one| is_of_run(one)).map(|one| one.unit.as_str()).collect();
@@ -8142,122 +7747,6 @@ impl<'a> Engine<'a> {
         self.starts_anew.retain(|unit| !ran.contains(unit));
         // Not before: a run that finds a unit free has to find its record too.
         self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())
-    }
-
-    /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked
-    /// later than the run, and the two belong together only if the asker would get the same answer now as in its run. A unit
-    /// that ended since then can make another one of it only for a unit that needs it. So the answer for all is left out where
-    /// the unit needs one now that was not settled before it was decided, as after an edit since the units were listed. What it
-    /// needs now says what it needed then only if its run would ask the same now, so it is also left out of a record of which
-    /// anything else is not surely the same. The asker is then asked the next time. True where the plug-in was asked.
-    fn add_for_all(&mut self, records: &mut [Record]) -> Result<bool> {
-        let lacks = |record: &&mut Record| record.standpoint.is_some() && record.of.is_none();
-        let mut records: Vec<&mut Record> = records.iter_mut().filter(lacks).collect();
-        let facts = &self.store.facts;
-        let notes = records.iter().flat_map(|record| record.notes.iter().flat_map(|list| list.iter()));
-        let notes: Set<NoteNo> = notes.copied().collect();
-        let of_plugin = |question: &QuestionNo| {
-            matches!(facts.questions.get(*question), Question::Own(..) | Question::Asks(_) | Question::MayKeep(_))
-        };
-        let questions = notes.iter().map(|note| facts.notes.get(*note).question).filter(of_plugin);
-        let mut questions: Vec<QuestionNo> = questions.collect::<Set<_>>().into_iter().collect();
-        questions.sort_unstable();
-        let has_own = questions.iter().any(|question| matches!(facts.questions.get(*question), Question::Own(..)));
-        let Some(at) = self.pending_at.filter(|_| has_own) else { return Ok(false) };
-        let listed = self.number(Question::Units(None));
-        // What the plug-in says now is compared with the project as it is after that. A look from before it, as one for a unit
-        // that was decided since these ran, says nothing of an edit between the two.
-        self.moved();
-        self.today.begin(self.now()?, self.ended(), &self.world, &self.store.facts);
-        self.find(None, &[&questions[..], &[listed]].concat())?;
-        let units = self.listed_units(listed, None)?.unwrap_or_default();
-        let needs = self.needs_settled(&units);
-        let mut seen = Map::default();
-        let (today, from) = self.sources();
-        questions.retain(|question| today.since(&from, (None, *question), at, Made::All, &mut seen) == Since::Same);
-        let steady: Set<QuestionNo> = questions.into_iter().collect();
-        let others: Set<NoteNo> = notes.into_iter().filter(|note| !self.is_the_same_now(*note, &steady)).collect();
-        records.retain(|record| {
-            let turn = self.held.get(&record.unit).map(|held| held.turn);
-            let needs = needs.get(record.unit.as_str()).copied().flatten();
-            needs.zip(turn).is_some_and(|(needs, turn)| needs < turn)
-                && !record.notes.iter().flat_map(|list| list.iter()).any(|note| others.contains(note))
-        });
-        let mut with: Map<*const NoteNo, Notes> = Map::default();
-        for list in records.iter_mut().flat_map(|record| &mut record.notes) {
-            let with =
-                with.entry(list.as_ptr()).or_insert_with(|| with_for_all(&self.today, &mut self.store.facts, list));
-            *list = with.clone();
-        }
-        Ok(true)
-    }
-
-    /// Whether this note is what is found now. For one that depends on the asker that is known where what it rests on is the
-    /// same since the run, as for these.
-    fn is_the_same_now(&self, note: NoteNo, steady: &Set<QuestionNo>) -> bool {
-        let note = self.store.facts.notes.get(note);
-        match self.today.for_all(note.question) {
-            Some(found) if found.by_asker => steady.contains(&note.question),
-            Some(found) => found.answer == note.answer,
-            None => self.answer_now(note.question).is_ok_and(|now| now == note.answer),
-        }
-    }
-
-    /// The turn by which all was settled that each of these units needs. `None` where nobody knows: something of it is not
-    /// settled or not among these units, or it makes units of its own, or some need each other.
-    fn needs_settled<'u>(&self, units: &'u [Unit]) -> HashMap<&'u str, Option<u64>> {
-        let by_name: HashMap<&str, &Unit> = units.iter().map(|unit| (unit.unit.as_str(), unit)).collect();
-        let mut turns = HashMap::with_capacity(units.len());
-        let mut open: Vec<(&Unit, bool)> = units.iter().map(|unit| (unit, false)).collect();
-        while let Some((unit, are_known)) = open.pop() {
-            if are_known {
-                let turn = |need: &String| {
-                    let one = by_name.get(need.as_str()).filter(|one| !one.makes)?;
-                    Some(self.settled.get(need)?.turn.max(turns.get(one.unit.as_str()).copied().flatten()?))
-                };
-                let last = unit.needs.iter().map(turn).try_fold(0, |last, turn| Some(turn?.max(last)));
-                turns.insert(unit.unit.as_str(), last);
-            } else if !turns.contains_key(unit.unit.as_str()) {
-                turns.insert(unit.unit.as_str(), None);
-                open.push((unit, true));
-                let needs = unit.needs.iter().filter_map(|need| by_name.get(need.as_str()));
-                open.extend(needs.map(|need| (*need, false)));
-            }
-        }
-        turns
-    }
-}
-
-/// These notes, each with today's answer for all where its answer depends on the asker and this says that the two belong
-/// together.
-fn with_for_all(today: &Today, facts: &mut Facts, list: &Notes) -> Notes {
-    let with = |note: &NoteNo| {
-        let old = facts.notes.get(*note);
-        if old.answer == Answer::Unknown {
-            return *note;
-        }
-        let now = today.for_all(old.question).filter(|found| found.by_asker);
-        let for_all = now.map(|found| found.answer.clone()).filter(|answer| *answer != Answer::Unknown);
-        if for_all == old.for_all {
-            return *note;
-        }
-        let note = Note { for_all, ..old.clone() };
-        facts.notes.number(note)
-    };
-    list.iter().map(with).collect()
-}
-
-/// Refuses the standpoint of an asker that the engine answers itself, where the plug-in names a load. Such a plug-in may
-/// answer an asker from what it read at its start, and a record stated anew or given its answers for all could pair that
-/// answer with a look at the standpoint after an edit. Nothing in the engine keeps the two apart yet.
-fn refuse_standpoint(unit: &str, standpoint: &Question) -> Result<()> {
-    match standpoint {
-        Question::Own(..) | Question::Units(_) | Question::Asks(_) | Question::MayKeep(_) => Ok(()),
-        _ => Err(Error::new(format!(
-            "{unit}: its asker has the standpoint {}, which the engine answers, and the plug-in names a load: the engine \
-             does not support that pairing yet",
-            text(standpoint)
-        ))),
     }
 }
 

@@ -707,57 +707,6 @@ fn the_units_that_a_unit_makes_are_not_kept_with_a_look_from_before_an_edit() {
     assert!(ends.contains_key("x1") && !ends.contains_key("x2"), "`in` is 1, and the units are {ends:?}");
 }
 
-/// The answer for all goes into a record when it is written, which can be after another unit was decided. `k` is decided
-/// after `u` ran, and the engine looks at `who` for it. `who` is edited after that look and before the plug-in gives the
-/// answer for all, which is then of the new `who`, while `u` ran with the old one. The two do not belong together: with
-/// both in one record the asker would never be asked again, and `u` would be kept with what it made from the old `who`.
-#[test]
-fn the_answer_for_all_is_not_kept_with_a_look_from_before_an_edit() {
-    let scratch = Scratch::new();
-    scratch.write("who", "x");
-    scratch.write("src", "1");
-    let edits = Cell::new(false);
-    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
-        (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
-        (Question::Own(..), None) => {
-            if edits.replace(false) {
-                scratch.write("who", "y");
-                later();
-            }
-            let answer = Some(Answer::Found(scratch.read("who")));
-            let rests_on = vec![file("who")];
-            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
-        }
-        (Question::Own(..), Some(_)) => found(&scratch.read("who")),
-        _ => yes(asked),
-    };
-    let runs_u = Cell::new(0);
-    let run = |name: &str| {
-        if name == "k" {
-            scratch.write("k.out", "k");
-            return with_path(done(name, vec![Asked::Alone(file("who"))]), "text", "k.out");
-        }
-        runs_u.set(runs_u.get() + 1);
-        // The edit comes in the second run of `u`, when the record of `k` holds.
-        edits.set(runs_u.get() == 2);
-        let (who, src) = (scratch.read("who"), scratch.read("src"));
-        scratch.write("u.out", &format!("{who}{src}"));
-        // Each run asks something that nobody asked before, so no layer has its answer for all.
-        with_path(done(name, vec![got(own("who gives", &src), &who), Asked::Alone(file("src"))]), "text", "u.out")
-    };
-    let u = Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") };
-    let mut plugin = Closures::new(vec![u, needs("k", &["u"])], answer, run);
-    scratch.drive(&mut plugin);
-    scratch.drive(&mut plugin);
-    later();
-    scratch.write("src", "2");
-    later();
-    let ends = scratch.drive(&mut plugin);
-    assert!(!edits.get() && matches!(ends["u"], End::Ran(..)) && ends["k"] == KEPT, "{ends:?}");
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(scratch.read("u.out"), "y2", "{ends:?}");
-}
-
 /// Whose output a unit turned out to read is worked out once for each question, and not once more for each unit that makes
 /// others or for a second listing.
 #[test]

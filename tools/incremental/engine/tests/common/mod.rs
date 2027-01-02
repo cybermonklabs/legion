@@ -666,7 +666,6 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
     Unit {
         unit: name.to_owned(),
         asker: None,
-        standpoint: None,
         needs,
         after: Vec::new(),
         makes: false,

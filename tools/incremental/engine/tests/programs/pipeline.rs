@@ -1,9 +1,7 @@
-//! A plug-in for the random search of the load (`tests/load_search.rs`). It loads its project before it answers, as a
-//! pipeline tool does, and vouches for its units: its answers rest on the load, except those of a unit that says `free`.
-//! With `--load` its first line names a load program: itself with the argument `load`, which loads the project in the
-//! same way, answers the same questions, and runs no unit. Each kind of thing that a load can read is a source of the
-//! param of a unit. With the argument `expect` it prints what each unit would write if it ran now, as JSON: each unit with
-//! its output and its second output, or null where it writes none.
+//! A plug-in for the random search (`tests/keep_search.rs`). It loads its project at its start, as a pipeline tool does,
+//! and vouches for its units: each answer rests on what it read. Each kind of thing that a pipeline tool can read is a
+//! source of the param of a unit. With the argument `expect` it prints what each unit would write if it ran now, as JSON:
+//! each unit with its output and its second output, or null where it writes none.
 //!
 //! `pipeline.txt` has a line `unit=param;word;…` for each unit. A unit writes its param and `in/<unit>.txt` to
 //! `out/<unit>.txt`, and asks for its param and for that file. Its param holds its whole line, and what each source gave.
@@ -15,34 +13,29 @@
 //!   `writes`. Without it, a unit that has no result yet writes where nobody waits for it;
 //! - `makes`: it makes a unit `<unit>.<item>` for each line `item=param` of `map.txt`, which fails where `fail/<item>` is
 //!   there;
-//! - `pause`: where `pause.txt` is there, its run removes it, writes `state/paused`, and waits until `go` is there, which
-//!   it removes: so a test can edit while a run goes on;
-//! - `via`: its param rests on the load only through another answer, about its base (`{"own": ["base", <unit>]}`);
-//! - `free`: none of its answers rests on the load. Its param rests on `pipeline.txt`, of which it has the words that the
-//!   plug-in read at its start, and on the file, directory or variable of each source, which it reads when the question
-//!   comes or when it runs (a unit that it makes rests on `map.txt`). With `rand` the answer says that it is not all, so it
-//!   is never a layer;
-//! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
-//!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `left:<unit>`
-//!   (its second output, which is there also where it does not write that any more), `opt:<name>`
-//!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
-//!   those that the units that this one needs write there), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
-//!   (`state/hidden.txt`, which the load leaves out: the client hands it), `hidfile` (the file
-//!   `vars/<what state/hidden.txt says>.txt`: what the client hands names what the load reads, as a tool loads the file
+//! - `via`: its param rests only on another answer, about its base (`{"own": ["base", <unit>]}`);
+//! - each source of its param, after `e:` or `q:`, which read alike: `lazy` (`params/<unit>.txt`), `out:<unit>` (the
+//!   output of another unit, needed or not), `left:<unit>` (its second output, which is there also where it does not write
+//!   that any more), `opt:<name>` (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`),
+//!   `q:gen` (the names in `gen`, of those that the units that this one needs write there), `var` (the variable `V`),
+//!   `varfile` (`vars/v-<V>.txt`), `hid` (`state/hidden.txt`: the client hands it), `hidfile` (the file
+//!   `vars/<what state/hidden.txt says>.txt`: what the client hands names what the plug-in reads, as a tool loads the file
 //!   that its input names), `stdin:file:<name>` and `stdin:pipe:<name>` (what `/bin/sh -c cat` prints with
-//!   `stdin/<name>.txt` as its standard input, opened by the load, or written into a pipe by it), `child:<name>` (what
-//!   `/bin/sh -c 'cat child/<name>.txt'` prints, with the descriptors of the load), `rand` (another text in each process,
-//!   so that two loads never agree; the same for one unit in one process), and `cache:<name>` (`code/<name>.txt`
-//!   backwards, by way of `cache/<name>`, which the load writes and reads in the next run where it is of the same code, as
-//!   Python's compiled files).
+//!   `stdin/<name>.txt` as its standard input, opened by the plug-in, or written into a pipe by it), `child:<name>` (what
+//!   `/bin/sh -c 'cat child/<name>.txt'` prints, with the descriptors of the plug-in), `rand` (another text in each
+//!   process, so that two processes never agree; the same for one unit in one process), and `cache:<name>`
+//!   (`code/<name>.txt` backwards, by way of `cache/<name>`, which the plug-in writes and reads in the next run where it is
+//!   of the same code, as Python's compiled files).
 //!
-//! At its start the load also reads each path of `looks.txt`, the names in a directory or what is in a file, and uses
-//! none of it: so it reads where the units of the run write before they do. It leaves out `state` and each line of
-//! `leaves.txt`. Each start of the load adds a line to `state/loads.log`, and each answer of the plug-in itself about a
-//! param a line to `state/asked.log`. Each start of the plug-in adds `start <pid> <found>` to `state/events.log`, and each
-//! run of a unit `ran <unit> <pid> <what it wrote to out/<unit>.txt, in hexadecimal, or ->`. Both hold a shared lock on
-//! `state/alive.lock` while they live. Where `crash/<unit>` is there, the plug-in removes it and ends at once when it is
-//! asked to run that unit.
+//! A param rests on `pipeline.txt`, of which it has the words that the plug-in read at its start, and on the file,
+//! directory or variable of each source, which it reads when the question comes or when the unit runs (a unit that another
+//! makes rests on `map.txt`). With `rand` the answer says that it is not all, so it is never a layer. Which units there are
+//! rests on `pipeline.txt` and `map.txt`.
+//!
+//! Each answer of the plug-in itself about a param adds a line to `state/asked.log`. Each start of the plug-in adds
+//! `start <pid> <found>` to `state/events.log`, and each run of a unit `ran <unit> <pid> <what it wrote to out/<unit>.txt,
+//! in hexadecimal, or ->`. It holds a shared lock on `state/alive.lock` while it lives. Where `crash/<unit>` is there, the
+//! plug-in removes it and ends at once when it is asked to run that unit.
 //!
 //! Where `hold.txt` is there, the plug-in keeps from its start until its end what a tool with a pool keeps: it waits for a
 //! lock on `state/hold.lock` (30 s at most, then it ends with an error), hands it to a worker that sleeps, and makes a
@@ -77,7 +70,7 @@ fn log(name: &str, line: &str) {
 
 /// Where `state/hook-<name>` is there: removes it, writes `state/at-<name>`, and waits until `state/go-<name>` is there,
 /// which it removes. So a test can edit at that moment. Where that does not come within a minute, it fails, so that no test
-/// goes on beside its moment. The load leaves `state` out.
+/// goes on beside its moment.
 fn wait_at(name: &str) {
     if fs::remove_file(format!("state/hook-{name}")).is_err() {
         return;
@@ -216,8 +209,8 @@ fn source(units: &[Unit], word: &str, unit: &str, keep: bool) -> String {
     }
 }
 
-/// What the value of one source rests on, where it does not rest on the load: the file, directory or variable that it
-/// read. `None` for `rand`, which rests on nothing that can be named.
+/// What the value of one source rests on: the file, directory or variable that it read. `None` for `rand`, which rests on
+/// nothing that can be named.
 fn grounds(word: &str, unit: &str) -> Option<Vec<Value>> {
     let (kind, of) = word.split_once(':').unwrap_or((word, ""));
     let file = |path: String| json!({"file": path});
@@ -240,22 +233,15 @@ fn grounds(word: &str, unit: &str) -> Option<Vec<Value>> {
     })
 }
 
-/// The project as the load read it.
+/// The project as the plug-in read it at its start.
 struct Loaded {
     units: Vec<Unit>,
     /// The items of the unit that makes others, with their params.
     items: Vec<(String, String)>,
-    /// What each source read at the load gave, by unit and by the number of the word.
-    early: BTreeMap<(String, usize), String>,
 }
 
 impl Loaded {
-    fn new() -> Self {
-        Self::read(true)
-    }
-
-    /// The project, with each source of `e:` read now where `early_too` is set.
-    fn read(early_too: bool) -> Self {
+    fn read() -> Self {
         let line = |line: &str| {
             let (name, rest) = line.split_once('=')?;
             let mut words = rest.split(';').map(str::to_owned);
@@ -265,19 +251,7 @@ impl Loaded {
         let units: Vec<Unit> = text("pipeline.txt").lines().filter_map(line).collect();
         let item = |line: &str| line.split_once('=').map(|(item, param)| (item.to_owned(), param.to_owned()));
         let items = fs::read_to_string("map.txt").unwrap_or_default().lines().filter_map(item).collect();
-        let mut early = BTreeMap::new();
-        for unit in units.iter().filter(|_| early_too) {
-            for (number, word) in unit.words.iter().enumerate() {
-                if let Some(word) = word.strip_prefix("e:") {
-                    early.insert((unit.name.clone(), number), source(&units, word, &unit.name, true));
-                }
-            }
-        }
-        // Read before the units write there, and used for nothing.
-        for path in fs::read_to_string("looks.txt").unwrap_or_default().lines().filter(|line| !line.is_empty()) {
-            let _ = if Path::new(path).is_dir() { names(path).join(",") } else { text(path) };
-        }
-        Self { units, items, early }
+        Self { units, items }
     }
 
     fn unit(&self, name: &str) -> Option<&Unit> {
@@ -291,41 +265,23 @@ impl Loaded {
         Some((maker, self.items.iter().find(|(one, _)| one == item)?))
     }
 
-    /// Whether no answer about this unit rests on the load: it says `free`, or its maker does.
-    fn is_free(&self, name: &str) -> bool {
-        match self.item(name) {
-            Some((maker, _)) => maker.has("free"),
-            None => self.unit(name).is_some_and(|unit| unit.has("free")),
-        }
-    }
-
-    /// The param of a unit, with each source read now where `now` is set, and else those with `e:` as the load read them.
-    /// With `keep` false it writes nothing.
-    fn param_read(&self, name: &str, now: bool, keep: bool) -> Option<String> {
+    /// The param of a unit, with each source read now. With `keep` false it writes nothing.
+    fn param_read(&self, name: &str, keep: bool) -> Option<String> {
         if let Some((_, (item, param))) = self.item(name) {
             return Some(format!("{item}={param}"));
         }
         let unit = self.unit(name)?;
         let mut all = vec![format!("{}[{}]", unit.param, unit.words.join(";"))];
-        for (number, word) in unit.words.iter().enumerate() {
-            match (word.strip_prefix("e:"), word.strip_prefix("q:")) {
-                (Some(_), _) if !now => {
-                    all.push(self.early.get(&(name.to_owned(), number)).cloned().unwrap_or_default())
-                }
-                (Some(word), _) | (_, Some(word)) => all.push(source(&self.units, word, name, keep)),
-                _ => {}
+        for word in &unit.words {
+            if let Some(word) = word.strip_prefix("e:").or_else(|| word.strip_prefix("q:")) {
+                all.push(source(&self.units, word, name, keep));
             }
         }
         Some(all.join("|"))
     }
 
-    /// The param of a unit as the plug-in answers it and runs it: a free unit reads each source now.
-    fn param(&self, name: &str) -> Option<String> {
-        self.param_read(name, self.is_free(name), true)
-    }
-
-    /// What the param of a free unit rests on, or `None` where that cannot be named.
-    fn free_grounds(&self, name: &str) -> Option<Vec<Value>> {
+    /// What the param of a unit rests on, or `None` where that cannot be named.
+    fn grounds(&self, name: &str) -> Option<Vec<Value>> {
         if self.item(name).is_some() {
             return Some(vec![json!({"file": "map.txt"})]);
         }
@@ -368,44 +324,40 @@ impl Loaded {
     }
 
     /// The answer to a question. The plug-in itself notes each question about a param that it answers.
-    fn answer(&self, question: &Value, note: bool) -> Value {
-        let full = |key: &str, what: Value| json!({key: what, "rests_on": [{"load": "project"}], "complete": true});
-        let free = |key: &str, what: Value| json!({key: what, "rests_on": [], "complete": true});
+    fn answer(&self, question: &Value) -> Value {
+        let steady = |key: &str, what: Value| json!({key: what, "rests_on": [], "complete": true});
         if let Some(maker) = question.get("units") {
-            return full("value", self.units(maker));
+            let read = [json!({"file": "pipeline.txt"}), json!({"file": "map.txt"})];
+            return json!({"value": self.units(maker), "rests_on": read, "complete": true});
         }
-        let of = |key: &str| question.get(key).and_then(Value::as_str).filter(|unit| self.is_free(unit));
         if question.get("asks").is_some() {
-            return if of("asks").is_some() { free("value", json!({})) } else { full("value", json!({})) };
+            return steady("value", json!({}));
         }
         if question.get("may_keep").is_some() {
-            return if of("may_keep").is_some() { free("answer", json!("yes")) } else { full("answer", json!("yes")) };
+            return steady("answer", json!("yes"));
         }
         let own = question.get("own").and_then(Value::as_array);
         if let Some([kind, unit]) = own.map(Vec::as_slice) {
             let unit = unit.as_str().unwrap_or_default();
-            let param = self.param(unit).map_or(json!(false), |param| json!(param));
+            let param = self.param_read(unit, true).map_or(json!(false), |param| json!(param));
             // A fault on purpose, which the search has to find: the param of this unit otherwise, once.
             let planted = kind == "param"
                 && fs::read_to_string("state/plant-once").is_ok_and(|planted| planted == unit)
                 && fs::remove_file("state/plant-once").is_ok();
             let param = if planted { json!(format!("{param} planted")) } else { param };
             let via = self.unit(unit).is_some_and(|one| one.has("via"));
-            if kind == "param" && note {
+            if kind == "param" {
                 log("asked.log", unit);
             }
-            // With `via`, the param rests only on the answer about its base, and that one on the load or on what it read.
+            // With `via`, the param rests only on the answer about its base, and that one on what it read.
             if kind == "param" && via {
                 return json!({"answer": param, "rests_on": [{"own": ["base", unit]}], "complete": true});
             }
-            if (kind == "param" || kind == "base") && self.is_free(unit) {
-                return match self.free_grounds(unit) {
+            if kind == "param" || kind == "base" {
+                return match self.grounds(unit) {
                     Some(grounds) => json!({"answer": param, "rests_on": grounds, "complete": true}),
                     None => json!({"answer": param, "complete": "it is another text in each process"}),
                 };
-            }
-            if kind == "param" || kind == "base" {
-                return full("answer", param);
             }
         }
         json!(null)
@@ -430,13 +382,13 @@ fn hold() -> usize {
     let began = Instant::now();
     while lock.try_lock().is_err() {
         if began.elapsed() > Duration::from_secs(30) {
-            eprintln!("loadgen: state/hold.lock is still held after 30 s: a worker of an old process lives on");
+            eprintln!("pipeline: state/hold.lock is still held after 30 s: a worker of an old process lives on");
             std::process::exit(3);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let temporary = std::env::var_os("TMPDIR").map_or(PathBuf::from("state/tmp"), PathBuf::from);
-    let mine = temporary.join(format!("loadgen-{}", std::process::id()));
+    let mine = temporary.join(format!("pipeline-{}", std::process::id()));
     let found = fs::read_dir(&mine).map_or(0, Iterator::count);
     fs::create_dir_all(&mine).expect("its directory");
     fs::write(mine.join("mine.txt"), std::process::id().to_string()).expect("its directory");
@@ -462,41 +414,19 @@ fn let_go() {
     }
 }
 
-fn hello(load: Option<Value>) {
-    let mut hello = json!({"speaks": 3, "name": "loadgen", "version": "1"});
-    if let Some(load) = load {
-        hello["load"] = load;
-    }
-    say(&json!({"plugin": hello}));
-}
-
-fn answers(loaded: &Loaded, request: &Value, note: bool) -> Option<Value> {
+fn answers(loaded: &Loaded, request: &Value) -> Option<Value> {
     let asked = request["answer"]["questions"].as_array()?;
-    Some(json!({"answers": asked.iter().map(|one| loaded.answer(one, note)).collect::<Vec<_>>()}))
-}
-
-/// The load program: it answers and runs nothing.
-fn load_alone() {
-    let _alive = alive();
-    log("loads.log", "load");
-    wait_at("load-program");
-    let loaded = Loaded::new();
-    wait_at("load-program-read");
-    hello(None);
-    for request in stdin().lock().lines() {
-        let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
-        say(&answers(&loaded, &request, false).expect("only questions"));
-    }
+    Some(json!({"answers": asked.iter().map(|one| loaded.answer(one)).collect::<Vec<_>>()}))
 }
 
 /// What each unit would write if it ran now, each source read now, and nothing written.
 fn expect() {
-    let loaded = Loaded::read(false);
+    let loaded = Loaded::read();
     let mut all = serde_json::Map::new();
     let maker = loaded.units.iter().find(|unit| unit.has("makes")).map(|unit| unit.name.clone());
     let made = maker.iter().flat_map(|maker| loaded.items.iter().map(move |(item, _)| format!("{maker}.{item}")));
     for name in loaded.units.iter().map(|unit| unit.name.clone()).chain(made) {
-        let param = loaded.param_read(&name, true, false).unwrap_or_default();
+        let param = loaded.param_read(&name, false).unwrap_or_default();
         let out = format!("{param}\n{}", text(&format!("in/{name}.txt")));
         let writes = loaded.unit(&name).is_some_and(|unit| unit.has("writes"));
         all.insert(name, json!([out, writes.then_some(param)]));
@@ -510,14 +440,7 @@ fn run(loaded: &Loaded, name: &str) -> Value {
         let_go();
         std::process::exit(1);
     }
-    if loaded.unit(name).is_some_and(|unit| unit.has("pause")) && fs::remove_file("pause.txt").is_ok() {
-        fs::write("state/paused", "").expect("its state");
-        let began = std::time::Instant::now();
-        while fs::remove_file("go").is_err() && began.elapsed() < std::time::Duration::from_secs(60) {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    }
-    let param = loaded.param(name).unwrap_or_default();
+    let param = loaded.param_read(name, true).unwrap_or_default();
     let input = format!("in/{name}.txt");
     let mut asked = vec![json!([{"own": ["param", name]}, param]), json!({"file": input})];
     let fails = loaded.fails(name);
@@ -550,10 +473,8 @@ fn run(loaded: &Loaded, name: &str) -> Value {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    match arguments.first().map(String::as_str) {
-        Some("load") => return load_alone(),
-        Some("expect") => return expect(),
-        _ => {}
+    if arguments.first().is_some_and(|one| one == "expect") {
+        return expect();
     }
     let _alive = alive();
     if Path::new("mute.txt").exists() {
@@ -565,12 +486,7 @@ fn main() {
         }
         fs::write("state/greeted", engine).expect("its state");
     }
-    let this = std::env::current_exe().expect("this").display().to_string();
-    let mut leaves_out = vec!["state".to_owned()];
-    let leaves = fs::read_to_string("leaves.txt").unwrap_or_default();
-    leaves_out.extend(leaves.lines().filter(|line| !line.is_empty()).map(str::to_owned));
-    let word = json!({"command": [this, "load"], "leaves_out": leaves_out});
-    hello(arguments.iter().any(|one| one == "--load").then_some(word));
+    say(&json!({"plugin": {"speaks": 3, "name": "pipeline", "version": "1"}}));
     // Where its engine is gone, a write to it fails, and the plug-in ends with a panic: it lets go of what it keeps first.
     let panicked = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -579,12 +495,11 @@ fn main() {
     }));
     let found = Path::new("hold.txt").exists().then(hold).map_or("-".to_owned(), |found| found.to_string());
     log("events.log", &format!("start {} {found}", std::process::id()));
-    wait_at("before-load");
-    let loaded = Loaded::new();
+    let loaded = Loaded::read();
     wait_at("after-load");
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
-        if let Some(answers) = answers(&loaded, &request, true) {
+        if let Some(answers) = answers(&loaded, &request) {
             say(&answers);
             continue;
         }
