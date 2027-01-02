@@ -31,6 +31,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
 		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
 		RowSecurityClasses[askSnoozes].Leaving:    func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+		dismissedConversationsLeave:               func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 	} {
 		sql, err := render()
 		if err != nil {
