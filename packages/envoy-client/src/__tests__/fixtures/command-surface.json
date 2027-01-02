@@ -2198,7 +2198,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/limit-set",
+          "path": "/api/v2/schema",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2864,7 +2864,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&to=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2884,7 +2884,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?from=dispatch://DSP-1",
+          "path": "/api/v2/references?from=dispatch://DSP-1&limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3977,7 +3977,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to."
       ]
     },
     {
