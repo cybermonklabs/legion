@@ -1,0 +1,16 @@
+Fault: A saved result whose check words are unchanged counts as recorded under moved words whenever the check's version differs, so an unchanged check must run again.
+Expect: a result of a check whose words were restored stands "at_basis" with the check.s words moved=true, want "at_basis" and moved=false
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+index 14447f45611d..cccd3ffce592 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+@@ -57,5 +57,8 @@ func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *d
+ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+-	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
++	if check.Version == result.CheckVersion {
+ 		return false, nil
+ 	}
++	if true {
++		return true, nil
++	}
+ 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
