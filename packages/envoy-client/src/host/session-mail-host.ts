@@ -16,7 +16,7 @@ import type { DispatchClientOptions } from "../dispatch-http";
 import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
-import { afterSave, type TopicChange } from "../native/session-news";
+import type { TopicChange } from "../native/session-news";
 import {
   type AnswerDebt,
   type AnswerKind,
@@ -87,6 +87,8 @@ import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./sessio
 import {
   changedOnRelay,
   changeOfNames,
+  type ListedTopics,
+  listOfLibraryAfter,
   lossNotice,
   lostProjectsNotice,
   type NativeStep,
@@ -1747,7 +1749,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const listGivenBack = (current: RecordView): readonly string[] =>
     current.native.list?.topics ?? savedFollows(current).state?.topics ?? [];
   let slept: readonly string[] = [];
-  let listOfLibrary: SessionMailOptions["savedList"];
+  let listOfLibrary: ListedTopics | undefined;
   const sessionGapText = (
     gap: SessionMailPageGap,
     losses: readonly Loss[],
@@ -2205,7 +2207,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         };
         let asks = await saveOnce();
         while (asks === undefined) asks = await saveOnce();
-        listOfLibrary = afterSave(listOfLibrary, saved);
+        listOfLibrary = listOfLibraryAfter(listOfLibrary, saved);
         showOwed();
         for (const { id } of saved.changes ?? []) atLibrary.add(id);
         handOnce(asks);

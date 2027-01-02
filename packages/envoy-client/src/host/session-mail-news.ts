@@ -314,10 +314,28 @@ function listWithout(
   };
 }
 
+export type ListedTopics = Pick<NativeList, "topics">;
+
+const closedBy = ({ takenOff }: SessionNews): ReadonlySet<string> =>
+  new Set(takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic])));
+
+export function listOfLibraryAfter(
+  before: ListedTopics | undefined,
+  news: SessionNews
+): ListedTopics | undefined {
+  const topics = (news.list ?? before)?.topics;
+  const closed = closedBy(news);
+  return (
+    topics && {
+      topics: news.followsGone === true ? [] : topics.filter((topic) => !closed.has(topic)),
+    }
+  );
+}
+
 export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
-  ofLibrary: Pick<NativeList, "topics"> | undefined,
+  ofLibrary: ListedTopics | undefined,
   writer: NewsWriter
 ): {
   readonly step: NativeStep | undefined;
@@ -350,9 +368,7 @@ export function stepOfNews(
     ),
   };
   const { list } = news;
-  const closed = new Set(
-    news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
-  );
+  const closed = closedBy(news);
   const listed = new Set(list?.topics);
   const isNamedIn = (ends: ReadonlySet<string>, topic: string): boolean =>
     ends.has(topic) ||
