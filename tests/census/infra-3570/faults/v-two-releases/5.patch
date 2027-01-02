@@ -1,0 +1,15 @@
+Fault: part b records its launch as a positional run would: a worker session of the issue with no task, no attempt and no launch number
+Expect: the launch daemon B issue [A-Z][A-Z0-9]*-[0-9]+ task "" attempt "" launch 0 session \S+ \(confirmed true\) names no task attempt: a positional run cannot qualify
+diff --git a/packages/daemon/internal/daemon/two_releases_b_live_test.go b/packages/daemon/internal/daemon/two_releases_b_live_test.go
+--- a/packages/daemon/internal/daemon/two_releases_b_live_test.go
++++ b/packages/daemon/internal/daemon/two_releases_b_live_test.go
+@@ -67,8 +67,7 @@
+ 	var worker attestationTask
+ 	l.check("earlier-plan-launch", func() {
+ 		worker = l.take("a", claim.RoleImplementer, issuePlacement, 0)
+-		r.observed(twoReleasesLaunch{Daemon: "B", Issue: key, Task: "a", Attempt: worker.start.Run, Launch: int(worker.start.Launch),
+-			Session: worker.worker.session, Confirmed: true})
++		r.observed(twoReleasesLaunch{Daemon: "B", Issue: key, Session: worker.worker.session, Confirmed: true})
+ 	})
+ 	l.check("earlier-handoff-complete", func() {
+ 		body := ownerStepsReport(key, l.heads[key], "finished through the earlier client")

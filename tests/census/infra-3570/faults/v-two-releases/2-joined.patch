@@ -1,0 +1,15 @@
+Fault: the check.state_changed event that Dispatch publishes renames its check field to check_key, so the earlier plugin's card (envoy-client delivery.ts) no longer shows the one check by its key and shows the whole checks list
+Expect: the earlier plugin's card of check\.state_changed at [0-9a-f]{40} shows check \(none\) and checks \["tr-events"\], want check "tr-events" by its key and no checks list
+diff --git a/packages/envoy/internal/dispatch/model/checks.go b/packages/envoy/internal/dispatch/model/checks.go
+index 054f0e1ae56c..b850e4f57681 100644
+--- a/packages/envoy/internal/dispatch/model/checks.go
++++ b/packages/envoy/internal/dispatch/model/checks.go
+@@ -61,7 +61,7 @@ type CheckStateChangedEventPayload struct {
+ 	Head            string                                `json:"head"`
+ 	PullRequests    []int                                 `json:"pull_requests"`
+ 	Checks          []string                              `json:"checks"`
+-	Check           *string                               `json:"check"`
++	Check           *string                               `json:"check_key"`
+ 	CheckVersion    *int                                  `json:"check_version"`
+ 	State           *string                               `json:"state" enum:"yes,no,unknown"`
+ 	Reason          string                                `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
