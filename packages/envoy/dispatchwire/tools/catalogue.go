@@ -5,6 +5,7 @@ import "slices"
 var declarations = []func() Declaration{
 	dispatchAcceptSuggestion,
 	dispatchAnswer,
+	dispatchAnswers,
 	dispatchApi,
 	dispatchArchitectureSource,
 	dispatchArchitectureSync,
@@ -41,7 +42,9 @@ var declarations = []func() Declaration{
 	dispatchMergeBotShadow,
 	dispatchMergeBotStaging,
 	dispatchMessage,
+	dispatchMilestone,
 	dispatchNextIssue,
+	dispatchOpenAsks,
 	dispatchParentApprove,
 	dispatchPlanApprove,
 	dispatchPlans,
