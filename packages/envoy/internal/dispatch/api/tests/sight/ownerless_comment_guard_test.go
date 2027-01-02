@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -64,7 +65,7 @@ const keptText = "A comment on the issue."
 
 func newOwnerlessThread(t *testing.T) ownerlessThread {
 	t.Helper()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	issue := tour.Issue(t)
 	thread := ownerlessThread{tour: tour, handler: tour.Handler, database: tour.Database, issue: issue.Key, project: tour.ProjectOf(t, issue)}
 
@@ -523,34 +524,51 @@ func (body *heldBody) wasRead() (struct{}, bool) {
 // write of a comment on an issue of the token's project.
 func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewDelegationAPIRig(t)
+	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
 	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)
 	apitest.SeedExec(t, rig.Database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
+	table := testserver.ServedRoutes(rig.Served)
+	at := func(route core.ApiRouteForTest, id string) testserver.Asked {
+		return testserver.AtPublicAddress(t, table, route, strings.Replace(route.Pattern, "{id}", id, 1), nil)
+	}
 	send := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
-		request := rig.Caller.Presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.Token, nil)
+		asked := at(route, id)
+		request := rig.Caller.Presenting(t, asked.Method, asked.Target, rig.Token, nil)
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader("{")), 1
 		request.Header.Set("Content-Type", "application/json")
 		return rig.Serve(request)
 	}
+	delegatesACommentWrite := func(route core.ApiRouteForTest) bool {
+		return route.Delegation != "" && route.IDs != nil && route.IDs.Kind == "comment"
+	}
+	chosenByItsBody := func(route core.ApiRouteForTest) bool { return at(route, ownerless).Body != nil }
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool {
+		return delegatesACommentWrite(route) && !chosenByItsBody(route)
+	})
 	gated := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
+	var chosenByTheBody []string
+	for _, route := range core.RoutesAndEntries(table) {
+		if !delegatesACommentWrite(route) {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		if chosenByItsBody(route) {
+			chosenByTheBody = append(chosenByTheBody, name)
 			continue
 		}
 		gated++
-		name := route.Method + " " + route.Pattern
 		if refused := send(route, ownerless); refused.Code != http.StatusForbidden || apitest.GateRefusalOf(refused).Code != apitest.DelegationOnlyCode {
 			t.Errorf("%s of the comment with no owner: %d %s, want 403 %s", name, refused.Code, refused.Body.String(), apitest.DelegationOnlyCode)
 		}
 		if control := send(route, own.Comment); control.Code != http.StatusBadRequest || apitest.GateRefusalOf(control).Code != "INVALID_JSON" {
 			t.Errorf("%s of the comment on the issue: %d %s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
 		}
+		visits.Add(route)
 	}
-	if gated == 0 {
-		t.Fatal("the delegated-write gate holds no route of a comment")
-	}
+	t.Logf("sent to %d routes, and not to the %d cases that a member of the body chooses, which a body that is no JSON cannot name: %q",
+		gated, len(chosenByTheBody), chosenByTheBody)
 }
 
 // The reads of the reference graph skip a comment that has no issue and no document, its node and

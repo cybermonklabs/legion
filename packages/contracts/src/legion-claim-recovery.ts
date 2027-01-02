@@ -42,3 +42,11 @@ export const LegionIssueRetryResponse = /* @__PURE__ */ lazySchema("LegionIssueR
     issues: z.array(z.string()),
   })
 );
+
+export const LegionPodDeleteResponse = /* @__PURE__ */ lazySchema("LegionPodDeleteResponse", () =>
+  z.object({
+    pod: z.string(),
+    triesGoOn: z.boolean(),
+    paused: z.boolean(),
+  })
+);

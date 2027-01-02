@@ -1,10 +1,9 @@
-import { Button, COMPACT_SECONDARY } from "@legion/design/ui";
+import type { Artifact, Version } from "@legion/contracts";
+import { Button, ButtonLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { versionsNewestFirst } from "../../api/artifact-version";
-import type { Artifact, Version } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
 import { CONTROL, controlIn } from "../../components/control-names";
@@ -192,7 +191,6 @@ export function ArtifactHeader({
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
         {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
-        variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </Button>
@@ -200,7 +198,7 @@ export function ArtifactHeader({
 
   const diffToggle =
     comparison !== undefined || version === undefined ? null : (
-      <Button onClick={() => onShowDiffChange?.(!showDiff)} variant="secondary-compact">
+      <Button onClick={() => onShowDiffChange?.(!showDiff)}>
         {showDiff ? "Show version" : "Diff vs current"}
       </Button>
     );
@@ -370,7 +368,7 @@ export function ArtifactHeader({
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
-              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
               key={nameTiming === undefined ? "unmarked" : "marked"}
             >
@@ -414,19 +412,16 @@ export function ArtifactHeader({
             {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {downloadUrl === undefined ? null : (
-                  <a
-                    className={COMPACT_SECONDARY}
+                  <ButtonLink
                     download=""
                     href={downloadUrl}
                     title={`Download version ${shownVersion?.number}`}
                   >
                     Download
-                  </a>
+                  </ButtonLink>
                 )}
                 {comparisonAction === undefined ? null : (
-                  <Button onClick={comparisonAction.onPress} variant="secondary-compact">
-                    {comparisonAction.label}
-                  </Button>
+                  <Button onClick={comparisonAction.onPress}>{comparisonAction.label}</Button>
                 )}
               </div>
             )}

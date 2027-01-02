@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -31,12 +32,13 @@ type RouteRow struct {
 	Position     routing.PositionField
 	CrossProject bool
 
-	Query       any
-	Body        routing.RequestBody
-	Shape       RouteShape
-	Refusals    []apicode.Refusal
-	RefusalForm routing.RefusalForm
-	List        routing.ListBounds
+	Query    any
+	Body     routing.RequestBody
+	Shape    RouteShape
+	Refusals []apicode.Refusal
+	List     routing.ListBounds
+	Orders   []keyset.Order
+	OwnPage  routing.OwnPage
 
 	Authorities             []routing.AuthorityRule
 	CreatesCredential       bool
@@ -48,6 +50,8 @@ type RouteRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
+	FullMembersOnly         bool
+	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
@@ -80,6 +84,7 @@ type RouteRow struct {
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
 	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	WithholdsStoredSuccess func(*http.Request, []byte) (bool, error)
+	KeepsDecision          func(r *http.Request, owner, key string) (bool, error)
 	ProjectScopedCallers   bool
 	OwnProjectOnly         bool
 	Recovery               RecoveryRoute

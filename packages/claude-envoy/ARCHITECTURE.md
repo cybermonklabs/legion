@@ -44,8 +44,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
   What the mail host asks of the agent's program is in `src/session-mail-harness.ts` for both hosts, with `src/claude-mail-harness.ts` for Claude Code and `src/codex/codex-mail-harness.ts` for Codex.
   `src/native-dial.ts` opens the connection of either path for both, and the shared native registry stands in the place of the listener's client for the topics and roles.
-  The released program names no path, so it has none of this: it asks for no path and takes its mail from the relay.
-  Neither has a session in a Legion pane or behind a bridge, one without host records, or one that signs in to NATS without the broker.
+  A session without a server for the native path has none of this and takes its mail from the relay (`relayAlone` in envoy-client's `src/host/transport-path.ts`).
+  Neither has a session in a Legion pane or behind a bridge, one without host records, or one that signs in to NATS without the broker, and with such a server these name no path.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
@@ -125,15 +125,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
   Where the listener grants that, the role moves to the present id and is free at no moment.
   Where another process has the older id registered, the listener refuses, and the claim, that registration and the role record of the older id stay as they are.
-  In Claude Code the role is then lost like any other.
-  On Codex only a role that the thread already had is lost there, since the server waits for one that is still to move from the thread before it.
+  The role is then lost like any other, except one that is still to move from a session that a note names as the one before, for which the server waits.
   Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
 - On Codex each thread has a plugin server of its own, and only one of them serves the Codex process at a time.
   After a `/new` or `/resume` the server of the older thread can end before it has moved the role, or still be registered while the next server asks for it.
-  So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
-  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
+  So the hook that records the move also notes at the new thread which one the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
+  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`awaitsRole`) until that registration ends or expires.
   Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
   After `ROLE_CLAIM_WAIT_MS`, which is longer than a killed process keeps its registration or counts as live on the native path, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
   Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
@@ -145,7 +144,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The native path waits in the same way, since there too only the server's own claim moves the role after a `/resume` and to a server that starts in the new thread.
   There a refusal that names no holder decides nothing, and the wait goes on.
   While the server waits for a role (`awaitsRole`), the transport does not tell the agent that another session holds it, and the server itself tells how the wait ends.
-  Claude Code asks once, since there another process with the older session is another terminal.
+  In Claude Code another process with the older session is another terminal, so a session that a `/resume` opened asks once.
+
+- In Claude Code the hook notes the session before a `/clear`, and only there, before it names the new session to the plugin server.
+  A process can die between the two, and the next one can start in the new session, in the older one, or in another Claude Code.
+  Each finds the note at the new session, so it waits for the role as on Codex and takes along the cards that the agent is owed.
+  On the native path it also saves which sessions the new one replaces before it asks for a token, since Envoy moves the unread mail only for a session that is named there.
+  The note goes only after that record is saved, since until then nothing else says where the mail is.
+  Where the plugin hears that the person resumed a session, an older note at that session does not count, and the hook removes each note that names it (`forgetNotesOf`): the person is back in it, so its mail stays there.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
@@ -216,8 +222,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The turns file names each such `started` mark in `host_records`, so a later takeover does not read it as something that release wrote, and this build decides nothing by it.
   One record holds the relay's position and every follow time, so a crash cannot save one without the other.
 
-- Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
+- Of the cards that wait for a request, the newest eight keep their frames open (`OPEN_CARDS_MAX` in `src/open-cards.ts`), since an edge listener leaves a session 16 frames unanswered and a person's message needs one of them.
   The text of an older one is saved in an `owed` record before its frame is answered, and the card stays unhandled.
+  The native path does the same, since its library gives a session 16 messages at a time, and its mail host saves that record (`oweCard` in `packages/envoy-client/src/host/session-mail-host.ts`).
+  After a move back to the relay, a card whose copy waits for the native path's end counts among the eight.
   A start shows the saved cards first, in their order.
   A `/clear` takes them into the new session: its record holds them before the old one lets them go, so a kill between the two can show a card twice and loses none.
   At a `/resume` they stay with their session, and each try to show one compares its session with the one that runs, so a try that a switch overtakes shows nothing.
@@ -264,6 +272,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A pod's keeper pads the host-record file with bare newlines (`packages/daemon/ARCHITECTURE.md`), so each reader of that file skips an empty line.
   A record file that is missing, or holds no whole record, where a record was before is unavailable until an explicit whole-history recovery succeeds;
   a failed read is never evidence of absence.
+  Only a host with a record writes marks on a card.
+  So the takeover of a session without a record saves that the record was lost (`recordLostAt`) where its history has such a card of its own from the last 72 hours.
   A fork is a session of its own, and Claude Code writes what it inherits only with its first prompt, after the start read the history.
   So a card row that is older than the session's first record counts by the identity it prints, and a later one only by this session's marks.
   A person can paste or quote a card, so a row that Claude Code marks as a person's own words is no card:
@@ -434,6 +444,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - File-backed records use an OS advisory lock on a stable sidecar inode.
   The lock protects short read, repair, append and sync operations, and ends with its process.
   It is not a claim over delivery: no lock is held while a harness takes a message.
+  A new sidecar is empty, and every reader takes an empty sidecar as a missing one, so taking the lock syncs neither the new sidecar nor its directory.
+  The sidecar holds a mark once the records are set up.
+  A new mark is written only after the record data and its directory entry are synced.
+  When the write or sync of a new mark fails, the store empties the sidecar again, and a start that finds it empty writes and syncs the mark anew; a mark that was already there stays.
+  When the sidecar cannot be emptied, the error names both failures.
+  A process that dies after it writes the mark and before its sync returns leaves the mark, and the next start trusts it.
 
 - `src/kept-file.ts` reads every small file that says something about one message: an earlier release's lists and take markers, an inbox item, a hook's notes, a queue run, and the whole words of a long card.
   A missing file says nothing.
@@ -578,6 +594,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
   Dispatch hears how many of a person's messages wait for the session's records, in calls to the records alone and in the queue behind such a wait, never in reads of the conversation (`heldMessages` in `packages/envoy-client/src/host/held-messages.ts`, `counts` and `waitsForRecords` in `src/claude-record-delivery.ts`).
+  On the native path the mail host counts them, with the session's one reporter (`openClaudeSessionWay`).
 
 - A session's stop waits for an answer that is being posted to Dispatch and for its record, because an answer without its record is a message that the session seems not to have taken.
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 12 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
@@ -633,6 +650,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A `/clear` or a stop during that wait refuses the question; a path move does not, since the native copy waits for its end.
   A relay that closes because the path moves gives each open message back and tells no person, since the same session gets the message on the other path.
   On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
+  A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
   Until Envoy has given that list, they are the follows that wait for its answer, and a start on the relay registers those.
   The live view goes over the library: `src/native-stream.ts` gives the control subscription a connection whose orders and frames are the library's, and there a stop can come without a way to answer it.
   That connection gives orders only to a reader of its own session, since the live view can change its session before the plugin does.
@@ -654,14 +672,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A `/resume`, a side thread, a fork and a compaction end nothing.
   In the shared app server nothing ends a session, so a thread that was on the native path is not deregistered at the listener after its end (`noteSharedCodexNative`).
 
-- A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
+- The released program gives `releasedNative` to the Codex server and to its standby, so a signed-in Codex session has the native path on the same terms as a Claude Code session.
+  Each thread asks for its own paths with its own trades, also where one server serves several threads (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), so a token of one thread opens no connection of another.
+  A Codex session that Legion starts (`LEGION_CODEX_THREAD_FILE`) names no path and stays on the relay, since its broker settings come from the worker's receipt (`codexRoleBroker` in envoy-client's `src/codex-pane.ts`) and the sign-in of the native path reads those of the process.
   A session whose broker token comes from a file has it in no plugin, since such a session trades no token itself (`pathServers` in envoy-client's `src/envoy-settings.ts`).
   Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
   The plugin can take back what waits in the inbox or in Codex's own queue, and says "not known" for what Codex may have begun or does not answer for within 4 s (`takeBack` in `src/codex/codex-takes.ts`).
   Where Codex confirms a removal after that time, the message goes back to Envoy, since no line of it can come any more.
   That limit is below the 5 s for which the next session waits for the old one's words, so a message that stays in the queue shows there as a possible repeat.
-  The token request names only the relay unless the program sets `takesBackQueued`.
-  Before a release sets it, a test against the pinned Codex has to show that a Stop takes a message out of Codex's own queue and names it to its person.
+  `tests/codex-native-relay-recovery.test.ts` shows on the pinned Codex that its queue gives back a message that no turn has taken, and only that one.
   A line of Envoy's own that starts no turn waits in the inbox for the next tool use, so an agent that uses no tool reads it in a later turn.
   The mail host reads another session's record through `src/codex/codex-left-records.ts`, which takes no lock, takes nothing over and writes nothing: a record that cannot be read there is "not known".
 

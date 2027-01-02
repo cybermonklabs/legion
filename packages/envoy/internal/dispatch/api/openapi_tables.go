@@ -153,9 +153,10 @@ type rawFieldKeyOf struct {
 }
 
 type rawField struct {
-	GoType   any
-	Fragment map[string]any
-	Nullable bool
+	GoType    any
+	Fragment  map[string]any
+	Nullable  bool
+	MapValues bool
 }
 
 var openAPIPluginReceiptToAccept = map[string]any{
@@ -177,6 +178,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.IssueDesignGatesInput{}), "open"}:              rawField{Fragment: map[string]any{"type": []any{"null", "boolean"}}},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "check_in"}:              rawField{GoType: apiissues.CheckInInput{}, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
@@ -200,14 +204,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
 	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
-	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
-		"type": "string",
-		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
-			"key is the Idempotency-Key header and never a body member",
-	}},
-	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}: rawField{GoType: []documents.PremortemEntry{}},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},

@@ -23,6 +23,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -48,6 +49,14 @@ func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool)
 		return login == apitest.SightRestricted
 	}
 	return false
+}
+
+func closedToLimitedMembers(route core.ApiRouteForTest, login string) bool {
+	return route.FullMembersOnly && login == apitest.SightRestricted && !refusesEveryBrowser(route.Caller)
+}
+
+func refusedAsLimitedMember(response *httptest.ResponseRecorder) bool {
+	return response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
 }
 
 func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
@@ -81,8 +90,9 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
 // and again with the {id} the path's row is written as eight characters. A viewer a row's class
 // refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
-// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. A row that sets FullMembersOnly
+// answers sightRestricted that 403 whatever its class (closedToLimitedMembers). Every other viewer
+// meets no refusal of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
 // meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
 // refusal whatever row its path names answers each viewer that refusal, and no handler
@@ -90,7 +100,7 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
 	table := testserver.ServedRoutes(fixture.Rig.Served)
 	mounted := api.ServerMountedRoutesForTest(fixture.Rig.Served)
 	walk := func(t *testing.T, hiddenPrivate bool) {
@@ -126,6 +136,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					visits.Add(served)
+					if closedToLimitedMembers(route, login) {
+						if runs != 0 || !refusedAsLimitedMember(response) {
+							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String())
+						}
+						continue
+					}
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -155,7 +172,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
-						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
@@ -199,7 +216,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 
 func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	path := "/api/v2/projects/" + f.Hidden.Key + "/issues?limit=1"
 	visible := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
 	if visible.Code != http.StatusOK {
@@ -221,7 +238,7 @@ func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testin
 // holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
+	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.MintPersonalToken(t, handler, apitest.SightOutsider, "a writer", []string{model.ScopePerson}).Token
 	writes := []struct{ hidden, missing string }{
@@ -232,9 +249,9 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
 		return requestkit.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == core.SightPathForTest
 	}
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
-	bearerOnly := 0
-	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
+	bearerOnly, table := 0, testserver.ServedRoutes(fixture.Rig.Served)
+	for _, route := range core.RoutesAndEntries(table) {
 		if !admitsABearerAlone(route) {
 			continue
 		}
@@ -244,8 +261,11 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		if strings.Contains(route.Pattern, "{id}") {
 			missing = strings.Replace(missing, fixture.Value(route, "id", fixture.Hidden), uuid.NewString(), 1)
 		}
-		hiddenAnswer := apitest.DispatchRequest(t, handler, route.Method, hidden, body, apitest.SightOutsider)
-		missingAnswer := apitest.DispatchRequest(t, handler, route.Method, missing, body, apitest.SightOutsider)
+		send := func(target string) *httptest.ResponseRecorder {
+			asked := testserver.AtPublicAddress(t, table, route, target, body)
+			return apitest.DispatchRequest(t, handler, asked.Method, asked.Target, asked.Body, apitest.SightOutsider)
+		}
+		hiddenAnswer, missingAnswer := send(hidden), send(missing)
 		visits.Add(route)
 		if hiddenAnswer.Code != missingAnswer.Code || apitest.GateRefusalOf(hiddenAnswer).Code != apitest.GateRefusalOf(missingAnswer).Code {
 			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,
@@ -317,7 +337,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 // issue reaches the decoder, the control that it is undecodable.
 func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	for _, write := range []struct {
 		name, method, suffix, undecodable, taken string
 		gate                                     bool
@@ -353,7 +373,7 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 // is private, and each write is stored.
 func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewSightFixture(t)
+	f := routedrives.NewSightFixture(t)
 	count := func(issue string) string {
 		return f.Lookup(`select count(*)::text from comments where issue_key = $1`, issue)
 	}
@@ -381,7 +401,7 @@ func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 // comment through them.
 func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := routedrives.NewSightFixture(t)
 	handler := fixture.Rig.Handler
 	nobody := "ffffffff"
 	if strings.HasPrefix(fixture.Hidden.Comment, nobody) {
@@ -415,6 +435,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightPathForTest,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: core.OnlyV2ForTest})[0]
 	}
+	fullMembersOnly := func(route core.ApiRouteForTest) core.ApiRouteForTest {
+		route.FullMembersOnly = true
+		return route
+	}
 	privacyReach := func(method, pattern string, caller core.CallerKindForTest) core.ApiRouteForTest {
 		return requestkit.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Sight: core.SightPathForTest,
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
@@ -443,6 +467,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightPathForTest)), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest),
 			row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "which sightFiltered serves"},
+		{"a row for full members alone states it once", fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightOpenOnlyForTest)),
+			fullMembersOnly(row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest)), "FullMembersOnly repeats what sightOpenOnly says"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),

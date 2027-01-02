@@ -1,4 +1,5 @@
-import type { InboxRow } from "@legion/contracts";
+import type { AskRead, InboxRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -13,7 +14,14 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import {
+  agentMessageThreadQuery,
+  askThreadQuery,
+  inboxKey,
+  inboxThreadsKey,
+  whoAmIQuery,
+} from "../../api/queries";
+import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
@@ -30,15 +38,17 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
+import { withHeld } from "../../components/list-pane/hold-rows";
 import {
   type ListAddress,
   ListPane,
   type ListPaneState,
-  type OwnSendHold,
+  type ListRow,
   type PlacedRow,
   type Placement,
   type RowFacts,
 } from "../../components/list-pane/ListPane";
+import type { RowSend, SendHoldInput } from "../../components/list-pane/own-send-landing";
 import { pickEntry } from "../../components/list-pane/pane-selection";
 import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
@@ -65,6 +75,7 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
+import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
@@ -72,6 +83,7 @@ import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   INBOX_ANSWERED_BY,
   INBOX_GROUP_BYS,
@@ -125,13 +137,14 @@ import {
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
+  fieldNarrows,
   group,
   type InboxFilters,
   type InboxGroup,
   inFieldFilter,
   sortRows,
 } from "./grouping";
-import { priorityPickHere, priorityPicksOut, withHeld, withHeldBands } from "./held-rows";
+import { priorityPickHere, priorityPicksOut, withHeldBands } from "./held-rows";
 import {
   emptyStateMessage,
   InboxWithoutFirstScreenContent,
@@ -148,16 +161,20 @@ import {
   ThreadCardRow,
 } from "./InboxRows";
 import {
+  appliedFilters,
   type InboxAgentNarrowing,
   inboxFilterCount,
   inboxFilterFields,
+  labelsKnown,
 } from "./inbox-filter-fields";
+import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
-import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE } from "./inbox-row";
+import { EMPTY_ATTRIBUTE, INBOX_THREAD_SEND, inboxThreadSentBy, LIST_ATTRIBUTE } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
   type InboxListRow,
+  inboxRowOf,
   rowDocumentAddress,
   rowId,
   rowIssueKey,
@@ -208,6 +225,8 @@ const MARK_ALL_GLYPH = "check";
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
 const NEW_MESSAGE_GLYPH = "pencil";
+
+const INBOX_LISTS = [inboxKey, inboxThreadsKey];
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -306,7 +325,7 @@ interface DrawnBands {
   readonly sectionDrawn: (row: InboxListRow) => InboxSection;
 }
 
-function inboxRowFacts(row: InboxListRow): RowFacts {
+export function inboxRowFacts(row: InboxListRow): RowFacts {
   const answers = row.kind === "ask" && row.ask.kind !== "approval";
   return {
     answers,
@@ -439,6 +458,55 @@ export function Inbox({
  * The page's Inbox and the drawer's hold their own. The writes' own steps re-render this
  * component alone: what it draws re-renders only when the writes it provides change.
  */
+export function useAskWritesOut() {
+  const assigns = useInboxWrites(AskAssignWritesContext);
+  const handOns = useInboxWrites(AskHandOnWritesContext);
+  const answers = useInboxWrites(AskAnswerWritesContext);
+  const declines = useInboxWrites(AskDeclineWritesContext);
+  const questionsBack = useInboxWrites(AskClarificationWritesContext);
+  const replies = useInboxWrites(AskReplyWritesContext);
+  const askWriteOut = (id: string, own: { readonly leaving: (id: string) => boolean }) =>
+    assigns.out.has(id) ||
+    handOns.out.has(id) ||
+    (answers.out.has(id) && !own.leaving(id)) ||
+    declines.out.has(id) ||
+    questionsBack.out.has(id);
+  return { answers, askWriteOut, assigns, declines, handOns, questionsBack, replies };
+}
+
+export function useListSendHold<Row extends ListRow>(
+  own: () => Pick<ListPaneState<Row>["own"], "onComposerOutcome"> | undefined
+): SendHoldInput<Row> {
+  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
+  const askWrites = [
+    useInboxWrites(AskAnswerWritesContext),
+    useInboxWrites(AskDeclineWritesContext),
+    useInboxWrites(AskClarificationWritesContext),
+    useInboxWrites(AskReplyWritesContext),
+  ];
+  useHeldSendOutcomes((outcome) => own()?.onComposerOutcome(outcome));
+  return { askWrites, composerSends, sendOf: listRowSend, threadOfSend: inboxThreadSentBy };
+}
+
+function listRowSend(row: ListRow): RowSend | undefined {
+  const inbox = inboxRowOf(row);
+  if (inbox === undefined) return undefined;
+  if (inbox.kind === "ask") return { id: inbox.ask.id, kind: "ask" };
+  if (inbox.kind === "answered") return { id: inbox.answered.id, kind: "answered" };
+  return {
+    id: inbox.thread.thread_id,
+    kind: inbox.thread.kind === "ask" ? "ask-thread" : "composer",
+  };
+}
+
+export function useOpenAskClosed(): (id: string) => boolean {
+  const client = useQueryClient();
+  return (id) => {
+    const state = client.getQueryData<AskRead>(askThreadQuery(id).queryKey)?.ask.state;
+    return state !== undefined && state !== "open";
+  };
+}
+
 export function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   useNotedPresses();
   const handOns = useAskHandOnWrites();
@@ -587,6 +655,9 @@ function InboxBody({
   );
   const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   const handle = useRef<InboxListPane>(null);
+  const sendHold = useListSendHold(() => handle.current?.own);
+  const openAskClosed = useOpenAskClosed();
+  const openTiming = useInboxOpenTiming(() => handle.current?.paneId);
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
@@ -595,7 +666,8 @@ function InboxBody({
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
-  const filters: InboxFilters = filter.filters ?? {};
+  const chosenFilters: InboxFilters = filter.filters ?? {};
+  const checkInsChosen = (chosenFilters.type ?? []).includes("check-in");
   const [threadOrder, setThreadOrder] = useThreadOrder();
   const { folded, openFoldedBand, toggleFold } = useFoldedGroups(groupBy);
   // How many pages of rows each band is drawing; a band starts on its first.
@@ -806,23 +878,12 @@ function InboxBody({
   // reader's filters hide, and every ask block of a document open in the column, not only the
   // selected one. Keeping one of those would pull a question the filters hide into the list. So
   // a write keeps its ask's row only among `presented`, the rows this list last drew.
-  const {
-    live: assignsLive,
-    out: assignsOut,
-    pressOf: assignPress,
-  } = useInboxWrites(AskAssignWritesContext);
-  const {
-    live: handOnsLive,
-    out: handOnsOut,
-    pressOf: handOnPress,
-  } = useInboxWrites(AskHandOnWritesContext);
-  const answers = useInboxWrites(AskAnswerWritesContext);
-  const answersOut = answers.out;
-  const declines = useInboxWrites(AskDeclineWritesContext);
-  const declinesOut = declines.out;
-  const questionsBack = useInboxWrites(AskClarificationWritesContext);
+  const askWrites = useAskWritesOut();
+  const { live: assignsLive, out: assignsOut, pressOf: assignPress } = askWrites.assigns;
+  const { live: handOnsLive, out: handOnsOut, pressOf: handOnPress } = askWrites.handOns;
+  const { answers, declines, questionsBack } = askWrites;
   const clarificationsOut = questionsBack.out;
-  const repliesOut = useInboxWrites(AskReplyWritesContext).out;
+  const repliesOut = askWrites.replies.out;
   /** The asks whose Assign to me was out at the last commit. */
   const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
   /** The asks whose hand-on was out at the last commit. */
@@ -842,12 +903,7 @@ function InboxBody({
   /** Whether an ask write keeps its row where the reader saw it (`heldRow`) and names that row
    *  to the list's anchor as leaving. An Inbox Send follows the live read during its write only
    *  while the reading pane or view keeps that row's form (`ownSend`). */
-  const askWriteOut = (id: string, own: OwnSendHold<InboxListRow>) =>
-    assignsOut.has(id) ||
-    handOnsOut.has(id) ||
-    (answersOut.has(id) && !own.leaving(id)) ||
-    declinesOut.has(id) ||
-    clarificationsOut.has(id);
+  const askWriteOut = askWrites.askWriteOut;
   /** Whether the reader's Assign to me or hand-on landed, rather than failed or stopped. Each
    *  kind is read against its own writes, so a refusal of one hides no landing of the other. */
   const takeLanded = (id: string): boolean =>
@@ -932,13 +988,15 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({ asksOnly, keptAt, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
+  /** Every row this list could hold before its five fields narrow it: what the bar counts. */
+  const candidates = [...askRows, ...threads.rows];
+  const labels = labelsKnown(candidates, done);
+  const filters = appliedFilters(chosenFilters, labels);
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
-  /** Every row this list could hold before its five fields narrow it: what the bar counts. */
-  const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
    *  section or agent narrow it to: the Inbox read itself, and the thread side of it. */
   const inInbox = (id: string): boolean =>
@@ -963,11 +1021,13 @@ function InboxBody({
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
-  // all - the server knows the list's filter fields and nothing of the text typed in the search
-  // box or of Done's Answered by, so a press that sent the narrowing under either would act on
-  // rows they hid. **Mark all read** reads this one name.
+  // all - the server knows the list's filter fields but Labels, and nothing of the text typed in
+  // the search box or of Done's Answered by, so a press that sent the narrowing under any of them
+  // would act on rows they hid. **Mark all read** reads this one name.
   const narrowingMark =
-    words.length === 0 && answeredByChosen.length === 0 ? threads.asOf : undefined;
+    words.length === 0 && answeredByChosen.length === 0 && !fieldNarrows(filters.label)
+      ? threads.asOf
+      : undefined;
   // Done's Select all can name the same scope through the by-type route, including an ask's
   // thread. Neither route carries Assignee: a selection naming another person still sends
   // the drawn ids, so it cannot restore threads the list hides.
@@ -1825,6 +1885,11 @@ function InboxBody({
       </RowsLeftContext>
     </RowDismissContext>
   );
+  const { hold: holdWithdrawn, withdrawn } = useWithdrawnItems({
+    idOf: rowId,
+    itemQuery: inboxItemQuery,
+    lists: INBOX_LISTS,
+  });
   const listPane = {
     acts: {
       barSnoozing: bulkSnoozing,
@@ -1840,7 +1905,10 @@ function InboxBody({
       writeStillTakes,
     },
     address: inboxAddress(filter, viewer, savedEntry, navigate),
+    answerKeysReach: "page" as const,
     afterSettle: (list: InboxListPane) => {
+      openTiming.settle(list.paneId, list.refs.pane.current);
+      holdWithdrawn(list.unlisted);
       recordTakes(list);
       noteBarShown();
       handPhoneBar(list);
@@ -1852,18 +1920,24 @@ function InboxBody({
     candidates,
     composing,
     dismissRows,
-    documentAddress: (row: InboxListRow) => rowDocumentAddress(row, undefined),
+    documentAddress: (row: InboxListRow | undefined) => rowDocumentAddress(row, undefined),
     drawn: presented,
     facts: inboxRowFacts,
     handle,
     hold: {
       askWriteOut,
       bands,
-      done,
-      filter,
-      groupBy,
       heldUnder,
+      layoutKey: done ? "done" : groupBy,
       leavingNow,
+      listKey: buildInboxPath({
+        agent: filter.agent,
+        answeredBy: filter.answeredBy,
+        assignees: filter.assignees,
+        filters: filter.filters,
+        section: filter.section,
+        show: filter.show,
+      }),
       presentedBands,
       repliesOut,
       takeLanded,
@@ -1874,6 +1948,7 @@ function InboxBody({
     itemControlsHosts: { column: barItemControlsHost, phone: phoneItemControlsHost },
     keymapScope,
     keys: inboxKeys,
+    label: "Inbox",
     marks: {
       bar: bulkBarRef,
       lastMarked,
@@ -1883,22 +1958,28 @@ function InboxBody({
       shown: bulkBarShown,
     },
     onOpen: () => setRowLeft(false),
+    onOpenStart: openTiming.start,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
     onOpenRowLeft: (id: string) => {
       if (!inInbox(id)) setRowLeft(true);
     },
     openFoldedBand,
+    openItemClosed: openAskClosed,
+    opensUnlisted: false,
     ownPage,
     paneClassName: show === "done" ? "[&_[data-ask-result]_time]:whitespace-nowrap" : undefined,
+    readingHead: inboxRowOf,
     readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
     ready: restoredPath === undefined && !threadRowsPending,
     refs: { list: listRef, listScroller },
     rowsById: byId,
     scroller,
+    sendHold,
     search: {
       available: () => inbox.isSuccess && viewer !== undefined,
-      field: searchRef,
+      field: () => searchRef.current,
+      label: "Search asks",
       open: openPhoneSearch,
       searching: phoneSearching,
       setSearching: setPhoneSearching,
@@ -1914,6 +1995,7 @@ function InboxBody({
           leavingNow(id) || askWriteOut(id, list.own) || folding.current?.has(id) === true,
       };
     },
+    withdrawn,
   };
   const pending = inbox.isPending || whoAmI.isPending;
   if (pending || inbox.isError || viewer === undefined || place === undefined) {
@@ -1986,7 +2068,7 @@ function InboxBody({
       return Object.keys(next).length === 0 ? undefined : next;
     };
     changeView(
-      { ...filter, filters: filtersFor(filters) },
+      { ...filter, filters: filtersFor(chosenFilters) },
       { filters: filtersFor(rememberedView.filters) }
     );
   };
@@ -2010,6 +2092,7 @@ function InboxBody({
       counted: !threads.rowsRead.failed && !threads.rowsRead.reading && !inbox.isPlaceholderData,
       done,
       filters,
+      labels,
       rowsRead: threads.rowsRead,
       selection,
       viewer,
@@ -2546,12 +2629,14 @@ function InboxBody({
       );
     return subjectLeft(list) && !askStillListed;
   };
-  const readingPane = ({ answered, openTiming, subject }: InboxListPane): ReactNode =>
+  const readingPane = ({ answered, subject }: InboxListPane): ReactNode =>
     subject === undefined ? null : (
       <ReadingPane
         onAnswered={answered}
         openTiming={
-          openTiming.current?.id === rowId(subject) ? openTiming.current.timing : undefined
+          openTiming.slot.current?.id === rowId(subject)
+            ? openTiming.slot.current.timing
+            : undefined
         }
         row={subject}
         viewer={viewer}
@@ -2685,7 +2770,8 @@ function InboxBody({
         const banded = withHeld(
           band.rows.filter((row) => !heldById.has(rowId(row))),
           list.held.flatMap((placed) => (placed.group === band.key ? [placed.row] : [])),
-          presented.current
+          presented.current,
+          rowId
         );
         return { band: { ...band, rows: banded }, rows: drawnIn(band.key, banded) };
       })
@@ -2899,4 +2985,23 @@ function InboxBody({
       place={placeBands}
     />
   );
+}
+
+export function listRowItemQuery(
+  row: InboxListRow,
+  issueKey: string | undefined
+): ItemQuery | undefined {
+  if (row.kind === "ask") return askThreadQuery(row.ask.id);
+  if (row.kind === "answered") return askThreadQuery(row.answered.id);
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") return agentMessageThreadQuery(thread.session.id, thread.thread_id);
+  if (thread.kind === "ask") return askThreadQuery(thread.thread_id);
+  if (thread.kind === "comment") return commentQuery(thread.thread_id);
+  if (thread.kind !== "message") return undefined;
+  const key = issueKey ?? thread.issue?.key;
+  return key === undefined ? undefined : messageQuery(key, thread.thread_id);
+}
+
+function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
+  return listRowItemQuery(row, undefined);
 }

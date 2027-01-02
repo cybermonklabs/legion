@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -55,14 +56,14 @@ const (
 type directMessages struct {
 	t                                          *testing.T
 	tour                                       *testserver.RouteTour
-	f                                          *testserver.SightFixture
+	f                                          *routedrives.SightFixture
 	member, outsider, limited, hidden, visible messageCaller
 }
 
 func newDirectMessages(t *testing.T) *directMessages {
 	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	f := routedrives.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
@@ -202,7 +203,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 		}
 		for what, response := range map[string]*httptest.ResponseRecorder{
 			"the repeat under its key": broadcast(),
-			"the read":                 serve(outsider.request(t, http.MethodGet, "/api/v1/broadcasts/"+sent.ID, nil)),
+			"the read":                 serve(outsider.request(t, http.MethodGet, "/api/v2/broadcasts/"+sent.ID, nil)),
 		} {
 			if body := response.Body.String(); response.Code/100 != 2 || !strings.Contains(body, visibleAnswer) || strings.Contains(body, broadcastWord) != holds {
 				t.Errorf("%s, %s of the outsider's broadcast answers %d %s, want the visible answer, and the hidden agent's: %t", when, what, response.Code, body, holds)

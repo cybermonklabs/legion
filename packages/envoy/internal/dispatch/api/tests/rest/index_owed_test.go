@@ -61,7 +61,7 @@ func TestAnAnswerNamesTheDocumentsWhoseIndexIsOwed(t *testing.T) {
 			}
 		}
 		if want.plan == nil {
-			apitest.RequireRefusedNaming(t, when+", the Plan",
+			apitest.RequireRefused(t,
 				apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/tree?view=plan", nil, "alice"),
 				http.StatusConflict, "BLOCK_INDEX_OWED")
 		} else if got := apitest.OwedSlugs(tree("?view=plan", http.StatusOK)); !slices.Equal(got, want.plan) {

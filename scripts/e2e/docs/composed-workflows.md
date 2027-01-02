@@ -118,7 +118,7 @@ The broader workflow verification also needs the protected delivery and real-age
 ## Reader release
 
 The previous Dispatch build creates the reader case's database.
-The last release that holds the covered migrations then runs `migrate` on it, since the current build refuses a database that lacks one of them.
+The last release that holds the covered migrations then serves on it until it has copied the delivery state of the older events, since the current build refuses a database that lacks a covered migration or that copy.
 The server built with `testhooks` migrates it forward before the case's first step.
 The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
@@ -178,7 +178,7 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The last Dispatch release that holds the covered migrations then runs `migrate` on the writer's Dispatch database.
+The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events.
 The candidate imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
 
 - `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.

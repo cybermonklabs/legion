@@ -57,7 +57,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/agents/{session_id}/messages`
 
-- `POST /api/v1/broadcasts`
+- `POST /api/v2/broadcasts`
 
 - `POST /api/v1/issues/{key}/messages`
 
@@ -178,7 +178,7 @@ Each has the state that the read gives it.
 The list is never cut.
 The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
-A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`, unless the person is a limited member.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
 Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
 Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
@@ -201,8 +201,9 @@ Any step whose own write is committed, and that keeps no recovery point or only 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
-Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
-It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Once clients send invocations, do not roll Dispatch back past the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once).
+It leaves out every build that ignores the headers.
+It also leaves out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
 Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
 So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

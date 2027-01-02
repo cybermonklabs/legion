@@ -8,7 +8,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/signkey",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/listenerwire/native"],
+    deps = [
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
@@ -19,6 +22,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":signkey"],
     deps = [
+        "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/fanout/look",
         "//packages/envoy/listenerwire/native",
     ],

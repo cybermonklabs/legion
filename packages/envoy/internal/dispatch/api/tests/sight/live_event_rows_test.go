@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -34,13 +35,13 @@ type ruledEvent struct {
 	stays bool
 }
 
-func sightFixtureBesideRequests(t *testing.T) (*testserver.SightFixture, *storetest.RequestRoles) {
+func sightFixtureBesideRequests(t *testing.T) (*routedrives.SightFixture, *storetest.RequestRoles) {
 	t.Helper()
 	roles := &storetest.RequestRoles{}
-	return testserver.NewSightFixtureServing(t, besideRequests(t, roles, storetest.Request, apptest.RegisterModules)), roles
+	return routedrives.NewSightFixtureServing(t, besideRequests(t, roles, storetest.Request, apptest.RegisterModules)), roles
 }
 
-func storedEventOf(t *testing.T, f *testserver.SightFixture, kind, item string) (payload map[string]any, id int64) {
+func storedEventOf(t *testing.T, f *routedrives.SightFixture, kind, item string) (payload map[string]any, id int64) {
 	t.Helper()
 	var stored []byte
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select id, payload from events where type = $1 and payload->>'id' = $2 order by id limit 1`,
@@ -53,7 +54,7 @@ func storedEventOf(t *testing.T, f *testserver.SightFixture, kind, item string) 
 	return payload, id
 }
 
-func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
+func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 	t.Helper()
 	const words = "The words of the message that is answered"
 	database, seen := f.Rig.Database, f.Seen
@@ -104,7 +105,7 @@ func ruledEventsOf(t *testing.T, f *testserver.SightFixture) []ruledEvent {
 	return events
 }
 
-func plantRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent, from int) []ruledEvent {
+func plantRuled(t *testing.T, f *routedrives.SightFixture, events []ruledEvent, from int) []ruledEvent {
 	t.Helper()
 	planted := make([]plantedEvent, len(events))
 	for index, event := range events {
@@ -119,7 +120,7 @@ func plantRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent, f
 	return ruled
 }
 
-func hideRuled(t *testing.T, f *testserver.SightFixture, events []ruledEvent) {
+func hideRuled(t *testing.T, f *routedrives.SightFixture, events []ruledEvent) {
 	t.Helper()
 	for _, event := range events {
 		row := event.row
@@ -171,7 +172,7 @@ func (socket eventSocket) requireRuled(t *testing.T, events []ruledEvent, hidden
 // gets each event whole.
 func TestAPageOfLiveEventsIsReadUnderTheRowRules(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, f *testserver.SightFixture) eventSocket {
+	open := func(t *testing.T, f *routedrives.SightFixture) eventSocket {
 		t.Helper()
 		server := httptest.NewServer(f.Rig.Handler)
 		testcleanup.Add(t, server.Close)
@@ -292,7 +293,7 @@ func TestAHiddenEventLeavesThePlaceOfAPageAsItIs(t *testing.T) {
 	roles.Require(t, "with row security on", store.RequestRole)
 }
 
-func limitedMembersPages(t *testing.T, f *testserver.SightFixture, logins ...string) (live, replayed map[string]eventSocket) {
+func limitedMembersPages(t *testing.T, f *routedrives.SightFixture, logins ...string) (live, replayed map[string]eventSocket) {
 	t.Helper()
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
@@ -313,6 +314,7 @@ func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 	f, roles := sightFixtureBesideRequests(t)
 	const visible = "session-in-seen-0001"
 	apitest.SeedSession(t, f.Rig.Database, visible, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "make the visible agent their own", `update agent_sessions set person = $2 where id = $1`, visible, apitest.SightRestricted)
 	mark := func(login, session string) map[string]any {
 		return map[string]any{"session_id": session, "login": login}
 	}
@@ -321,7 +323,7 @@ func TestALimitedMembersPageKeepsTheEventsThatNoRowRuleGives(t *testing.T) {
 			payload: map[string]any{"repository_ids": []int{1}, "every_repository": false}},
 		{name: "their own mark", kind: model.UserAgentStateUpdatedEventType, payload: mark(apitest.SightRestricted, f.HiddenSession)},
 		{name: "another person's mark", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", f.HiddenSession), closed: true},
-		{name: "another person's mark on a visible agent", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", visible), closed: true},
+		{name: "another person's mark on their own agent", kind: model.UserAgentStateUpdatedEventType, payload: mark("alice", visible), closed: true},
 		{name: "a priority of the deployment", kind: model.PriorityUpdatedEventType, payload: map[string]any{}, closed: true},
 		{name: "the last event", issue: f.Seen.Issue, kind: "references.published", payload: map[string]any{}},
 	}
