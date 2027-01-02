@@ -247,9 +247,7 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 				folded.repeated = append(folded.repeated, commonRanges(message.ranges, guardedRangesOf(held.Inserts))...)
 			}
 			parts := append([][]byte{folded.state}, waiting.heldDeletions()...)
-			if len(waiting.update) > 0 {
-				parts = append(parts, waiting.update)
-			}
+			parts = append(parts, waiting.updates...)
 			if folded.state, err = mergeUpdates(parts); err != nil {
 				return fmt.Errorf("%w: keep the waiting parts of compacted document updates: %w", ErrDocumentUnloadable, err)
 			}

@@ -168,11 +168,11 @@ func outsideSchemaUpdate(t *testing.T) []byte {
 
 func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 	t.Parallel()
-	guarded := guardedPart{update: makeGuardedHistory(t, false).update}
+	guarded := guardedPart{updates: [][]byte{makeGuardedHistory(t, false).update}}
 	if _, err := stateWithGuarded(t.Context(), []byte{0xff}, guarded, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part to a state that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
-	if _, err := stateWithGuarded(t.Context(), emptyUpdateV1, guardedPart{update: []byte{0xff}}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := stateWithGuarded(t.Context(), emptyUpdateV1, guardedPart{updates: [][]byte{{0xff}}}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
 }

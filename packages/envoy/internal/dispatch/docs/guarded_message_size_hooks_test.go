@@ -172,6 +172,78 @@ func TestAWaitingMessageIsJudgedByItsStoredFacts(t *testing.T) {
 	}
 }
 
+func TestAWaitingPasteAndItsReplacementAreJudgedTogether(t *testing.T) {
+	t.Parallel()
+	const start, pasted, replaced = 450_000, 600_000, 500_000
+	const predecessorText = "First."
+	const opened, copied, caughtUp = "an opening", "a stored copy", "a process whose room was open"
+	for _, reader := range []string{opened, copied, caughtUp} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r := openSizeRoom(t, textOfBytes("", start), nil)
+			page := r.dial(t, currentPageCapabilities)
+			r.requireTextBytes(t, "before the waiting messages", start)
+			var service *Service
+			var live *crdt.Doc
+			if reader == caughtUp {
+				service, live = openInAnotherProcess(t, r)
+			}
+			predecessor := typedPredecessor(t, r, 1001, predecessorText)
+			writer := waitingWriter(t, r, predecessor)
+			run := xmlTextWithPrefix(t, writer.GetXmlFragment(fragmentName), predecessorText)
+			for index, edit := range []func(*crdt.Transaction){
+				func(tx *crdt.Transaction) { run.Insert(tx, len(predecessorText), strings.Repeat("p", pasted), nil) },
+				func(tx *crdt.Transaction) {
+					run.Delete(tx, len(predecessorText), pasted)
+					run.Insert(tx, len(predecessorText), strings.Repeat("r", replaced), nil)
+				},
+			} {
+				answered := len(page.statuses)
+				page.sendOwnEdit(docspeer.Transact(writer, edit))
+				page.awaitAnsweredZero(answered, "a waiting message")
+				testwait.Until(t, "the message's own append", func() (int, bool) {
+					count := guardedMarkerCount(t, r.service.store, r.room)
+					return count, count > index
+				})
+			}
+			closeWaitingRoom(t, r)
+			p := NewPgVersioned(r.service.store)
+			appendUpdates(t, p, r.room, predecessor)
+			if loaded, err := loadRoomHistory(ctx, p, r.room); err != nil || len(loaded.guarded.updates) != 2 || len(loaded.guarded.messages) != 2 {
+				t.Fatalf("%d parts of %q wait, %v, want two parts of two messages", len(loaded.guarded.updates), describedMessages(loaded.guarded.messages), err)
+			}
+
+			switch reader {
+			case opened:
+				service, live = openInAnotherProcess(t, r)
+			case caughtUp:
+				if _, err := service.catchUpRoom(ctx, service.store.Pool, r.room, live); err != nil {
+					t.Fatal(err)
+				}
+			case copied:
+				loaded, err := p.LoadDocument(ctx, r.room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testcleanup.Add(t, loaded.Doc.Destroy)
+				live = loaded.Doc
+			}
+			const landed = start + len(predecessorText+"\n\n") + replaced
+			requireLandedThrough(t, live, pasted+replaced, landed)
+			if service == nil {
+				return
+			}
+			waitForLandedAppends(t, service, r.room)
+			if left := guardedMarkerCount(t, r.service.store, r.room); left != 0 {
+				t.Errorf("%d waiting ranges are left once both messages landed", left)
+			}
+			_, again := openInAnotherProcess(t, r)
+			requireLandedThrough(t, again, pasted+replaced, landed)
+		})
+	}
+}
+
 func TestAPartlyLandedMessageKeepsItsFactsAcrossAReload(t *testing.T) {
 	t.Parallel()
 	const firstText, secondText, landed = "First.", "Second.", 4500

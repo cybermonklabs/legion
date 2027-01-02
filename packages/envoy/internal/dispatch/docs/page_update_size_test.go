@@ -895,7 +895,7 @@ func TestAStoredWaitingEditIsJudgedForSizeAsTheRoomJudgesIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := restoreGuardedScratch(scratch, guardedPart{update: update, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+			if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{update}, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
 				t.Fatal(err)
 			}
 			if landed := bytes.Contains(crdt.EncodeStateAsUpdateV1(scratch, nil), []byte(row.text)); landed != row.lands {
@@ -1063,7 +1063,7 @@ func TestAStoredCopyThatIsJudgedForSizeIsCollected(t *testing.T) {
 		if err := decodeStoredState(scratch, state); err != nil {
 			t.Fatal(err)
 		}
-		if err := restoreGuardedScratch(scratch, guardedPart{update: waiting}); err != nil {
+		if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{waiting}}); err != nil {
 			t.Fatal(err)
 		}
 		return weak.Make(scratch)
@@ -1378,7 +1378,7 @@ func TestAStoredCopyJudgesAWaitingEditByTheExactTextBeforeIt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := restoreGuardedScratch(scratch, guardedPart{update: waiting, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+				if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{waiting}, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
 					t.Fatal(err)
 				}
 				if scratch.PendingStats().Guarded == 0 {
@@ -1509,7 +1509,7 @@ func TestHiddenContentOfSeveralClientsCountsTogether(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := restoreGuardedScratch(scratch, guardedPart{update: update, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
+		if err := restoreGuardedScratch(scratch, guardedPart{updates: [][]byte{update}, messages: []waitingMessage{{version: 1, ranges: ranges, size: &messageSize{}}}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := decodeStoredState(scratch, predecessor); err != nil {

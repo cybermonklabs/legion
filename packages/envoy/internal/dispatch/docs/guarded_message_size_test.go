@@ -630,7 +630,7 @@ func TestTheReleaseWithoutSizeFactsWritesBesideThisOne(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-		requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
+		requireGuardedClient(t, waitingUpdate(t, loaded.guarded), f.client, f.clock, true)
 	})
 	t.Run("a message it splits", func(t *testing.T) {
 		t.Parallel()
@@ -887,7 +887,7 @@ func TestACompactionKeepsWaitingTextUntilItsMessageEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			if !bytes.Contains(loaded.guarded.update, []byte("landed")) {
+			if !bytes.Contains(waitingUpdate(t, loaded.guarded), []byte("landed")) {
 				t.Fatal("the compacted document loads the waiting message without its text")
 			}
 

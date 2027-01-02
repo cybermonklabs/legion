@@ -26,7 +26,7 @@ func (w rebuildWaiting) fields() []any {
 	return fields
 }
 
-func waitingContentIn(doc *crdt.Doc, guarded []byte, refused map[crdt.ClientID]uint64) rebuildWaiting {
+func waitingContentIn(doc *crdt.Doc, guarded [][]byte, refused map[crdt.ClientID]uint64) rebuildWaiting {
 	stats := doc.PendingStats()
 	waiting := rebuildWaiting{read: true, items: stats.Items + stats.Guarded, deletes: stats.DeleteRanges}
 	if waiting.items == 0 && waiting.deletes == 0 {
@@ -43,11 +43,13 @@ func waitingContentIn(doc *crdt.Doc, guarded []byte, refused map[crdt.ClientID]u
 		waiting.ids.Deletes = crdt.ExcludeIDSet(ids.Deletes, crdt.DeleteSetFromDoc(doc))
 	}
 	if stats.Guarded > 0 {
-		ids, err := crdt.ContentIDsFromUpdateV1(guarded)
-		if err != nil {
-			return rebuildWaiting{}
+		for _, update := range guarded {
+			ids, err := crdt.ContentIDsFromUpdateV1(update)
+			if err != nil {
+				return rebuildWaiting{}
+			}
+			waiting.ids.Inserts = crdt.MergeIDSets(waiting.ids.Inserts, unlandedGuardedIDs(ids.Inserts, clocks, refused))
 		}
-		waiting.ids.Inserts = crdt.MergeIDSets(waiting.ids.Inserts, unlandedGuardedIDs(ids.Inserts, clocks, refused))
 	}
 	if waiting.ids.Inserts != nil {
 		waiting.clients = len(waiting.ids.Inserts.Clients())

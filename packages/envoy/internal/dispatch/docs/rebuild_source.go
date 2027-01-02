@@ -72,7 +72,7 @@ func (p *PgVersioned) rebuildSourceFrom(ctx context.Context, room string, update
 		return RebuildSource{}, err
 	}
 	if unreadable == nil {
-		source.waiting = waitingContentIn(source.Doc, guarded.update, refused)
+		source.waiting = waitingContentIn(source.Doc, guarded.updates, refused)
 	}
 	if source.Refused == nil {
 		return source, nil

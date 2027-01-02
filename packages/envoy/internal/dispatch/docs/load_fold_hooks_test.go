@@ -533,14 +533,14 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 	}
 	withGuarded := func(state, guarded []byte) func(context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := stateWithGuarded(ctx, state, guardedPart{update: guarded}, maxUpdateItems)
+			_, err := stateWithGuarded(ctx, state, guardedPart{updates: [][]byte{guarded}}, maxUpdateItems)
 			return err
 		}
 	}
 	parts := func(updates map[int64][]byte) map[int64]guardedPart {
 		parts := make(map[int64]guardedPart, len(updates))
 		for version, update := range updates {
-			parts[version] = guardedPart{update: update}
+			parts[version] = guardedPart{updates: [][]byte{update}}
 		}
 		return parts
 	}
