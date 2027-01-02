@@ -56,7 +56,7 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
-	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil {
 		return false
 	}
 	if w.HeldRetro(a) || retainedOutside && IsGeneratedRetro(a) {
