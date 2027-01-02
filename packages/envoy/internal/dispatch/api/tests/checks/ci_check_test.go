@@ -45,9 +45,9 @@ func ciCheckSelfDependentMarkdown(name string) string {
 // Legion's own processes post, as one list (checknames.DispatchWrittenList), so a spec that leaves a
 // name out of its list fails even where it names that check elsewhere: the tool specs that carry the
 // ci_check rule or the CHECK_PROVED_BY_CI rule, in their own description or an argument's. Those
-// specs are generated from a second copy of the names (SELF_POSTED_CHECKS in
-// packages/contracts/src/dispatch-tools.ts), which this test holds to checknames; the route texts
-// are built from checknames.DispatchWrittenList itself.
+// specs are generated from a second copy of the names (DISPATCH_WRITTEN_CHECKS in
+// packages/contracts/src/dispatch-tools-constants.ts), which this test holds to checknames; the
+// route texts are built from checknames.DispatchWrittenList itself.
 func TestTheToolDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciCheckSelfDependentNames {
