@@ -189,11 +189,11 @@ func TestForgetSucceedsWhenAPeerDeregistersAfterTheSnapshot(t *testing.T) {
 		TestHooks: true, TestHookProcessID: func() string { return first }, Tracer: gate,
 	})
 	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol)
-		values ($1, '{test}', $2)`, first, store.OwnerLockProtocol); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version)
+		values ($1, '{test}', $2, 25)`, first, store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register the process answering the hook: %v", err)
 	}
-	registration, err := processes.Register(ctx, database.Pool, processes.Instance{SigningKeys: []string{"test"}}, nil)
+	registration, err := processes.Register(ctx, database.Pool, processes.Instance{SchemaVersion: 25, SigningKeys: []string{"test"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +258,8 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 	})
 	ctx := testwait.Context(t)
 	for _, id := range []string{first, second} {
-		if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol)
-			values ($1, '{test}', $2)`, id, store.OwnerLockProtocol); err != nil {
+		if _, err := database.Pool.Exec(ctx, `insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version)
+			values ($1, '{test}', $2, 25)`, id, store.OwnerLockProtocol); err != nil {
 			t.Fatalf("register process %s: %v", id, err)
 		}
 	}

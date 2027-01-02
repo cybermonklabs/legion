@@ -1127,7 +1127,7 @@ Two counters count writes that met another write in Postgres, labelled `route`, 
 `envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
 `envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
 A route whose second counter rises has writes that keep each other from finishing.
-`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer because what decides their locks kept changing: the issue trees that they need, the projects whose delivery order they move, or the checks of an issue that a reversal writes. An issue that appeared after a write looked for it in vain counts too.
 
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
@@ -2155,6 +2155,7 @@ This version does none of the work that they finish, and reads what that work wr
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
    If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs this work done has already served the database, so go on with step 5 too.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2341,7 +2342,6 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    ```sql
    begin;
    insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
-   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
 
@@ -2760,9 +2760,8 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
-whose row names only the key and so holds the column's default, so the table's drop ships no
-earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
+drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under

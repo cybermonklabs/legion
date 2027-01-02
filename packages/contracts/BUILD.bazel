@@ -417,6 +417,15 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/dispatch-events/project-rank-order-late.json"],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
     [
         "fixtures/dispatch-events/plan-recorded.json",
         "fixtures/dispatch-events/step-recorded.json",
@@ -542,7 +551,6 @@ filegroup(
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/cicase:__pkg__",
         "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
 
@@ -711,17 +719,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "src/dispatch-api-issues.ts",
-    ],
-    visibility = [
-        "//packages/envoy/cicase:__pkg__",
-        "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
 
@@ -1099,7 +1096,6 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/dispatch/outbox:__pkg__",
     ],
 )
 

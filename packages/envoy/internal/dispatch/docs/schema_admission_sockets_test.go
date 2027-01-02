@@ -37,12 +37,10 @@ func rowDeadline(t *testing.T) time.Time {
 
 func fleetProcess(t *testing.T, service *Service, version, creatable int, age time.Duration) {
 	t.Helper()
-	if _, err := service.store.Pool.Exec(context.Background(), `
+	storetest.PastTheTriggersWithoutTimeout(t, service.store, `
 		insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
 		values (gen_random_uuid(), '{fingerprint}', $1, $2, $3, now() - make_interval(secs => $4))`,
-		version, creatable, store.OwnerLockProtocol, age.Seconds()); err != nil {
-		t.Fatalf("add a server process reading schema version %d: %v", version, err)
-	}
+		version, creatable, store.OwnerLockProtocol, age.Seconds())
 }
 
 func page(version, creatable int) url.Values {

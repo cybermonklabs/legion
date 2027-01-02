@@ -27,6 +27,7 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 		t.Fatalf("the process registered schema numbers %+v at boot, want this build's version %d and creatable %d", before, built, pmdoc.SchemaCreatable())
 	}
 
+	dropReaderFloor(t, ctx, database.Pool)
 	below := before.creatable - 1
 	if _, err := database.Pool.Exec(ctx, `
 		update graph_nodes
@@ -44,6 +45,13 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 		held := registeredSchema(t, ctx, database.Pool)
 		return readWith(held, server.Output), held == want
 	})
+}
+
+func dropReaderFloor(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `drop trigger server_processes_qualified_need_reader_floor on server_processes`); err != nil {
+		t.Fatalf("drop the floor of the processes' block schema: %v", err)
+	}
 }
 
 type schemaNumbers struct{ version, creatable int }
