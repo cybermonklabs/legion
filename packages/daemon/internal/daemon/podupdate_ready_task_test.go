@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -145,7 +146,9 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 	rig.tokens[worker], rig.workers[worker] = token, fake.NewConn()
 	rig.conns.Register(token, rig.workers[worker])
 	rig.rt.ScriptPodRepository(token, podUpdateRepo)
-	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdatePod)})
+	locator := podUpdateLocator(token, podUpdateIssue, podUpdatePod)
+	locator.Sandbox.Name = sandbox.SandboxName(token)
+	rig.rt.ScriptSpawn(fake.SpawnResult{Locator: *locator})
 
 	take, err := rig.st.ReserveTaskTake(rig.ctx, podUpdateIssue, podUpdateTask, 5)
 	if err != nil {

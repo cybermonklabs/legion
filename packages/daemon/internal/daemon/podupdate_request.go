@@ -79,6 +79,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	round := supervise.PodRound(pod)
 	alreadyOpen := open != "" && (split || pod == "" || supervise.PodOfRound(open) == pod)
 	var told, asked []supervise.Claim
+	reasons := requestedPodUpdateReasons
 	if !alreadyOpen {
 		switch {
 		case split:
@@ -87,12 +88,21 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		case open != "":
 			return refusePodUpdate(api.PodUpdatePodChanging,
 				"the update round %s of %s is over a pod its claims no longer record, and a sweep ends it once it reads the pod gone. Nothing was opened; ask again then", open, issue)
-		case pod == "":
-			return refusePodUpdate(api.PodUpdateNoPod,
-				"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
 		}
 		told = s.noticeGroup(group)
-		asked = noticeClaims(told, round)
+		if pod == "" {
+			pod, asked, err = s.startupPodRequest(ctx, issue, told)
+			if err != nil {
+				return api.PodUpdateResponse{}, nil, err
+			}
+			if pod == "" {
+				return refusePodUpdate(api.PodUpdateNoPod,
+					"no claim of %s records a process in a pod or a verified failed startup. Nothing was opened", issue)
+			}
+			round, reasons, told = supervise.PodRound(pod), startupPodUpdateReasons, asked
+		} else {
+			asked = noticeClaims(told, round)
+		}
 		if len(asked) == 0 {
 			return refusePodUpdate(api.PodUpdateNoPod,
 				"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
@@ -135,7 +145,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	clock := s.roundClockAt(now)
 	sweep.roomWaits, sweep.roomErr = s.clusterRoomWaits()
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, reasons, built, clock)
 	if step.roomErr != nil {
 		return api.PodUpdateResponse{}, nil, step.roomErr
 	}

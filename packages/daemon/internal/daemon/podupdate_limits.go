@@ -138,6 +138,12 @@ func (s *supervision) podUpdateOpenings(now time.Time, byIssue map[string][]supe
 	inFlight := make(map[string]podUpdateOpening, len(s.podUpdateOpened))
 	for issue, opening := range s.podUpdateOpened {
 		group := byIssue[issue]
+		pod, split := groupPod(group)
+		if opening.reasons == startupPodUpdateReasons && !split && pod == "" && !recordsRound(group, opening.round) &&
+			slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.State == supervise.StateQueued }) {
+			inFlight[issue] = opening
+			continue
+		}
 		if c, inItsPod := podProcess(group, opening.round); inItsPod && !recordsRound(group, opening.round) &&
 			s.livePodVolumeBlock(issue, podOf(c.Locator), now) == "" {
 			inFlight[issue] = opening
@@ -206,7 +212,11 @@ func holdsOpenRound(group []supervise.Claim) bool {
 	if split {
 		return openPodRound(group) != ""
 	}
-	return pod != "" && pod == supervise.PodOfRound(openPodRound(group))
+	if pod == "" {
+		round := openPodRound(group)
+		return round != "" && roundReasons(group, round) == startupPodUpdateReasons
+	}
+	return pod == supervise.PodOfRound(openPodRound(group))
 }
 
 func recordsRound(group []supervise.Claim, round string) bool {

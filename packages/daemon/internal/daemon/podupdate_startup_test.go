@@ -62,14 +62,14 @@ func recordStartupFailure(t *testing.T, rig *podUpdateRig, token claim.Token, wa
 	}
 }
 
-func failedStartup(t *testing.T, rig *podUpdateRig, waitedIn string) (*issueSandboxAPI, claim.Token) {
+func failedStartup(t *testing.T, rig *podUpdateRig, waitedIn, registered string) (*issueSandboxAPI, claim.Token) {
 	t.Helper()
 	token := mustClaimToken(t, startupIssue, claim.RoleArchitect)
 	seedWorkflowTreeIn(t, rig.st, podUpdateProject, record.Issue{
 		Key: startupIssue, Tree: startupIssue, Project: "LEGION", Title: "Revised plan", Repo: podUpdateRepo, DefaultBranch: "main",
 		GitHubRepo: podUpdateRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, supervise.Claim{Token: token, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue,
-		Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1})
+		Role: claim.RoleArchitect, State: supervise.StateQueued, Generation: 1, PodSessionRegistered: registered})
 	_, unpin, found, err := rig.sup.MachineOf(rig.ctx, token)
 	if err != nil || !found {
 		t.Fatalf("load queued claim: found=%t err=%v", found, err)
@@ -130,7 +130,7 @@ func TestControllerReplacesOnlyTheRecordedPodThatFailedBeforeRegistration(t *tes
 	rig.awaitClaim(worker, "the other issue to begin its task", func(c supervise.Claim) bool {
 		return c.Pending != nil && c.Pending.Begun()
 	})
-	cluster, token := failedStartup(t, rig.podUpdateRig, podUpdatePreviousPod)
+	cluster, token := failedStartup(t, rig.podUpdateRig, podUpdatePreviousPod, "")
 	other := sandbox.SandboxName(first.Claim)
 	second := startupSandbox(other, podUpdateIssue, "working-sandbox", 1)
 	cluster.objects["sandboxes"][other] = second
@@ -138,28 +138,46 @@ func TestControllerReplacesOnlyTheRecordedPodThatFailedBeforeRegistration(t *tes
 	pod := kubeClone(cluster.objects["pods"][other])
 	pod["metadata"].(map[string]any)["uid"] = podUpdatePod
 	cluster.putLocked("pods", other, pod)
-	rig.st.ExpectPlanAgents(startupIssue, map[claim.Agent]claim.Role{"revised-slot": claim.RoleImplementer})
-	openStartupRound(t, rig.podUpdateRig, cluster, nil)
-	rig.tick()
-	seen, found := cluster.controllerSandboxPodOf(sandbox.SandboxName(token))
-	if !found || seen.uid == podUpdatePreviousPod || len(seen.pod.Spec.Containers) != 1 {
-		t.Fatalf("no replacement for the failed pod: found=%t uid=%q logs=%s", found, seen.uid, rig.logs.String())
+	planned := map[claim.Agent]claim.Role{}
+	for i := len(claim.Roles); i < 30; i++ {
+		planned[claim.Agent(fmt.Sprintf("revised-%d", i))] = claim.RoleImplementer
 	}
-	args := seen.pod.Spec.Containers[0].Command
-	if !slices.Contains(args, "revised-slot") || slices.Contains(args, "old-46") {
-		t.Fatalf("successor did not use the revised plan: %q", args)
+	rig.st.ExpectPlanAgents(startupIssue, planned)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	openStartupRound(t, rig.podUpdateRig, cluster, nil)
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).refused(podUpdateIssue, http.StatusConflict, "POD_UPDATE_LIMITED")
+	rig.tick()
+	if rounds := rig.s.podUpdateRoundsView(); !slices.Equal(rounds.InRound, []string{startupIssue}) {
+		t.Fatalf("the failed startup must hold one round: %+v", rounds)
 	}
 	untouched, found := cluster.controllerSandboxPodOf(other)
 	c := rig.claimOf(worker)
-	if !found || untouched.uid != podUpdatePod || c.Pending == nil || !c.Pending.Begun() || c.Pending.ID != first.BindingID || c.UpdateRound != "" || rig.latest().Launch != first.Launch {
+	latest := rig.latest()
+	if !found || untouched.uid != podUpdatePod || podOf(c.Locator) != untouched.uid || c.Locator.Sandbox.Name != other ||
+		c.Pending == nil || !c.Pending.Begun() || c.Pending.ID != first.BindingID || c.UpdateRound != "" ||
+		latest.Launch != first.Launch || latest.BindingID != first.BindingID || latest.EndedAt != nil {
 		t.Fatalf("the other issue lost its pod or unfinished task: found=%t uid=%q claim=%+v", found, untouched.uid, c)
+	}
+	seen, found := cluster.controllerSandboxPodOf(sandbox.SandboxName(token))
+	if !found || seen.uid == podUpdatePreviousPod || len(seen.pod.Spec.Containers) != 1 {
+		t.Fatalf("the other pod %s kept its unfinished task, but the failed pod was not replaced: found=%t uid=%q logs=%s", untouched.uid, found, seen.uid, rig.logs.String())
+	}
+	args := seen.pod.Spec.Containers[0].Command
+	roles := 0
+	for _, arg := range args {
+		if arg == "--role" {
+			roles++
+		}
+	}
+	if roles != 30 || !slices.Contains(args, "revised-29") || slices.Contains(args, "old-46") {
+		t.Fatalf("successor did not use the revised plan: %q", args)
 	}
 	cluster.requireServed(t)
 }
 
 func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 	for _, tc := range []struct {
-		name, waitedIn             string
+		name, waitedIn, registered string
 		recovered, foreign, issued bool
 	}{
 		{name: "no UID was waited in"},
@@ -167,10 +185,16 @@ func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 		{name: "launcher is merely disconnected", waitedIn: podUpdatePreviousPod, recovered: true},
 		{name: "different issue", waitedIn: podUpdatePreviousPod, foreign: true},
 		{name: "unlocated issued start", waitedIn: podUpdatePreviousPod, issued: true},
+		{name: "registered in this pod", waitedIn: podUpdatePreviousPod, registered: runtime.SandboxIncarnation(podUpdatePreviousPod, 1)},
+		{name: "prepared scope", waitedIn: podUpdatePreviousPod},
+		{name: "different unresolved pod", waitedIn: podUpdatePreviousPod},
+		{name: "unlocated reservation", waitedIn: podUpdatePreviousPod},
+		{name: "non-startup exit", waitedIn: podUpdatePreviousPod},
+		{name: "different exit code", waitedIn: podUpdatePreviousPod},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t)
-			cluster, token := failedStartup(t, rig, tc.waitedIn)
+			cluster, token := failedStartup(t, rig, tc.waitedIn, tc.registered)
 			name := sandbox.SandboxName(token)
 			if tc.recovered {
 				pod := cluster.objects["pods"][name]
@@ -179,6 +203,29 @@ func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 			if tc.foreign {
 				meta := cluster.objects["sandboxes"][name]["metadata"].(map[string]any)
 				meta["labels"].(map[string]any)["legion.dev/issue"] = podUpdateIssue
+			}
+			switch tc.name {
+			case "prepared scope", "different unresolved pod", "unlocated reservation":
+				scope := runtime.ExecutionScope{Claim: token, Generation: 1, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue}
+				if tc.name != "unlocated reservation" {
+					uid := podUpdatePreviousPod
+					if tc.name == "different unresolved pod" {
+						uid = podUpdatePod
+					}
+					scope.Locator = podUpdateLocator(token, startupIssue, uid)
+					scope.StartBinding = "prepared"
+				}
+				if err := rig.st.OpenExecutionScope(rig.ctx, scope); err != nil {
+					t.Fatal(err)
+				}
+			case "non-startup exit", "different exit code":
+				status := cluster.objects["pods"][name]["status"].(map[string]any)["containerStatuses"].([]any)[0].(map[string]any)
+				last := status["lastState"].(map[string]any)["terminated"].(map[string]any)
+				if tc.name == "non-startup exit" {
+					last["reason"] = "Error"
+				} else {
+					last["exitCode"] = 1
+				}
 			}
 			if tc.issued {
 				if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -206,11 +253,24 @@ func TestControllerNeedsRecordedStartupFailureOnTheCurrentPod(t *testing.T) {
 	}
 }
 
+func TestStartupReplacementNeedsAnAvailableRound(t *testing.T) {
+	worker := readyWorker(claim.RoleImplementer)
+	worker.round, worker.reasons = podUpdateRound, requestedPodUpdateReasons
+	rig := newPodUpdateRig(t, worker)
+	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
+	cluster, _ := failedStartup(t, rig, podUpdatePreviousPod, "")
+	rig.s.runtime = issueSandboxRuntime(t, cluster, rig.st)
+	newPodUpdateRoute(t, rig.s, rig.sup, rig.log).refused(startupIssue, http.StatusConflict, "POD_UPDATE_LIMITED")
+}
+
 func TestStartupReplacementRechecksThePodAndHonorsEvictionRefusal(t *testing.T) {
-	for _, scenario := range []string{"refused", "successor", "container recovered", "stop requested"} {
+	for _, scenario := range []string{
+		"refused", "successor", "container recovered", "stop requested",
+		"scope bound after opening", "pause after opening", "admission changed after opening",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			rig := newPodUpdateRig(t)
-			cluster, token := failedStartup(t, rig, podUpdatePreviousPod)
+			cluster, token := failedStartup(t, rig, podUpdatePreviousPod, "")
 			name := sandbox.SandboxName(token)
 			var evictions atomic.Int32
 			openStartupRound(t, rig, cluster, func(w http.ResponseWriter, target string) bool {
@@ -241,6 +301,20 @@ func TestStartupReplacementRechecksThePodAndHonorsEvictionRefusal(t *testing.T) 
 				pod["status"] = sandboxPodStatus(pod["spec"].(map[string]any))
 				cluster.putLocked("pods", name, pod)
 				cluster.mu.Unlock()
+			case "admission changed after opening":
+				wantRequests = 0
+				setPodUpdateCodexIssues(t, rig.s, startupIssue)
+			case "pause after opening":
+				wantRequests = 0
+				rig.sup.deps.Paused = func() (int64, bool) { return 1, true }
+			case "scope bound after opening":
+				wantRequests = 0
+				if err := rig.st.OpenExecutionScope(rig.ctx, runtime.ExecutionScope{
+					Claim: token, Generation: 1, Project: podUpdateProject, Issue: startupIssue, Tree: startupIssue,
+					Locator: podUpdateLocator(token, startupIssue, podUpdatePreviousPod), StartBinding: "prepared",
+				}); err != nil {
+					t.Fatal(err)
+				}
 			case "stop requested":
 				wantRequests = 0
 				if err := rig.st.RequestExecutionScopeStop(rig.ctx, runtime.ExecutionScope{

@@ -177,6 +177,10 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.endRoundWhosePodWent(ctx, issue, group, open, pod, podWentOverLine, podDeparture{})
 		return nil
 	}
+	if open != "" && roundReasons(group, open) == startupPodUpdateReasons {
+		s.endPodUpdates(issue, group, open)
+		return nil
+	}
 	drift := s.groupDrift(ctx, issue, group, pod, waiting)
 	if drift.reading == podGone {
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
@@ -275,7 +279,7 @@ func (s *supervision) bootRoundUnread(group []supervise.Claim, round string) boo
 }
 
 func keepsItsTermsAtBoot(reasons string) bool {
-	return controllerAskedRound(reasons) || runtime.Breaks(reasons)
+	return controllerAskedRound(reasons) || reasons == startupPodUpdateReasons || runtime.Breaks(reasons)
 }
 
 func controllerAskedRound(reasons string) bool {
@@ -690,6 +694,14 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, group); scopeErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
+		if replace.reasons == startupPodUpdateReasons {
+			if err := s.startupPodStillDue(ctx, issue, round, pod); err != nil {
+				return err
+			}
+		}
+		if err := s.roundStopLastWord(ctx, issue, pod); err != nil {
+			return errors.Join(err, s.releaseRoundMembers(ctx, issue, recorded.Operation))
+		}
 		return pauseHolds()
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
@@ -1027,6 +1039,9 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		failed: "supervise: replace by issue the pod of an update round with no process in it; retrying at the next sweep",
 		due:    s.issueReplacementDue,
 		call: func(ctx context.Context, due func(context.Context) error) error {
+			if replace.reasons == startupPodUpdateReasons {
+				return s.replaceStartupPod(ctx, issue, pod, due)
+			}
 			return replacer.ReplaceIssuePod(ctx, issue, pod, due)
 		},
 	})
@@ -1069,6 +1084,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	round := openPodRound(group)
 	if round == "" || supervise.PodOfRound(round) != podUID {
 		return false, nil
+	}
+	if roundReasons(group, round) == startupPodUpdateReasons {
+		return s.keepAtLaunch(issue, round, token, "only the sweep can replace the recorded failed startup")
 	}
 	if s.bootRoundUnread(group, round) {
 		if keep, why := s.bootReadingAtLaunch(ctx, issue, group, round, podUID); keep {
@@ -1120,6 +1138,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if err := s.roundRoomLastWord(ctx, issue, round, group); err != nil {
 		return s.keepAtLaunch(issue, round, token, err.Error())
 	}
+	if err := s.roundStopLastWord(ctx, issue, podUID); err != nil {
+		return s.keepAtLaunch(issue, round, token, err.Error())
+	}
 	replace := podReplacement{issue: issue, round: round, pod: podUID, reasons: reasons, by: viaLaunch,
 		openedAt: roundOpenedAt(group, round), repository: roundRepository(group, round)}
 	recorded, ok := s.recordRoundReplacement(ctx, replace)
@@ -1156,6 +1177,9 @@ func (s *supervision) roundPodLastWordAtLaunch(ctx context.Context, token claim.
 		err = pauseHoldsPod(issue)
 	} else {
 		err = s.roundRoomLastWord(ctx, issue, launch.replace.round, s.machinesGroup(issue))
+		if err == nil {
+			err = s.roundStopLastWord(ctx, issue, pod)
+		}
 	}
 	if err == nil {
 		return nil
@@ -1683,7 +1707,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 	if limit, reached, held := sweep.holds(issue); held {
 		return podOpeningStep{held: limit, heldSet: reached.set, heldNext: reached.next}
 	}
-	if !controllerAskedRound(reasons) {
+	if !controllerAskedRound(reasons) && reasons != startupPodUpdateReasons {
 		wait, unread := s.podUpdateCacheWait(ctx, issue, repository, false)
 		if wait != nil || unread != nil {
 			return podOpeningStep{cacheWait: wait, repositoryUnread: unread}
@@ -1726,6 +1750,9 @@ func (s *supervision) podUpdateCacheWait(ctx context.Context, issue string, repo
 func (s *supervision) openPodUpdate(group []supervise.Claim, round, reasons string, repository ghrepo.Repository) bool {
 	posted := postedClaims(group, round)
 	reached := len(noticeClaims(group, round)) > 0
+	if reasons == startupPodUpdateReasons {
+		posted, reached = group, len(group) > 0
+	}
 	for _, c := range posted {
 		s.supervisor.post(c.Token, supervise.PodUpdateOpen{Claim: c.Token, Round: round, Reasons: reasons, Repository: repository})
 	}

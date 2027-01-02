@@ -845,11 +845,7 @@ func TestTheUpdateRoundKeepsAPodWithAnUnconfirmedStopAfterRestart(t *testing.T) 
 			}
 			wantNoCapacityPodAction(t, rig)
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			reason := "has not confirmed the stop"
-			if route == "sweep" {
-				reason = `"unconfirmedStop"`
-			}
-			if !strings.Contains(rig.logs.String(), reason) {
+			if !strings.Contains(rig.logs.String(), "has not confirmed the stop") {
 				t.Fatalf("the %s did not identify the unconfirmed stop as the hold", route)
 			}
 		})
