@@ -21,6 +21,7 @@ go_library(
         "server_sets.go",
         "session_records.go",
         "topology.go",
+        "transfers.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
@@ -45,6 +46,7 @@ go_test(
         "role_service_rows_test.go",
         "server_sets_test.go",
         "topology_test.go",
+        "transfers_test.go",
         "webhook_handled_test.go",
     ],
     deps = [
