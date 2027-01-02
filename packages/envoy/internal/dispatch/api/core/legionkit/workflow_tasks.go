@@ -105,6 +105,8 @@ func TaskWriteError(err error) error {
 		return core.Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return core.Errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskHandbackMismatch):
+		return core.Errorf(apicode.TaskHandbackMismatch, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	default:
@@ -118,13 +120,13 @@ func TaskWriteError(err error) error {
 // callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
 // started, except announced: the task whose change the caller's write announces itself. It also
 // returns the notices that tell the running dependents of that work which fix is active.
-func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
+func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
 	if err != nil {
 		return nil, err
 	}
 	basis := workflow.TaskNoticeBasis()
-	tasks, err := workflow.SettleHeldCI(ctx, tx)
+	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}
@@ -230,6 +232,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
+// A live test report at another commit is refused with both commits, so its tester can tell why.
 func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
@@ -270,6 +273,11 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
+		}
+		if liveSubmission && !historical && task.Testing() {
+			return core.TaskDecision{}, core.Errorf(apicode.RunReportConflict,
+				"the test report names commit %s, and this launch is bound to commit %s: Dispatch judges a test only at the commit its launch is bound to",
+				facts.Commit, placement.Revision)
 		}
 		return core.TaskDecision{}, core.ErrReportStale
 	}

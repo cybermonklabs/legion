@@ -149,6 +149,14 @@ func replayedPage(response *github.Response) bool {
 	return call != nil && call.replayed
 }
 
+type beforePageKey struct{}
+
+// WithBeforePage has ListSuiteCheckRuns run before ahead of each page that it asks for with ctx, and end
+// the listing with its error.
+func WithBeforePage(ctx context.Context, before func() error) context.Context {
+	return context.WithValue(ctx, beforePageKey{}, before)
+}
+
 // readListPage reads the list page at target, through retry where set. A durable read (restOptions.
 // durable) loads its kept answer before its first call starts and saves the answers its calls'
 // trips kept once its last call has ended (durableStep); the Load of a URL a redirect names runs

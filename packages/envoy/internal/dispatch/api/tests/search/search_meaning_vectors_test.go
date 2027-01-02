@@ -72,7 +72,7 @@ func graphs(t testing.TB, database *store.Store) {
 	}
 }
 
-func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())

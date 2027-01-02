@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -149,27 +150,27 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, session)
+	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
 	if err == nil && messageInput.InReplyTo != nil {
-		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
+		err = s.requireReadReplyParent(ctx, *messageInput.InReplyTo)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messageInput.ReturnPending = !seen || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
+	messageInput.ReturnPending = !known || actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
 	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.LiveView)
-	if !seen {
+	if !known {
 		core.WithholdWriteRecipients(r.Context())
 	}
 	routing.WriteJSON(w, http.StatusCreated, NewShapedMessage(message, texttrees.Wanted(r)))
@@ -626,11 +627,15 @@ func agentConversationRoots(readable, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
-	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
+	agentConversationRootsCTE   = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.EveryRowReader, "m", "$3::text", "$4"), "")
+	openConversationRootsCTE    = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.OpenReader, "m", "$3::text", "$4"), "$4")
+	limitedConversationRootsCTE = agentConversationRoots(sightkit.AgentConversationRootClause(sightkit.LimitedReader, "m", "$3::text", "$4"), "$4")
 
-	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
-	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
+	agentConversationsFor = [...]agentConversationStatements{
+		sightkit.EveryRowReader: agentConversationStatementsOf(agentConversationRootsCTE),
+		sightkit.OpenReader:     agentConversationStatementsOf(openConversationRootsCTE),
+		sightkit.LimitedReader:  agentConversationStatementsOf(limitedConversationRootsCTE),
+	}
 )
 
 type agentConversationStatements struct{ window, page, count string }
@@ -695,10 +700,7 @@ func (s *Server) agentConversations(ctx context.Context, actor model.Actor, sess
 		return nil, 0, err
 	}
 	access.KeepReader(ctx, viewer)
-	statements := everyAgentConversation
-	if !access.SeesEveryRow(viewer) {
-		statements = seenAgentConversations
-	}
+	statements := agentConversationsFor[sightkit.ConversationReaderOf(viewer)]
 	statement := statements.window
 	args := append(core.UnreadDirectRepliesArgs(actor.ID, &session), access.VisibilityArgument(viewer))
 	var total int

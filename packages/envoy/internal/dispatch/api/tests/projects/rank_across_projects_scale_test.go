@@ -152,8 +152,8 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 				input += child.Rows * max(child.Loops, 1)
 			}
 		}
-		if input > scalePlanPage {
-			t.Errorf("%s takes %.0f rows into %s, more than a page of %d:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
+		if input > scalePlanPage+1 {
+			t.Errorf("%s takes %.0f rows into %s, more than a page of %d and the row that shows a next one:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
 		}
 	}
 }

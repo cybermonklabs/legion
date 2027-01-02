@@ -274,7 +274,7 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 	w.tracer.cutUndo.Store(true)
 	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
 	for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
-		w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 			return []string{`select public.forced_walk_fail('` + state + `')`}
 		}
 		response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
@@ -362,7 +362,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			var mu sync.Mutex
 			coldConn, coldTaken, coldShare := -1, false, time.Duration(0)
 			next := make(chan struct{})
-			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				if core.MeaningItemSeenColdForTest(&seen) {
@@ -453,7 +453,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var colds []string
-			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if !core.MeaningItemSeenColdForTest(&seen) {
 					return nil
 				}

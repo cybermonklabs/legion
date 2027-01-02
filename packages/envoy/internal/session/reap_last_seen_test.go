@@ -202,7 +202,7 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
 		}},
 		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
-			return known.ReconcileTopicsWithin(ctx, sessionID, registration, true, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil)
+			return known.ReconcileTopicsWithin(ctx, sessionID, registration, true, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil)
 		}},
 		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
 			return known.TouchWithin(ctx, sessionID, registration, nil)

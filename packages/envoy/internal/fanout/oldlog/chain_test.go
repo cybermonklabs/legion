@@ -45,10 +45,11 @@ func (l *memoryLog) end(session, kind, successor string) uint64 {
 	return l.add(native.SessionListPrefix+session, map[string][]string{fanouttest.FixtureListWriteHeader: {write}}, body)
 }
 
-// logStores knows each session by its entries in the log alone.
+// logStores knows each session by its entries in the log alone. The names that the unread ones replaced cannot be read.
 type logStores struct {
-	log   *memoryLog
-	leads map[string][]string
+	log    *memoryLog
+	leads  map[string][]string
+	unread []string
 }
 
 func (s logStores) entries(session string) []Listed {
@@ -83,6 +84,9 @@ func (s logStores) Recorded(_ context.Context, session string) ([]Listed, error)
 }
 
 func (s logStores) Leads(_ context.Context, session string) ([]string, error) {
+	if slices.Contains(s.unread, session) {
+		return nil, ErrListUnreadable
+	}
 	return s.leads[session], nil
 }
 
@@ -119,7 +123,7 @@ func TestAPassKeepsMailOfAChainThatLeadsNowhereInItsSessionsMailbox(t *testing.T
 		for _, from := range []string{"before the handover", "behind it"} {
 			t.Run(row.name+", from "+from, func(t *testing.T) {
 				r := newPassRig(t, Config{})
-				r.d.Lists, r.d.History = chainLists{}, NewWalker(logStores{r.log, row.leads})
+				r.d.Lists, r.d.History = chainLists{}, NewWalker(logStores{log: r.log, leads: row.leads})
 				listed := r.log.list(a)
 				r.log.list(b)
 				r.log.list(c)
@@ -150,9 +154,11 @@ func TestAPassKeepsMailOfAChainThatLeadsNowhereInItsSessionsMailbox(t *testing.T
 type namesFrom struct {
 	before, after History
 	handed        uint64
+	asked         []string
 }
 
 func (n *namesFrom) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
+	n.asked = append(n.asked, session)
 	if mark.LogSeq <= n.handed {
 		return n.before.At(ctx, session, mark)
 	}
@@ -170,15 +176,43 @@ func TestAPassReadsTheNamesBehindAHandoverToItsSession(t *testing.T) {
 	handed := r.log.end(middle, route.EntryHandover, next)
 	want = append(want, r.log.mail(old), r.log.mail(middle), r.log.mail(next))
 	r.d.Lists = chainLists{}
-	r.d.History = &namesFrom{
-		before: NewWalker(logStores{r.log, nil}), after: NewWalker(logStores{r.log, map[string][]string{next: {middle, old}}}), handed: handed,
+	history := &namesFrom{
+		before: NewWalker(logStores{log: r.log}), after: NewWalker(logStores{log: r.log, leads: map[string][]string{next: {middle, old}, middle: {old}}}), handed: handed,
 	}
+	r.d.History = history
 	r.slice.applied = uint64(len(r.log.messages))
 	r.join(next, r.log.markAt(want[0], listed, native.FanoutBehindMailWaited), 1)
 	r.run()
 	r.until("the session to be live", r.isLive(next))
 	if got := r.slice.seqs(next); !slices.Equal(got, want) {
 		t.Errorf("the pass gave %s its messages %v, want %v", next, got, want)
+	}
+	if want := []string{next, middle}; !slices.Equal(history.asked, want) {
+		t.Errorf("the pass asked for the lists of %v, want %v: the record of the successor can name a thousand others", history.asked, want)
+	}
+}
+
+func TestAPassTellsItsSessionOnceOfNamesBehindHandoversThatItCannotRead(t *testing.T) {
+	first, second, next := sessionOf(1, 0), sessionOf(2, 0), sessionOf(0, 0)
+	r := newPassRig(t, Config{})
+	listed := r.log.list(next)
+	r.log.list(first)
+	r.log.list(second)
+	start := r.log.mail(next)
+	want := []string{fmt.Sprint(start), native.FanoutGapChainNotReadable}
+	for _, session := range []string{first, second} {
+		r.log.end(session, route.EntryHandover, next)
+		want = append(want, fmt.Sprint(r.log.mail(session)))
+	}
+	told := toldSlice{memorySlice: r.slice, reasons: map[string][]string{}}
+	r.d.Lists, r.d.Slice = chainLists{}, told
+	r.d.History = NewWalker(logStores{log: r.log, unread: []string{first, second}})
+	r.slice.applied = uint64(len(r.log.messages))
+	r.join(next, r.log.markAt(start, listed, native.FanoutBehindMailWaited), 1)
+	r.run()
+	r.until("the session to be live", r.isLive(next))
+	if got := told.reasons[next]; !slices.Equal(got, want) {
+		t.Errorf("the successor of two sessions with unreadable records was handed %v, want %v", got, want)
 	}
 }
 

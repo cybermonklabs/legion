@@ -36,23 +36,23 @@ import (
 )
 
 type searchRecordAnswer struct {
-	ID             string                        `json:"id"`
-	SearchedAt     time.Time                     `json:"searched_at"`
-	Source         string                        `json:"source"`
-	CallerKind     string                        `json:"caller_kind"`
-	CallerID       string                        `json:"caller_id"`
-	Client         string                        `json:"client"`
-	Words          string                        `json:"words"`
-	KeywordsOnly   bool                          `json:"keywords_only"`
-	FallbackReason *string                       `json:"fallback_reason"`
-	TotalUS        int64                         `json:"total_us"`
-	EmbedUS        *int64                        `json:"embed_us"`
-	LessEmbedUS    int64                         `json:"less_embed_us"`
-	Status         string                        `json:"status"`
-	RealCaller     bool                          `json:"real_caller"`
-	Results        []map[string]json.RawMessage  `json:"results"`
-	OpenedHits     []map[string]json.RawMessage  `json:"opened_hits"`
-	Steps          []searchkit.SearchStepForTest `json:"steps"`
+	ID             string                       `json:"id"`
+	SearchedAt     time.Time                    `json:"searched_at"`
+	Source         string                       `json:"source"`
+	CallerKind     string                       `json:"caller_kind"`
+	CallerID       string                       `json:"caller_id"`
+	Client         string                       `json:"client"`
+	Words          string                       `json:"words"`
+	KeywordsOnly   bool                         `json:"keywords_only"`
+	FallbackReason *string                      `json:"fallback_reason"`
+	TotalUS        int64                        `json:"total_us"`
+	EmbedUS        *int64                       `json:"embed_us"`
+	LessEmbedUS    int64                        `json:"less_embed_us"`
+	Status         string                       `json:"status"`
+	RealCaller     bool                         `json:"real_caller"`
+	Results        []map[string]json.RawMessage `json:"results"`
+	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
+	Steps          []searchkit.SearchStep       `json:"steps"`
 }
 
 type searchRecordsAnswer struct {

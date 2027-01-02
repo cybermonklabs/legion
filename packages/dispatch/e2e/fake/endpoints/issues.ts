@@ -1,4 +1,9 @@
-import type { UserStateStaleError } from "@legion/contracts";
+import type {
+  ArtifactWithTrees,
+  IssueAskRow,
+  IssueSummary,
+  UserStateStaleError,
+} from "@legion/contracts";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -7,7 +12,6 @@ import { frontmatter } from "micromark-extension-frontmatter";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,
@@ -74,6 +78,13 @@ function specOf(world: World, issue: Issue) {
     version_count: 1,
     versions: [version],
   } satisfies ArtifactWithTrees;
+}
+
+function listedSpec(spec: ReturnType<typeof specOf>, latest: boolean) {
+  if (spec === undefined) return [];
+  if (latest) return [spec];
+  const { version_count: _count, ...withAllVersions } = spec;
+  return [withAllVersions];
 }
 
 function tasksOf(text: string | undefined): { done: number; total: number } | null {
@@ -196,24 +207,23 @@ const issueReadOptions = [
 
 const issueRead: Endpoint = {
   answer: (world, ask) => {
-    let missing = false;
     for (const [name, expected] of issueReadOptions) {
       const values = ask.query.getAll(name);
-      if (values.length === 0) {
-        missing = true;
-      } else if (values.length !== 1 || values[0] !== expected) {
+      if (values.length > 1 || (values.length === 1 && values[0] !== expected)) {
         return refusal("INVALID_QUERY", `${name} must be given once, as ${expected}`, 400);
       }
     }
-    if (missing) {
+    const documentsOnly = ask.query.has("artifacts");
+    const latest = ask.query.has("versions");
+    if (!ask.query.has("referenced_by_count") || documentsOnly !== latest) {
       throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
+        "expected referenced_by_count=none alone or with artifacts=documents and versions=latest"
       );
     }
     const issue = heldIssue(world, named(issueRead, ask).key);
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
-    const artifacts = spec === undefined ? [] : [spec];
+    const artifacts = listedSpec(spec, latest);
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
@@ -223,7 +233,7 @@ const issueRead: Endpoint = {
         spec === undefined
           ? [{ approval: null, artifact_id: null }]
           : [{ approval: spec.approval, artifact_id: spec.id }],
-      artifact_count: artifacts.length,
+      ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
       children: [],
@@ -244,6 +254,68 @@ const issueRead: Endpoint = {
   method: "GET",
   path: "/api/v1/issues/{key}",
   queries: issueReadOptions.map(([name]) => name),
+};
+
+const issueArtifacts: Endpoint = {
+  answer: (world, ask) => {
+    const includeDeleted = ask.query.getAll("include_deleted");
+    const [include] = includeDeleted;
+    if (
+      includeDeleted.length > 1 ||
+      (include !== undefined && include !== "true" && include !== "false")
+    ) {
+      return refusal("INVALID_QUERY", "include_deleted must be true or false", 400);
+    }
+    const versions = ask.query.getAll("versions");
+    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
+      return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
+    }
+    const issue = heldIssue(world, named(issueArtifacts, ask).key);
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
+      specOf(world, issue),
+      versions.length === 1
+    );
+    return answers(artifacts);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/artifacts",
+  queries: ["include_deleted", "versions"],
+};
+
+const issueReferenceCounts: Endpoint = {
+  answer: (world, ask) => {
+    const versions = ask.query.getAll("versions");
+    const [version] = versions;
+    if (versions.length > 1) {
+      return refusal("INVALID_QUERY", "versions must be given once, as all or latest", 400);
+    }
+    if (version !== undefined && version !== "" && version !== "all" && version !== "latest") {
+      return refusal("INVALID_QUERY", "versions must be all or latest", 400);
+    }
+    const counts = ask.query.getAll("counts");
+    if (counts.length === 0) throw new UnmodelledQuery("expected counts=only");
+    if (
+      counts.length !== 1 ||
+      counts[0] !== "only" ||
+      ["direction", "limit", "offset"].some((name) => ask.query.has(name))
+    ) {
+      return refusal(
+        "INVALID_QUERY",
+        "counts must be only and cannot be combined with direction, limit or offset",
+        400
+      );
+    }
+    heldIssue(world, named(issueReferenceCounts, ask).key);
+    const totals: Result<"/api/v1/issues/{key}/references", "get"> = {
+      referenced_by_count: 0,
+      references_count: 0,
+      truncated: false,
+    };
+    return answers(totals);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/references",
+  queries: ["counts", "direction", "limit", "offset", "versions"],
 };
 
 function jsonObject(ask: Ask): Record<string, unknown> {
@@ -482,6 +554,8 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
+  issueArtifacts,
+  issueReferenceCounts,
   issueStatusWrite,
   myState,
   myIssueMark,

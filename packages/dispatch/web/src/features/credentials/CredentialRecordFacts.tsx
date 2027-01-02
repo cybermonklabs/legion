@@ -4,13 +4,13 @@ import type { ReactNode } from "react";
 
 import type { RecordResponse } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
-import { quoteAccentBorder, quoteBodyText, textMutedOnCanvas } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   ACT_AS_YOU,
   BOX_SIGN_IN_APPROVE,
   signInScopeChoice,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { quoteAccentBorder, quoteBodyText, textMutedOnCanvas } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { machineName } from "./logic/machineLogins";
 import { shortThumbprint } from "./logic/signins";
 

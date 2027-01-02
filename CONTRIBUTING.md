@@ -14,9 +14,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
-  A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
-  A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
-  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
+  A change to a `.sh` file of `scripts/e2e` selects `//scripts/e2e/lib:bun_test_start_settings_checkout`, which reads all of them together.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
@@ -26,6 +24,21 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
   A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists.
+
+- A change in a Bazel package whose files a type check of another package compiles also selects that check, which compiles them with compiler options of its own, such as a `lib` without the DOM.
+  The selector reads `.github/typecheck-readers.json`, which names those checks for each package, from the comparison base, and adds the labels of the pull request's list.
+  The merge train runs the medium ones, and `Full CI` runs the ones that are not small when it runs: when a pull request is opened or marked ready for review, or gets the `full-ci` label, and not on a later push.
+  `bun scripts/typecheck-readers.ts --write` writes that list from `tsgo --listFilesOnly`, run with the arguments and in the directory of each tsgo call of a `bun_script_test` in a BUILD file, and of each project that the call's config references.
+  The script follows a call through the scripts of the nearest `package.json`, as Bun finds it, with their `pre` and `post` scripts, a `cd` to a directory, a `--filter` of a workspace, the `before` script, and the names, lists, dictionaries and `load` aliases of the BUILD file.
+  `//scripts:typecheck_readers_test` fails when the list differs, or when the script cannot read how a check may run tsgo, for example through `--cwd`, a value from a `.bzl` file, or a command that only names a script that runs tsgo.
+  The script does not see tsgo that a `.sh` or `.ts` file runs, and no check does that today.
+  A change to a TypeScript or JavaScript file, a JSON or JSONC file, `bun.lock`, a BUILD file or a `.bzl` file selects that test.
+  The selection fails when a check that the pull request's list names is manual or gone in the merge, and when a change renames a check that the selector names too, such as `//scripts/e2e/lib:typecheck`; another rename or a removal passes when the list follows it.
+  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
+
+- The required `ci` job selects the Biome test for each part with changes to files Biome reads.
+  Each selected test checks the files changed against the comparison base and reports diagnostics from a whole-part scan.
+  A change to a Biome configuration, a configuration it extends, or a `tsconfig*.json` file makes all five whole-part scans required.
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
@@ -40,7 +53,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
-  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
+  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them on each pull request there; a change in `docs/site` still selects that package's small tests, the typecheck among them, and so does a change in a package whose files that typecheck compiles, by `.github/typecheck-readers.json`.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
   `//docs/site:build` runs on an executor, as the other tests do, so its result is cached: a run whose change and base leave the build's inputs as an earlier run had them reuses that result.
   The merge bot's staging pushes add none of these checks.
@@ -65,8 +78,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
   `EXACT_TESTS` names the tests that must keep their name.
 
+- The selector takes a package of `dispatch/internal`, the Go module that Dispatch's packages move to, for the package of the same path below `packages/envoy/internal/dispatch`.
+  So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
+  A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
+
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
-  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.
+  `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages, and the route censuses that `ROUTE_CENSUSES` names.
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A changed `.bzl` file that a package of that graph loads selects every one of these tests, and so does a changed file that Bazel reads outside the packages of the graph: a module file, a Bazel or Go module file, a file that a module file, a module extension or a repository rule names, or a file that a repository rule read, except a Go file that only `@legion_vet_tags` read.
   A repository rule's `.bzl` file can also name a file that only a build action reads, such as `bazel/images/merged-usr-layer.sh` in `bazel/images/debian.bzl`: such a file selects too many tests, never too few.
@@ -75,7 +92,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A CI job whose search for it fails, and any other run, take the release that the pins name.
   Each test that `DISPATCH_TEST_INPUTS` names for a tree must read that tree in the graph, each test that `GRAPH_FILE_READERS` names for a file must read that file, each test that `GRAPH_TESTS` names and each target that `GRAPH_GAPS` names must be in the graph, and a repository rule must read each file that `GRAPH_GAPS` names.
   Where one does not, the selection prints an error and selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
-  `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
+  The graph's query takes the tests of `GRAPH_TESTS` by name from those of their packages that the comparison base holds, so a label or a package that the base lacks leaves its test out of the graph and does not fail the query.
+
+- `.github/workflows/dispatch-graph.yaml` keeps the graph of each commit of `main` under the key of the commit's inputs of the graph and the commit, and then fails where a row does not hold.
   The key holds each path of the tree with its mode, and the content of the Bazel files, the Go module files, the files that the module files, a module extension or a repository rule name, and `ci-required.py`.
   The graph also records the files that repository rules read, and it serves a commit with its key only where those files match; a Go file that only `@legion_vet_tags` read matches where `bazel/go/vet_tag_matrix.py` reads the same build constraint in it.
   A push to `main` whose inputs a kept graph has starts no Bazel, and keeps that graph under its own key.
@@ -83,6 +102,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   From a graph of another commit it makes the base's: Bazel reads only the packages of the graph whose `BUILD` file or list of files differs between the two commits, those that load what a repository rule makes of the tree's directories, and those that they bring into the graph.
   Where the two commits differ in `ci-required.py`, in a `.bzl` file that the graph loads or in a file that Bazel reads outside the packages, it asks Bazel for the whole graph, which takes about two minutes.
   It does the same where the kept graph is damaged, or where Bazel's answer fails or lacks a package or a target that it should hold.
+
+- A route census walks every route of Dispatch's server and judges what each takes or answers, so a change to a handler or an answer in another package can turn it red.
+  The selector takes a test that `GRAPH_TESTS` names when it is small or medium, the sizes that the required `ci` job runs.
+  A change that removes or renames such a test, tags it manual or makes it large fails the selection: first merge a selector that no longer names it.
+  So does a label that a change adds to `GRAPH_TESTS` and that names no such test.
+  Without such a test, each later selection prints that error and selects every test of the graph.
+  The comparison base's selector reads those labels from the tested `ci-required.py` without running it, so `GRAPH_TESTS` stays `{LEGIOND_TEST, *ROUTE_CENSUSES}`, each assigned once as a literal and changed by no other statement.
 
 - `RELATED_TESTS` in the comparison base's `.github/scripts/ci-required.py` names the tests that the selector guards against removal.
   The selector compares each of them that a change selects and, for a change to a `.bzl` file, all of them, without running those that the change does not select.
@@ -106,7 +132,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The plan cannot read Bazel's graph, so when the selector reads the graph of `packages/dispatch` for a change outside that package, the plan adds the parts `graph-layout` and `graph-web`: they take the layout and dashboard end-to-end tests of `packages/dispatch` that the graph selects, and its other selected tests, which would otherwise all run in one job.
   Nearly every change reads that graph, so such a pull request nearly always gets these two parts and waits for three jobs, also when the graph selects none of their tests.
   The required `ci` job checks their results against its own selection of the same merge.
-  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
+  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
   A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
@@ -212,6 +238,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  A change under `dispatch/` adds its fragment to `packages/envoy`, whose release ships Dispatch.
   It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
@@ -323,6 +350,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The same merges run `replay of this merge's tests`, which takes the merge as the release before and one fixture migration that changes nothing a test reads as the next release, as the next release's check will.
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
   A change to test-database template setup with no migration change runs none of them.
+
+- On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
+  Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
+  A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
+  A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
+  A candidate way back that fails, or a previous way back that still fails after the candidate's, fails the test on the candidate-migrated run only, and the check refuses it.
+  Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated.
+  A test that runs the chain on a database that the candidate migrated runs its later steps on the previous release's schema, as after an operator's rollback.
+  Every other previous test runs on the candidate-migrated schema as before.
+  A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
+  The replay refuses a previous release whose `testrollback.Run` it does not recognize.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.

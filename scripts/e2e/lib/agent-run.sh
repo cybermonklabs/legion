@@ -40,8 +40,11 @@ got_task() { task_starts | jq -e 'any(.[]; .text != null and .refused == null)' 
 
 begin_run() {
   [ ! -e "$dir" ] || unknown "$dir is there already"
-  issue='' faulty='' stopped=''
+  issue='' faulty='' stopped='' paused=''
   trap end_run EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   runner create --case "$1" --spec-file "$spec" || unknown "the issue was not made"
   issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
   runner start || unknown "the issue was not started"
@@ -50,9 +53,12 @@ end_run() {
   local status=$?
   trap '' INT TERM HUP
   if [ -n "$stopped" ] && ! staging "do" "$issue" daemon start; then printf 'the daemon is still stopped\n' >&2; fi
+  if [ -n "$paused" ] && ! staging "do" "$issue" daemon resume; then printf 'the pause of the project did not end\n' >&2; fi
   if [ -n "$faulty" ] && ! staging off "$issue"; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
   if [ -e "$dir/manifest.json" ]; then
-    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null || true
+    rmdir "$dir/.lock" 2>/dev/null || true
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
+      rmdir "$dir/.lock" 2>/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
   fi
   exit "$status"

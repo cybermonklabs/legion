@@ -49,6 +49,7 @@ claude-envoy is the same design for Claude Code.
 
 - One session has one way at a time, and only one path of it is open.
   Before a change of conversation the old session's way stops and its records are read once more.
+  The change does not wait for records that do not answer, and then they are no longer the program's own: the session's saved file is read in their place (`savedView` in `src/session-way.ts`).
   A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
   A role stays with the session when the program ends, since the same session can come back for it.
@@ -395,6 +396,19 @@ claude-envoy is the same design for Claude Code.
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+
+- A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
+  A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
+  Read means that the model has produced something after the line.
+  An answer that ended in an error does not count, nor does one that the program's stop cut off.
+  Oh My Pi shows such a stop by its entry `session_exit` before the answer, or by a fixed error text, which the next start also writes after a kill.
+  A turn that a person ended does count.
+  A `/clear` takes the lines before it out of the agent's view, so they bring no wake.
+  The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+  Only the prompt of Legion's controller holds the wake back for longer, so in another session whose start takes more than that second, the wake can come before the prompt.
+  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and the run would end without it.
+  Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
+  Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.

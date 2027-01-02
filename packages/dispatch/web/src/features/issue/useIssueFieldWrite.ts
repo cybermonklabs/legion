@@ -13,8 +13,9 @@ import {
 } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
 import { useWrites } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { ofKind, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import {
   fieldWritesOf,
   type IssueField,

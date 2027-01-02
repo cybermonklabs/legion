@@ -111,6 +111,7 @@ type architectureGitHub struct {
 	head        string
 	commits     map[string]map[string]string
 	holdBlobsOf string
+	served      []string
 }
 
 func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[string]string) *architectureGitHub {
@@ -189,7 +190,7 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
 	})
-	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	fake.server = githubtest.Serve(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP})
 	t.Cleanup(fake.releaseHeld)
 	return fake
 }
@@ -207,6 +208,25 @@ func (f *architectureGitHub) moveHead(commit string) {
 }
 
 func (f *architectureGitHub) releaseHeld() { f.releaseOnce.Do(func() { close(f.release) }) }
+
+func (f *architectureGitHub) record(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = append(f.served, r.URL.Path)
+}
+
+// readsOf counts the requests served about repo, such as GET /repos/acme/arch/commits/main.
+func (f *architectureGitHub) readsOf(repo string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reads := 0
+	for _, path := range f.served {
+		if strings.HasPrefix(path, "/repos/"+repo+"/") || path == "/repos/"+repo {
+			reads++
+		}
+	}
+	return reads
+}
 
 func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	t.Parallel()
@@ -248,6 +268,13 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		t.Fatalf("A's sync never fetched the files of %s:\n%s", older, pair.a.Output.String())
 	}
 	github.moveHead(newer)
+	expired, err := pair.database.Pool.Exec(testwait.Context(t), `
+		update architecture_sources set read_claim_until = clock_timestamp()
+		where project_key = $1 and repo = 'acme/arch' and read_claim_until > clock_timestamp()
+	`, project)
+	if err != nil || expired.RowsAffected() != 1 {
+		t.Fatalf("expire A's held claim before B refreshes: %v, %d rows", err, expired.RowsAffected())
+	}
 	pair.b.call(t, http.MethodPost, path, "", http.StatusOK)
 	github.releaseHeld()
 

@@ -10,7 +10,7 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { storeAgentState } from "./unread";
 
 interface PinPress {

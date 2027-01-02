@@ -16,8 +16,8 @@ import (
 // and a read of the catalog once they are. It rides this pass, which every serving process
 // already runs a minute after its boot and each minute after under one lease, rather than a task
 // of its own: the attempt costs milliseconds, and it needs no lease connection of its own. A lock
-// on embeddings that no migration could wait out, a vacuum to prevent wraparound, the HNSW freeze's
-// VACUUM or an index build, then delays the counts and never the boot; so does a routine
+// on embeddings that no migration could wait out, a vacuum to prevent wraparound or an operator's
+// VACUUM or index build, then delays the counts and never the boot; so does a routine
 // autovacuum, which Postgres cancels only after deadlock_timeout, past the attempt's 500 ms.
 //
 // It logs each attempt that waited for the lock and gave up at INFO, and one that failed at WARN.

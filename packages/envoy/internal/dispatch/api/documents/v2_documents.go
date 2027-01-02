@@ -103,11 +103,6 @@ const artifactChangesText = "both versions read " +
 	"its document order, a moved unit where the later version holds it, then what only the earlier holds, in its " +
 	"order."
 
-type artifactReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"text,blocks"`
-}
-
 type artifactListV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
@@ -249,34 +244,6 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	s.AnswerArtifactList(w, r, list, query.PageQuery, query.Include)
 }
 
-func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
-	include := core.V2Query[artifactReadV2Query](r).Include
-	var shape core.ReadShape
-	shape.List("include", include)
-	core.NoteReadShape(r.Context(), shape)
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	artifact, err := documentkit.LoadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	heads, err := LoadArtifactHeads(ctx, pool, []*model.Artifact{&artifact})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, ArtifactIncludeOf(include))
-	if err != nil {
-		s.WriteArtifactRowsError(w, r, err)
-		return
-	}
-	if artifact.Retired {
-		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
-	}
-	routing.WriteJSON(w, http.StatusOK, row)
-}
-
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[renameArtifactInput](r)
 	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
@@ -318,7 +285,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
+		core.WriteError(w, r, apicode.InvalidInput, "artifact is not a document")
 		return
 	}
 	blockID := r.PathValue("block_id")
@@ -537,15 +504,9 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	artifact, ok := s.PathDocument(w, r)
-	if !ok || !s.requireProjectDocument(w, r, artifact) {
-		return
+	if subscribers, ok := s.documentSubscribers(w, r); ok {
+		routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-	if !ok {
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -561,48 +522,50 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 }
 
 type artifactVersionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
+	query := core.V2Query[artifactVersionsV2Query](r)
+	var ctx context.Context
+	var artifact model.Artifact
 	var total int
-	artifact, err := core.LiveArtifact(core.LoadArtifactRowByIDWith(ctx, pool, r.PathValue("id"), model.KeptVersionCount, &total))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	versions := []model.Version{}
+	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+		queueArtifactRow(b, artifactVersionsStatement, id, &artifact, &total)
+	}, func(_ core.Queryer, last *pgx.Batch) error {
+		queueArtifactVersionPage(ctx, last, artifact, query, &versions)
+		return nil
+	}); err != nil {
+		s.writeArtifactReadError(w, r, err)
 		return
 	}
-	query := core.V2Query[artifactVersionsV2Query](r)
-	rows, err := pool.Query(ctx, `
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+}
+
+func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.Artifact, query artifactVersionsV2Query, versions *[]model.Version) {
+	b.Queue(`
 		select `+core.VersionColumns+`
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number `+core.SqlDirection(query.Sort)+` limit $2 offset $3`,
-		artifact.ID, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
-		return
-	}
-	defer rows.Close()
-	versions := []model.Version{}
-	authors := core.VersionAuthors{}
-	for rows.Next() {
-		version, err := core.ScanVersion(rows, authors)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		artifact.ID, query.Limit, query.Offset).Query(func(rows pgx.Rows) error {
+		authors := core.VersionAuthors{}
+		for rows.Next() {
+			version, err := core.ScanVersion(rows, authors)
+			if err != nil {
+				return err
+			}
+			version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
+			*versions = append(*versions, version)
 		}
-		versions = append(versions, version)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
-		return
-	}
-	for i := range versions {
-		versions[i].Authors = core.VisibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
-	}
-	model.StateFileTokens(artifact.Kind, versions)
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the artifact's versions: %w", err)
+		}
+		model.StateFileTokens(artifact.Kind, *versions)
+		return nil
+	})
 }
 
 func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -649,20 +612,20 @@ type artifactChangesV2Query struct {
 }
 
 func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r)
+	artifact, ok := s.changedDocument(w, r, apicode.InvalidInput)
 	if !ok {
 		return
 	}
 	query := core.V2Query[artifactChangesV2Query](r)
 	switch {
 	case query.VersionFrom == nil || query.VersionTo == nil:
-		core.WriteError(w, r, apicode.InvalidQuery, "version_from and version_to name the two versions compared; both are required")
+		core.WriteError(w, r, apicode.InvalidInput, "version_from and version_to name the two versions compared; both are required")
 		return
 	case *query.VersionFrom >= *query.VersionTo:
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
+		core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf("version_from (%d) must be below version_to (%d)", *query.VersionFrom, *query.VersionTo))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
+	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo, apicode.VersionNotFound, apicode.InvalidInput)
 }
 
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
@@ -786,7 +749,7 @@ func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact mo
 // schema is answered with its count of deletes, which the upload that repairs it names.
 func (s *Server) WriteArtifactRowsError(w http.ResponseWriter, r *http.Request, err error) {
 	if unread, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
-		s.writeOutsideSchemaText(w, r, unread.ArtifactID, unread.Cause, func(err error) error { return err })
+		s.writeOutsideSchemaText(w, r, unread, func(err error) error { return err })
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -903,11 +866,8 @@ func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point co
 		return nil, err
 	}
 	version, err := loadVersionRow(ctx, pool, artifact, point.Version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, core.Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
-	}
 	if err != nil {
-		return nil, err
+		return nil, missingVersion(err, artifact, point.Version)
 	}
 	return s.uploadRowV2(ctx, pool, r, artifact, version)
 }

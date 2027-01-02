@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -139,6 +142,33 @@ func TestEachSessionGoesOnWhereAllThreeStoresAreNew(t *testing.T) {
 	})
 }
 
+// TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced runs the service beside fan-out's own loop. The names of
+// the reading session were closed for a handover that never came, and it has no entry while the lists are compared.
+func TestASessionThatHadNoEntryGetsTheMailOfTheOneThatItReplaced(t *testing.T) {
+	const replaced, reader = "ses_old", "ses_new"
+	h := startFullHub(t, replaced, reader)
+	h.follows(replaced)
+	h.passesAll()
+	require.NoError(t, h.service.stop(t))
+	handed := h.lastEntry(replaced).List
+	handed.ListID, handed.Handover = newRequestID(), &listentry.HandoverTo{To: reader, Since: 1, OfWrite: newRequestID()}
+	h.plants(replaced, handed)
+	closed, err := stores.EncodeReplaced(stores.Replaced{Sessions: []stores.ReplacedName{}, ClosedAt: new(uint64(1))})
+	require.NoError(t, err)
+	h.put(t, recordsKey+"replaced."+reader, closed)
+	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, recordsKey+"duty.lists"))
+	h.passesAll()
+
+	h.service = h.run(runsAs{duties: true, ahead: 2 * time.Minute})
+	h.comparesTheLists(h.service)
+	h.comes("the comparison to leave no session open", h.service, func() bool { return len(h.openLists()) == 0 })
+	h.follows(reader)
+	h.passesAll()
+	sent := h.logs(directTo(replaced))
+	h.passesAll()
+	require.Equal(t, []uint64{sent}, logNumbers(h.hears(reader).copies[reader]))
+}
+
 type fullHub struct {
 	*mailHub
 	fanout  *realFanout
@@ -150,9 +180,14 @@ type fullHub struct {
 
 func startFullHub(t *testing.T, sessions ...string) *fullHub {
 	t.Helper()
+	return startFullHubWith(t, nil, sessions...)
+}
+
+func startFullHubWith(t *testing.T, users []string, sessions ...string) *fullHub {
+	t.Helper()
 	t.Parallel()
 	h := &fullHub{
-		mailHub: mailHubForFanout(t, startHubFor(t, mailUsers(natsgrant.CatchupStore(), nil, sessions...))),
+		mailHub: mailHubForFanout(t, startHubFor(t, mailUsers(natsgrant.CatchupStore(), users, sessions...))),
 		issues:  map[string]string{}, bases: map[string]*native.SessionListBase{}, sent: map[string][]uint64{},
 	}
 	for i, session := range sessions {
@@ -170,14 +205,18 @@ func (h *fullHub) startsBoth(holds string, service runsAs) {
 	h.service = h.run(service)
 }
 
-func (h *fullHub) losesAllThree(holds string, service runsAs) {
+func (h *fullHub) stopsBoth() {
 	h.t.Helper()
 	require.NoError(h.t, h.service.stop(h.t))
 	h.fanout.stops()
+}
+
+func (h *fullHub) losesAllThree(holds string, service runsAs) {
+	h.t.Helper()
+	h.stopsBoth()
 	h.losesTheOldestOfTheLog()
 	h.anew(native.MailboxStream, "mail-b")
 	h.anew(recordsStream, "records-b")
-	h.losses = map[string]native.FanoutLoss{}
 	h.anew(fanoutStream, "fanout-b")
 	h.startsBoth(holds, service)
 }
@@ -222,7 +261,7 @@ func (h *fullHub) sends(sessions ...string) {
 
 func (h *fullHub) logs(p posted) uint64 {
 	h.t.Helper()
-	ack, err := h.log.stored.Publish(p.subject, []byte(envelopeOf(p.subject, p.source, p.payload)))
+	ack, err := h.log.stored.Publish(p.subject, []byte(envelopeOf(p.subject, p.source, p.payload)), natsgo.MsgId(newRequestID()))
 	require.NoError(h.t, err)
 	return ack.Sequence
 }
@@ -268,7 +307,10 @@ func (h *fullHub) handles(session string, last map[string]native.SessionMailCopy
 	for mailbox, copied := range last {
 		places[mailbox] = native.SessionPlace{Seq: copied.Seq, LogID: copied.LogID, LogSeq: copied.LogSeq}
 	}
-	require.Equal(h.t, places[session], h.session(session).confirms(native.SessionReceiptRequest{Places: places})[session])
+	confirmed := h.session(session).confirms(native.SessionReceiptRequest{Places: places})
+	if own, named := places[session]; named {
+		require.Equal(h.t, own, confirmed[session])
+	}
 }
 
 type heard struct {

@@ -301,7 +301,7 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 		value, set := rig.env[name]
 		carried[name] = settingValue{value: value, set: set}
 	}
-	code, out, unread := runBackfillWithSettings(t, rig, carried, nil)
+	code, out, unread := runBackfillWithSettings(t, rig, carried, []string{"--no-event-store"})
 	if unread != nil {
 		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried)), unread, out)
 	}
@@ -320,7 +320,7 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 		value: writeFile(t, "invalid-message-id-key", strings.Repeat("!", 64)),
 		set:   true,
 	}
-	code, out, unread = runBackfillWithSettings(t, rig, carried, nil)
+	code, out, unread = runBackfillWithSettings(t, rig, carried, []string{"--no-event-store"})
 	if unread != nil || code != 1 || !strings.Contains(out, "ENVOY_MESSAGE_ID_KEY_FILE") {
 		t.Fatalf("the backfill with an invalid key: exit %d, panic %v, output %q; want a refusal naming the setting", code, unread, out)
 	}

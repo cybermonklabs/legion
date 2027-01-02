@@ -6,7 +6,7 @@ import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats"
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
 import { StandInLibrary } from "../../test/native/stand-in-library";
 import { messageFor } from "../errors";
-import type { RoleName } from "../native/host";
+import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
@@ -35,6 +35,7 @@ import {
 } from "./session-mail-host-test-fixtures";
 import {
   claimedAgainWords,
+  HANDLED_ELSEWHERE,
   movingWords,
   roleWords,
   silentWords,
@@ -946,6 +947,28 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
   });
 
+  test("a session whose record cannot be read is named all the same, and the new one starts", async () => {
+    const broken = new Error("the journal is closed");
+    let isClosed = false;
+    const desk: Desk = new Desk(new World(), {
+      view: () => (isClosed ? Promise.reject(broken) : desk.runtime.view()),
+    });
+    await desk.start();
+    isClosed = true;
+    const world = new NextWorld();
+    let names: NativeSessionPayload = {};
+    const save = async (payload: NativeSessionPayload): Promise<void> => {
+      names = payload;
+      world.seed(named(payload));
+    };
+    const next = await replace(desk, { save }, "native", world);
+    expect(names.replaces).toEqual([
+      { session: SESSION, path: "native", connectedAt: "not-known" },
+    ]);
+    expect(next.library.options.start.replaced).toEqual([{ session: SESSION }]);
+    await next.transport.close();
+  });
+
   test("on the relay it has no end at Envoy, and its record says on which path it was", async () => {
     const world = new World();
     const desk = new Desk(world);
@@ -1090,6 +1113,84 @@ describe("a side question that runs as the session goes back to the relay", () =
     answer();
     await world.settle();
     expect(world.posts).toEqual([]);
+    await desk.transport.close();
+  });
+});
+
+describe("a saved card that another session handled", () => {
+  test.each([
+    { how: "after a move to the relay", isStoppedAtMove: false, movesBack: false },
+    { how: "after a stop and a start on the relay", isStoppedAtMove: true, movesBack: false },
+    { how: "after a start on the relay and a move back", isStoppedAtMove: true, movesBack: true },
+  ])("shows once, without a turn, $how", async ({ isStoppedAtMove, movesBack }) => {
+    const world = new World(follows());
+    world.hasQueue = true;
+    world.isBusy = true;
+    let desk = new Desk(world);
+    await desk.start();
+    const ids = Array.from({ length: 5 }, (_, index) => `m-${index + 10}`);
+    const words: HostWord[] = [];
+    for (const id of ids) {
+      const item = message(id, `words ${id}`, { mail: { handled_elsewhere: "yes" } });
+      const answer = (word: HostWord): void => void words.push(word);
+      void desk.library.options.host.give({ ...item, answer } as SessionGiven);
+    }
+    await world.settle();
+    expect(words).toEqual(["handled"]);
+    if (isStoppedAtMove) {
+      await desk.transport.close();
+      desk = new Desk(world);
+      desk.path = "legacy";
+      await desk.start();
+    } else await desk.moveTo("legacy");
+    const { native, owed } = await world.view();
+    const waits = owed.map(({ identity }) => desk.transport.untilEnded(identity));
+    expect(waits).toEqual([expect.any(Promise)]);
+    if (movesBack) await desk.moveTo("native");
+    expect(world.read).toEqual([]);
+    await world.becomeFree();
+    expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
+    await Promise.all(waits);
+    const after = await world.view();
+    expect(after.owed).toEqual([]);
+    expect(native.oldestOpenStoredAt).toEqual(expect.any(Number));
+    expect(after.native.oldestOpenStoredAt).toBe(native.oldestOpenStoredAt);
+    await desk.transport.close();
+  });
+
+  test("shows although the store gives no answer as the relay starts and the record of another card is damaged", async () => {
+    const world = new World(follows());
+    world.hasQueue = true;
+    world.isBusy = true;
+    const first = new Desk(world);
+    await first.start();
+    for (let index = 10; index < 15; index++) {
+      const item = message(`m-${index}`, `words ${index}`, { mail: { handled_elsewhere: "yes" } });
+      void first.library.options.host.give({ ...item, answer: () => undefined } as SessionGiven);
+    }
+    await world.settle();
+    await first.transport.close();
+    await world.becomeFree();
+    const [owed] = (await world.view()).owed;
+    if (owed === undefined) throw new Error("no card is saved");
+    const identity = { ...owed.identity, eventId: "damaged", publicationDigest: undefined };
+    world.seed({ kind: "owed", payload: { ...owed, identity } });
+
+    let isAway = true;
+    const desk: Desk = new Desk(world, {
+      mail: async () => {
+        if (isAway) throw new Error("the store gives no answer");
+        return desk.process.setup();
+      },
+    });
+    desk.path = "legacy";
+    await desk.start();
+    expect([desk.steps, world.read]).toEqual([["the relay starts"], []]);
+    isAway = false;
+    await world.pass(5_000);
+    expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words 14`]);
+    await world.pass(60_000);
+    expect(world.logged.filter((line) => line.includes("has no digest"))).toHaveLength(1);
     await desk.transport.close();
   });
 });

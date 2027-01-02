@@ -17,7 +17,7 @@ import (
 
 // relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front, reported and
 // unshown outlive a start. The judgement of the start whose first frame carried front can still go on, and so can the
-// answer of a registration from before the start that made reported. unshown is the last delivery of each message that
+// answer of a registration from before the starts that made reported. unshown is the last delivery of each message that
 // was withheld from the session: a start that puts messages back in the stream's order goes on with what the pull before
 // it withheld.
 type relayExpiry struct {
@@ -29,7 +29,7 @@ type relayExpiry struct {
 	answered  session.ExpiryCandidate
 	unshown   map[uint64]session.ExpiryDelivery
 	front     frontFrame
-	reported  frontReport
+	reported  []frontReport
 }
 
 // frontFrame is the front gap that a frame carried, and whether the session has answered a message since.
@@ -93,12 +93,16 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 	return false
 }
 
-func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64) {
+func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64, held []session.ExpiryReport) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if run.relay != nil {
-		run.relay.expiry.reported = frontReport{key: key, at: at}
+	if run.relay == nil {
+		return
 	}
+	expiry := &run.relay.expiry
+	expiry.reported = append(slices.DeleteFunc(expiry.reported, func(front frontReport) bool {
+		return front.key == key || !slices.ContainsFunc(held, func(report session.ExpiryReport) bool { return report.Key == front.key })
+	}), frontReport{key: key, at: at})
 }
 
 func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []session.ExpiryKey {
@@ -109,8 +113,13 @@ func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []se
 	defer m.framesMu.Unlock()
 	var reported []session.ExpiryKey
 	for record := range m.records {
-		if record.sessionID == sessionID && record.expiry.reported.at > heard {
-			reported = append(reported, record.expiry.reported.key)
+		if record.sessionID != sessionID {
+			continue
+		}
+		for _, front := range record.expiry.reported {
+			if front.at > heard {
+				reported = append(reported, front.key)
+			}
 		}
 	}
 	return reported
@@ -550,7 +559,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRea
 		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge, Now: now,
 	}}
 	if walk, placed := m.expiryWalkOf(stream.StreamID); placed && !walk.EarlyDrop {
-		read.NotedFrom = walk.NotedFrom
+		read.NotedFrom, read.NotedThrough = walk.NotedFrom, walk.Through
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()

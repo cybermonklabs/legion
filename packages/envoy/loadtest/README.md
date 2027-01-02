@@ -274,11 +274,13 @@ Give each commit a `LOADTEST_ROOT` of its own.
 ### The comparison of a new question
 
 `dispatch ask` can compare a new question with the answered ones before it creates it, and `loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
-A block asks questions of one Dispatch at a steady rate: at the head it starts a comparison, reads it every 500 ms for at most 15 seconds and then creates the question, and at the merge base and the negative control it sends the same creates alone.
+A block asks questions of one Dispatch at a steady rate: at the head it first tries each question with `?dry_run=true`, for at most 15.5 seconds, and then creates it, and at the merge base and the negative control it sends the same creates alone.
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
-The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
-A read that Dispatch does not answer within those 15 seconds counts with the time of its line, whose status is 499.
+The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`, and the server's own work in a try is the line's time less its `embed_ms`, `search_ms` and `model_ms`.
+A try that Dispatch does not answer within those 15.5 seconds counts as a comparison not made, with the time of its line, whose status is 499.
+The report gives the embedder, the search and the model each the times of the tries that began that step, and says how many did; a try's wait for its turn to search counts as its search, also where no turn came.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
+With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time
@@ -385,7 +387,7 @@ To make a seed that a current build takes:
 1. On a separate stack with a Dispatch from before the ten creating migrations, run `replay-get` with the default manifest.
 
 2. Migrate a disposable restored copy with `legion-envoy-v45.3.0`, or a later release that still runs the fills, until the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0.
-   Run `legion-envoy-v90.0.0` on it only then, until the two queries of step 5 there show that its work is done, and then a current build: `legion-envoy-v90.0.0` drops the fills' tables, and no release can finish a fill after that.
+   Run `legion-envoy-v91.0.0` on it only then, until the three queries of step 5 there show that its work is done, and then a current build: `legion-envoy-v91.0.0` drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
 3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`; `replay-prepare` does it in its template alone.
@@ -461,7 +463,7 @@ It needs a copy brought up with a `browsertype` commit, and typed steps stay out
 `loadgen open-docs` holds a multiple of production's peak of open documents on one Dispatch, each at its row's size with its row's sockets, every socket typing once a minute.
 The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadgen` carries and `loadgen open-docs-day` makes from a production day.
 `loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process (a day's inferred rollout passes), a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
-By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a quarter of its memory limit.
+By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a third of its memory limit.
 It closes a socket past either limit with 4503, which `open-docs.json` counts under `closes`.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.

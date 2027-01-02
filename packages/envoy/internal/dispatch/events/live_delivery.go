@@ -240,7 +240,9 @@ func (d *LiveDelivery) Heard(payload string) {
 
 // Delivered observes the delivery at at, on path, of the event id that was created at created. The
 // delivery of an event that committed before subscribed is a replay (UntimedReplay): a socket passes
-// the time its page subscribed, and the bus, which reads every event, zero.
+// the time its page subscribed, and the bus, which reads every event, zero. An event that the database
+// stored beside the event that caused it goes by the id of its cause: both have one commit and one
+// created_at, and only the cause's writer can stamp them.
 func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, subscribed, at time.Time) {
 	if d == nil {
 		return

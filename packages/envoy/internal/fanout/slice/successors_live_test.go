@@ -6,9 +6,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
@@ -17,11 +20,13 @@ import (
 )
 
 // recordBefore gives what the records say while that of a session still lacks its handover, and while nothing leads
-// the unnamed ones to a session of the slice. The records of the damaged ones cannot be read once the slice runs.
+// the unnamed ones to a session of the slice. Once the slice runs, the names that the damaged ones replaced and the
+// lists of the unlisted ones cannot be read, and the record of a session names the ones that taken gives it already.
 type recordBefore struct {
 	*rig
-	handover         uint64
-	unnamed, damaged []string
+	handover                   uint64
+	unnamed, damaged, unlisted []string
+	taken                      map[string][]string
 }
 
 func (r recordBefore) Entries(_ context.Context, _ int, _ string, place uint64) ([]StoredList, error) {
@@ -32,7 +37,8 @@ func (r recordBefore) Entries(_ context.Context, _ int, _ string, place uint64) 
 
 func (r *rig) runFromRecords(process string, records recordBefore) *chainReads {
 	r.t.Helper()
-	takeover, history := r.takeover(process), &chainReads{History: oldlog.NewWalker(chainStores{rigStores{r}, records.damaged}), rig: r}
+	takeover, history := r.takeover(process), &chainReads{rig: r}
+	history.History = oldlog.NewWalker(chainStores{rigStores: rigStores{r}, records: records, read: &history.sessions})
 	takeover.Entries, takeover.History = records, oldlog.NewWalker(chainStores{rigStores: rigStores{r}})
 	start, err := Take(r.ctx, Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, takeover)
 	if err != nil {
@@ -45,14 +51,25 @@ func (r *rig) runFromRecords(process string, records recordBefore) *chainReads {
 // chainStores gives the names that a session has replaced as its record does: only those whose handovers lead to it.
 type chainStores struct {
 	rigStores
-	damaged []string
+	records recordBefore
+	read    *atomic.Int64
+}
+
+func (s chainStores) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
+	if s.read != nil {
+		s.read.Add(1)
+	}
+	if slices.Contains(s.records.unlisted, session) {
+		return nil, fmt.Errorf("%w: the lists of %s", oldlog.ErrListUnreadable, session)
+	}
+	return s.rigStores.Recorded(ctx, session)
 }
 
 func (s chainStores) Leads(_ context.Context, session string) ([]string, error) {
-	if slices.Contains(s.damaged, session) {
+	if slices.Contains(s.records.damaged, session) {
 		return nil, fmt.Errorf("%w: the names that %s replaced", oldlog.ErrListUnreadable, session)
 	}
-	names := []string{session}
+	names := append([]string{session}, s.records.taken[session]...)
 	for i := 0; i < len(names); i++ {
 		for _, list := range s.r.entriesNow() {
 			if e := list.Entry; e.Kind == route.EntryHandover && e.Successor == names[i] && !slices.Contains(names, e.Session) {
@@ -63,12 +80,12 @@ func (s chainStores) Leads(_ context.Context, session string) ([]string, error) 
 	return names[1:], nil
 }
 
-// chainReads counts the reads of chains, and refuses a limit over all requests of one beside that of the test, since a
-// slice would wait for good at a chain that takes longer.
+// chainReads counts the reads of chains and those of a session's lists, and refuses a limit over all requests of one
+// chain beside that of the test, since a slice would wait for good at a chain that takes longer.
 type chainReads struct {
 	History
-	rig   *rig
-	reads atomic.Int64
+	rig             *rig
+	reads, sessions atomic.Int64
 }
 
 func (h *chainReads) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
@@ -156,31 +173,64 @@ func TestAHandoverToASessionOfTheSliceBringsTheNamesBehindIt(t *testing.T) {
 	}
 }
 
-// The mail of the oldest name is lost in both chains. The second one's handover leads to a name that had handed over
-// below the slice's start.
-func TestAHandoverBehindWhichANameCannotBeReadTellsTheNewestSession(t *testing.T) {
+// The names behind two sessions that hand over cannot be read, so the newest session of each chain can lose mail. The
+// second one's handover is written again, and since its first writing its successor has handed over too. A third session
+// hands over to one whose lists cannot be read, and nobody else can be told of that.
+func TestAHandoverBehindWhichAListCannotBeReadIsTold(t *testing.T) {
 	rig := newRig(t)
 	rig.begun()
-	direct, further := rig.name(0), rig.name(1)
-	middle, through, other := rig.named(0, false), rig.named(1, false), rig.named(2, false)
-	for _, session := range []string{direct, further, middle, through, other} {
+	direct, further, handing := rig.name(0), rig.name(1), rig.name(3)
+	middle, through, other, unlisted := rig.named(0, false), rig.named(1, false), rig.named(2, false), rig.named(3, false)
+	for _, session := range []string{direct, further, handing, middle, through, other, unlisted} {
 		rig.list(session)
 	}
+	first := rig.handover(other, through, nil)
 	rig.handover(through, further, nil)
 	rig.settled(rig.mail(rig.name(2), "before the takeover"))
-	rig.runFromRecords("second", recordBefore{rig: rig, unnamed: []string{middle, through, other}, damaged: []string{direct, through}})
+	rig.runFromRecords("second", recordBefore{rig: rig, unnamed: []string{middle, through, other, unlisted}, damaged: []string{middle, other}, unlisted: []string{unlisted}})
 
 	rig.handover(middle, direct, nil)
-	rig.handover(other, through, nil)
-	want := map[string][]string{}
+	rig.handover(other, through, nats.Header{firstSeqHeader: {strconv.FormatUint(first, 10)}})
+	rig.handover(handing, unlisted, nil)
+	want := map[string][]string{handing: {native.FanoutGapChainNotReadable}}
 	for _, session := range []string{direct, further} {
 		want[session] = []string{native.FanoutGapChainNotReadable, jsonNumber(rig.mail(session, "after the handover"))}
 	}
 	rig.passed(rig.mail(rig.name(2), "the last"))
 	for session, want := range want {
 		if got := rig.entriesOf(session); !slices.Equal(got, want) {
-			t.Errorf("the newest session of a chain with a name that cannot be read has %v in its mailbox, want %v", got, want)
+			t.Errorf("%s has %v in its mailbox after a handover behind which a list cannot be read, want %v", session, got, want)
 		}
+	}
+}
+
+// A session that takes over many at once has all their names in its record before the first of them hands over.
+func TestHandoversOfManySessionsToOneReadTheListsOfEachOnce(t *testing.T) {
+	const many = 12
+	rig := newRig(t)
+	rig.begun()
+	next, old := rig.name(0), make([]string, many)
+	rig.list(next)
+	for i := range old {
+		old[i] = rig.named(i, false)
+		rig.list(old[i])
+	}
+	rig.settled(rig.mail(rig.name(1), "before the takeover"))
+	history := rig.runFromRecords("second", recordBefore{rig: rig, unnamed: old, taken: map[string][]string{next: old}})
+
+	for _, session := range old {
+		rig.handover(session, next, nil)
+	}
+	var want []string
+	for _, session := range old {
+		want = append(want, jsonNumber(rig.mail(session, "after all handovers")))
+	}
+	rig.passed(rig.mail(rig.name(1), "the last"))
+	if got := rig.entriesOf(next); !slices.Equal(got, want) {
+		t.Errorf("the session that took over has %v in its mailbox, want %v", got, want)
+	}
+	if got := history.sessions.Load(); got > 2*many {
+		t.Errorf("%d handovers to one session read the lists of %d sessions, want those of each and of their successor", many, got)
 	}
 }
 

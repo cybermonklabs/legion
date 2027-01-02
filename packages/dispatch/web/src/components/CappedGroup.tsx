@@ -39,6 +39,7 @@ export function CappedGroup({
   name,
   onOpenChange,
   open: heldOpen,
+  title,
   ...marks
 }: {
   children: ReactNode;
@@ -49,6 +50,7 @@ export function CappedGroup({
   list?: string;
   max?: number;
   name: string;
+  title?: string;
 } & CappedGroupOpenState): ReactNode {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = heldOpen ?? ownOpen;
@@ -70,6 +72,7 @@ export function CappedGroup({
         }
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
+        title={title}
         variant="secondary-compact"
       >
         {open ? "Show fewer" : `+${hidden}`}
@@ -82,6 +85,7 @@ export function CappedGroup({
     "data-layout-max": max === LAYOUT_GROUP_MAX ? undefined : max,
     "data-layout-open": open && hidden > 0 ? "" : undefined,
     id: groupId,
+    title,
   };
   if (list === undefined) {
     return (

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -129,22 +128,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
-func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(core.DocumentRefusals([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.GitHubReadFailedRefusal, resultInputInvalidRefusal,
-		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
-		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
-		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
-		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
-		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
-		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
-	}...), more...)
-}
-
 var (
-	resultInputInvalidRefusal = apicode.Refusal{Condition: apicode.ResultInputInvalid, Code: apicode.ResultInput}
 	stepInputInvalidRefusal   = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
 	stepOfAnotherIssueRefusal = apicode.Refusal{Condition: apicode.StepOfAnotherIssue, Code: apicode.StepOtherIssue}
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
@@ -172,7 +156,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -199,6 +183,8 @@ type IssueReadV2 struct {
 	ComponentsReasonTree displaymodel.DisplayTree         `json:"components_reason_tree,omitempty"`
 	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
+	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
+	Milestones           *[]MilestoneRead                 `json:"milestones,omitempty" nullable:"false"`
 }
 
 type IssueReachV2 struct {
@@ -215,6 +201,7 @@ type PatchIssueV2Input struct {
 	DryRun                *bool                   `json:"dry_run,omitempty"`
 	IncludeParent         *bool                   `json:"include_parent,omitempty"`
 	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
+	Milestones            json.RawMessage         `json:"milestones,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {
@@ -490,20 +477,26 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		if raw, ok := checkInPartOf(r); ok {
-			s.patchCheckIn(w, r, raw)
+		if part, raw, ok := issuePartOf(r); ok {
+			part.write(s, w, r, raw)
 			return
 		}
 		pick(r).Handler(w, r)
 	}
 	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
-		if _, ok := checkInPartOf(r); ok {
-			return s.keyedCheckIn(), true
+		if part, _, ok := issuePartOf(r); ok {
+			return s.keyedIssuePart(part), true
 		}
-		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
-			return core.KeyedRoute{}, false
+		body := core.V2Body[PatchIssueV2Input](r)
+		recovers, gates := body.IsStatusChange() || body.CheckAdmission, body.DesignGates != nil
+		var keyed core.KeyedRoute
+		if recovers {
+			keyed = pick(r).Keyed
 		}
-		return pick(r).Keyed, true
+		if gates {
+			keyed.ReadsRow = s.repeatsDesignGates
+		}
+		return keyed, recovers || gates
 	}
 	return write, keyedFor
 }
@@ -630,20 +623,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	stands := func(kept *model.DecisionKeep) bool {
-		if kept == nil {
-			return false
-		}
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
-	}
-	if stands(decision.Kept) {
-		routing.WriteJSON(w, http.StatusOK, *decision.Kept)
-		return
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, stands)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -759,40 +739,13 @@ func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2
 	return listed
 }
 
-func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
-}
-
-func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	input := core.V2Body[checkkit.CheckResultInput](r)
-	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
-		return
-	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
-}
-
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
 	position, err := core.V2Query[issueSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	key := r.PathValue("key")
-	project, ok := s.RequireSeenIssue(w, r, key)
-	if !ok {
-		return
-	}
-	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
+	subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key"))
 	if !ok {
 		return
 	}
