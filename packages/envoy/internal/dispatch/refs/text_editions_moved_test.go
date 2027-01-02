@@ -231,6 +231,8 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 func TestTextEditionsGiveNoNumberToTheWordsOfAMessage(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
+	const buildAgain = `insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'number')
+		on conflict do nothing`
 	for _, order := range []struct {
 		name     string
 		jobFirst bool
@@ -284,10 +286,40 @@ func TestTextEditionsGiveNoNumberToTheWordsOfAMessage(t *testing.T) {
 		w.expect(order.name+", with a wrong number", "comment", id, edited...)
 
 		w.save(func(s *editionsSave) { s.remove(id) })
-		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'number')`, id)
+		w.exec(buildAgain, id)
 		w.again()
 		w.expect(order.name+", and a delete", "comment", id, before, fmt.Sprintf(`2 e1 lost @%d`, first), fmt.Sprintf(`3 e2 here until bob @%d`, second),
 			fmt.Sprintf(`4 e3 here until bob @%d`, w.saves-2), fmt.Sprintf(`5 e4 item @%d`, w.saves))
+
+		w.save(func(s *editionsSave) {
+			id = s.move("old words\n\nx", []string{"first words\n\nx"}, movedPart{text: "old words", recut: true}, movedPart{text: "x"})
+		})
+		first = w.saves - 1
+		w.save(func(s *editionsSave) { s.drain(id) })
+		second = index()
+		if order.jobFirst {
+			w.again()
+		}
+		w.save(func(s *editionsSave) { s.remove(id) })
+		w.exec(buildAgain, id)
+		w.again()
+		w.expect(order.name+", and a delete without an edit", "comment", id, before, fmt.Sprintf(`2 e1 lost @%d`, first),
+			fmt.Sprintf(`3 e2 here until bob @%d`, second), fmt.Sprintf(`4 e3 item @%d`, w.saves))
+		w.rebuilt(order.name+", and a delete without an edit", id)
+
+		w.save(func(s *editionsSave) {
+			id = s.move("old words\n\nx", nil, movedPart{text: "old words"}, movedPart{text: "x"})
+		})
+		first = w.saves - 1
+		w.save(func(s *editionsSave) { s.drain(id) })
+		if order.jobFirst {
+			w.again()
+		}
+		w.save(func(s *editionsSave) { s.reword(id, "new words\n\nx"); s.index(id) })
+		w.again()
+		w.expect(order.name+", with parts that fit, and an edit", "comment", id,
+			fmt.Sprintf(`1 e1 here b1:1/1="old words" b2:1/1="x" until bob @%d`, first), fmt.Sprintf(`2 e2 item b1:1/2="new words" b2:1/1="x" @%d`, w.saves))
+		w.rebuilt(order.name+", with parts that fit, and an edit", id)
 	}
 	w.requireEqual("the comments of two messages")
 }
