@@ -106,7 +106,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `merge-window:held` while their verdict is held. After each decision there the window adds the
   label to a held pull request and removes it from a free or unread one, also where another
   writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
-  session the bot's writes use; a write GitHub refused is sent again by the next pass. The window
+  session the bot's writes use; a write that GitHub refused, or that was never sent, is sent
+  again by the first pass a minute after it, and each further refusal in a row of the same write
+  at the same head doubles that wait, up to 30 minutes. The window
   leaves a pull request's label alone until its peer-read deadline has passed: 15 minutes from the
   first pass that waits for the peer's read, or from the time a read the peer owes became owed,
   whichever is sooner, so the label changes in the same pass as the check. A pass
@@ -1384,8 +1386,8 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 `remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
 answer that tells whether it landed). A write whose journal insert fails is logged and has no row.
-The next pass sends again each label a failed write, or one
-of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
+The next pass sends again each label a write of unknown outcome left unmatched, and the first pass
+past its wait each label a failed write left unmatched (above). The last counted write of each pull request is kept; every
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
 oldest first, and writes nothing.
