@@ -273,6 +273,35 @@ describe("the servers of each path", () => {
     })
   );
 
+  test(
+    "without one, a session that was on the native path and whose token says the relay with the number 0 hears once that messages may be missing",
+    inRow(async () => {
+      let { host } = await start("lost-path");
+      const told: number[] = [];
+      for (const label of ["lost-path-relay", "lost-path-again"]) {
+        const journal = host.journal().reopened("all");
+        await host.kill();
+        const answers = [{ envoy_path: "legacy", envoy_path_place: 0 }];
+        ({ host } = await released(label, answers, { journal }));
+        const open = host;
+        await until(
+          "the registration at the listener",
+          rowProbe(() => open.registrations.length > 0)
+        );
+        await settlement(open, open.relay(1, sessionMail(label)));
+        const saved = () => open.journal().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
+        await until(
+          "the number to be saved",
+          rowProbe(() =>
+            JSON.stringify(saved()).includes('"pathAnswer":{"path":"relay","place":0}')
+          )
+        );
+        told.push(open.shown("may be missing").length);
+      }
+      expect(told).toEqual([1, 0]);
+    })
+  );
+
   test.each(["the next start", "a /resume"])(
     "messages that the agent had no time to read wake it once at %s",
     async (back) =>

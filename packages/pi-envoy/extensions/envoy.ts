@@ -177,6 +177,7 @@ import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
+import { tellsPathLoss } from "@legion/envoy-client/host/path-loss";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
@@ -515,7 +516,13 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+import {
+  cardIdentity,
+  createEntryRecords,
+  type HandledOutcome,
+  isCardTag,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -1505,6 +1512,20 @@ export default async function envoyExtension(
         const manager = vars.activeSessionContext?.sessionManager;
         return manager !== undefined && (await wasOnNative(manager));
       },
+      onPath: tellsPathLoss({
+        async record() {
+          const manager = vars.activeSessionContext?.sessionManager;
+          if (manager === undefined) return undefined;
+          const { binding, store } = createEntryRecords(pi, manager);
+          return { binding, records: store };
+        },
+        show: async (text) => {
+          const content = envoyNoticeText({ notice: text });
+          return later.unwritten.sendNotice(content, crypto.randomUUID()) === "stored";
+        },
+        failed: (error) =>
+          logger.warn("envoy: a loss of messages was not told", { error: messageFor(error) }),
+      }),
       waits: false,
     }),
   });
