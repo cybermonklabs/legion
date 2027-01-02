@@ -175,6 +175,42 @@ export async function onLaggingStorage<Made>(body: () => Promise<Made>): Promise
   }
 }
 
+export async function withFullStorage(
+  body: (fill: (spare?: number) => void) => Promise<void>
+): Promise<void> {
+  let room = Number.POSITIVE_INFINITY;
+  const own = window.localStorage;
+  const used = () =>
+    Array.from(
+      { length: own.length },
+      (_, at) => own.getItem(own.key(at) ?? "")?.length ?? 0
+    ).reduce((sum, length) => sum + length, 0);
+  const full = {
+    clear: () => own.clear(),
+    getItem: (name: string) => own.getItem(name),
+    key: (index: number) => own.key(index),
+    get length() {
+      return own.length;
+    },
+    removeItem: (name: string) => own.removeItem(name),
+    setItem: (name: string, value: string) => {
+      const held = own.getItem(name)?.length ?? 0;
+      if (used() - held + value.length > room) {
+        throw new DOMException("It is full.", "QuotaExceededError");
+      }
+      own.setItem(name, value);
+    },
+  };
+  Object.defineProperty(window, "localStorage", { configurable: true, value: full });
+  try {
+    await body((spare = 0) => {
+      room = used() + spare;
+    });
+  } finally {
+    Object.defineProperty(window, "localStorage", { configurable: true, value: own });
+  }
+}
+
 function oneRequestPerKey() {
   const held = new Map<string, { readonly asked: string; readonly outcome: KeyedOutcome }>();
   return (
@@ -407,6 +443,8 @@ export function openTab(server: Server) {
 }
 
 export type Tab = ReturnType<typeof openTab>;
+
+export const crash = (tab: Tab): void => (tab.store as unknown as { end: () => void }).end();
 
 export const heard = () =>
   window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));

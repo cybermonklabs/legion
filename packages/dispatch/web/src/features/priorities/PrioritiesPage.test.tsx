@@ -28,10 +28,10 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { PrioritiesPage } from "./PrioritiesPage";
