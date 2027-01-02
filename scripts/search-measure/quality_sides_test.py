@@ -33,7 +33,7 @@ from quality_score_test import run_main
 from quality_set_test import ISSUE, ITEM, agent, held_out
 from stand_in_dispatch import QuietHandler, file_path, problem, records_page, refusal, serving
 
-ARMS, RERANK = "Dispatch-Meaning-Vector-Arms", "Dispatch-Reranker"
+ARMS, RERANK = "Dispatch-Example-Change", "Dispatch-Reranker"
 ARMS_MARK, RERANK_MARK = "full:shape-ends=+vectors", "full:step=rerank"
 NO_MARK = "keyword-only searches show no sign of the change"
 SEPARATE = ("--no-mark", "a separate build shows no mark")

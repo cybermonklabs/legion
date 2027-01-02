@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch no longer reads `DISPATCH_MEANING_VECTOR_ARMS`, and the header `Dispatch-Meaning-Vector-Arms` does nothing.
+  Every search of the present by meaning, and the related-item check, reads `meaning_vectors`, as with the setting `on` before.
+  A server that still has the setting starts and logs a warning that names it, and the input `meaningVectorArms` of `gcp:Dispatch` is gone.
+time: 2027-01-02T02:06:40Z
+custom:
+  Issue: INFRA-8556

@@ -63,13 +63,6 @@ HEADER=Dispatch-Reranker=on MARK=full:step=rerank REASON="keyword-only searches 
 MODELS=(--model-under-test embed-v-4-0 --model-under-test cohere/rerank-v4.0-pro)
 ```
 
-For the vector arms of cybermonklabs/legion#10524, set:
-
-```bash
-HEADER=Dispatch-Meaning-Vector-Arms=on MARK=full:shape-ends=+vectors REASON="keyword-only searches run no vector arm"
-MODELS=(--model-under-test embed-v-4-0)
-```
-
 `MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.
 Production's full search uses its embedder, which step 4 prints as `Embedder: azure:…/embed-v-4-0`; if step 4 prints another model after the last `/`, set `MODELS` again with that model before step 5.
 The reranker's model is `cohere/rerank-v4.0-pro`, or `cohere/rerank-v4.0-fast` if production reranks with Fast.
