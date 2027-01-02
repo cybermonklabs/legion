@@ -1,10 +1,13 @@
-// intercept: what the image's codegraph launcher runs, under the pod's build lock, in place of CodeGraph's full build
-// (init, index, install with its init flag) in a checkout of a listed repository. No full build runs there:
+// intercept: what the image's codegraph launcher runs, under the pod's build lock, for every full build (init, index,
+// install with its init flag) when codegraph-base is installed. It decides there, just before CodeGraph would run,
+// whether the checkout is listed (admit below). In an unlisted checkout it execs CodeGraph's CLI with the command as
+// given. In a listed checkout no full build runs:
 //   init with an index passes to CodeGraph, which only warns; init without one runs prepare.
 //   index runs prepare when the index is missing or of another extraction or schema version, else stock sync.
 //   install with its init flag runs prepare first, then install, whose init then only warns; without a usable base it
 //   runs install without its init flag.
-// Each outcome prints one state line on stderr.
+// Before a read in a checkout without an index, the launcher runs intercept's init with CODEGRAPH_BASE_INTERCEPT_READ=1:
+// then an unlisted checkout runs nothing. Each outcome in a listed checkout prints one state line on stderr.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,8 +16,28 @@ import { DatabaseSync } from "node:sqlite";
 import { dbExists } from "./check.mjs";
 import { loadConfig } from "./config.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
-import { classify } from "./origin.mjs";
-import { EXIT, localSources, prepare, stateLine } from "./prepare.mjs";
+import { ClassifyError, classify } from "./origin.mjs";
+import { EXIT, localSources, prepare, refreshSources, stateLine } from "./prepare.mjs";
+
+// The longest that each bucket's read of the list may take when a full build or a read without an index refreshes it.
+export const REFRESH_TIMEOUT_MS = 3000;
+
+// Whether dir's checkout is listed, as R10 decides before a full build: classify with the local lists (the baked copy
+// and the copy held in the pod store); for a checkout they do not name whose origin names a repository, refresh the
+// list from the buckets (the pod's region first) and classify again. An unreadable bucket leaves the newest local
+// list. Returns classify's result; throws ClassifyError as classify does.
+export async function admit(dir, env = process.env) {
+  const where = classify(dir, localSources(env, loadConfig(env)), env);
+  if (where.state === "listed" || !where.repo) return where;
+  let refreshed;
+  try {
+    refreshed = await refreshSources(env, { timeoutMs: REFRESH_TIMEOUT_MS });
+  } catch {
+    // A refresh that fails outright decides nothing: the local lists stand, as for an unreadable bucket.
+    return where;
+  }
+  return classify(dir, refreshed.sources, env);
+}
 
 // The command as CodeGraph 1.6.4 reads it: past --color, --no-color (and --color=... before the command) and one --.
 export function commandOf(args) {
@@ -81,6 +104,22 @@ function passthrough(args, env) {
   return result.status ?? 128 + (os.constants.signals[result.signal] || 0);
 }
 
+// Runs CodeGraph's CLI with args in place of this process (exec(2), keeping its PID), so the CLI is the build lock
+// helper's own child, as it was before intercept: the helper's signals, its record in the lock file and its wait reach
+// CodeGraph itself. Returns only when the CLI cannot run.
+function execStock(args, env) {
+  const cli = codegraphCli(env);
+  try {
+    fs.accessSync(cli, fs.constants.X_OK);
+  } catch (error) {
+    process.stderr.write(`codegraph: cannot run ${cli}: ${error.message}\n`);
+    return 127;
+  }
+  // process.execve (Node 22.15 and later) aborts this process when exec(2) fails, hence the check above.
+  if (typeof process.execve === "function") process.execve(cli, [cli, ...args], env);
+  return passthrough(args, env);
+}
+
 function indexVersions(db) {
   try {
     const handle = new DatabaseSync(db, { readOnly: true });
@@ -103,16 +142,20 @@ function indexVersions(db) {
 
 export async function intercept(args, env = process.env) {
   const { command, rest } = commandOf(args);
+  const forRead = Boolean(env.CODEGRAPH_BASE_INTERCEPT_READ);
+  if (!["init", "index", "install"].includes(command))
+    return forRead ? EXIT.error : execStock(args, env);
   const positional = rest.find((arg) => !arg.startsWith("-"));
   const root = command === "install" ? process.cwd() : path.resolve(positional ?? process.cwd());
   let where;
   try {
-    where = classify(root, localSources(env, loadConfig(env)), env);
-  } catch {
-    return passthrough(args, env);
+    where = await admit(root, env);
+  } catch (error) {
+    if (!(error instanceof ClassifyError)) throw error;
+    return forRead ? EXIT.error : execStock(args, env);
   }
-  if (where.state !== "listed" || !["init", "index", "install"].includes(command))
-    return passthrough(args, env);
+  // A checkout that no list names, also after the refresh: CodeGraph runs the command as given; before a read, nothing.
+  if (where.state !== "listed") return forRead ? EXIT.unlisted : execStock(args, env);
   const { engine, hash } = readEngine(engineRoot(env), env);
   const say = (state) =>
     process.stderr.write(`${stateLine({ state, repo: where.repo, engineHash: hash })}\n`);

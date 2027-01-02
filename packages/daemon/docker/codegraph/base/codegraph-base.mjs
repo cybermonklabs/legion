@@ -1,10 +1,13 @@
 // codegraph-base: pods start their CodeGraph index of a listed repository from a centrally built base of its default
 // branch (INFRA-6812). Runs on the image's Node (/opt/codegraph/node) with no dependency beyond the installed engine.
 //
-//   classify [<dir>]                          0 listed, 10 unlisted, 2 error; one JSON line
+//   classify [--refresh] [<dir>]              0 listed, 10 unlisted, 2 error; one JSON line. --refresh: as R10 before a
+//                                             full build, refresh the list from the buckets for a checkout that the
+//                                             local lists do not name (the launcher, before a read without an index)
 //   prepare [<dir>]                           0 ready, 3 base-missing, 4 disk-low, 5 check-failed, 10 unlisted, 2 error
 //   check [<dir>]                             content check of the current index: 0 match, 5 mismatch
-//   intercept <codegraph command line>        the launcher's full builds in a listed checkout
+//   intercept <codegraph command line>        the launcher's full builds, under the pod's build lock: none in a listed
+//                                             checkout, CodeGraph's CLI in any other
 //   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
 //   count-full-builds --since <RFC3339> <dir>...
 //   sample-full-builds [--interval <s>] [--duration <s>]
@@ -26,15 +29,19 @@ export function lazy(file) {
   return async (args, env) => (await import(new URL(file, import.meta.url))).main(args, env);
 }
 
-// classify and check read no bucket: the list is the baked copy or the one prepare last read, whichever is newer.
+// check and plain classify read no bucket: the list is the baked copy or the one held in the store, whichever is newer.
 function where(dir, env) {
   return classify(dir ?? process.cwd(), localSources(env, loadConfig(env)), env);
 }
 
 const COMMANDS = {
   async classify(args, env) {
+    const refresh = args[0] === "--refresh";
+    const dir = (refresh ? args[1] : args[0]) ?? process.cwd();
     try {
-      const found = where(args[0], env);
+      const found = refresh
+        ? await (await import("./lib/intercept.mjs")).admit(dir, env)
+        : where(dir, env);
       print(found);
       return found.state === "listed" ? 0 : 10;
     } catch (error) {
