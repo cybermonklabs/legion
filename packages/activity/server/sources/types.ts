@@ -216,6 +216,7 @@ export interface MarkerRecord {
   href: string | null;
   host?: string;
   sessionId?: string;
+  actor?: { kind: string; id: string };
 }
 
 export interface IssueTimelineCheckpoint {

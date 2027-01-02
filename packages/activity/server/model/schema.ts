@@ -43,7 +43,9 @@ export const tables = {
   memberships: tablesAtCore001.memberships,
   activity: tablesAtCore001.activity,
   interval_revisions: tablesAtCore001.interval_revisions,
-  markers: tablesAtCore001.markers,
+  markers: `issue_key TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL,
+    label TEXT NOT NULL, href TEXT, host TEXT, session_id TEXT, actor_kind TEXT, actor_id TEXT,
+    PRIMARY KEY (issue_key, id)`,
   coverage: tablesAtCore001.coverage,
   experiment_memberships: experimentMembershipColumns,
   experiment_cut_notes: `host TEXT NOT NULL, session_id TEXT NOT NULL, reason TEXT NOT NULL,
@@ -114,7 +116,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   experiment_cut_notes: "host, session_id, reason",
   activity: "host, session_id, at, count",
   interval_revisions: "host, session_id, revision",
-  markers: "issue_key, id, at, kind, label, href, host, session_id",
+  markers: "issue_key, id, at, kind, label, href, host, session_id, actor_kind, actor_id",
   coverage: "source, host, through, state, detail, complete_through",
   session_work_coverage: "host, session_id, complete_through",
   membership_claims: "issue_key, host, session_id, from_at, to_at",
@@ -628,6 +630,13 @@ const issueKnownParents: Migration = {
   UPDATE generation SET issue_parents_generation_id = NULL;`,
 };
 
+const markerAuthors: Migration = {
+  id: "core.marker-authors.001",
+  sql: `ALTER TABLE markers ADD COLUMN actor_kind TEXT;
+  ALTER TABLE markers ADD COLUMN actor_id TEXT;
+  ALTER TABLE generation ADD COLUMN marker_authors_generation_id TEXT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -675,6 +684,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     issueTree,
     issueParents,
     issueKnownParents,
+    markerAuthors,
     ...migrations,
   ];
   const ids = new Set<string>();

@@ -406,7 +406,7 @@ function markers(changedOnly: boolean, includePulls = true) {
         startsWith(type, 'ask.') AND JSONExtractString(payload, 'ask_id') != '', concat('/ask/', JSONExtractString(payload, 'ask_id')),
         type = 'ask.opened' AND JSONExtractString(payload, 'id') != '', concat('/ask/', JSONExtractString(payload, 'id')),
         type = 'artifact.created' AND JSONExtractString(payload, 'slug') != '', concat('/artifact/', JSONExtractString(payload, 'slug')),
-        '')) AS href, written_at AS revisionAt
+        '')) AS href, written_at AS revisionAt, toString(actor_kind) AS actorKind, actor_id AS actorId
     FROM events.dispatch_events_public
     WHERE issued_at >= ${lower} AND issued_at < ${upper} AND written_at < ${observed}
       AND ${issueFilter} AND issue_key != ''${
@@ -427,16 +427,18 @@ function markers(changedOnly: boolean, includePulls = true) {
         ? `UNION ALL
     SELECT issue_key, concat('pull-', repo, '-', toString(number), '-', step.1), assumeNotNull(step.2),
       concat('pull.', step.1), concat('#', toString(number), ' ', step.1),
-      concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2)
+      concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2), '', ''
     FROM events.issue_pull_requests_public
     ARRAY JOIN [('opened', opened_at), ('merged', merged_at), ('closed', closed_at)] AS step
     WHERE step.2 >= ${lower} AND step.2 < ${upper} AND ${issueFilter}`
         : ""
     }
   )
-  SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label, row.4 AS href
+  SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label, row.4 AS href,
+    row.5 AS actorKind, row.6 AS actorId
   FROM (
-    SELECT issueKey, id, argMax((ts, kind, label, href), (revisionAt, ts, kind, label, ifNull(href, ''))) AS row
+    SELECT issueKey, id, argMax((ts, kind, label, href, actorKind, actorId),
+      (revisionAt, ts, kind, label, ifNull(href, ''), actorKind, actorId)) AS row
     FROM markers GROUP BY issueKey, id
   ) ORDER BY at, issueKey, id`;
 }

@@ -837,6 +837,16 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       ["issue.claimed", "artifact.created", "pull.opened", "pull.merged", "compaction"]
     );
     assert.deepEqual(
+      sourceMarkers.map(({ actor }) => actor),
+      [
+        { kind: "session", id: s },
+        { kind: "user", id: "fixture-person@example.invalid" },
+        undefined,
+        undefined,
+        undefined,
+      ]
+    );
+    assert.deepEqual(
       stageVisits.map(({ id, kind, label }) => [id, kind, label]),
       [["stage-visit-id", "stage.review", "done"]]
     );

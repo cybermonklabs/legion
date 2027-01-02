@@ -82,7 +82,7 @@ function fixture(store: StoreReader = noStore) {
   );
   db.run("INSERT INTO activity VALUES (?, ?, ?, 3)", [host, session, from + 60_000]);
   const event = recordedDispatchEvent;
-  db.run("INSERT INTO markers VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)", [
+  db.run("INSERT INTO markers VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)", [
     event.issueKey,
     event.id,
     event.at,
@@ -91,11 +91,11 @@ function fixture(store: StoreReader = noStore) {
     event.href,
   ]);
   db.run(
-    "INSERT INTO markers VALUES ('DEMO-16', 'dispatch-378', ?, 'comment.created', 'At the exclusive end', ?, NULL, NULL)",
+    "INSERT INTO markers VALUES ('DEMO-16', 'dispatch-378', ?, 'comment.created', 'At the exclusive end', ?, NULL, NULL, NULL, NULL)",
     [to, event.href]
   );
   db.run(
-    "INSERT INTO markers VALUES ('OUTSIDE-1', 'dispatch-379', ?, 'comment.created', 'Outside the selection', ?, NULL, NULL)",
+    "INSERT INTO markers VALUES ('OUTSIDE-1', 'dispatch-379', ?, 'comment.created', 'Outside the selection', ?, NULL, NULL, NULL, NULL)",
     [event.at, event.href]
   );
   const deps: SurfaceDependencies = {
