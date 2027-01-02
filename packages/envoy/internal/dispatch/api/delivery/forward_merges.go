@@ -122,6 +122,7 @@ func (s *Server) hidesRepository(ctx context.Context, repository string) (bool, 
 	if missesProject, err := core.MissesProject(ctx, s.Deps.Store.Pool, viewer); err != nil || !missesProject {
 		return false, err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	return delivery.HidesLinkedRepository(ctx, s.Deps.Store.Pool, repository, viewer.Sees)
 }
 

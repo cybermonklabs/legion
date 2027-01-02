@@ -4358,6 +4358,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It judges each read before it asks GitHub, and again by the address that answered (`redirectedSight`): GitHub sends a read under the old name of a repository, or under the old number of a transferred issue, on to the new one.
   A failure or an empty list from that address tells of it too, so this comes before the proxy looks at the answer, a kept one included.
   GitHub's redirect names a repository by its id alone, so the proxy reads its name, and a repository that GitHub does not name counts as hidden.
+  Where that read fails, the failure is the answer, the same for a hidden repository and for one in sight.
   A pull request or an issue is judged once more by the title and the branch that GitHub gives it (`answeredSightOfNumber`).
 
 - The forward-merge read answers for a repository that only hidden projects name as for one without the App (`delivery.HidesLinkedRepository`), before it asks for a token, so it asks neither GitHub nor the conflict worker.

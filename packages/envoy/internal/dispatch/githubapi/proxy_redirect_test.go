@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -65,7 +67,7 @@ type redirectingGitHub struct {
 
 	mu          sync.Mutex
 	direct      bool
-	unnamed     bool
+	naming      http.HandlerFunc
 	answer      http.HandlerFunc
 	notModified int
 	hold        chan struct{}
@@ -73,14 +75,14 @@ type redirectingGitHub struct {
 
 func (g *redirectingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
-	direct, unnamed, answer, hold := g.direct, g.unnamed, g.answer, g.hold
+	direct, naming, answer, hold := g.direct, g.naming, g.answer, g.hold
 	g.mu.Unlock()
 	asked := r.URL.RequestURI()
 	renamed := g.read.movedTo == ""
 	switch {
 	case asked == "/repositories/9" || asked == "/repos/"+redirectedTo:
-		if unnamed {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		if naming != nil {
+			naming(w, r)
 			return
 		}
 		answering(`{"id":9,"full_name":"`+redirectedTo+`","name":"new","private":true}`)(w, r)
@@ -231,14 +233,15 @@ type redirectedAnswer struct {
 	timed  bool
 }
 
-func redirectedAnswers(read redirectedRead) []redirectedAnswer {
-	failing := func(status int, body string) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(status)
-			fmt.Fprint(w, body)
-		}
+func failing(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
 	}
+}
+
+func redirectedAnswers(read redirectedRead) []redirectedAnswer {
 	answers := []redirectedAnswer{
 		{name: "the item", handle: answering(read.answer)},
 		{name: "a 404", handle: failing(http.StatusNotFound, `{"message":"Not Found","status":"404"}`)},
@@ -381,6 +384,75 @@ func TestProxyJudgesEachReaderWhoWaitsForOneRedirectedRead(t *testing.T) {
 	}
 }
 
+// Where GitHub fails to name the repository that answered, a reader from whom it is hidden and one who sees it get that failure,
+// with nothing of what was answered. The next read asks for the name again and is judged by it.
+func TestProxyAnswersTheFailureToNameTheRepositoryThatAnswered(t *testing.T) {
+	t.Parallel()
+	limited := func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "30") }
+	for _, read := range renamedReads() {
+		for _, failure := range []struct {
+			name   string
+			naming http.HandlerFunc
+			code   string
+			again  bool
+		}{
+			{"a 502", failing(http.StatusBadGateway, `{"message":"Server Error"}`), "GITHUB_UPSTREAM", true},
+			{"an answer cut short", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "GITHUB_UPSTREAM", true},
+			{"a rate limit", limited, "GITHUB_RATE_LIMITED", false},
+		} {
+			t.Run(read.name+"/"+failure.name, func(t *testing.T) {
+				t.Parallel()
+				hidden := hiddenRedirects(read)[0]
+				var failed []*httptest.ResponseRecorder
+				for _, sights := range []redirectSights{hidden.sights(), redirectMember} {
+					rig := newRedirectRig(t, read, answering(read.answer))
+					missing := rig.refusedByName(t, hidden.named)
+					rig.github.naming = failure.naming
+					got := rig.answer(sights)
+					if code := errorCode(t, got); code != failure.code || strings.Contains(got.Body.String(), "repositories/9") {
+						t.Errorf("as GitHub fails to name the repository: answered %d %s, want %s without the repository's number", got.Code, got.Body.String(), failure.code)
+					}
+					failed = append(failed, got)
+					if !failure.again {
+						continue
+					}
+					rig.github.set(func() { rig.github.naming = nil })
+					if next := rig.answer(sights); sights != redirectMember {
+						requireSameProxyAnswer(t, "after the name is there", next, missing)
+					} else if next.Code != http.StatusOK || !strings.Contains(next.Body.String(), redirectedWork) {
+						t.Errorf("after the name is there, a reader of it got %d %s, want GitHub's answer", next.Code, next.Body.String())
+					}
+				}
+				if failure.again {
+					requireSameProxyAnswer(t, "to a reader of the new name", failed[1], failed[0])
+				}
+			})
+		}
+	}
+}
+
+// The read of the name can take as long as the read before it, and the request waits for both.
+func TestProxyGivesTheReadOfARepositorysNameATimeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	read := renamedReads()[0]
+	fake := clocktest.New(time.Now())
+	slowly := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			fake.Advance(proxySharedReadTimeout - time.Second)
+			answering(body)(w, r)
+		}
+	}
+	rig := newRedirectRig(t, read, slowly(read.answer))
+	rig.github.naming = slowly(`{"id":9,"full_name":"` + redirectedTo + `"}`)
+	response := httptest.NewRecorder()
+	httpanswer.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyREST(w, r, rig.client, nil, redirectReader{read: read, sights: func() redirectSights { return redirectMember }}, rig.cache)
+	}), httpanswer.Options{Clock: fake}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/"+redirectedFrom+"/"+read.path, nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), redirectedWork) {
+		t.Errorf("a read and a name that each nearly took the time of one read answered %d %s, want GitHub's answer", response.Code, response.Body.String())
+	}
+}
+
 // A redirect that ends at an ID whose name GitHub does not give can end at a hidden repository, so it is not relayed.
 //
 //nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
@@ -390,7 +462,9 @@ func TestProxyRelaysAndLogsNothingOfARepositoryItCannotName(t *testing.T) {
 			for _, unnamed := range []bool{true, false} {
 				logged := captureProxyLog(t)
 				rig := newRedirectRig(t, read, upstream.handle)
-				rig.github.unnamed = unnamed
+				if unnamed {
+					rig.github.naming = failing(http.StatusNotFound, `{"message":"Not Found"}`)
+				}
 				redirect := hiddenRedirects(read)[0]
 				missing := rig.refusedByName(t, redirect.named)
 				got := rig.answer(redirect.sights())

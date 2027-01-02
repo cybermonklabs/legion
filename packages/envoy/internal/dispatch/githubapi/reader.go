@@ -3,6 +3,7 @@ package githubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -66,9 +67,11 @@ type namedRepository struct {
 	FullName string `json:"full_name"`
 }
 
+var errAnswered = errors.New("the request is answered")
+
 var redirected = regexp.MustCompile(`^/(?:repositories/(?<id>[1-9][0-9]*)|repos/(?<name>[^/]+/[^/]+))/(?<rest>.+)$`)
 
-func redirectedSight(r *http.Request, reader Reader, read kind, asked, final string, nameOf func(id string) string) (Sight, error) {
+func redirectedSight(r *http.Request, reader Reader, read kind, asked, final string, nameOf func(id string) (string, error)) (Sight, error) {
 	asked, _, _ = strings.Cut(asked, "?")
 	if strings.EqualFold(final, asked) {
 		return Seen, nil
@@ -78,12 +81,14 @@ func redirectedSight(r *http.Request, reader Reader, read kind, asked, final str
 		return Hidden, nil
 	}
 	id, repository, rest := to[redirected.SubexpIndex("id")], to[redirected.SubexpIndex("name")], to[redirected.SubexpIndex("rest")]
+	var err error
 	if id != "" {
-		repository = nameOf(id)
+		if repository, err = nameOf(id); err != nil {
+			return Seen, err
+		}
 	}
 	sight := HiddenRepository
 	if match := readable.FindStringSubmatch("repos/" + repository + "/" + rest); match != nil && match[read.group] != "" {
-		var err error
 		if sight, err = read.sight(r, reader, repository, match); err != nil {
 			return Seen, err
 		}

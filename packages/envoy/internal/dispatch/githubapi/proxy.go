@@ -239,7 +239,8 @@ func (u *undecodable) Unwrap() error { return u.err }
 // does a pull request or an issue that reader hides by its title or its branch, as GitHub answers them.
 //
 // GitHub sends a read under a repository's old name, or of an issue that moved, on to another address. What reader hides at the
-// address that answered answers as missing too, whatever GitHub answered there, a failure included.
+// address that answered answers as missing too, whatever GitHub answered there, a failure included. Where GitHub fails to name the
+// repository that answered, that failure is the answer, whether reader hides the repository or not.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
 	proxyREST(w, r, client, facts, reader, proxyResponses)
 }
@@ -348,20 +349,22 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag"), final: final}, nil
 		}
 	}
-	nameOf := func(id string) string {
+	nameOf := func(id string) (string, error) {
 		target := "/repositories/" + id
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
 		answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, nil, fetch(target, trimmedTo[namedRepository]("repository")))
+		if answeredFailure(w, r, target, answer, err) {
+			return "", errAnswered
+		}
 		var named namedRepository
-		if err == nil && answer.status == http.StatusOK {
-			err = json.Unmarshal(answer.body, &named)
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &named) != nil || named.FullName == "" {
+			slog.Warn("dispatch: GitHub names no repository for a redirected read, so the proxy answers it as missing", "path", target, "status", answer.status)
 		}
-		if named.FullName == "" && !accesslog.ClosedByClient(w, err) {
-			slog.Warn("dispatch: GitHub proxy could not name the repository that answered a redirected read, so it answers as missing",
-				append([]any{"path", target, "status", answer.status}, apirefusal.LogFields(err)...)...)
-		}
-		return named.FullName
+		return named.FullName, nil
 	}
-	unseen := func(sight Sight, err error) bool { return answeredUnseen(w, r, read, name, match, sight, err) }
+	unseen := func(sight Sight, err error) bool {
+		return errors.Is(err, errAnswered) || answeredUnseen(w, r, read, name, match, sight, err)
+	}
 	ask := func(target string) (answer proxyRead, answered bool) {
 		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
 		key := responseKey{client: client, path: target}
