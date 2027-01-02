@@ -62,7 +62,7 @@ var Reserve = routing.Declare(Operations, routing.Operation[ReserveInput, Reserv
 		Sight:  routing.SightOwn, OnRequestPool: true,
 		Scope: routing.ScopeSession, NoRequestKey: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
-		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.TheoremSession}},
+		Programs:   []routing.Program{routing.TheoremSession},
 		NoCommand:  "program-only:session-move",
 		Refusals: []apicode.Refusal{
 			valueInvalid, undeclaredKey,
@@ -99,7 +99,7 @@ var Record = routing.Declare(Operations, routing.Operation[RecordInput, RecordAn
 		Sight:  routing.SightOpenOnly, OnRequestPool: true,
 		Scope: routing.ScopeSession, NoRequestKey: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesSessionMoves},
-		Internal:   routing.InternalAddress{Programs: []routing.Program{routing.SessionWatch}},
+		Programs:   []routing.Program{routing.SessionWatch},
 		NoCommand:  "program-only:session-watch",
 		Refusals: []apicode.Refusal{
 			valueInvalid, undeclaredKey,
