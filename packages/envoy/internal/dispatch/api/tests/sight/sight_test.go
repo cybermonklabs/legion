@@ -444,6 +444,7 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
 	}
 	roster := row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest)
+	repositories := row(http.MethodGet, "/projects/{key}/repositories", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest)
 	rosterV1 := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
 		Caller: core.CallerRuleForTest{Kind: core.CallerExclusionRosterReaderForTest}, Sight: core.SightPathForTest})[0]
 	for _, rule := range []struct {
@@ -478,6 +479,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		{"an exclusion roster's service writes no roster", row(http.MethodPost, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
 			roster, "this route is not the read of a project's exclusion roster"},
 		{"an exclusion roster's service reads the roster at v2 alone", rosterV1, roster, "this route is not the read of a project's exclusion roster"},
+		{"a repositories reader reaches a project's repositories alone", row(http.MethodGet, "/projects/{key}/issues", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest),
+			repositories, "this route is not the read of a project's repositories"},
+		{"a repositories reader writes no repositories", row(http.MethodPost, "/projects/{key}/repositories", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest),
+			repositories, "this route is not the read of a project's repositories"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),
@@ -494,6 +499,36 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		}
 		if refused := usecases.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.keeps}); len(refused) != 0 {
 			t.Errorf("%s: the row that keeps it was refused %q", rule.name, refused)
+		}
+	}
+}
+
+// TestTheSightGatePassesAListedReaderAtTheReadOfRepositoriesAlone: the caller rule stands in front of the gate and refuses
+// most of these callers too, so a request cannot show that the gate asks by itself who reads, and which read it is.
+func TestTheSightGatePassesAListedReaderAtTheReadOfRepositoriesAlone(t *testing.T) {
+	t.Parallel()
+	const reader = "system:serviceaccount:cipher:cipherd"
+	server := &apiaccess.Server{Server: &core.Server{Deps: core.Deps{ProjectRepositoryReaders: []core.ServiceSubject{{Subject: reader}}}}}
+	service := func(subject, issuer string) model.Actor {
+		return model.Actor{Service: &subject, Credential: &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}}
+	}
+	for _, test := range []struct {
+		name   string
+		rule   core.CallerKindForTest
+		caller model.Actor
+		human  bool
+		passes bool
+	}{
+		{"the listed reader", core.CallerProjectRepositoryReaderForTest, service(reader, ""), false, true},
+		{"the listed reader at a read for other callers", core.CallerSignedInForTest, service(reader, ""), false, false},
+		{"an unlisted service", core.CallerProjectRepositoryReaderForTest, service("system:serviceaccount:cipher:other", ""), false, false},
+		{"the reader's subject from another issuer", core.CallerProjectRepositoryReaderForTest, service(reader, "elsewhere"), false, false},
+		{"a person", core.CallerProjectRepositoryReaderForTest, model.Actor{Kind: "user", ID: "bystander@example.org"}, true, false},
+	} {
+		route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/repositories",
+			Caller: core.CallerRuleForTest{Kind: test.rule}, Sight: core.SightPathForTest, Versions: core.OnlyV2ForTest})[0]
+		if passes := server.SightPassesUnread(route, "HIDDEN", test.caller, test.human, model.Viewer{AnyPrivate: true}, true); passes != test.passes {
+			t.Errorf("%s passes the gate of a project that they do not see: %t, want %t", test.name, passes, test.passes)
 		}
 	}
 }

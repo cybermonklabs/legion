@@ -30,8 +30,8 @@ import (
 )
 
 var (
-	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER)\b`)
-	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER)\b`)
+	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER|INNER)\b`)
+	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER|INNER)\b`)
 	rowID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|X-Dispatch-Snippet-Validity-Ms:\[\d+\]|127\.0\.0\.1:\d+`)
 	itsReadersPage  = regexp.MustCompile(`page_token=[\w-]+`)
@@ -364,15 +364,19 @@ var sendsARow, sendsNothing = []string{}, []string{}
 
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/internal/projects/{key}/repositories",
 	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",
 	"GET /api/v2/legion/admission-blocks",
 	"GET /api/v2/projects/{key}/exclusion-roster",
+	"GET /api/internal/projects/{key}/exclusion-roster",
 	"GET /api/v2/projects/{key}/issues: a later page by its page_token",
 	"GET /api/v2/projects/{key}/membership",
+	"GET /api/internal/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/privacy-state",
+	"GET /api/internal/projects/{key}/privacy",
 }
 
 func hiddenTargetTests() map[string][]func(*testing.T) {
