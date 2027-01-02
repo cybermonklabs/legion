@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -244,7 +244,7 @@ func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 func withoutGainedCICheck(node, approved *pmdoc.Node) *pmdoc.Node {
 	earlier, now := CheckAttributesOf(approved), CheckAttributesOf(node)
 	if _, keepsRun := pmdoc.CheckOf(node).Run(); keepsRun || earlier.Run == "" || CarriesCICheck(earlier) || !CarriesCICheck(now) ||
-		CICheckRule(now) != "" || introducesCIOK(now, "") || cichecks.IsWholeSuiteJob(now.CICheck) {
+		CICheckRule(now) != "" || introducesCIOK(now, "") || now.CICheck == contracts.CIJob {
 		return node
 	}
 	shown := *node
