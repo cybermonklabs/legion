@@ -69,7 +69,9 @@ type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
 
 type MergeBotStagingsV2ForTest = mergeBotStagingsV2
 
-var MergeBotTellBodyForTest = mergeBotTellBody
+func MergeBotTellBodyForTest(left mergebot.StagingLeft, mode string) (string, error) {
+	return mergeBotTellBody(left, mode, mergeBotTellProjectReaders)
+}
 
 var MergeGroupMembersForTest = mergeGroupMembers
 
