@@ -1,18 +1,13 @@
-import { type OwnerCase, OwnerCases } from "../owner-cases-contracts";
 import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "../scored-scenarios";
-import { FORWARD_WORLDS, ownerCasesInput, runFields } from "./run-fields";
+import { runFields } from "./run-fields";
 
 export {
   BATCH_SCENARIOS,
   type BatchScenario,
-  FORWARD_WORLDS,
   isBatchScenario,
-  RUN_CASES,
   type RunFields,
   runFields,
 } from "./run-fields";
-
-export const OWNER_CASES: readonly OwnerCase[] = OwnerCases.parse(ownerCasesInput);
 
 export function scoredRunScenario(name: string): ScoredScenario {
   const fields = runFields(name);
@@ -23,8 +18,7 @@ export function scoredRunScenario(name: string): ScoredScenario {
   return fields.scenario;
 }
 
-const USAGE =
-  "usage: run-names.ts fields <name> | scenario <name> | forward-world <scenario> <world>";
+const USAGE = "usage: run-names.ts fields <name> | scenario <name>";
 
 if (import.meta.main) {
   const [command, name, ...rest] = Bun.argv.slice(2);
@@ -40,11 +34,6 @@ if (import.meta.main) {
       console.error(`run-names.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
-  } else if (command === "forward-world" && name !== undefined && rest.length === 1) {
-    const active = Object.entries(FORWARD_WORLDS).some(
-      ([scenario, worlds]) => scenario === name && worlds.some((world) => world === rest[0])
-    );
-    if (!active) process.exit(1);
   } else {
     console.error(USAGE);
     process.exit(2);

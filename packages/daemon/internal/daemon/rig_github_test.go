@@ -311,17 +311,3 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 	}
 	return answer
 }
-
-func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pull := g.pulls[number]
-	pull.before, pull.head, pull.updatedAt = pull.head, push.Head, time.Now().UTC()
-	pull.conflicting = !mergeable
-	g.refs[pull.branch] = push.Head
-	if prior := g.refs[pull.base]; prior != push.Main {
-		g.parents[push.Main] = []string{prior}
-		g.refs[pull.base] = push.Main
-	}
-	g.parents[push.Head] = push.Parents
-}

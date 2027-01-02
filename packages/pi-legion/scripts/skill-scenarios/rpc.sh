@@ -2,13 +2,7 @@
 
 case ${BASH_SOURCE[0]} in */*) rpc_dir=${BASH_SOURCE[0]%/*} ;; *) rpc_dir=. ;; esac
 rpc_poll=10
-rpc_cwd=''
 rpc_session=''
-rpc_sessions=''
-rpc_reports_activity=1
-rpc_part_done=()
-rpc_notice_publish=()
-rpc_notice_pid=''
 rpc_wake=''
 rpc_answered=''
 rpc_ended=''
@@ -121,8 +115,6 @@ rpc_state() {
   printf '%s\n' "$answer"
 }
 
-rpc_ms='def ms: capture("^(?<s>[^.Z]+)(\\.(?<f>[0-9]+))?Z$") | ((.s + "Z") | fromdateiso8601) * 1000 + ((.f // "") + "000" | .[0:3] | tonumber);'
-
 rpc_turn() {
   rpc_records "$R/rpc-events.jsonl" latest required '
     [.[] | select((.got | type) == "object")] as $frames
@@ -152,33 +144,17 @@ rpc_snapshot() {
   read -r 'into[state]' 'into[ended]' 'into[started]' 'into[wake_ended]' 'into[continuation]' <<<"$value"
 }
 
-rpc_activity() {
-  rpc_records "$evidence/daemon.log" latest pending "$rpc_ms"'
-    [.[] | objects
-     | select(.path == "/legion/v1/claims/activity" and (.body | type) == "object" and (.at | ms) >= $after)] | last
-    | if . == null then "none"
-      else "\(.body.backgroundWork.running) \(.body.phase.nextReminderAt // "null") \((.body.backgroundWork.kinds // []) | join(", "))" end' \
-    --argjson after "$1"
-}
-
 rpc_settled() {
   local -A turn=()
-  local activity answer
+  local answer
   rpc_pending rpc_snapshot turn "$1" || return "$?"
   [ "${turn[state]}" = ended ] || return 1
   [ -z "${2:-}" ] || [ "${turn[ended]}" -lt "$2" ] || return 1
-  if [ -n "$rpc_controller_start" ]; then
-    rpc_pending rpc_woke || return "$?"
-    [ "${turn[wake_ended]}" = true ] || return 1
-  fi
+  rpc_pending rpc_woke || return "$?"
+  [ "${turn[wake_ended]}" = true ] || return 1
   answer=$(rpc_pending rpc_state) || return "$?"
   [ "$answer" = false ] || return 1
-  if [ "$rpc_reports_activity" = 0 ]; then
-    [ -z "${turn[continuation]}" ]
-    return
-  fi
-  activity=$(rpc_pending rpc_activity "${turn[started]}") || return "$?"
-  [[ $activity == "false null"* ]]
+  [ -z "${turn[continuation]}" ]
 }
 
 rpc_woke() {
@@ -243,7 +219,7 @@ rpc_start_controller() {
 rpc_answers() {
   local id=state-${EPOCHREALTIME/./}
   rpc_send "$(jq -cn --arg id "$id" '{type: "get_state", id: $id}')" || return 2
-  rpc_session=$(rpc_answer "$id" data.sessionId) || {
+  rpc_session=$(rpc_answer "$id" data.sessionId "$LEGION_PROOF_DEADLINE_MS") || {
     [ "$?" = 1 ] || return 2
     return 1
   }
@@ -306,103 +282,19 @@ rpc_wait() {
     else status=$?; fi
     case $status in 1 | 3) ;; *) return 2 ;; esac
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
-    rpc_notice_check
     rpc_until "$2" >/dev/null || return 1
     rpc_rest
   done
-}
-
-rpc_abort() {
-  rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')"
-}
-
-rpc_part_look() {
-  local status=0
-  rpc_part_mark=$("${rpc_part_done[@]}") || status=$?
-  case $status in
-  0 | 1) return "$status" ;;
-  *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
-  esac
-}
-
-rpc_part_end() {
-  printf '%s\n' "$rpc_part_mark" >"$R/part-end.json" || fail "could not write $R/part-end.json"
-  printf '%s %s\n' "$(rpc_now)" "$1" >"$R/part-ended.txt" || fail "could not write $R/part-ended.txt"
-}
-
-rpc_part() {
-  local rpc_part_mark='' marked=0 status
-  while :; do
-    if [ "$marked" = 0 ] && rpc_part_look; then
-      rpc_part_end 'each act of the case was made'
-      marked=1
-    fi
-    status=0
-    rpc_settled "$1" || status=$?
-    case $status in
-    0)
-      rpc_until "$2" >/dev/null || return 1
-      if [ "$marked" = 0 ]; then
-        if rpc_part_look; then
-          rpc_part_end 'each act of the case was made'
-        else
-          rpc_part_end 'the turn ended'
-        fi
-      fi
-      return 0
-      ;;
-    1)
-      if [ "$marked" = 1 ]; then
-        rpc_abort || return 2
-        rpc_wait "$1" "$2"
-        return "$?"
-      fi
-      ;;
-    3) ;;
-    *) return 2 ;;
-    esac
-    kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
-    rpc_notice_check
-    rpc_until "$2" >/dev/null || return 1
-    rpc_rest
-  done
-}
-
-rpc_notice_check() {
-  local status=0
-  [ -n "$rpc_notice_pid" ] || return 0
-  ! kill -0 "$rpc_notice_pid" 2>/dev/null || return 0
-  wait "$rpc_notice_pid" 2>/dev/null || status=$?
-  rpc_notice_pid=''
-  [ "$status" = 0 ] || fail "the owner's catch-up publisher exited $status; see $evidence/logs/notice.log"
-}
-
-rpc_reminders() {
-  find "${rpc_sessions:-$R/sessions}" -name '*.jsonl' -type f -exec cat {} + 2>/dev/null |
-    jq -R 'fromjson? | objects | select(.customType == "legion-phase-reminder")' | jq -s length
 }
 
 rpc_bound_reason() {
   local -A turn=()
-  local activity=none running at kinds answer status
+  local answer status
   rpc_pending rpc_snapshot turn "$1" || {
     [ "$?" = 3 ] || return 2
     echo "unfinished evidence in $R/rpc-events.jsonl"
     return 0
   }
-  if [ "$rpc_reports_activity" != 0 ] && [ "${turn[state]}" != none ]; then
-    activity=$(rpc_pending rpc_activity "${turn[started]}") || {
-      [ "$?" = 3 ] || return 2
-      if rpc_optional_absent "$evidence/daemon.log"; then
-        activity=none
-      else
-        status=$?
-        [ "$status" = 1 ] || return 2
-        echo "unfinished evidence in $evidence/daemon.log"
-        return 0
-      fi
-    }
-  fi
   if [ -n "${2:-}" ] && [ "${turn[state]}" = ended ] && [ "${turn[ended]}" -ge "$2" ]; then
     echo "the turn ended at or after the deadline"
     return 0
@@ -410,41 +302,25 @@ rpc_bound_reason() {
   if [ "${turn[state]}" = running ]; then echo "a turn running"; return 0; fi
   answer=$(rpc_pending rpc_state) || [ "$?" = 3 ] || return 2
   if [ "$answer" = true ]; then echo "a turn running"; return 0; fi
-  if [ -n "$rpc_controller_start" ]; then
-    if rpc_pending rpc_woke; then
-      if [ "${turn[wake_ended]}" != true ]; then
-        echo "no turn that opened on the card wake's message ended"
-        return 0
-      fi
-    else
-      status=$?
-      [ "$status" = 3 ] || return 2
-      echo "the card wake wrote no {\"woke\":1} line to $rpc_card_wakes"
+  if rpc_pending rpc_woke; then
+    if [ "${turn[wake_ended]}" != true ]; then
+      echo "no turn that opened on the card wake's message ended"
       return 0
     fi
-  fi
-  read -r running at kinds <<<"$activity"
-  if [ "$running" = true ]; then
-    echo "background work running: ${kinds:-of no kind it names}"
-    return 0
-  fi
-  if [ -n "${at:-}" ] && [ "$at" != null ]; then
-    echo "a reminder armed for $at, after $(rpc_reminders) reminders"
+  else
+    status=$?
+    [ "$status" = 3 ] || return 2
+    echo "the card wake wrote no {\"woke\":1} line to $rpc_card_wakes"
     return 0
   fi
   if [ "${turn[state]}" = none ] || [ "${turn[state]}" = before ]; then
     echo "no turn started"
     return 0
   fi
-  if [ "$rpc_reports_activity" = 0 ]; then
-    case ${turn[continuation]} in
-    willContinue) echo "Oh My Pi said it would continue after agent_end"; return 0 ;;
-    awaitingAsyncWork) echo "Oh My Pi was waiting for async work after agent_end"; return 0 ;;
-    esac
-  elif [ "$activity" = none ]; then
-    echo "no activity report of the session since its turn began"
-    return 0
-  fi
+  case ${turn[continuation]} in
+  willContinue) echo "Oh My Pi said it would continue after agent_end"; return 0 ;;
+  awaitingAsyncWork) echo "Oh My Pi was waiting for async work after agent_end"; return 0 ;;
+  esac
   if [ "$answer" = false ]; then
     echo "no look saw the session settle before the deadline"
   else
@@ -480,7 +356,6 @@ rpc_end() {
   stop_tree "$omp_pid" || true
   wait "$omp_pid" 2>/dev/null || status=$?
   omp_pid=''
-  [ -z "$rpc_notice_pid" ] || { stop_tree "$rpc_notice_pid" || true; wait "$rpc_notice_pid" 2>/dev/null || true; rpc_notice_pid=''; }
   [ -z "$rpc_wake" ] || { exec {rpc_wake}>&- && rpc_wake=''; }
   [ -z "$rpc_answered" ] || { exec {rpc_answered}>&- && rpc_answered=''; }
   [ -z "$rpc_ended" ] || { exec {rpc_ended}<&- && rpc_ended=''; }
@@ -511,15 +386,8 @@ rpc_network() {
 }
 
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched end_ms ended status launcher=()
+  local bound=$1 omp since launched end_ms ended status launcher=()
   local -x TZ=UTC
-  shift
-  while [ $# -gt 0 ] && [ "$1" != -- ]; do
-    starts+=("$1")
-    shift
-  done
-  [ $# = 0 ] || shift
-  thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   rpc_network
   : >"$R/rpc-events.jsonl"
@@ -534,41 +402,18 @@ launch_rpc() {
   exec {rpc_ended}<>"$R/rpc.ended"
   launched=$(rpc_now)
   launched=${launched#* }
-  if [ "$rpc_reports_activity" = 0 ]; then
-    # shellcheck disable=SC2034
-    rpc_controller_started_ms=$launched
-  fi
+  # shellcheck disable=SC2034
+  rpc_controller_started_ms=$launched
   start_process omp bash "$rpc_dir/launch-rpc.sh" \
-    "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" \
+    "$rpc_fd" "$rpc_wake" "$rpc_answered" "$rpc_ended" "$R" \
     "${#launcher[@]}" "${launcher[@]}" "$omp"
   exec {ended}<"$R/rpc.ended" {rpc_ended}>&-
   rpc_ended=$ended
   rpc_ready || exit 1
-  if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
-    start_process notice "${rpc_notice_publish[@]}"
-    rpc_notice_pid=$notice_pid
-  fi
-  if [ ${#starts[@]} = 0 ]; then
-    since=$(rpc_now)
-    end_ms=$((${since#* } + bound * 1000))
-    if [ "$rpc_reports_activity" = 0 ]; then
-      if [ -n "$rpc_controller_start" ]; then
-        rpc_start_controller "$rpc_controller_start" "$end_ms" || exit 1
-      fi
-      rpc_run_or_bound "$launched" "$end_ms" rpc_wait "$launched" "$end_ms" || return 0
-    elif [ ${#rpc_part_done[@]} -gt 0 ]; then
-      rpc_run_or_bound "$launched" '' rpc_part "$launched" "$end_ms" || return 0
-    else
-      rpc_run_or_bound "$launched" '' rpc_wait "$launched" "$end_ms" || return 0
-    fi
-  fi
-  for file in "${starts[@]}" "${thens[@]}"; do
-    since=$(rpc_now)
-    since=${since#* }
-    end_ms=$((since + bound * 1000))
-    rpc_run_or_bound "$since" '' rpc_prompt "$file" "$end_ms" || return 0
-    rpc_run_or_bound "$since" '' rpc_wait "$since" "$end_ms" || return 0
-  done
+  since=$(rpc_now)
+  end_ms=$((${since#* } + bound * 1000))
+  rpc_start_controller "$rpc_controller_start" "$end_ms" || exit 1
+  rpc_run_or_bound "$launched" "$end_ms" rpc_wait "$launched" "$end_ms" || return 0
   rpc_end "$end_ms" || {
     status=$?
     [ "$status" = 1 ] || return "$status"

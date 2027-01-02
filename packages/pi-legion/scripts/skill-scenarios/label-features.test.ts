@@ -13,11 +13,6 @@ import {
   subOwnerPlan,
   UNATTESTED_PLAN,
 } from "./label-features";
-import type { LabelFeatures } from "./label-features-contracts";
-import { ownerCasesSet } from "./owner-cases";
-import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
-import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
-import { RunRow } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("label-features");
 const HOST_TOOLS = {
@@ -260,62 +255,3 @@ for (const feature of [
     }
   });
 }
-
-function scoredFeatureRun(
-  label: LabelFeatures,
-  source: LabelFeatures,
-  arm: "h" | "e" = "h",
-  runs = fresh("runs")
-) {
-  const name = `owner-cases-infra5690-${arm}-claude-${arm === "h" ? "head" : "ctl-e"}-1`;
-  mkdirSync(path.join(runs, name));
-  const row = RunRow.parse({
-    ...OWNER_CASES_ROW_FIXTURE,
-    ...label,
-    sourceFeatures: source,
-    run: name,
-    label: arm === "h" ? "head" : "ctl-e",
-    case: `infra5690-${arm}-claude`,
-    pass: true,
-    clauses: [{ id: "read", clause: "read", pass: true, evidence: "planted", counts: {} }],
-    reach: [],
-    planned: 0,
-    declares: {
-      fileUnderRoleNameRefusal: false,
-      roleFileConversion: false,
-      filePreconditionRefusal: false,
-      fileVersionTokens: false,
-      uploadPrecondition: false,
-      approvalCarriesVersion: false,
-    },
-  });
-  writeFileSync(path.join(runs, name, "row.json"), JSON.stringify(row));
-  return runs;
-}
-
-test("a B3 set with roles present whose launch tells no role file is not run and its cell is UNKNOWN", () => {
-  const fixture = planted({ on: false, declaration: true, roles: false });
-  const label = readLabelFeatures(fixture.label, fixture.env);
-  const reason =
-    "roles present, but the owner's launch tells it no role of its workspace's role files";
-  expect(ownerCasesSet(label.features, "b3")).toMatchObject({
-    required: true,
-    outcome: "not run",
-    reason,
-  });
-  const runs = scoredFeatureRun(label, label);
-  expect(ownerCasesCells(runs).find((cell) => cell.cell === "set:b3")).toMatchObject({
-    verdict: "UNKNOWN",
-    count: 20,
-    scored: 0,
-    notRun: expect.stringContaining(reason),
-  });
-  const lines = ownerCasesArmLines(runs);
-  expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
-  expect(lines[0]).toContain(
-    "set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
-  );
-  expect(
-    lines.slice(1).filter((line) => line.includes("set b3") || line.includes("set split"))
-  ).toEqual([]);
-});

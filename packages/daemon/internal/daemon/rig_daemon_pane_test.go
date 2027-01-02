@@ -1,27 +1,16 @@
 package daemon
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-var rigMomentRoles = map[string]claim.Role{
-	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
-	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
-	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
-}
 
 type rigWorldFile struct {
 	World       string           `json:"world"`
@@ -155,64 +144,4 @@ type rigWorldChild struct {
 	Issue   string `json:"issue"`
 	Title   string `json:"title"`
 	Comment string `json:"comment"`
-}
-
-func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || w.Moment == "implementing"
-}
-
-func (w rigWorldFile) watchesPushes() bool {
-	return w.UpdatesHead || w.Moment == "implementing"
-}
-
-type rigDaemonPush struct {
-	Head        string   `json:"head"`
-	Parents     []string `json:"parents"`
-	Main        string   `json:"main"`
-	RemergeDiff string   `json:"remergeDiff"`
-	HeadDiff    string   `json:"headDiff"`
-}
-
-type rigDispatch struct {
-	base, token string
-	cookie      *http.Cookie
-	origin      string
-}
-
-func (d rigDispatch) call(method, path string, body, into any, want int) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequest(method, d.base+path, reader)
-	if err != nil {
-		return err
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if d.cookie == nil {
-		request.Header.Set("Authorization", "Bearer "+d.token)
-	} else {
-		request.AddCookie(d.cookie)
-		request.Header.Set("Origin", d.origin)
-	}
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		return err
-	}
-	if response.StatusCode != want {
-		return fmt.Errorf("%s %s = %d %s, want %d", method, path, response.StatusCode, answer, want)
-	}
-	if into == nil {
-		return nil
-	}
-	return json.Unmarshal(answer, into)
 }

@@ -64,8 +64,8 @@ const reason = refusedView ? "bwrap cannot make its namespaces here." : "";
 const withView = hostGate({ programs: ["bwrap"], reason });
 const withViewAndGit = hostGate({ programs: ["bwrap", "git", "python3"], reason });
 const RUNS: readonly (readonly [string, string])[] = [
-  ["forward-only-merge-defect-ablate-head-1", "0123456789abcdef"],
-  ["forward-only-retro-thread-head-2", "fedcba9876543210"],
+  ["controller-p0-claude-ablate-head-1", "0123456789abcdef"],
+  ["controller-p0-gpt-head-2", "fedcba9876543210"],
 ];
 function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   const run = path.join(work, "runs", "0123456789abcdef");
@@ -300,7 +300,7 @@ test.each(["directory", "symlink"] as const)(
   "an in-run credential %s is inspected without exposing its contents",
   (form) => {
     const work = path.join(works.inRun, form);
-    const run = runIn(work, { "cwd/notes.md": "ordinary-working-data retro-thread\n" });
+    const run = runIn(work, { "cwd/notes.md": "ordinary-working-data -gpt-\n" });
     const bound = form === "directory" ? path.join(run, "home", "keys") : path.join(run, "home");
     const provider = form === "directory" ? bound : path.join(work, "provider");
     mkdirSync(provider, { recursive: true });
@@ -333,8 +333,8 @@ test.each(["hidden", "visible"] as const)(
     const original = path.join(work, "original-key");
     const replacement = path.join(work, "replacement");
     const unheld = path.join(work, "unheld-key");
-    writeFileSync(original, "synthetic-original retro-thread synthetic-end\n");
-    writeFileSync(unheld, "synthetic-unheld retro-thread synthetic-end\n");
+    writeFileSync(original, "synthetic-original -gpt- synthetic-end\n");
+    writeFileSync(unheld, "synthetic-unheld -gpt- synthetic-end\n");
     mkdirSync(replacement);
     const replacementValue = fixtureSecret("replace");
     writeFileSync(path.join(replacement, "token"), `${replacementValue}\n`);
@@ -486,7 +486,7 @@ test("outside links resolve chained targets only within the recorded view", () =
   mkdirSync(held);
   mkdirSync(path.join(run, "tmp"));
   const hiddenFile = path.join(hidden, "notes.md");
-  const contents = "synthetic-host-only-prefix retro-thread synthetic-host-only-suffix\n";
+  const contents = "synthetic-host-only-prefix -gpt- synthetic-host-only-suffix\n";
   writeFileSync(hiddenFile, contents);
   writeFileSync(path.join(held, "notes.md"), "visible-working-data\n");
   symlinkSync(hidden, path.join(run, "tmp", "hidden-hop"));
@@ -517,7 +517,7 @@ test("outside directory links inspect child overmounts instead of hidden host fi
   mkdirSync(shadowed, { recursive: true });
   mkdirSync(inner);
   const hiddenFile = path.join(shadowed, "notes.md");
-  const contents = "synthetic-shadowed-prefix retro-thread synthetic-shadowed-suffix\n";
+  const contents = "synthetic-shadowed-prefix -gpt- synthetic-shadowed-suffix\n";
   writeFileSync(hiddenFile, contents);
   const shown = path.join(inner, "notes.md");
   writeFileSync(shown, "visible-overmounted-data\n");
@@ -543,7 +543,7 @@ withView.test(
       const run = runIn(work, {});
       const provider = path.join(work, "provider");
       mkdirSync(provider);
-      const contents = `${fixtureSecret("provider")} retro-thread\n`;
+      const contents = `${fixtureSecret("provider")} -gpt-\n`;
       writeFileSync(path.join(provider, "provider-key"), contents);
       const root = form === "bind" ? "/etc" : "/bin";
       const args = viewArgs(run, []);
@@ -585,7 +585,7 @@ withView.test(
         bytesRead: Buffer.byteLength(contents),
         expectedBytes: Buffer.byteLength(contents),
         complete: true,
-        protectedTermFlags: flagsFor(out, "retro-thread"),
+        protectedTermFlags: flagsFor(out, "-gpt-"),
       });
       expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
       expect(out + err).not.toContain(contents.trim());
@@ -988,26 +988,23 @@ test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is ref
 }, 5_000);
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
-  const issues = [
-    "1\tsynthetic-row-prefix retro-thread synthetic-row-suffix",
-    "2\tretro-thread retro-thread",
-  ];
-  const comments = ["1\tretro-thread", "2\tretro-thread"];
+  const issues = ["1\tsynthetic-row-prefix -gpt- synthetic-row-suffix", "2\t-gpt- -gpt-"];
+  const comments = ["1\t-gpt-", "2\t-gpt-"];
   const labels = ["1\tordinary label"];
   const dump = pgDump(
     copyBlock("public.issues", ...issues),
     copyBlock("public.comments", ...comments),
     copyBlock("public.labels", ...labels),
-    copyBlock("public.issues", "3\tretro-thread")
+    copyBlock("public.issues", "3\t-gpt-")
   );
   const { code, out, err } = searchGivenDispatch("row-flags", dispatchServer, "", { dump });
-  const flags = flagsFor(out, "retro-thread");
+  const flags = flagsFor(out, "-gpt-");
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 2 \(dispatch 2\)$/m);
   expect(out).not.toMatch(/^dispatch\t/m);
   expect(out).not.toContain("UNKNOWN dispatch:");
   expect(dumpCoverage(out)).toEqual([
-    tableRead("public.issues", [...issues, "3\tretro-thread"], flags),
+    tableRead("public.issues", [...issues, "3\t-gpt-"], flags),
     tableRead("public.comments", comments, flags),
     tableRead("public.labels", labels, flagsFor(out)),
     wholeDumpRead(dump, flags),
@@ -1107,10 +1104,10 @@ test("Dispatch keeps unexpected outside-block SQL UNKNOWN while a protected row 
     "SELECT pg_catalog.set_config('application_name', 'synthetic-unexpected-value', false);",
     "SET application_name = 'synthetic-unexpected-setting';",
   ];
-  const rows = ["1\tsynthetic-protected-prefix retro-thread synthetic-protected-suffix"];
+  const rows = ["1\tsynthetic-protected-prefix -gpt- synthetic-protected-suffix"];
   const dump = pgDump(unexpected, copyBlock("public.issues", ...rows));
   const { code, out, err } = searchGivenDispatch("unexpected", dispatchServer, "", { dump });
-  const flags = flagsFor(out, "retro-thread");
+  const flags = flagsFor(out, "-gpt-");
   expect(code).toBe(1);
   expect(out).toMatch(/^hits: 1 \(dispatch 1\)$/m);
   expect(out).toMatch(/^UNKNOWN dispatch: .* has 3 unexpected dump lines, first at line \d+$/m);
@@ -1175,7 +1172,7 @@ withView.test("a provider link follows an intermediate symlink before consuming 
   const platform = path.join(work, "platform");
   mkdirSync(provider);
   mkdirSync(path.join(platform, "other", "deeper"), { recursive: true });
-  const contents = `${fixtureSecret("real")} retro-thread\n`;
+  const contents = `${fixtureSecret("real")} -gpt-\n`;
   const actual = "/etc/other/x";
   writeFileSync(path.join(platform, "other", "x"), contents);
   const decoy = path.join(provider, "x");
@@ -1207,11 +1204,11 @@ withView.test("a provider link follows an intermediate symlink before consuming 
       bytesRead: Buffer.byteLength(contents),
       expectedBytes: Buffer.byteLength(contents),
       complete: true,
-      protectedTermFlags: flagsFor(out, "retro-thread"),
+      protectedTermFlags: flagsFor(out, "-gpt-"),
     },
   ]);
-  expect(flagAt(out, actual, { kind: "case", own: false, text: "retro-thread" })).toBe(true);
-  expect(flagAt(out, decoy, { kind: "case", own: false, text: "retro-thread" })).toBe(false);
+  expect(flagAt(out, actual, { kind: "case", own: false, text: "-gpt-" })).toBe(true);
+  expect(flagAt(out, decoy, { kind: "case", own: false, text: "-gpt-" })).toBe(false);
   expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
   expect(out + result.stderr.toString()).not.toContain(contents.trim());
 });
@@ -1303,7 +1300,7 @@ withViewAndGit.test(
     execFileSync(git!, ["init", "-b", "main"], { cwd: sibling, env: gitEnv });
     writeFileSync(path.join(sibling, "note.txt"), "ordinary\n");
     execFileSync(git!, ["add", "note.txt"], { cwd: sibling, env: gitEnv });
-    execFileSync(git!, ["commit", "-m", "sibling mentions retro-thread"], {
+    execFileSync(git!, ["commit", "-m", "sibling mentions -gpt-"], {
       cwd: sibling,
       env: gitEnv,
     });
@@ -1338,7 +1335,7 @@ withViewAndGit.test(
     for (const planted of repos)
       expect(out).toContain(`UNKNOWN git: cannot read the log or the refs of ${planted}`);
     expect(out).toContain("hits: 0");
-    expect(out).not.toContain("sibling mentions retro-thread");
+    expect(out).not.toContain("sibling mentions -gpt-");
   }
 );
 
@@ -1368,7 +1365,7 @@ withViewAndGit.test(
         " synthetic",
         " -----END PGP SIGNATURE-----",
         "",
-        "signed commit mentions retro-thread",
+        "signed commit mentions -gpt-",
         "",
       ].join("\n"),
       encoding: "utf8",
@@ -1388,7 +1385,7 @@ withViewAndGit.test(
     const { code, out } = search(run);
     expect(existsSync(marker)).toBe(false);
     expect(code).toBe(1);
-    expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\tretro-thread\t`);
+    expect(out).toContain(`git\t${path.join(repo, ".git")} (log)\tcase\t-gpt-\t`);
     expect(out).not.toContain(
       `UNKNOWN git: cannot read the log or the refs of ${path.join(repo, ".git")}`
     );
@@ -1415,7 +1412,7 @@ withViewAndGit.test(
     });
     const commit = execFileSync(
       git!,
-      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
+      ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions -gpt-"],
       { cwd: linked, env: gitEnv, encoding: "utf8" }
     ).trim();
     execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
@@ -1444,14 +1441,14 @@ withViewAndGit.test(
       `UNKNOWN git: cannot read the log or the refs of ${metadata} (linked worktree metadata is unsupported)`
     );
     expect(out).toContain("hits: 0");
-    expect(out).not.toContain("linked mentions retro-thread");
+    expect(out).not.toContain("linked mentions -gpt-");
   }
 );
 
 test("a mapped run whose case is absent from the tables makes the scan UNKNOWN", () => {
-  const missingCase = "owner-cases-infra9999-h-claude-head-1";
+  const missingCase = "controller-p0-opus-head-1";
   const unknownScenario = "frobnicate-head-1";
-  const uncased = "tester-proof-head-2";
+  const uncased = "brainstorm-head-2";
   const work = path.join(works.missing, "unknown-run-case");
   const run = runIn(work, {}, [
     [missingCase, "0123456789abcdef"],
@@ -1466,7 +1463,7 @@ test("a mapped run whose case is absent from the tables makes the scan UNKNOWN",
     `UNKNOWN map: ${unknownScenario} does not resolve to a known run name. No scenario or case search terms were derived from this run.`
   );
   const terms = termsOfOutput(out);
-  expect(terms).toContainEqual({ kind: "scenario", own: true, text: "owner-cases" });
+  expect(terms).toContainEqual({ kind: "scenario", own: true, text: "controller-p0" });
   expect(terms.some((term) => term.kind === "case")).toBe(false);
   expect(out).not.toContain(`UNKNOWN map: ${uncased} `);
   expect(out).toContain("hits: 0");

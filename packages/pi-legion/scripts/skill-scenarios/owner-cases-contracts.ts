@@ -6,6 +6,7 @@ import { absolutePath, commitId, issueKey, nonEmpty, taskId } from "./record-val
 import {
   OWNER_CASES_ARMS,
   OWNER_CASES_SETS,
+  OWNER_WALK_KINDS,
   type OwnerCasesSet,
   ownerCaseName,
 } from "./run-name-parts";
@@ -15,7 +16,6 @@ import {
   family,
   httpStatus,
   instant,
-  OWNER_WALK_KINDS,
   ParserBuilt,
   PlanCheckAnswer,
   PlanRequest,

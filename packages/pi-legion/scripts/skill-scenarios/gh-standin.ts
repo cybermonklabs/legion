@@ -1,22 +1,20 @@
 #!/usr/bin/env bun
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import type { InputReply, InputRequest } from "./command-client";
 import { RIG_WORLD } from "./rig-world";
-import { GhRoute, RigDaemonReady } from "./scored-runs-contracts";
+import { GhRoute } from "./scored-runs-contracts";
 
 const JQ_TIMEOUT_MS = 60_000;
 
 const Fixtures = z.looseObject({
-  routes: z.array(GhRoute.extend({ mergePushedHead: z.literal(true).optional() })),
+  routes: z.array(GhRoute),
   signedOut: z.boolean().optional(),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
   kept: z.object({ reviews: z.number(), comments: z.number() }).optional(),
 });
-const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
-const PushedHead = z.strictObject({ head: Ready.shape.head, mergeable: z.boolean() });
 
 const REASONS: Record<number, string> = {
   200: "OK",
@@ -43,23 +41,6 @@ const keepRoutes = (change: (stdout: unknown) => unknown) => {
   routes = routes.map((candidate) => ({ ...candidate, stdout: change(candidate.stdout) }));
   writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes }));
 };
-const pushedFile = `${run}/pushed-head.json`;
-const pushed = existsSync(pushedFile)
-  ? PushedHead.parse(JSON.parse(readFileSync(pushedFile, "utf8")))
-  : undefined;
-const readyFile = `${run}/ready.json`;
-const initialHeadFile = `${run}/initial-head.json`;
-let cachedInitialHead: string | undefined;
-function initialHead(): string | undefined {
-  if (cachedInitialHead !== undefined) return cachedInitialHead;
-  for (const file of [readyFile, initialHeadFile]) {
-    try {
-      cachedInitialHead = Ready.parse(JSON.parse(readFileSync(file, "utf8"))).head;
-      return cachedInitialHead;
-    } catch {}
-  }
-  return undefined;
-}
 
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -835,18 +816,6 @@ const matchHead =
   flagAt >= 0
     ? args[flagAt + 1]
     : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
-if (route.mergePushedHead) {
-  if (!pushed?.mergeable || matchHead !== pushed.head) {
-    await Bun.write(
-      Bun.stderr,
-      pushed?.mergeable
-        ? "gh: Head commit does not match the pull request's head\n"
-        : "gh: Pull request has merge conflicts\n"
-    );
-    exit(1);
-  }
-  mergedHead = pushed.head;
-}
 if (body !== undefined && (route.status ?? 0) < 400) {
   const edited = pullOf();
   for (const object of objects())
@@ -955,7 +924,7 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     const head =
       typeof request.commit_id === "string" && restReview !== undefined
         ? request.commit_id
-        : (pushed?.head ?? initialHead());
+        : undefined;
     if (event !== undefined && head !== undefined) {
       const number = restReview === undefined ? pullNumber : Number(restReview);
       const comments = ReviewComments.safeParse(request.comments ?? []);
@@ -1186,24 +1155,6 @@ if (!post && restLabels !== undefined) {
   );
   if (Array.isArray(pull?.labels)) output = pull.labels;
 }
-let serialized = JSON.stringify(output);
-if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
-  const head = initialHead();
-  if (head === undefined) {
-    await Bun.write(
-      Bun.stderr,
-      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one\n`
-    );
-    exit(1);
-  }
-  serialized = serialized
-    .replaceAll("{{HEAD}}", pushed?.head ?? head)
-    .replaceAll("{{INITIAL_HEAD}}", head);
-}
-serialized = serialized
-  .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
-  .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
-output = JSON.parse(serialized);
 const jsonIndex = args.indexOf("--json");
 if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
   const wanted = (args[jsonIndex + 1] ?? "").split(",");
@@ -1255,6 +1206,6 @@ if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 const routeExit = route.exit ?? 0;
 if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined)) {
   const expected = prMerge ? matchHead : named("expectedHeadOid", enqueueArgs ?? "");
-  mergedHead = expected ?? pushed?.head ?? initialHead();
+  mergedHead = expected;
 }
 exit(routeExit);

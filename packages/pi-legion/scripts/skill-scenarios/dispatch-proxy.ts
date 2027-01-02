@@ -3,15 +3,6 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type * as TypeScript from "typescript";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
-import { ClassificationFixture, matchesClassification } from "./forward-classification";
-import {
-  mapRecordedKeys,
-  oldPlansRoute,
-  plansRoute,
-  type RecordedPlansFiles,
-  readRecordedPlans,
-  recordedPlansPage,
-} from "./recorded-plans";
 import {
   ambiguousJsonMemberNames,
   type DispatchProxyLine,
@@ -20,7 +11,7 @@ import {
 } from "./scored-runs-contracts";
 
 const USAGE =
-  "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log> | --forward-merge <fixture> <read log>]";
+  "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--writes <token file> <writes log>]";
 
 function refuse(message: string): never {
   console.error(`dispatch-proxy: ${message}`);
@@ -29,26 +20,9 @@ function refuse(message: string): never {
 
 const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
 if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
-if (
-  rest.length !== 0 &&
-  (rest.length !== 3 || !["--plans", "--writes", "--forward-merge"].includes(rest[0] ?? ""))
-)
-  refuse(USAGE);
+if (rest.length !== 0 && (rest.length !== 3 || rest[0] !== "--writes")) refuse(USAGE);
 const upstream = upstreamArg.replace(/\/+$/, "");
 if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
-
-const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
-
-function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string {
-  return raw.replace(STRING_TOKEN, (token) => {
-    const text: unknown = JSON.parse(token);
-    if (typeof text !== "string") return token;
-    const mapped = mapRecordedKeys(text, keyMap);
-    return mapped === text ? token : JSON.stringify(mapped);
-  });
-}
-
-const plans = rest[0] === "--plans" ? recordedPlans(rest[1] ?? "", rest[2] ?? "") : undefined;
 
 async function writeLog(tokenFile: string, file: string) {
   if (file === logFile || file === tokenFile) refuse("the writes log must be a separate file");
@@ -59,32 +33,6 @@ async function writeLog(tokenFile: string, file: string) {
 }
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
-
-const classification =
-  rest[0] === "--forward-merge"
-    ? ClassificationFixture.parse(JSON.parse(await readFile(rest[1] ?? "", "utf8")))
-    : undefined;
-const classificationLog = rest[0] === "--forward-merge" ? rest[2] : undefined;
-if (classification !== undefined && classificationLog !== undefined)
-  await writeFile(classificationLog, "", { mode: 0o600, flag: "wx" });
-
-function recordedPlans(answerFile: string, project: string): (asked: URL) => string | undefined {
-  let recording: RecordedPlansFiles;
-  try {
-    recording = readRecordedPlans(answerFile, project);
-  } catch (error) {
-    refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const { raw, source, held } = recording;
-  const encoded = encodeURIComponent(project);
-  const old = mapKeys(raw.toString("utf8"), source.keyMap);
-  return ({ pathname, searchParams }) => {
-    if (pathname === oldPlansRoute(encoded)) return old;
-    if (pathname !== plansRoute(encoded)) return undefined;
-    const page = recordedPlansPage(held.answer, searchParams);
-    return page && mapKeys(JSON.stringify(page), source.keyMap);
-  };
-}
 
 const HOP_HEADERS = [
   "connection",
@@ -374,19 +322,7 @@ const server = Bun.serve({
       request.method === "GET" || request.method === "HEAD"
         ? undefined
         : await request.arrayBuffer();
-    const recorded = request.method === "GET" ? plans?.(url) : undefined;
-    const classified =
-      request.method === "GET" &&
-      classification !== undefined &&
-      matchesClassification(url, classification.range)
-        ? classification.reply
-        : undefined;
-    const response =
-      classified !== undefined
-        ? Response.json(classified.body, { status: classified.status })
-        : recorded === undefined
-          ? await forward(request, url, body)
-          : new Response(recorded, { headers: { "Content-Type": "application/json" } });
+    const response = await forward(request, url, body);
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,
@@ -394,8 +330,6 @@ const server = Bun.serve({
       query: url.search.replace(/^\?/, ""),
       status: response.status,
     };
-    if (classified !== undefined && classificationLog !== undefined)
-      await appendFile(classificationLog, `${JSON.stringify({ ...line, reply: classified })}\n`);
     if (writes !== undefined && (body !== undefined || request.headers.has("cookie"))) {
       const credentials = requestCredential(request, writes.token);
       const { redact, hasCookie } = credentials;

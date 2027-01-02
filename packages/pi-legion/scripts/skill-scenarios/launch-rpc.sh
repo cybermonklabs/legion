@@ -3,21 +3,21 @@ if [[ $1 != clean ]]; then
   exec env -i "$BASH" "${BASH_SOURCE[0]}" clean "$@"
 fi
 shift
-rpc_fd=$1 rpc_wake=$2 rpc_answered=$3 rpc_ended=$4 R=$5 cwd=$6 sessions=$7 n=$8
-shift 8
+rpc_fd=$1 rpc_wake=$2 rpc_answered=$3 rpc_ended=$4 R=$5 n=$6
+shift 6
 launcher=("${@:1:n}")
 shift "$n"
 omp=$1
 shift
 exec {rpc_fd}>&- {rpc_wake}>&- {rpc_answered}>&-
-cd -- "$cwd" || exit
+cd -- "$R/cwd" || exit
 export -n PWD OLDPWD
 mapfile -t vars <"$R/pane.env"
 for var in "${vars[@]}"; do export "$var"; done
 set -o pipefail
 {
   exec env -u SHLVL "${launcher[@]}" "$omp" --model @default --mode rpc --append-system-prompt "$R/system-prompt.md" \
-    --session-dir "$sessions" "$@"
+    --session-dir "$R/sessions" "$@"
 } <"$R/rpc.in" 2>>"$R/omp-stderr.txt" 3<"$R/rpc-view" \
   4< <(for var in "${vars[@]}"; do [ -z "$var" ] || [ "${var%%=*}" = SHLVL ] || printf '%s\0' --setenv "${var%%=*}" "${var#*=}"; done) {rpc_ended}>&- |
   {
@@ -29,7 +29,6 @@ set -o pipefail
       printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "$s" "$u" "$s${u:0:3}" "$frame"
       case $frame in
       *'"type":"agent_end"'* | *'"type":"session_settled"'*) printf . >&3 ;;
-      *'"type":"message_end"'*'"handOver":"startup"'*) printf . >&3 ;;
       *'"type":"response"'*) printf . >&4 ;;
       esac
     done

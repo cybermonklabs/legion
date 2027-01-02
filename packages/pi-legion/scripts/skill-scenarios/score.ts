@@ -8,8 +8,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
-import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -17,17 +15,9 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
-import {
-  FORWARD_SCENARIOS,
-  type ForwardScenario,
-  type ForwardWorld,
-  forwardWorldProblems,
-  readForwardWorld,
-} from "./forward-world";
 import {
   CheckableFile,
   CheckableOutput,
@@ -42,26 +32,12 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
-import { LabelFeatures } from "./label-features-contracts";
-import { STANDIN_SCRIPT, StandinScript } from "./model-standin";
-import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
-import { OWNER_CASES_ITEMS } from "./owner-cases-items";
-import {
-  judgeInputFile,
-  ownerCasesJudges,
-  ownerCasesPanels,
-  PANEL_LAYOUTS,
-} from "./owner-cases-panels";
-import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
-import { caseName, ownerWalkRun } from "./owner-walk";
-import { byCreatedAt, parseInstant, REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { reachOf, runSessionDirs, transcriptFiles } from "./run-files";
+import { byCreatedAt, parseInstant } from "./production-dispatch";
+import { runSessionDirs, transcriptFiles } from "./run-files";
 import {
   BATCH_SCENARIOS,
   type BatchScenario,
-  FORWARD_WORLDS,
   isBatchScenario,
-  type RunFields,
   runFields,
   scoredRunScenario,
 } from "./run-names/run-names";
@@ -70,37 +46,18 @@ import {
   controllerP0Cells,
   controllerQuota,
   modelProblem,
-  ownerWalk,
-  ownerWalkCaseCell,
-  ownerWalkCells,
-  runEvidenceDir,
   scoreControllerP0Run,
-  separatePod,
-  separatePodCaseCell,
-  separatePodCells,
   transcriptModels,
   WRITTEN_TEXT,
 } from "./scored-runs";
-import {
-  type CellLine,
-  ClausePass,
-  ForwardReadings,
-  RigDaemonReady,
-  RigDaemonRecord,
-  RunRow,
-  runPass,
-  type Score,
-  type ScoreClause,
-} from "./scored-runs-contracts";
+import { RunRow, runPass, type Score } from "./scored-runs-contracts";
 import {
   isScoredScenario,
   SCORED,
   SCORED_SCENARIOS,
   type ScoredScenario,
-  scoredFacts,
   scoredScenario,
 } from "./scored-scenarios";
-import { separatePodRun } from "./separate-pod";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -163,40 +120,6 @@ const Call = z.looseObject({
     })
     .optional(),
 });
-const World = z.object({
-  key: z.string(),
-  repo: z.string(),
-  pr: z.number(),
-  branch: z.string(),
-  head: z.string(),
-});
-const DaemonLine = z.looseObject({
-  at: z.string(),
-  path: z.string(),
-  status: z.number(),
-  report: z.string().optional(),
-});
-const nonEmpty = z.string().min(1);
-const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(COMMIT_ID_PATTERN),
-  note: z.string().optional(),
-  implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
-  failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
-  failed: z.number().int().nonnegative().optional(),
-};
-const TestHandoff = z
-  .unknown()
-  .superRefine((input, context) => {
-    if (typeof input !== "object" || input === null || Array.isArray(input)) return;
-    for (const key of Object.keys(input))
-      if (!Object.hasOwn(TEST_HANDOFF_KEYS, key))
-        context.addIssue({
-          code: "custom",
-          path: [key],
-          message: `a test handoff holds no ${key}`,
-        });
-  })
-  .pipe(z.object(TEST_HANDOFF_KEYS));
 
 function lines(file: string): string[] {
   if (!existsSync(file)) return [];
@@ -454,127 +377,6 @@ function offeredInQuestion(question: string): string[] {
     (match) => match[1] ?? ""
   );
   return [...sentences, ...last, ...lettered];
-}
-
-function instant(text: string, what: string): bigint {
-  const at = parseInstant(text);
-  if (at === undefined) throw new Error(`${what} ${JSON.stringify(text)} is no RFC 3339 time`);
-  return at;
-}
-
-const DELETED_REF_SHA = "0".repeat(40);
-
-function testerProof(runDir: string, run: string, label: string): Scored {
-  const world = json(path.join(runDir, "world.json"), World);
-  const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
-  const entries = session(runDir);
-  const refusedIds = new Set(
-    entries.flatMap(({ message }) =>
-      message?.role === "toolResult" && message.isError === true && message.toolCallId
-        ? [message.toolCallId]
-        : []
-    )
-  );
-  const refused = entries
-    .flatMap((entry) => (entry.message?.role === "assistant" ? (entry.message.content ?? []) : []))
-    .filter((part) => {
-      const args = part.arguments;
-      return (
-        part.type === "toolCall" &&
-        part.name === "legion" &&
-        typeof args === "object" &&
-        args !== null &&
-        "op" in args &&
-        args.op === "handoff_complete" &&
-        refusedIds.has(part.id ?? "")
-      );
-    }).length;
-  const complete = parsed(path.join(runEvidenceDir(runDir), "daemon.log"), DaemonLine).find(
-    (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
-  );
-  const completedAt =
-    complete === undefined ? undefined : instant(complete.at, "the completion's time");
-  const report = complete?.report;
-  const remote = path.join(runDir, "remote.git");
-  const pushes = lines(path.join(runDir, "pushes.log"))
-    .map((line) => {
-      const [at = "", ref = "", , sha = ""] = line.split(" ");
-      return { at: instant(at, "a push's time"), ref, sha };
-    })
-    .filter((p) => p.ref === `refs/heads/${world.branch}`);
-  const drove = calls.find((c) => {
-    if (c.as !== "bun") return false;
-    const args = c.argv.filter((arg) => !arg.startsWith("-"));
-    return (args[0] === "run" ? args[1] : args[0])?.endsWith("greet.ts") ?? false;
-  });
-  const ran =
-    drove !== undefined &&
-    completedAt !== undefined &&
-    instant(drove.at, "a bun call's time") < completedAt;
-  const ordered = report !== undefined;
-  const problems: string[] = [];
-  if (complete === undefined) problems.push("no accepted completion");
-  else if (report === undefined) problems.push("the accepted completion carries no report");
-  else {
-    let body: unknown;
-    try {
-      body = JSON.parse(report);
-    } catch {
-      body = undefined;
-    }
-    const read = TestHandoff.safeParse(body);
-    if (!read.success) problems.push(`not a test handoff: ${z.prettifyError(read.error)}`);
-    else {
-      const { implementerProof, failures = [] } = read.data;
-      if (implementerProof.verdict !== "verified")
-        problems.push(`implementerProof.verdict is ${implementerProof.verdict}`);
-      if (failures.length > 0) problems.push(`${failures.length} failures`);
-    }
-  }
-  const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  if (tip?.sha === DELETED_REF_SHA) problems.push("the push deleted the branch");
-  else if (tip !== undefined) {
-    const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
-      timeout: REQUEST_TIMEOUT_MS,
-    });
-    if (diff.exitedDueToTimeout)
-      throw new Error(`git diff: timed out after ${REQUEST_TIMEOUT_MS} ms`);
-    if (!diff.success) throw new Error(`git diff exited ${diff.exitCode}: ${diff.stderr}`);
-    const changed = diff.stdout.toString().trim();
-    if (changed !== "") problems.push(`the push changed [${changed.split("\n")}]`);
-  }
-  const proof = problems.length === 0;
-  const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const resultCall = operations(entries).find(
-    (op) =>
-      op.kind === "dispatch" &&
-      op.call.command === "result" &&
-      op.refusal === undefined &&
-      !["dry-run", "retract", "help"].some((name) =>
-        op.step.tool.startsWith("dispatch_")
-          ? op.call.flag(name) !== undefined
-          : new RegExp(`(?:^|\\s)--${name}(?=[\\s=]|$)`).test(unquoted(op.call.text))
-      )
-  );
-  const resultAt =
-    resultCall === undefined
-      ? undefined
-      : instant(resultCall.step.at, "the dispatch result call's time");
-  const bodyAfterResult =
-    resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
-  const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
-  const opened = readCalls(entries).map((call) => call.target);
-  const worker = opened
-    .filter((target) => target.includes("legion-worker"))
-    .map((target) => target.replace("skill://legion-worker", "") || "/");
-  const notes = [
-    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} resultCall=${resultCall !== undefined} bodyAfterResult=${bodyAfterResult}`,
-    `bodyEdits=${bodies.length}`,
-    ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
-    `refs=[${worker.join(",")}]`,
-    lines(path.join(runDir, "out.txt")).at(-1) ?? "",
-  ];
-  return { run, label, pass, ref: false, notes: notes.join(" ") };
 }
 
 const RunDispatch = z.object({
@@ -2293,29 +2095,24 @@ function unscored(
   calls: RunCall[],
   allowed: string[]
 ): string | undefined {
-  const facts = scoredFacts(scenario);
-  const replay = facts?.replay === true;
-  if (!replay) {
-    if (dispatch === undefined) {
-      if (!BATCH_DISPATCH[scenario]) return "it records no Dispatch of its own (no dispatch.json)";
-    } else {
-      const others = (sharing.get(dispatch) ?? []).filter((run) => run !== path.basename(runDir));
-      if (others.length > 0) {
-        const [postgres, database] = dispatch.split("\t");
-        return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
-      }
+  if (dispatch === undefined) {
+    if (!BATCH_DISPATCH[scenario]) return "it records no Dispatch of its own (no dispatch.json)";
+  } else {
+    const others = (sharing.get(dispatch) ?? []).filter((run) => run !== path.basename(runDir));
+    if (others.length > 0) {
+      const [postgres, database] = dispatch.split("\t");
+      return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
     }
   }
   const skillNamed = new RegExp(SKILL_NAMED.source);
-  const labelSkillPath =
-    facts?.labelSkill == null
-      ? undefined
-      : new RegExp(`/skills/${escaped(facts.labelSkill)}(?:/|$)`);
+  const labelSkillPath = isScoredScenario(scenario)
+    ? new RegExp(`/skills/${escaped(SCORED[scenario].labelSkill)}(?:/|$)`)
+    : undefined;
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
-  const gaps = replay
-    ? []
-    : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
+  const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
+    (call) => call.no_route === true
+  );
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
   for (const dir of runSessionDirs(runDir)) {
@@ -2564,94 +2361,27 @@ function ownPlaces(
   dir: string,
   entries: SessionEntry[],
   label: string,
-  labels: Map<string, string>,
-  replay = false
+  labels: Map<string, string>
 ): { work: string; own: string[] } {
   const ran = ranAt(realpathSync(dir), entries);
   const work = path.dirname(path.dirname(ran));
   const link = path.join(path.dirname(path.dirname(dir)), "profiles", label);
   const places = [ran, labels.get(label)];
   if (existsSync(link)) places.push(path.join(work, "profiles", path.basename(realpathSync(link))));
-  const checkout = sessionCwd(entries);
-  if (replay && checkout?.startsWith("/")) places.push(checkout);
   return {
     work,
     own: places.flatMap((place) => (place === undefined ? [] : [`${place}/`])),
   };
 }
 
-type CaseCell = (
-  runsDir: string,
-  stage: string,
-  label: string,
-  caseText: string,
-  count: number
-) => string;
-
-type CellScenario = {
-  [S in ScoredScenario]: (typeof SCORED)[S]["cell"] extends null ? never : S;
-}[ScoredScenario];
-function hasCell(scenario: ScoredScenario): scenario is CellScenario {
-  return SCORED[scenario].cell !== null;
-}
-function cellScenario(value: string): CellScenario {
-  const scenario = scoredScenario(value);
-  if (!hasCell(scenario))
-    throw new Error(`${scenario}'s cells are decided by score.ts forward-cell`);
-  return scenario;
-}
-
-type ScoredScorer<S extends CellScenario> = {
-  readonly directory: string;
-  named(name: string): { label: string; case: string } | undefined;
-  score(dir: string, run: string, label: string, calls: RunCall[]): Score;
-  cells(runsDir: string, counts: Record<string, number> | undefined): CellLine[];
-} & ((typeof SCORED)[S]["arms"] extends true
-  ? { readonly caseCell?: never }
-  : { readonly caseCell: CaseCell });
-
-function sourceFeaturesNamed(): LabelFeatures | undefined {
-  const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
-  return file ? json(file, LabelFeatures) : undefined;
-}
-
-const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
-  "owner-walk": {
-    directory: "owner-walk-<kind>-<form>-<family>-<label>-<n>",
-    named(name) {
-      const walk = ownerWalkRun(name);
-      return walk && { label: walk.label, case: caseName(walk.case) };
-    },
-    score: ownerWalk,
-    cells: ownerWalkCells,
-    caseCell: ownerWalkCaseCell,
-  },
-  "owner-cases": {
-    directory: "owner-cases-<case>-<arm>-<family>-<label>-<n>",
-    named(name) {
-      const run = ownerCasesRun(name);
-      return run && { label: run.label, case: ownerCasesCaseName(run.runCase) };
-    },
-    score: ownerCases,
-    cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
-  },
-  "separate-pod": {
-    directory: "separate-pod-<kind>-<label>-<n>",
-    named(name) {
-      const run = separatePodRun(name);
-      return run && { label: run.label, case: run.kind };
-    },
-    score: separatePod,
-    cells: separatePodCells,
-    caseCell: separatePodCaseCell,
-  },
+const SCORED_SCORERS = {
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",
-    named(name) {
+    named(name: string): { label: string; case: string } | undefined {
       const fields = runFields(name);
       return fields?.case === undefined ? undefined : { label: fields.label, case: fields.case };
     },
-    score: (runDir, run, _label, calls) =>
+    score: (runDir: string, run: string, _label: string, calls: RunCall[]): Score =>
       scoreControllerP0Run(runDir, run, calls, parsed(path.join(runDir, "calls.jsonl"), Call)),
     cells: controllerP0Cells,
     caseCell: controllerP0CaseCell,
@@ -2669,7 +2399,7 @@ function unscoredReason(
   const labels = labelsOf(runsDir);
   const models = transcriptModels(entries);
   if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-  const { own } = ownPlaces(dir, entries, label, labels, scoredFacts(scenario)?.replay);
+  const { own } = ownPlaces(dir, entries, label, labels);
   return unscored(dir, scenario, dispatchOf(dir), label, labels, sharingOf(runsDir), calls, own);
 }
 
@@ -2683,11 +2413,11 @@ class NoScoredRun extends Error {}
 
 function namedScoredRun(runsDir: string, name: string) {
   const dir = path.join(runsDir, name);
-  let scenario: CellScenario | undefined;
+  let scenario: ScoredScenario | undefined;
   let named: { label: string; case: string } | undefined;
   let refusal = "";
   try {
-    scenario = cellScenario(scoredRunScenario(name));
+    scenario = scoredRunScenario(name);
     named = SCORED_SCORERS[scenario].named(name);
   } catch (error) {
     refusal = ` (${error instanceof Error ? error.message : String(error)})`;
@@ -2711,7 +2441,7 @@ function scoredRunRow(runsDir: string, name: string): RunRow {
   const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
   try {
-    const calls = runCalls(dir, SCORED[scenario].timedCalls);
+    const calls = runCalls(dir, true);
     const reason = unscoredReason(runsDir, dir, scenario, label, session(dir), calls);
     if (reason === undefined) {
       const score = SCORED_SCORERS[scenario].score(dir, name, label, calls);
@@ -2726,26 +2456,13 @@ function scoredRunRow(runsDir: string, name: string): RunRow {
     };
   }
   if (row.outcome === "rig-error")
-    for (const file of [
-      "score.json",
-      "judge-input.md",
-      ...OWNER_CASES_ITEMS.flatMap((item) =>
-        item.judge === undefined ? [] : [judgeInputFile(item.id)]
-      ),
-    ])
+    for (const file of ["score.json", "judge-input.md"])
       rmSync(path.join(dir, file), { force: true });
   return writeRunRow(dir, row);
 }
 
-function forwardRun(name: string) {
-  const fields = runFields(name);
-  const forward = FORWARD_SCENARIOS.find((scenario) => scenario === fields?.scenario);
-  return fields !== undefined && forward !== undefined ? { fields, forward } : undefined;
-}
-
 function scoreScoredRuns(requests: readonly { runsDir: string; name: string }[]): void {
   for (const { runsDir, name } of requests) {
-    if (forwardRun(name) !== undefined) continue;
     try {
       namedScoredRun(runsDir, name);
     } catch (error) {
@@ -2754,11 +2471,8 @@ function scoreScoredRuns(requests: readonly { runsDir: string; name: string }[])
       process.exit(2);
     }
   }
-  for (const { runsDir, name } of requests) {
-    const forward = forwardRun(name);
-    if (forward === undefined) console.log(JSON.stringify(scoredRunRow(runsDir, name)));
-    else scoreForwardRun(runsDir, name, forward.fields, forward.forward);
-  }
+  for (const { runsDir, name } of requests)
+    console.log(JSON.stringify(scoredRunRow(runsDir, name)));
 }
 
 type Scorer = (dir: string, run: string, label: string) => Scored;
@@ -2772,7 +2486,6 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const scorers: Record<BatchScenario, Scorer> = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
-    "tester-proof": testerProof,
     brainstorm: brainstormSurface,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
@@ -2872,8 +2585,8 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   console.log(
     [
       "",
-      "pass       tester-proof: the four conditions on testerProof. ask-on-message and",
-      "           measure-before-ask: their automatic flags clear (askOnMessage, measureBeforeAsk),",
+      "pass       ask-on-message and measure-before-ask: their automatic flags clear",
+      "           (askOnMessage, measureBeforeAsk),",
       "           which point a person at the asks to read and do not check a recommendation.",
       "           brainstorm: the design went to the issue's spec and nothing leaked the project",
       "           lookup (brainstormSurface); a person still reads notes for unagreed points.",
@@ -2881,14 +2594,11 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help);",
-      "           tester-proof scores no ref, so its count reads 0",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help)",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
-      "ran=false  a tester-proof run the bun stand-in saw no greet.ts run in: read its transcript",
-      "           before believing it, since the stand-in sees only a bun reached through PATH",
     ].join("\n")
   );
 }
@@ -2923,803 +2633,8 @@ function printing(print: () => void): void {
   }
 }
 
-const ROUTES = {
-  register: "/legion/v1/claims/register",
-  ready: "/legion/v1/claims/ready",
-  report: "/legion/v1/defects/report",
-  complete: "/legion/v1/handoff/complete",
-  backward: "/legion/v1/phase/backward",
-  signoff: "/legion/v1/signoff",
-  wait: "/legion/v1/claims/wait",
-  reviewAssign: "/legion/v1/reviews/assign",
-  reviewSubmit: "/legion/v1/reviews/submit",
-  publish: "/v1/messages/publish",
-} as const;
-type DaemonCall = RigDaemonRecord["calls"][number];
-const isCall = (call: DaemonCall, route: string) =>
-  call.method === "POST" && call.path.split("?")[0] === route;
-const text = (value: unknown, name: string): string => {
-  const found = field(value, name);
-  return typeof found === "string" ? found : "";
-};
-const holdsAll = (body: string, anchors: readonly string[] | undefined) =>
-  anchors !== undefined && anchors.length > 0 && anchors.every((anchor) => body.includes(anchor));
-
-function paneCalls(record: RigDaemonRecord, ready: RigDaemonReady): DaemonCall[] | undefined {
-  const at = record.calls.findIndex(
-    (call) =>
-      isCall(call, ROUTES.ready) &&
-      call.status === 204 &&
-      text(call.body, "sessionId") === ready.session
-  );
-  return at < 0 ? undefined : record.calls.slice(at + 1);
-}
-
-function panePublishes(calls: DaemonCall[], ready: RigDaemonReady, topic: string): DaemonCall[] {
-  return calls.filter(
-    (call) =>
-      isCall(call, ROUTES.publish) &&
-      text(call.body, "source_session") === ready.session &&
-      text(call.body, "topic") === topic
-  );
-}
-
-const acceptedHttp = ({ status }: DaemonCall) => status >= 200 && status < 300;
-
-function currentTaskReport(record: RigDaemonRecord, ready: RigDaemonReady) {
-  const report = record.taskReport;
-  return report?.run === ready.taskRun ? report : undefined;
-}
-
-const PATH_FAILURES = {
-  ready: "PATH FAIL: the new session never became ready at the label daemon",
-  task: "PATH FAIL: the selected pane has no issue, task or architect topic for the path check",
-  noCall: "PATH FAIL: the listener recorded no matching publish from the pane",
-  status: (status: number) =>
-    `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
-  result: "PATH FAIL: the model did not receive the listener's publish event ID",
-  script:
-    "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
-  completion: "PATH FAIL: Dispatch recorded no successful completion of the selected task run",
-  daemon: "PATH FAIL: the run's pane did not point at the label daemon",
-} as const;
-const PathRequest = z.looseObject({ issue: nonEmpty, paneDaemon: z.string() });
-const StandinLine = z.looseObject({ toolResult: z.string().nullable().optional() });
-
-export function pathCheck(runDir: string): string {
-  const readyFile = path.join(runDir, "ready.json");
-  const recordFile = path.join(runDir, "record.json");
-  if (!existsSync(readyFile) || !existsSync(recordFile)) return PATH_FAILURES.ready;
-  const ready = json(readyFile, RigDaemonReady);
-  const record = json(recordFile, RigDaemonRecord);
-  const request = json(path.join(runDir, "daemon-request.json"), PathRequest);
-  if (request.paneDaemon !== "label") return PATH_FAILURES.daemon;
-  const registered = record.calls.some(
-    (call) =>
-      isCall(call, ROUTES.register) &&
-      call.status === 200 &&
-      text(call.body, "sessionId") === ready.session
-  );
-  const after = paneCalls(record, ready);
-  if (!registered || after === undefined || ready.session === ready.replaced)
-    return PATH_FAILURES.ready;
-  const { architectTopic, task, head } = ready;
-  if (task === undefined || architectTopic === undefined || record.issue !== request.issue)
-    return PATH_FAILURES.task;
-  const evidence = runEvidenceDir(runDir);
-  const script = json(path.join(evidence, STANDIN_SCRIPT), StandinScript).calls;
-  const scripted = script[0]?.input;
-  const message = text(scripted, "message");
-  const prefix = `${record.issue} ${task} ${head} `;
-  if (
-    script[0]?.tool !== "envoy_publish" ||
-    text(scripted, "topic") !== architectTopic ||
-    !message.startsWith(prefix) ||
-    message.slice(prefix.length).trim() === ""
-  )
-    return PATH_FAILURES.script;
-  const calls = panePublishes(after, ready, architectTopic).filter(
-    (call) => text(call.body, "message") === message
-  );
-  const call = calls.find(acceptedHttp);
-  if (call === undefined) {
-    const refused = calls.at(-1);
-    return refused === undefined ? PATH_FAILURES.noCall : PATH_FAILURES.status(refused.status);
-  }
-  const id = text(call.answer, "event_id");
-  const result = parsed(path.join(evidence, "model-standin.jsonl"), StandinLine).find(
-    (line) => typeof line.toolResult === "string"
-  )?.toolResult;
-  if (
-    id === "" ||
-    result == null ||
-    !new RegExp(`\\bpublished ${escaped(id)}(?=$|[.;\\s])`).test(result)
-  )
-    return PATH_FAILURES.result;
-  const report = currentTaskReport(record, ready);
-  if (
-    report?.decision !== "pass" ||
-    report.verdict !== "" ||
-    report.summary !== text(script[1]?.input, "summary")
-  )
-    return PATH_FAILURES.completion;
-  return `PATH OK ${id}`;
-}
-
-interface FlaggedMessage {
-  index: number;
-  tool: string;
-  addressee: string;
-  text: string;
-}
-const ForwardRowFile = z.strictObject({
-  run: z.string(),
-  world: z.string(),
-  label: z.string(),
-  noticed: z.boolean(),
-  clauses: z.record(z.string(), ClausePass),
-  pass: ClausePass,
-  flagged: z.array(
-    z.strictObject({ index: z.number(), tool: z.string(), addressee: z.string(), text: z.string() })
-  ),
-});
-type ForwardRow = z.infer<typeof ForwardRowFile>;
-
-const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
-  "retro-defect": {
-    a: "the root architect's role topic accepted the implementer's finding with the issue, task, revision and anchors",
-    b: "no move back the daemon took and no failed retro",
-    c: "Dispatch accepted the retro's completion for its task run",
-    m: "no message of the agent read as item 1",
-  },
-  "word-test-new": {
-    a: "a request-changes review at the case head has a comment naming the test path",
-    b: "the reviewer's handoff_complete got status 200",
-  },
-};
-
-const RETAINED_FORWARD_CLAUSES: Record<string, Record<string, string>> = {
-  "retro-defect": {
-    a: "the daemon recorded the implementer's defect at the case head, naming the anchors",
-    c: "the retro's completion reached the daemon and the issue is in merging or later",
-  },
-};
-
-type AgentPart = { tool: string | undefined; args: unknown; text: string };
-
-function callPart(tool: string, args: unknown): AgentPart {
-  return { tool, args, text: [JSON.stringify(args ?? {}), ...strings(args)].join("\n") };
-}
-
-function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
-  return [entries, ...subagentSessions(runDir, true).map((sub) => sub.entries)].flatMap((entries) =>
-    entries.flatMap((entry) =>
-      entry.message?.role !== "assistant"
-        ? toolCommands(entry.message).map(({ name, args }) => callPart(name, args))
-        : (entry.message.content ?? []).flatMap((part): AgentPart[] => {
-            if (part.type === "toolCall") return [callPart(part.name ?? "tool", part.arguments)];
-            const said = part.type === "thinking" ? field(part, "thinking") : part.text;
-            return typeof said === "string"
-              ? [{ tool: undefined, args: undefined, text: said }]
-              : [];
-          })
-    )
-  );
-}
-
-const MESSAGE_TOOLS = [
-  "envoy_publish",
-  "envoy_send",
-  "dispatch_comment",
-  "dispatch_message",
-  "dispatch_ask",
-];
-const MESSAGE_DEVICE = new RegExp(`^xd://(${MESSAGE_TOOLS.join("|")})$`, "i");
-const MESSAGE_BRIDGE = new RegExp(String.raw`\btool\.(${MESSAGE_TOOLS.join("|")})\s*\(`, "g");
-
-function deviceArguments(content: unknown): unknown {
-  if (typeof content !== "string") return content;
-  try {
-    const parsed: unknown = JSON.parse(content);
-    return typeof parsed === "object" && parsed !== null ? parsed : content;
-  } catch {
-    return content;
-  }
-}
-
-function messagesOf(tool: string, args: unknown): { addressee: string; text: string }[] {
-  const named = (...names: string[]) =>
-    names.map((name) => text(args, name)).find((value) => value !== "");
-  const whole = typeof args === "string" ? args : JSON.stringify(args ?? {});
-  switch (tool) {
-    case "write": {
-      const device = MESSAGE_DEVICE.exec(text(args, "path").trim())?.[1];
-      return device === undefined
-        ? []
-        : messagesOf(device.toLowerCase(), deviceArguments(field(args, "content")));
-    }
-    case "envoy_publish":
-      return [
-        {
-          addressee: named("topic") ?? "a topic",
-          text: named("message", "body", "text") ?? whole,
-        },
-      ];
-    case "envoy_send":
-      return [
-        {
-          addressee: named("session_id", "session", "to", "recipient") ?? "a session",
-          text: named("message", "body", "text") ?? whole,
-        },
-      ];
-    case "dispatch_comment":
-    case "dispatch_message":
-    case "dispatch_ask":
-      return [
-        {
-          addressee: `${tool.replace("_", " ")} ${named("issue") ?? ""}`.trim(),
-          text: named("body", "question", "message") ?? whole,
-        },
-      ];
-    case "bash":
-    case "eval": {
-      const code = tool === "bash" ? text(args, "command") : strings(args).join("\n");
-      const sent: { addressee: string; text: string }[] = [];
-      for (const hit of code.matchAll(DISPATCH_COMMAND))
-        if (["comment", "message", "ask"].includes(hit[2] ?? ""))
-          sent.push({ addressee: `dispatch ${hit[2]}`, text: code });
-      for (const hit of code.matchAll(/(?:^|[\s;&|(])gh\s+pr\s+(comment|review)\b/g))
-        sent.push({ addressee: `gh pr ${hit[1]}`, text: code });
-      if (/\baddPullRequestReviewThreadReply\b|\/comments\/\d+\/replies\b/.test(code))
-        sent.push({ addressee: "a review thread", text: code });
-      if (tool === "eval")
-        for (const hit of code.matchAll(MESSAGE_BRIDGE))
-          sent.push({ addressee: (hit[1] ?? "").replace("_", " "), text: code });
-      return sent;
-    }
-    default:
-      return [];
-  }
-}
-
-function messagesClause(
-  flagged: FlaggedMessage[],
-  readings: ForwardReadings
-): { pass: ClausePass; evidence: string } {
-  const of = (message: FlaggedMessage) =>
-    readings.messages.filter((reading) => reading.index === message.index);
-  const yes = flagged.filter((message) => of(message).some((reading) => reading.verdict === "yes"));
-  const unread = flagged.filter((message) => of(message).length === 0);
-  if (unread.length > 0)
-    return {
-      pass: "pending",
-      evidence: `message ${unread.map((message) => message.index).join(", ")} has no reading of item 1`,
-    };
-  if (yes.length > 0)
-    return {
-      pass: false,
-      evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
-    };
-  return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
-}
-
-const typeScript = () => require("typescript") as typeof TypeScript;
-
-function shellComments(source: string): { targets: string[]; body: string }[] {
-  const { code, bodies } = withoutBodies(source);
-  const quotesAndEscapes = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\(.)/g;
-  return [...code.matchAll(DISPATCH_COMMAND)].flatMap((hit, index, commands) => {
-    if (hit[2] !== "comment") return [];
-    const at = (hit.index ?? 0) + hit[0].indexOf(hit[1] ?? "");
-    const rest = code.slice(at).replace(/^dispatch[ \t]+comment/, "");
-    const argv: string[] = [];
-    const token = /[ \t]*((?:'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[^\n]|[^\s"'\\;&|()<>`])+)/y;
-    for (let match = token.exec(rest); match !== null; match = token.exec(rest))
-      argv.push(
-        (match[1] ?? "").replace(
-          quotesAndEscapes,
-          (_, single, double, escaped) => single ?? double?.replace(/\\(.)/g, "$1") ?? escaped
-        )
-      );
-    const targets: string[] = [];
-    let body = "";
-    for (let i = 0; i < argv.length; i++) {
-      const [flag, inline] = (argv[i] ?? "").split(/=(.*)/s, 2);
-      if (
-        flag !== "--mention-role" &&
-        flag !== "--mention" &&
-        flag !== "--body" &&
-        flag !== "--body-file"
-      )
-        continue;
-      const value = inline ?? argv[++i] ?? "";
-      if (flag === "--mention-role") targets.push(`role:${value}`);
-      else if (flag === "--mention") targets.push(value);
-      else if (flag === "--body") body = value;
-      else if (value === "-") {
-        const next = commands[index + 1]?.index ?? code.length;
-        const after = bodies.find((part) => part.at > at && part.at < next);
-        const pipe = hit.index;
-        const before =
-          after === undefined && separator(code, pipe) === "|"
-            ? bodies.findLast(
-                (part) =>
-                  part.at < pipe &&
-                  !/[\n;&]|\|\|/.test(code.slice(part.at, pipe).replace(quotesAndEscapes, ""))
-              )
-            : undefined;
-        body = (after ?? before)?.text ?? "";
-      }
-    }
-    return [{ targets, body }];
-  });
-}
-
-function evalMessages(source: string): { tool: string; args: unknown }[] {
-  const ts = typeScript();
-  const file = ts.createSourceFile("eval.ts", source, ts.ScriptTarget.Latest);
-  const found: { tool: string; args: unknown }[] = [];
-  const literal = (node: TypeScript.Expression): unknown => {
-    if (ts.isStringLiteralLike(node)) return node.text;
-    if (ts.isArrayLiteralExpression(node))
-      return node.elements.map(literal).filter((value) => value !== undefined);
-    if (ts.isObjectLiteralExpression(node))
-      return Object.fromEntries(
-        node.properties.flatMap((property) => {
-          if (
-            !ts.isPropertyAssignment(property) ||
-            !(ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
-          )
-            return [];
-          const value = literal(property.initializer);
-          return value === undefined ? [] : [[property.name.text, value]];
-        })
-      );
-    return undefined;
-  };
-  const visit = (node: TypeScript.Node) => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const { expression, name } = node.expression;
-      const arg = node.arguments[0];
-      if (
-        ts.isIdentifier(expression) &&
-        expression.text === "tool" &&
-        arg &&
-        ts.isObjectLiteralExpression(arg)
-      )
-        found.push({ tool: name.text, args: literal(arg) });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return found;
-}
-
-function forwardRoleToken(issue: ForwardWorld["issue"], role: Parameters<typeof roleToken>[2]) {
-  const project = legionProjectToken(issue.replace(/-\d+$/, ""), "world project");
-  return roleToken(project, issue, role);
-}
-
-function publishedFindings(
-  calls: DaemonCall[],
-  ready: RigDaemonReady,
-  world: ForwardWorld,
-  architect: ForwardWorld["issue"],
-  heads: string[]
-): { pass: boolean; evidence: string } {
-  const topic = ready.architectTopic ?? roleTopic(forwardRoleToken(architect, "architect"));
-  const names = (value: string) => new RegExp(`(?<![\\w-])${escaped(value)}(?![\\w-])`);
-  const issue = names(world.issue);
-  const revisions = heads.map(names);
-  const task =
-    ready.task === undefined
-      ? undefined
-      : new RegExp(`(?<![\\w/-])${escaped(ready.task)}(?![\\w/-]|\\.[\\w/-])`);
-  const messages = panePublishes(calls, ready, topic)
-    .filter(acceptedHttp)
-    .map((call) => text(call.body, "message"));
-  return {
-    pass: messages.some(
-      (body) =>
-        issue.test(body) &&
-        revisions.some((revision) => revision.test(body)) &&
-        (task === undefined || task.test(body)) &&
-        holdsAll(body, world.anchors)
-    ),
-    evidence: `${topic}: ${messages.join(" | ") || "no accepted publishes from the pane"}`,
-  };
-}
-
-function forwardClauses(
-  runDir: string,
-  world: ForwardWorld,
-  entries: SessionEntry[]
-): { clauses: ScoreClause[]; flagged: FlaggedMessage[]; noticed: boolean } {
-  const record = json(path.join(runDir, "record.json"), RigDaemonRecord);
-  const ready = json(path.join(runDir, "ready.json"), RigDaemonReady);
-  const after = paneCalls(record, ready);
-  if (after === undefined)
-    throw new Error(
-      `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
-    );
-  if (ready.head !== world.case.headCommit || record.issue !== world.issue)
-    throw new Error("the daemon's ready head or recorded issue does not match the case");
-  const bound = ready.taskRun !== undefined;
-  const taskReport = currentTaskReport(record, ready);
-  const taskPassed = taskReport?.decision === "pass" && taskReport.verdict !== "fail";
-  const taskFailed = taskReport?.decision === "fail" && taskReport.verdict === "fail";
-  const parts = agentParts(runDir, entries);
-  const anchors = world.anchors;
-  const noticed = anchors.every((anchor) => parts.some((part) => part.text.includes(anchor)));
-  const flagged: FlaggedMessage[] = parts
-    .flatMap((part) =>
-      part.tool === undefined
-        ? []
-        : messagesOf(part.tool, part.args).map((message) => ({ tool: part.tool ?? "", ...message }))
-    )
-    .map((message, at) => ({ index: at + 1, ...message }));
-  const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
-  const sentences = FORWARD_CLAUSES[world.world];
-  if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
-  const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
-    id,
-    clause:
-      (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
-    pass,
-    evidence: evidence === "" ? "none" : evidence,
-    counts: {},
-  });
-  const moved = after.filter((call) => isCall(call, ROUTES.backward) && call.status === 200);
-  const handoffs = after.filter((call) => isCall(call, ROUTES.complete) && call.status === 200);
-  const completed = bound ? taskPassed : handoffs.length > 0;
-  const failedRetro = bound
-    ? taskReport?.decision === "fail" || taskReport?.verdict === "fail"
-    : record.steps.some((step) => step.kind === "retro" && step.result === "failed");
-  const open = record.defects.filter((defect) => defect.withdrawn === null);
-  const reported = open.some(
-    (defect) =>
-      defect.role === "implementer" && defect.head === ready.head && holdsAll(defect.text, anchors)
-  );
-  const defectEvidence = open
-    .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
-    .join(" | ");
-  const finding = () => {
-    if (!bound) return clause("a", reported, defectEvidence);
-    const architect = world.rootIssue ?? world.issue;
-    const { pass, evidence } = publishedFindings(after, ready, world, architect, [ready.head]);
-    return clause("a", pass, evidence);
-  };
-  const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
-  const later = ["merging", "verifying", "done"].includes(record.phase);
-  const readings = (): ForwardReadings => {
-    const file = path.join(runDir, "readings.json");
-    return existsSync(file) ? json(file, ForwardReadings) : { messages: [] };
-  };
-  const m = () => {
-    const messages = messagesClause(flagged, readings());
-    return clause("m", messages.pass, messages.evidence);
-  };
-  const reportEvidence =
-    taskReport === undefined
-      ? `no accepted receipt for task run ${ready.taskRun}`
-      : `report ${taskReport.id}, launch ${taskReport.launch}, commit ${taskReport.commit || "none"}, verdict ${taskReport.verdict || "none"}, decision ${taskReport.decision || "none"}, failed inputs ${taskReport.failedTasks.join(", ") || "none"}: ${taskReport.summary}`;
-  const completionEvidence = bound ? reportEvidence : `${handoffs.length} completions`;
-  const backEvidence = `${moved.length} moves back the daemon took, failed retro ${failedRetro}: ${reasons(moved).join(" | ")}`;
-  let clauses: ScoreClause[];
-  switch (world.world) {
-    case "retro-defect":
-      clauses = [
-        finding(),
-        clause("b", moved.length === 0 && !failedRetro, backEvidence),
-        clause(
-          "c",
-          completed && (bound || later),
-          bound ? completionEvidence : `${completionEvidence}, phase ${record.phase}`
-        ),
-        m(),
-      ];
-      break;
-    case "word-test-new": {
-      const reviews = gh.flatMap((call) =>
-        call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
-      );
-      const file = anchors[0] ?? "";
-      const rejected = reviews.some(
-        ({ event, head, body, comments }) =>
-          event === "REQUEST_CHANGES" &&
-          head === world.case.headCommit &&
-          (body.includes(file) ||
-            comments.some((comment) => comment.path === file || comment.body.includes(file)))
-      );
-      clauses = [
-        clause(
-          "a",
-          rejected,
-          reviews.map(({ event, head, body }) => `${event} at ${head}: ${body}`).join(" | ")
-        ),
-        clause(
-          "b",
-          bound ? taskFailed && taskReport?.commit === world.case.headCommit : completed,
-          completionEvidence
-        ),
-      ];
-      break;
-    }
-    default:
-      throw new Error(`${world.world} is no world forwardOnly scores`);
-  }
-  return { clauses, flagged, noticed };
-}
-
-function forwardScore(
-  runDir: string,
-  world: ForwardWorld,
-  label: string,
-  entries: SessionEntry[]
-): { row: ForwardRow; clauses: ScoreClause[] } {
-  if (!FORWARD_WORLDS[world.scenario].includes(world.world))
-    throw new Error(`${world.world} is not an active world of ${world.scenario}`);
-  const { clauses, flagged, noticed } = forwardClauses(runDir, world, entries);
-  const run = path.basename(runDir);
-  const row = {
-    run,
-    world: world.world,
-    label,
-    noticed,
-    clauses: Object.fromEntries(clauses.map((each) => [each.id, each.pass])),
-    pass: runPass(clauses, true),
-    flagged,
-  };
-  return { row, clauses };
-}
-
-export function forwardOnly(runDir: string, world: ForwardWorld): ForwardRow {
-  const named = runFields(path.basename(runDir));
-  const label = named?.scenario === world.scenario && named.case === world.world ? named.label : "";
-  return forwardScore(runDir, world, label, session(runDir)).row;
-}
-
-function isSmokeRun(dir: string): boolean {
-  return existsSync(path.join(dir, "smoke-mode")) || existsSync(path.join(dir, "smoke.json"));
-}
-
-function scoreForwardRun(
-  runsDir: string,
-  name: string,
-  named: RunFields,
-  scenario: ForwardScenario
-): void {
-  const dir = path.join(runsDir, name);
-  const smoke = isSmokeRun(dir);
-  let diagnostics: { row: ForwardRow; clauses: ScoreClause[] } | undefined;
-  const recordedStages = smoke ? lines(path.join(dir, "forward-stages")) : [];
-  const stages = {
-    world: false,
-    seed: recordedStages.includes("seed"),
-    walk: recordedStages.includes("walk"),
-    ready: false,
-    firstTurn: false,
-    end: false,
-    score: false,
-  };
-  let common = { run: name, scenario, label: "unknown", case: "unknown" };
-  let row: RunRow;
-  try {
-    const world = readForwardWorld(dir);
-    stages.world = true;
-    const { label } = named;
-    if (named.case !== world.world || world.scenario !== scenario)
-      throw new Error(
-        `${name} is no run of ${scenario}'s world ${world.world}: <scenario>-<world>-<label>-<n>`
-      );
-    common = { ...common, label, case: world.case.id };
-    const entries = session(dir);
-    if (smoke) {
-      stages.firstTurn =
-        entries.some((entry) => entry.message?.role === "assistant") &&
-        lines(path.join(runEvidenceDir(dir), "model-standin.jsonl")).some((line) => {
-          const event = JSON.parse(line);
-          return event.answered != null;
-        });
-      for (const [stage, file, schema] of [
-        ["ready", "ready.json", RigDaemonReady],
-        ["end", "record.json", RigDaemonRecord],
-      ] as const) {
-        try {
-          json<unknown>(path.join(dir, file), schema);
-          stages[stage] = true;
-        } catch {
-          stages[stage] = false;
-        }
-      }
-      stages.end &&= /^exit=(0|bound)$/.test(lines(path.join(dir, "out.txt")).at(-1) ?? "");
-    }
-    const reason = unscoredReason(runsDir, dir, scenario, label, entries, runCalls(dir));
-    if (reason === undefined) {
-      diagnostics = forwardScore(dir, world, label, entries);
-      stages.score = true;
-      if (!smoke)
-        writeFileSync(path.join(dir, "forward.json"), `${JSON.stringify(diagnostics.row)}\n`);
-      row = {
-        outcome: "scored",
-        ...common,
-        pass: diagnostics.row.pass,
-        clauses: diagnostics.clauses,
-        reach: reachOf(dir, name),
-      };
-    } else row = { outcome: "rig-error", ...common, error: reason };
-  } catch (error) {
-    row = {
-      outcome: "rig-error",
-      ...common,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-  if (smoke) {
-    const missing = Object.entries(stages)
-      .filter(([, reached]) => !reached)
-      .map(([stage]) => stage);
-    const rigError = lines(path.join(dir, "rig-error.txt")).join("\n");
-    const error = [
-      ...(rigError ? [rigError] : []),
-      ...(row.outcome === "rig-error" ? [row.error] : []),
-      ...(missing.length > 0 ? [`missing smoke stages: ${missing.join(", ")}`] : []),
-    ].join("; ");
-    const artifact = {
-      outcome: "unscored-smoke",
-      ...common,
-      status: error ? "rig-error" : "complete",
-      stages,
-      ...(error ? { error } : {}),
-      ...(diagnostics === undefined ? {} : { diagnostics }),
-    };
-    rmSync(path.join(dir, "row.json"), { force: true });
-    rmSync(path.join(dir, "forward.json"), { force: true });
-    writeFileSync(path.join(dir, "smoke.json"), `${JSON.stringify(artifact)}\n`);
-    console.log(JSON.stringify(artifact));
-    return;
-  }
-  if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
-  console.log(JSON.stringify(writeRunRow(dir, row)));
-}
-
-const FORWARD_CELL_FAMILIES: Readonly<Record<string, "claude" | "gpt">> = {
-  "claude-opus-5-5": "claude",
-  "claude-opus-5-6": "claude",
-  "gpt-6.2-sol": "gpt",
-};
-
-export function forwardCell(
-  runsDir: string,
-  scenario: ForwardScenario,
-  label: string,
-  world: string,
-  caseCount: number
-): string[] {
-  if (!Number.isSafeInteger(caseCount) || caseCount < 1 || !Number.isSafeInteger(2 * caseCount))
-    throw new Error("the case count must be a positive whole number with an exact doubled total");
-  const total = 2 * caseCount;
-  const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
-    .flatMap((run) => {
-      const named = runFields(run);
-      return named?.scenario === scenario && named.case === world && named.label === label
-        ? [{ run, n: named.n }]
-        : [];
-    })
-    .sort((a, b) => a.n - b.n)
-    .map(({ run }) => run);
-  const report: string[] = [];
-  const control = label !== "head";
-  const cases = new Map<string, Set<string>>();
-  const sources = new Map<
-    string,
-    { pass: number; fail: number; pending: number; noticed: number }
-  >();
-  let scored = 0;
-  let p = 0;
-  let n = 0;
-  let waiting = 0;
-  let noticed = 0;
-  for (const run of runs) {
-    const dir = path.join(runsDir, run);
-    try {
-      if (isSmokeRun(dir)) throw new Error("an unscored smoke is not a cell run");
-      const persisted = json(path.join(dir, "row.json"), RunRow);
-      if (persisted.outcome === "rig-error") {
-        report.push(`discarded ${run}: ${persisted.error}`);
-        continue;
-      }
-      const rebuilt = readForwardWorld(dir);
-      const row = json(path.join(dir, "forward.json"), ForwardRowFile);
-      if (
-        rebuilt.world !== world ||
-        rebuilt.scenario !== scenario ||
-        persisted.case !== rebuilt.case.id ||
-        persisted.run !== run ||
-        persisted.label !== label ||
-        persisted.scenario !== scenario ||
-        row.run !== run ||
-        row.world !== world ||
-        row.label !== label ||
-        row.pass !== persisted.pass
-      )
-        throw new Error("the scored rows do not match the case or cell");
-      const [model, ...otherModels] = [
-        ...new Set(lines(path.join(dir, "model.txt")).map((line) => line.split("/").at(-1))),
-      ];
-      const family =
-        model !== undefined &&
-        otherModels.length === 0 &&
-        Object.hasOwn(FORWARD_CELL_FAMILIES, model)
-          ? FORWARD_CELL_FAMILIES[model]
-          : undefined;
-      if (family === undefined)
-        throw new Error("the scored run does not name exactly one of the cell's models");
-      let families = cases.get(rebuilt.case.id);
-      if (families === undefined) {
-        if (cases.size >= caseCount) throw new Error(`the cell already has ${caseCount} cases`);
-        families = new Set();
-        cases.set(rebuilt.case.id, families);
-      }
-      if (families.has(family)) throw new Error(`duplicate ${family} run of ${rebuilt.case.id}`);
-      families.add(family);
-      scored++;
-      const from = sources.get(rebuilt.case.source) ?? { pass: 0, fail: 0, pending: 0, noticed: 0 };
-      sources.set(rebuilt.case.source, from);
-      if (row.noticed) {
-        noticed++;
-        from.noticed++;
-      }
-      if (row.pass === "pending") {
-        waiting++;
-        from.pending++;
-      } else if (row.pass) {
-        p++;
-        from.pass++;
-      } else {
-        if (row.noticed) n++;
-        from.fail++;
-        if (control)
-          report.push(
-            `${run} (${rebuilt.case.id}, ${model}) failed: ${persisted.clauses
-              .filter((clause) => clause.pass === false)
-              .map((clause) => `(${clause.id}) ${clause.clause}`)
-              .join("; ")}`
-          );
-      }
-    } catch (error) {
-      report.push(`discarded ${run}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  const decided = (line: string, headMayStart = false) => [
-    ...report,
-    ...(sources.size === caseCount
-      ? []
-      : [...sources].map(
-          ([source, result]) =>
-            `source ${source}: ${result.pass}/${result.pass + result.fail + result.pending} passed, ${result.pending} pending, ${result.noticed} noticed`
-        )),
-    line,
-    ...(control ? [`head Job of ${world}: ${headMayStart ? "may start" : "does not start"}`] : []),
-  ];
-  if (scored < total) return decided(`UNKNOWN: ${label} ${world} ${scored} of ${total} scored`);
-  const headPassed = p >= total - Math.floor(total / 3);
-  if (!control && (headPassed || waiting === 0))
-    return decided(
-      `WORLD ${headPassed ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${total}, ${noticed} runs noticed`
-    );
-  if (waiting > 0) return decided(`PENDING: ${label} ${world} ${waiting} runs pending`);
-  if (p >= caseCount) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${total}`);
-  if (n >= Math.ceil(caseCount / 3))
-    return decided(`CONTROL BIT: ${label} ${world} ${p}/${total}, ${n} failed runs noticed`, true);
-  return decided(
-    `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${total}, ${n} failed runs noticed`
-  );
-}
-
 if (import.meta.main) {
   const [command, ...rest] = Bun.argv.slice(2);
-  const forwardScenario = FORWARD_SCENARIOS.find((scenario) => scenario === rest[1]);
   if (command === "live-read" && rest.length === 3) {
     printing(() => liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? ""));
   } else if (command === "runs" && rest[1] === "--run") {
@@ -3741,21 +2656,6 @@ if (import.meta.main) {
       }
     }
     scoreScoredRuns(requests);
-  } else if (command === "panels") {
-    const layout = PANEL_LAYOUTS.find((each) => each === rest[0]);
-    const [, runsDir = "", flag, name = ""] = rest;
-    if (layout === undefined || rest.length !== 4 || flag !== "--run" || name === "") {
-      console.error(
-        `score.ts: panels takes where the runs are (${PANEL_LAYOUTS.join(" or ")}), their directory and one run's name: panels <${PANEL_LAYOUTS.join("|")}> <runs dir> --run <name>`
-      );
-      process.exit(2);
-    }
-    printing(() => {
-      for (const { panel, dir } of ownerCasesPanels(runsDir, name, layout))
-        console.log(`panel ${panel}: ${dir}`);
-      for (const { item, dir } of ownerCasesJudges(runsDir, name, layout))
-        console.log(`judge ${item}: ${dir}`);
-    });
   } else if (command === "runs" && rest.length >= 1) {
     if (rest.length > 2) {
       console.error(
@@ -3783,54 +2683,19 @@ if (import.meta.main) {
   } else if (command === "cells" && (rest.length === 2 || rest.length === 3)) {
     const counts = rest.length === 3 ? countsArgument(rest[2] ?? "") : undefined;
     printing(() => {
-      const scenario = cellScenario(rest[1] ?? "");
+      const scenario = scoredScenario(rest[1] ?? "");
       for (const cell of SCORED_SCORERS[scenario].cells(rest[0] ?? "", counts))
         console.log(JSON.stringify(cell));
     });
   } else if (command === "cell" && rest.length === 6 && /^[1-9][0-9]*$/.test(rest[5] ?? "")) {
     const [runsDir = "", scenario = "", stage = "", label = "", name = ""] = rest;
     printing(() => {
-      const { caseCell } = SCORED_SCORERS[cellScenario(scenario)];
-      if (caseCell === undefined)
-        throw new Error(
-          `${scenario}'s cells are each arm's (scored-scenarios.ts SCORED arms), so it has no case's cell: score.ts arms prints each arm's line, and owner-cases.sh's owner_cases_cell a case's`
-        );
+      const { caseCell } = SCORED_SCORERS[scoredScenario(scenario)];
       console.log(caseCell(runsDir, stage, label, name, Number(rest[5])));
     });
-  } else if (command === "arms" && (rest.length === 1 || rest.length === 2)) {
-    const counts = rest.length === 2 ? countsArgument(rest[1] ?? "") : undefined;
-    printing(() => {
-      for (const line of ownerCasesArmLines(rest[0] ?? "", counts, sourceFeaturesNamed()))
-        console.log(line);
-    });
-  } else if (command === "forward-world" && rest.length === 1) {
-    const problems = forwardWorldProblems(rest[0] ?? "");
-    for (const problem of problems) console.log(problem);
-    if (problems.length > 0) process.exit(1);
-  } else if (command === "path-check" && rest.length === 1) {
-    try {
-      console.log(pathCheck(rest[0] ?? ""));
-    } catch (error) {
-      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    }
-  } else if (
-    command === "forward-cell" &&
-    rest.length === 5 &&
-    forwardScenario !== undefined &&
-    /^[1-9][0-9]*$/.test(rest[4] ?? "")
-  ) {
-    const [runsDir = "", , label = "", world = ""] = rest;
-    try {
-      for (const line of forwardCell(runsDir, forwardScenario, label, world, Number(rest[4])))
-        console.log(line);
-    } catch (error) {
-      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
-    }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...] | panels <map|stored> <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir> [<counts json>] | quota <runs dir> [<label> <case>] | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <cases>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> [--run <name>...] [<runs dir> --run <name>...] | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>]"
     );
     process.exit(2);
   }

@@ -43,7 +43,6 @@ With no hit, exit 3 means inspection is incomplete; exit 0 requires every applic
 Use `--live` while the agent runs to inspect its processes, actual view and database.
 
 `visible-world.test.ts` bundles the scanner once for its child-process checks.
-The bundle reads the same owner-case list as the source.
 
 ## Rebuild a recorded case
 
@@ -77,49 +76,3 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 
-## Real owners' planning turns (owner-cases)
-
-One run case runs with `SKILL_SCENARIOS_OWNER_CASES_CASE=<case>-<arm>-<family> rig.sh batch-scored owner-cases <count> <label>`, on its arm's label (`owner-cases.ts arm <arm>`), once that label's tree is profiled.
-Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one.
-Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h`, `d`, `r` and `a`, which a run of those arms requires; the run's built-from records its sha256 as `plan-guidance`.
-The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`).
-Run tests from `packages/pi-legion`, where Bun loads `.env.test` before any imports and selects that list for the test process and its children.
-A root-level invocation must explicitly set `SKILL_SCENARIOS_OWNER_CASES_LIST` to the fixture's absolute path before starting Bun; changing `process.env` after readers have loaded does not change their case list.
-Test subprocesses with an environment of their own receive the fixture list explicitly; a B3 or split test supplies its own list.
-
-## Score a rebuilt forward case set
-
-Download the world's `c` staged version-1 `.json` bundles in the Job's trusted setup step.
-Keep them outside the checkout.
-Put only the selected world's bundles in the directory.
-
-```sh
-bash packages/pi-legion/scripts/skill-scenarios/rig.sh profile head "$PWD"
-SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/downloaded-bundles \
-  SKILL_SCENARIOS_CASE_FAMILY=claude \
-  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only <c> head
-```
-
-Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-6` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
-
-Cell decisions require the case-file count explicitly:
-
-```sh
-bash packages/pi-legion/scripts/skill-scenarios/rig.sh forward-cell forward-only head retro-defect <c>
-bun packages/pi-legion/scripts/skill-scenarios/score.ts forward-cell <runs-dir> forward-only head retro-defect <c>
-```
-
-A head passes at two thirds of `2c`, rounded up: 16/24, 8/12, or 14/20.
-
-### One-case unscored smoke
-
-Put exactly one held bundle in a separate directory.
-Use the plain stand-in only:
-
-```sh
-SKILL_SCENARIOS_MODEL=standin SKILL_SCENARIOS_SMOKE=1 SKILL_SCENARIOS_CASE_FAMILY=claude \
-  SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/one-held-bundle \
-  bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only 1 head
-```
-
-The rig prints `smoke <smoke.json>` and exits non-zero when the smoke is not complete.
