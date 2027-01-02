@@ -176,10 +176,11 @@ var firstOnePlanFunctions = []string{
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
 	table, _ := tableOfStamp(function)
-	_, dropped := droppedTables[table]
-	return dropped || table == "answer_agreements"
+	return slices.Contains(tablesOfGoneStamps, table)
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comments_direct_row_security_stamp()"})
+
+var tablesOfGoneStamps = append(slices.Collect(maps.Keys(droppedTables)), "answer_agreements")
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {

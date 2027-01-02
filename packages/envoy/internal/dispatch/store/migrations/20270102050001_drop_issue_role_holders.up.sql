@@ -11,7 +11,8 @@
 -- The two functions that go ran for the triggers of this table alone. issue_role_holders_revise() stays: the triggers of
 -- issue_role_session_holders run it.
 --
--- No .down.sql: no release at or above the rollback floor uses the table.
+-- No .down.sql: no release at or above the rollback floor uses the table, but for its step of the key fill, which the file
+-- before this one ends.
 set local lock_timeout = '500ms';
 lock table public.issues in access exclusive mode;
 lock table public.issue_role_holders in access exclusive mode nowait;

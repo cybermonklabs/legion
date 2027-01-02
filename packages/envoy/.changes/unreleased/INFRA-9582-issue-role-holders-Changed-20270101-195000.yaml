@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The table `issue_role_holders` is gone: `issue_role_session_holders` alone says who holds a role on an issue, and no row moves between them. The dropped table points to `issues`, so at each try the migration waits for that busy table for half a second at most: a read or save of an issue waits behind it for about half a second at most. Where another transaction holds one of the two, the migration tries again for up to 3 minutes. The step of the key fill for the dropped table counts as ended. Start no key fill from just before you deploy this version until every serving Dispatch process runs it.
+  The table `issue_role_holders` is gone: `issue_role_session_holders` alone says who holds a role on an issue, and no row moves between them. The dropped table points to `issues`, so at each try the migration waits for that busy table for half a second at most: a read or save of an issue waits behind it for about half a second at most. Where another transaction holds one of the two, the migration tries again for up to 3 minutes. The step of the key fill for the dropped table counts as ended. A key fill that has begun must finish the step `issue_role_holders` before you deploy this version: else it can stop with SQLSTATE 42P01 and stay paused. Start no key fill from just before you deploy this version until every serving Dispatch process runs it.
 time: 2027-01-01T19:50:00Z
 custom:
   Issue: INFRA-9582
