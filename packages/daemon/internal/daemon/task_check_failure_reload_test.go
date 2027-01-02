@@ -1054,6 +1054,7 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("the first send did not reach Envoy:\n%s", r.logs.String())
 	}
+	requireCIFailureReceiptCount(t, r, sessions, checker, 1)
 	checker.release()
 	switch change {
 	case "successor", "pass":
@@ -1313,6 +1314,19 @@ func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig
 	worker.catchUp()
 	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
 		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
+	}
+}
+
+func requireCIFailureEvents(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want ...string) {
+	t.Helper()
+	summary := ciFailureSummary(reloadFailureHead)
+	testwait.Holds(15*time.Second, testwait.Poll, func() bool { return worker.framesOf(summary) >= len(want) })
+	requireCIFailureReceiptCount(t, r, sessions, worker, len(want))
+	got := worker.eventsOf(summary)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("session %s received the events %q, want %q, each once", worker.session, got, want)
 	}
 }
 
@@ -2326,9 +2340,10 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if first.topic != notify.RoleTopicPrefix+string(role) || forwarded && first.target != checker.session || first.key == "" || first.status != wantStatus || (first.event != "") != forwarded {
 		t.Fatalf("first send = %+v, want A with a key, status %d, and an event if forwarded", first, wantStatus)
 	}
-	if tc.launchBrief {
+	if forwarded && checker.reads {
 		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
-	} else {
+	}
+	if !tc.launchBrief {
 		recordCIFailureSuccessor(t, r, launch, other.session)
 	}
 	checker.release()
@@ -2487,7 +2502,11 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.event == "" || replay.event == first.event {
 			t.Errorf("send after A ended = %+v, want B's own key and a new accepted copy for B", replay)
 		}
-		requireCIFailureReceiptCount(t, r, sessions, other, 1)
+		want := []string{replay.event}
+		if forwarded {
+			want = append(want, first.event)
+		}
+		requireCIFailureEvents(t, r, sessions, other, want...)
 	} else {
 		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.event == "" || (replay.event == first.event) != forwarded {
 			t.Errorf("retry = %+v, want the original session and key, 200, and the event of the first send: %t", replay, forwarded)

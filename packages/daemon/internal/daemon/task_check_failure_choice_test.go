@@ -568,6 +568,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	}
 	var replacement *idleRigController
 	if tc.lost {
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
 		genericSession.release()
 		replacement = sessions.startController("replacement-checker-"+randomSuffix(t), true)
 		register(replacement, generic)
