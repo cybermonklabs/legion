@@ -505,7 +505,9 @@ func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
 	second := rig.keeps(t, 2, "b", "")
 	asked := len(rig.service.Asked())
 	testwait.Until(t, "the listener to ask for the role's mail again, with the clock moved only while the wait for the next look is armed alone", func() (string, bool) {
-		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) { return now.Add(edgeRoleMailRead), len(armed) == 1 })
+		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			return now.Add(edgeRoleMailRead), len(armed) == 1
+		})
 		got := len(rig.service.Asked())
 		return fmt.Sprintf("asked %d times, the fake at %v", got, fake.Now()), got > asked
 	})
