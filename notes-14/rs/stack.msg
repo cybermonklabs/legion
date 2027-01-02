@@ -1,0 +1,3 @@
+scratch: test each commit of the splice
+
+Run: cd packages/envoy; for c in 3e6fc8cf88ac6d9ffe2ee8f58a1dbf9788f55f65 e860c53cc0b58f2eda86714ce2338af3be3faccc 15591da7791bca956ac2dc7c620974381413cceb 979062bfb66e5828c634912489753c9e24cf01f4 ; do git checkout -q -f $c; echo "== at $c"; go vet -tags testhooks ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc && echo VETTED; go test -tags testhooks ./internal/dispatch/doctext/... 2>&1 | head -c 8000; go test -tags testhooks ./internal/dispatch/pmdoc -run 'Source|Version|Piece|Layout|Listing|Task|Splice' 2>&1 | tail -c 3000; done; go vet -tags testhooks ./internal/dispatch/docs ./internal/dispatch/api/... ./cmd/dispatch && echo VETTED USERS

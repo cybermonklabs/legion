@@ -1,0 +1,3 @@
+scratch: what the callers test lists, and the comments of the splice
+
+Run: cd packages/envoy && go vet ./internal/dispatch/doctext/callers && echo VETTED; time go test ./internal/dispatch/doctext/callers 2>&1 | sed 's/.*testdata\/calls: //' | head -c 90000; cd ../..; go build -C tools -o /tmp/uncomment ./uncomment && /tmp/uncomment -check packages/envoy/internal/dispatch/doctext && echo COMMENTS OK; git fetch -q --depth 5 https://github.com/cybermonklabs/legion 979062bfb66e5828c634912489753c9e24cf01f4 && git checkout -q -f 979062bfb66e5828c634912489753c9e24cf01f4 && /tmp/uncomment -check packages/envoy/internal/dispatch/doctext packages/envoy/internal/dispatch/pmdoc && echo COMMENTS OK
