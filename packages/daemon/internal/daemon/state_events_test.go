@@ -424,7 +424,7 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 		if rows := r.stateRows(t); len(rows) != 0 {
 			t.Fatalf("after %v the state rows = %+v, want the refused row finished: it would hold the lane for ever", refusal, rows)
 		}
-		lines := loggedLines(t, r.logged.String(), "outbox state event refused by the listener and dropped")
+		lines := loggedLines(t, r.logged.String(), "outbox state event refused by Envoy and dropped")
 		if len(lines) != i+1 || lines[i]["level"] != "ERROR" || lines[i]["row"] != float64(dropped) || lines[i]["seq"] != float64(7+i) ||
 			!strings.Contains(lines[i]["error"].(string), refusal.Error()) {
 			t.Fatalf("the refusal lines = %v, want an ERROR naming row %d, sequence %d and %v", lines, dropped, 7+i, refusal)

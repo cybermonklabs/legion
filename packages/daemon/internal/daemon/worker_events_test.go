@@ -187,7 +187,7 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	if !ok || last.Events[0].Session != "next-session" {
 		t.Fatalf("the last worker publish = %#v, want the next session's end", sent[len(sent)-1])
 	}
-	if refused := strings.Count(r.logged.String(), "outbox worker event refused by the listener and dropped"); refused != 1 {
+	if refused := strings.Count(r.logged.String(), "outbox worker event refused by Envoy and dropped"); refused != 1 {
 		t.Fatalf("logged %d refusals of a worker event, want one; log:\n%s", refused, r.logged.String())
 	}
 }

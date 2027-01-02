@@ -845,12 +845,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		told = func() {
-			r.log.Error("outbox state event refused by the listener and dropped; its events reach Dispatch at the next whole read of the project",
+			r.log.Error("outbox state event refused by Envoy and dropped; its events reach Dispatch at the next whole read of the project",
 				"row", row.ID, "project", row.Issue, "seq", row.StateSeq, "kind", row.Kind, "error", cause)
 		}
 	case record.WorkerEvent:
 		told = func() {
-			r.log.Error("outbox worker event refused by the listener and dropped",
+			r.log.Error("outbox worker event refused by Envoy and dropped",
 				"row", row.ID, "project", row.Issue, "kind", row.Kind, "error", cause)
 		}
 	case record.StepRecord:
