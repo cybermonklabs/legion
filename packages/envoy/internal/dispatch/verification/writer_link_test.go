@@ -105,9 +105,17 @@ func TestRemovingTheLastOwnerReplacesTheFormerSuccess(t *testing.T) {
 	r.exec(`insert into issue_external_links (issue_key, url, kind)
 		values ($1, 'https://github.com/' || $2 || '/pull/1', 'pull_request')`, issue1, wRepo)
 	r.reader.pass(issue1, 1, head1)
-	r.round()
+	r.passOf(r.writer)
 	r.wantConclusion(head1, "success", "the pull request belonged to the issue that linked it")
+	conclusion, revision, posted, err := Published(t.Context(), r.db.Pool, wRepo, head1)
+	if err != nil || conclusion != "success" || revision == 0 || !posted {
+		t.Fatalf("with its owner the run was (%s, %d, %t, %v), want a posted success", conclusion, revision, posted, err)
+	}
 	r.exec(`delete from issue_external_links where issue_key = $1`, issue1)
+	conclusion, after, posted, err := Published(t.Context(), r.db.Pool, wRepo, head1)
+	if err != nil || conclusion != "success" || after != revision || posted {
+		t.Fatalf("after unlinking, the earlier run was (%s, %d, %t, %v), want the success at revision %d to be owed", conclusion, after, posted, err, revision)
+	}
 	r.round()
 	run := r.runs()[head1]
 	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#1 has no issue") || r.marks(issue1) != 0 {
