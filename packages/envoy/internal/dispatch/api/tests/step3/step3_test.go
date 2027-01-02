@@ -274,6 +274,7 @@ func (b *step3Bench) build(workers int) {
 	}
 	for _, cut := range b.plan.folded {
 		b.lists(cut)
+		b.chain(cut)
 	}
 	for _, table := range step3List[string](b, "the tables", `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname = 'proof' order by 1`) {
 		b.exec("vacuum "+table, `vacuum (analyze) `+table)
@@ -304,6 +305,42 @@ func (b *step3Bench) lists(cut int) {
 		b.t.Errorf("%d lists in the versions' rows aren't the ones of their sections", other)
 	}
 	b.t.Logf("lists of %d bytes put into the versions' rows in %.1f s; %d folded versions had no row; the table takes %d MB, %d before", cut, time.Since(started).Seconds(), missing, step3One[int64](b, "the size of the versions' rows", size), before)
+}
+
+// step3Chain writes the word rows of each section anew, in their order: the first one under the empty word, and each with the word
+// that the next one begins with. The new table is an ordinary one, so that it outlives a crash of the server.
+const step3Chain = `create or replace function proof.gap(document uuid, version int) returns boolean language plpgsql stable parallel safe as $$
+		begin raise exception 'a row of the section of version % of % is missing', version, document using errcode = 'XX001'; end $$;
+	create table proof.chained (like proof.pack_@, ends text collate "C");
+	set work_mem = '1GB';
+	insert into proof.chained select artifact_id, section, case when row_number() over rows = 1 then '' else word end, words, spans, starts, at, lead(word) over rows
+		from proof.pack_@ window rows as (partition by artifact_id, section order by word);
+	reset work_mem;
+	drop table proof.pack_@;
+	alter table proof.chained rename to pack_@;
+	set maintenance_work_mem = '1GB';
+	alter table proof.pack_@ add primary key (artifact_id, section, word);
+	reset maintenance_work_mem`
+
+const step3Unchained = `select count(*) from (select word, ends, lead(word) over rows as next, row_number() over rows as turn from proof.pack_@ window rows as (partition by artifact_id, section order by word)) r
+	where ends is distinct from next or (turn = 1) <> (word = '')`
+
+// chain links the rows of each section, unless they are linked already.
+func (b *step3Bench) chain(cut int) {
+	b.t.Helper()
+	with := func(sql string) string { return strings.ReplaceAll(sql, "@", strconv.Itoa(cut)) }
+	if step3One[bool](b, "whether the rows are linked", with(`select exists (select from pg_attribute where attrelid = 'proof.pack_@'::regclass and attname = 'ends' and not attisdropped)`)) {
+		return
+	}
+	started, size := time.Now(), with(`select format('%s rows, %s MB and %s MB of indexes', (select count(*) from proof.pack_@), pg_table_size('proof.pack_@') >> 20, pg_indexes_size('proof.pack_@') >> 20)`)
+	before := step3One[string](b, "the rows before", size)
+	b.exec("link the rows of each section", with(step3Chain))
+	b.exec("vacuum the linked rows", with(`vacuum (analyze) proof.pack_@`))
+	b.exec("write every page", `checkpoint`)
+	if wrong := step3One[int64](b, "the rows with a wrong link", with(step3Unchained)); wrong > 0 {
+		b.t.Errorf("%d rows don't name the row after them", wrong)
+	}
+	b.t.Logf("rows linked in %.1f s: %s before, %s now", time.Since(started).Seconds(), before, step3One[string](b, "the rows now", size))
 }
 
 // wrong names the versions, of most drawn at random, that don't come back from their pieces.
@@ -1791,6 +1828,38 @@ func (b *step3Bench) apart() string {
 			from (select words, filters, keywords_only, page_limit, page_offset, total, count(*) as n from public.search_records where status = 'ok' group by 1, 2, 3, 4, 5, 6) each) turns`)
 }
 
+// withoutRows is the control for a row that is missing: a search that needs it fails, and every other one answers as before.
+func (b *step3Bench) withoutRows(searches []step3Search, cut int, lost string) {
+	b.t.Helper()
+	with := func(sql string) string { return strings.ReplaceAll(sql, "@", strconv.Itoa(cut)) }
+	holds := "'" + lost + "' = any (words)"
+	for _, gap := range []struct{ name, rows string }{
+		{"the rows of one word", holds + " and word <> ''"},
+		{"the first rows of the sections", "word = ''"},
+		{"the last rows of the sections", "ends is null"},
+	} {
+		b.exec("take "+gap.name, with(`create table proof.taken as select * from proof.pack_@ where `+gap.rows+`; delete from proof.pack_@ where `+gap.rows))
+		taken, failed, other := step3One[int64](b, "the rows taken", `select count(*) from proof.taken`), []int{}, []int{}
+		for _, search := range searches {
+			searchkit.UseStep3Form(nil)
+			today := b.ask(search, step3Forms[0])
+			searchkit.UseStep3Form(step3Forms[1].form)
+			switch run := b.ask(search, step3Forms[1]); {
+			case today.status != http.StatusOK:
+			case run.status != http.StatusOK:
+				failed = append(failed, search.n)
+			case run.answer != today.answer:
+				other = append(other, search.n)
+			}
+		}
+		b.exec("put back "+gap.name, with(`insert into proof.pack_@ select * from proof.taken; drop table proof.taken`))
+		b.t.Logf("control 11, without %s (%d): %d of %d searches fail, and %d answer otherwise", gap.name, taken, len(failed), len(searches), len(other))
+		if taken == 0 || len(failed) == 0 || len(other) > 0 {
+			b.t.Errorf("control 11: without %s, searches %v fail and %v answer otherwise; want some to fail and none to answer otherwise", gap.name, failed, other)
+		}
+	}
+}
+
 func (b *step3Bench) standingRows() string {
 	b.t.Helper()
 	return step3One[string](b, "the rows of the tables searched", `select format('document_search %s, search_text_versions %s, artifact_versions %s, of them waiting for their words %s', (select count(*) from public.document_search), (select count(*) from public.search_text_versions), (select count(*) from public.artifact_versions), (select count(*) from public.artifact_versions where search is null and mime is null))`)
@@ -2337,6 +2406,9 @@ func step3Measure(t *testing.T) (address string) {
 	if os.Getenv("STEP3_BUILT") == "" && len(step3Forms) > 1 && step3Forms[1].form != nil {
 		b.build(workers)
 	}
+	for _, cut := range b.plan.folded {
+		b.chain(cut)
+	}
 	if most := setting("STEP3_EXPLAIN", 0); most > 0 {
 		if os.Getenv("STEP3_DSN") != "" {
 			t.Fatal("STEP3_EXPLAIN writes the words of a search into its statement and its errors: it is for made-up data alone")
@@ -2619,6 +2691,7 @@ func (b *step3Bench) controls(searches []step3Search) {
 		b.t.Logf("control 3: without one word's rows, %d of the %d searches for it answer otherwise, and no other search", len(different), len(asked))
 	}
 	b.exec("put the word back", with(`delete from proof.pack_@ p using proof.kept k where p.artifact_id = k.artifact_id and p.section = k.section and p.word = k.word; insert into proof.pack_@ select * from proof.kept; drop table proof.kept`))
+	b.withoutRows(searches, cut, lost)
 	if different, _ := b.differing(searches, step3Forms[1:]); len(different) > 0 {
 		b.t.Errorf("after the controls, searches %v answer otherwise", different)
 	}

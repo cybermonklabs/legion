@@ -46,14 +46,20 @@ const step3Read = `(select (select coalesce(string_agg('''' || replace(replace(t
 const step3Held = `coalesce(coalesce((select array_to_tsvector(array_agg(w.lexeme::text)) from proof.words w
                                        where w.lexeme = any (@LEX@) and w.artifact_id = a.id and o.number between w.first and w.last), '') @@ @LOOSE@, true)`
 
-// step3Packed finds each word of the query in the one row of the section that can hold it: the last one whose first word isn't after it.
+// step3Packed finds each word of the query in the one row of the section that can hold it: the last one whose first word isn't
+// after it. The first row of a section stands under the empty word, and ends is the word that the next row begins with. So a
+// word without a row, or one that isn't before ends, says that a row is gone.
 const step3Packed = ` from unnest(@LEX@) x(word)
-                       cross join lateral (select p.words, p.spans, p.starts, p.at from proof.pack_@CUT@ p
-                                            where p.artifact_id = a.id and p.section = (o.number - 1) / @FOLD@ * @FOLD@ + 1 and p.word <= x.word collate "C" order by p.word desc limit 1) p
+                       left join lateral (select p.words, p.spans, p.starts, p.at, p.ends from proof.pack_@CUT@ p
+                                            where p.artifact_id = a.id and p.section = (o.number - 1) / @FOLD@ * @FOLD@ + 1 and p.word <= x.word collate "C" order by p.word desc limit 1) p on true
                        cross join lateral (select array_position(p.words, x.word collate "C") as i offset 0) f`
 
 const step3PackedSpan = `
-                      where (o.number - 1) % @FOLD@ between p.spans[f.i] >> 7 and p.spans[f.i] & 127`
+                      where case when p.words is null or x.word collate "C" >= p.ends then proof.gap(a.id, o.number)
+                                 else (o.number - 1) % @FOLD@ between p.spans[f.i] >> 7 and p.spans[f.i] & 127 end`
+
+// step3Listed is whether the version's list of pieces is there. It is asked only of a version that holds the words.
+const step3Listed = `exists (select from public.artifact_version_forms l where l.version_id = o.id and l.pieces_@CUT@ is not null)`
 
 // step3SectionHeld tests which words of the query the version holds, in any place. The places of a version that fails are never read.
 const step3SectionHeld = `coalesce(coalesce((select array_to_tsvector(array_agg(x.word))` + step3Packed + step3PackedSpan + `), '') @@ @LOOSE@, true)`
@@ -90,7 +96,7 @@ func step3ChangedVersion() string {
                   when d.number > %[4]d and not %[2]s then null
                   else %[5]s end`, form.PiecesFrom, filled(step3Held), filled(step3Read), form.RowsFrom, step3Stored)
 	if form.Fold > 0 {
-		search = fmt.Sprintf(`case when d.number > %[4]d and o.number <= (d.number - 1) / %[1]d * %[1]d and o.stored is not null then case when %[5]s then %[2]s end else %[3]s end`, form.Fold, filled(step3SectionRead), step3Stored, form.FoldOver, filled(step3SectionHeld))
+		search = fmt.Sprintf(`case when d.number > %[4]d and o.number <= (d.number - 1) / %[1]d * %[1]d and o.stored is not null then case when %[5]s then case when %[6]s then %[2]s else proof.gap(a.id, o.number)::text::tsvector end end else %[3]s end`, form.Fold, filled(step3SectionRead), step3Stored, form.FoldOver, filled(step3SectionHeld), filled(step3Listed))
 	}
 	return fmt.Sprintf(`(
       select o.number, o.created_at, %s as search
@@ -101,7 +107,7 @@ func step3ChangedVersion() string {
 }
 
 // step3SpecVersion is the version that an issue row takes its words from. A version is folded if its row has a list of pieces.
-const step3SpecVersion = `(select case when exists (select from public.artifact_version_forms l where l.version_id = o.id and l.pieces_@CUT@ is not null) then ` + step3SectionRead + ` else ` + step3Stored + ` end
+const step3SpecVersion = `(select case when ` + step3Listed + ` then ` + step3SectionRead + ` else ` + step3Stored + ` end
                                              from (select s.id, s.artifact_id, s.number, s.search as stored from public.artifact_versions s
                                                     where s.artifact_id = v.spec_artifact_id and s.number = v.spec_version offset 0) o
                                             cross join lateral (select o.artifact_id as id) a)`
