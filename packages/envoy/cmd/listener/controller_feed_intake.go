@@ -26,17 +26,21 @@ const controllerFeedProofOrigin = "https://controller-feed-receipt.invalid"
 const controllerFeedProofMaxBytes = 64 << 10
 
 // The shared listener answers an intake accepted once it stored the receipt, full once it verified
-// the proof and the receipt store refused the receipt at its limit, and refused otherwise. A
-// listener released before the full answer reads it as refused.
+// the proof and the receipt store refused the receipt at its limit, absent once it verified the
+// proof and found no receipt store, and refused otherwise. A listener released before the full or
+// absent answer reads it as refused.
 const (
 	controllerFeedIntakeAccepted = "accepted"
 	controllerFeedIntakeFull     = "full"
+	controllerFeedIntakeAbsent   = "absent"
 	controllerFeedIntakeRefused  = "refused"
 )
 
 var errControllerFeedIntakeRefused = errors.New("the shared listener did not record the controller feed receipt")
 
 var errControllerFeedIntakeFull = fmt.Errorf("the shared listener verified the controller feed receipt and could not store it: %w", bus.ErrControllerFeedReceiptsFull)
+
+var errControllerFeedIntakeAbsent = fmt.Errorf("the shared listener verified the controller feed receipt and has no receipt store: %w", nats.ErrStreamNotFound)
 
 type controllerFeedProof struct {
 	Authorization string `json:"authorization"`
@@ -96,6 +100,8 @@ func sendControllerFeedIntake(ctx context.Context, client *bus.Client, project, 
 		return nil
 	case controllerFeedIntakeFull:
 		return errControllerFeedIntakeFull
+	case controllerFeedIntakeAbsent:
+		return errControllerFeedIntakeAbsent
 	}
 	return errControllerFeedIntakeRefused
 }
@@ -177,6 +183,8 @@ func answerControllerFeedIntake(ctx context.Context, client *bus.Client, verifie
 		return controllerFeedIntakeAccepted
 	case errors.Is(err, bus.ErrControllerFeedReceiptsFull):
 		return controllerFeedIntakeFull
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return controllerFeedIntakeAbsent
 	}
 	return controllerFeedIntakeRefused
 }

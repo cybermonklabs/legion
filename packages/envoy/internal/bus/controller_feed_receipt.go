@@ -148,7 +148,8 @@ const maxMsgsExceeded = "maximum messages exceeded"
 
 // StoreControllerFeedReceipt records the first acceptance, keeping it when the relay retries the write.
 // A write the store refuses at its byte or message limit answers ErrControllerFeedReceiptsFull, with
-// the server's answer (error 10077) kept inside.
+// the server's answer (error 10077) kept inside. With no receipt store, the error carries the
+// server's nats.ErrStreamNotFound from the read that follows the failed write.
 func (c *Client) StoreControllerFeedReceipt(ctx context.Context, id ControllerFeedID, receipt ControllerFeedReceipt) error {
 	body, err := json.Marshal(receipt)
 	if err != nil {
@@ -158,8 +159,12 @@ func (c *Client) StoreControllerFeedReceipt(ctx context.Context, id ControllerFe
 	if err == nil {
 		return nil
 	}
-	if _, recorded, readErr := c.ReadControllerFeedReceipt(ctx, id); readErr == nil && !recorded.IsZero() {
+	_, recorded, readErr := c.ReadControllerFeedReceipt(ctx, id)
+	if readErr == nil && !recorded.IsZero() {
 		return nil
+	}
+	if errors.Is(readErr, nats.ErrStreamNotFound) {
+		return fmt.Errorf("%w: %w", readErr, err)
 	}
 	var refusal *nats.APIError
 	if errors.As(err, &refusal) && refusal.ErrorCode == jsStreamStoreFailed &&

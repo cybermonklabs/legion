@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where no `ENVOY_CONTROLLER_FEED_RECEIPTS` store exists, as before the store is provisioned, the listener acknowledges a controller feed that the holder's session took at its first delivery, as a listener without receipts does. It no longer gives the feed back on each nak, sends it to the holder up to 20 times and logs "listener could not store a controller feed receipt" each time. An edge listener does the same when the shared listener answers its receipt intake with the new answer `absent`; an edge released before this change reads `absent` as a refusal and sends the feed again. A receipt write that fails for any other reason still gives the feed back.
+time: 2027-01-02T04:43:12Z
+custom:
+  Issue: INFRA-9487
