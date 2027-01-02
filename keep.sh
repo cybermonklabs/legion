@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# keep.sh <T>: commits the files named below to scratch/infra-9590-implementer-2, which shares no history with main.
+set -eu
+T=$1; B=scratch/infra-9590-implementer-2
+cd "$T/signin"
+export GIT_INDEX_FILE=$T/keep.index GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com' GIT_COMMITTER_NAME='legion-implementer[bot]' GIT_COMMITTER_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'
+rm -f "$GIT_INDEX_FILE"
+for pair in kit/faults-apply.py kit/signin-faults.py kit/vets.json newerkit/remote.py newerkit/body2.md newerkit/faults5.txt signinkit/body.md signinkit/operate-note.md signinkit/main.txt keep.sh; do
+  git update-index --add --cacheinfo "100644,$(git hash-object -w "$T/$pair"),$pair"
+done
+tree=$(git write-tree); unset GIT_INDEX_FILE
+old=$(git ls-remote origin "refs/heads/$B" | cut -f1)
+new=$(git commit-tree "$tree" ${old:+-p "$old"} -m "chore: notes and scripts of INFRA-9590's implementer-2" -m "Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92")
+git push -q origin "$new:refs/heads/$B"
+git ls-remote origin "refs/heads/$B"

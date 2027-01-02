@@ -1,0 +1,5 @@
+CAUGHT client-age-from-the-answer ['TestNewerCopyKeepsTheLastWordWhereNoAnswerComes', 'TestNewerCopyAsksWithAnEarlyHeartbeatOnlyWhereItHasTo']
+CAUGHT service-takes-any-id ['TestOnlyCopiesWhoseIDSaysWhenTheyStartedAreCompared']
+CAUGHT service-answers-who-did-not-ask ['TestOnlyCopiesWhoseIDSaysWhenTheyStartedAreCompared']
+CAUGHT service-counts-a-copy-for-an-hour ['TestTheOlderOfTwoCopiesHearsOfTheNewerWhileItIsThere']
+CAUGHT presence-skips-an-unread-copy ['TestANewerProcessThatIsListedAndCannotBeReadIsNoWordThatNoneRuns']

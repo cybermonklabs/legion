@@ -1,0 +1,15 @@
+{
+ "head": "9c019092e1d262d2f93e6d75aa37ef0393718b2e",
+ "tree": "b83c785de8b0a1f6c04231cf313d8994290d561a",
+ "comparison_base": "f12d71b13432f4483b8c71c3657c2d742cb9f819",
+ "group": "vets",
+ "mem_gib": 16,
+ "labels": [
+  "//packages/envoy:code_rules_vet",
+  "//packages/envoy:code_rules_vet_tag_sets",
+  "//packages/envoy:go_vet_darwin",
+  "//packages/envoy:go_vet_darwin_tag_sets",
+  "//packages/envoy:go_vet_linux",
+  "//packages/envoy:go_vet_linux_tag_sets"
+ ]
+}
