@@ -200,7 +200,7 @@ func TestAMovingRuntimeSeedsTheControllersActorBeforeItsAdoption(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := g.spec(testIssue, claim.RoleTester, 3)
-	spec.Claim, spec.Role, spec.Issue = claim.ControllerToken(project), claim.RoleController, ""
+	spec.Claim, spec.Role, spec.Issue, spec.Tree = claim.ControllerToken(project), claim.RoleController, "", ""
 	spec.ResumeSession = "0194c3a0-7e21-7f00-8000-0000000c0001"
 	prev := sandboxProcess(spec.Claim, "pod-old-controller", 2)
 
