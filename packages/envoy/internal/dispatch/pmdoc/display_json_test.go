@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -100,6 +101,18 @@ func TestTheDisplayCacheTakesItsShareOfTheLimitTheProcessStartedWith(t *testing.
 	}
 	if held, ok := HeldDisplayTreeUnder(ServedSchema(), TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
 		t.Error("the first display tree was not kept")
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun panics during a parallel test.
+func TestTextSumIsTheSumOfATextThatItDoesNotCopy(t *testing.T) {
+	for _, text := range []string{"", "a", strings.Repeat("A text that is hashed. ", 1000)} {
+		if got, want := TextSum(text), sha256.Sum256([]byte(text)); got != want {
+			t.Errorf("the sum of %d bytes is %x, want %x", len(text), got, want)
+		}
+		if copies := testing.AllocsPerRun(10, func() { TextSum(text) }); copies != 0 {
+			t.Errorf("the sum of %d bytes makes %v allocations, want none", len(text), copies)
+		}
 	}
 }
 

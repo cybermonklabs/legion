@@ -132,7 +132,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
 				return
 			}
-			stamped := stampAskBlockIDs(tree)
+			stamped := start.stampAskBlocks()
 			var unguarded []model.EditBlockPrecondition
 			if write.batch, unguarded, err = write.run(start); err != nil {
 				mutationErr = err
@@ -347,7 +347,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
-		stamped := stampAskBlockIDs(tree)
+		stamped := start.stampAskBlocks()
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {
 			return err
 		}
@@ -372,9 +372,9 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 }
 
 func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*batchTree, error) {
-	if current.Node() != nil && pmdoc.BlockIDRepairCount(current.Node()) == 0 {
+	if ids := current.DistinctBlockIDs(); ids != nil {
 		start := validatedBatchTree(current)
-		start.distinctIDs = true
+		start.distinctIDs = ids
 		return start, nil
 	}
 	tree, err := read()
@@ -382,6 +382,13 @@ func editTree(current pmdoc.ValidDocument, read func() (*pmdoc.Node, error)) (*b
 		return nil, err
 	}
 	return newBatchTree(tree), nil
+}
+
+func (t *batchTree) stampAskBlocks() []stampedAsk {
+	if t.distinctIDs != nil {
+		return nil
+	}
+	return stampAskBlockIDs(t.node)
 }
 
 func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) error {

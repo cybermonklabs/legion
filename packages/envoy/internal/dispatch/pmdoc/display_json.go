@@ -19,7 +19,10 @@ var displayCacheBound = sync.OnceValue(func() int64 {
 	return memorybudget.Share(memorybudget.Limit(), DisplayCacheBytes, memorybudget.Ceiling)
 })
 
-func TextSum(text string) [32]byte { return sha256.Sum256([]byte(text)) }
+// TextSum is the SHA-256 of text. It reads text in place.
+func TextSum(text string) [32]byte {
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(text), len(text)))
+}
 
 func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
 	if markdown == "" {

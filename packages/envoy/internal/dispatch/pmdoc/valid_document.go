@@ -7,6 +7,7 @@ type ValidDocument struct {
 	schema  *compiledManifest
 	inexact *inexactNodes
 	parts   *blockParts
+	ids     *DistinctBlockIDs
 }
 
 func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {
