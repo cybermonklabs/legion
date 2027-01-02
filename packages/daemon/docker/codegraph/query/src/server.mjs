@@ -805,6 +805,7 @@ export function createService(settings, deps = {}) {
     const argv = validateArgv(body.argv);
     if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason });
     const ref = body.ref ?? "";
+    const seq = ++headReadSeq; // this ref read's place in the order of the default branch's reads (noteDefault)
     const checked = await access.check({ repo: info.repo, token, ref });
     authMs = now() - started;
     if (!checked.ok) {
@@ -812,7 +813,7 @@ export function createService(settings, deps = {}) {
       return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply);
     }
     const requested = checked.commit;
-    if (checked.refKind === "default") noteDefault(id, requested);
+    if (checked.refKind === "default") noteDefault(id, requested, seq);
     const cutoff = checked.refKind === "default" ? arrivals.get(id) : null;
     const resolveStarted = now();
     let reason; // why the request has no answer yet beyond the head's preparation, for the log
@@ -980,8 +981,14 @@ export function createService(settings, deps = {}) {
   }
 
   // Each ref read of the default branch records its head with the time (R35's bound); a new head replaces the queued
-  // catch-up build of the one before.
-  function noteDefault(id, commit) {
+  // catch-up build of the one before. Ref reads, by queries and polls alike, are numbered in the order they start: a
+  // read whose reply arrives after a later-started read's head was recorded records nothing, so a slow read can neither
+  // bring an older head back nor drop the queued build of the head a later read saw.
+  let headReadSeq = 0;
+  const headReads = new Map(); // repository ID -> the number of the latest-started read whose head was recorded
+  function noteDefault(id, commit, seq) {
+    if (seq < (headReads.get(id) ?? 0)) return;
+    headReads.set(id, seq);
     if (!store.noteDefaultHead(id, commit)) return;
     log({ event: "default-head", state: "seen", repositoryId: id, commit });
     dropSuperseded(id);
@@ -996,12 +1003,13 @@ export function createService(settings, deps = {}) {
     for (const repo of settings.publicRepos ?? []) {
       const info = repos.get(repo.toLowerCase());
       if (!info) continue;
+      const seq = ++headReadSeq;
       const { status: state, commit } = await access.defaultHead(info.repo);
       if (pollStates.get(info.repositoryId) !== state) {
         pollStates.set(info.repositoryId, state);
         log({ event: "head-poll", state, repositoryId: info.repositoryId });
       }
-      if (state === "ok") noteDefault(info.repositoryId, commit);
+      if (state === "ok") noteDefault(info.repositoryId, commit, seq);
     }
   }
 
