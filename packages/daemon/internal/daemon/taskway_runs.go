@@ -782,11 +782,23 @@ type agentAdmissions interface {
 	AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64) (shimwire.LauncherAdmissionStatus, error)
 }
 
-const admissionBound = 5 * time.Second
+const (
+	admissionBound   = 5 * time.Second
+	resultStartsTurn = time.Second
+)
 
 func readAdmission(ctx context.Context, launcher agentAdmissions, token claim.Token, run taskway.Run) (shimwire.LauncherAdmissionStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, admissionBound)
 	defer cancel()
+	status, err := launcher.AgentAdmission(ctx, token, run.PodUID, run.Generation)
+	if err != nil || !status.ResultWaiting || status.TurnOpen || status.JobsRunning {
+		return status, err
+	}
+	select {
+	case <-ctx.Done():
+		return status, ctx.Err()
+	case <-time.After(resultStartsTurn):
+	}
 	return launcher.AgentAdmission(ctx, token, run.PodUID, run.Generation)
 }
 

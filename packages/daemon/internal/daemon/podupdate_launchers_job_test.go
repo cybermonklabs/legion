@@ -40,18 +40,20 @@ func TestAPodUpdateWaitsForWhatTheLauncherSaysThatItsIdleAgentRuns(t *testing.T)
 	const held = "supervise: the pod of this update round is held; the replacement waits until nothing holds it"
 	for _, tc := range []struct {
 		name   string
-		says   shimwire.LauncherAdmissionStatus
+		says   []shimwire.LauncherAdmissionStatus
 		silent error
 		kinds  []any
 	}{
-		{name: "a background job", says: shimwire.LauncherAdmissionStatus{JobsRunning: true}, kinds: []any{"job"}},
-		{name: "a turn whose start has not come", says: shimwire.LauncherAdmissionStatus{TurnOpen: true}, kinds: []any{"turn"}},
+		{name: "a background job", says: []shimwire.LauncherAdmissionStatus{{JobsRunning: true}}, kinds: []any{"job"}},
+		{name: "a turn whose start has not come", says: []shimwire.LauncherAdmissionStatus{{TurnOpen: true}}, kinds: []any{"turn"}},
+		{name: "a job whose result starts a turn a moment later",
+			says: []shimwire.LauncherAdmissionStatus{{ResultWaiting: true}, {TurnOpen: true}}, kinds: []any{"turn"}},
 		{name: "no answer", silent: runtime.ErrOrderUnanswered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig, agent := launchersAgentUnderADueRound(t)
-			rig.rt.ScriptAgentAdmission(agent.Token, tc.says)
+			rig.rt.ScriptAgentAdmission(agent.Token, tc.says...)
 			rig.rt.FailAgentAdmission(tc.silent)
 			rig.opensTheRound()
 			rig.sweepsSettled(2)

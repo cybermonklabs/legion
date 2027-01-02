@@ -171,7 +171,7 @@ func (w *workflowRuntime) launcherSaysWork(ctx context.Context, agent launcherAg
 	status, err := readAdmission(ctx, w.idleRuntime, agent.token, agent.run)
 	switch {
 	case err != nil:
-		w.log.Warn("left pod close: the launcher did not say whether its agent still works, so the pod is kept",
+		w.log.Warn("the launcher did not say whether its agent still works, so the agent counts as at work",
 			"claim", agent.token, "generation", agent.run.Generation, "error", err)
 		return claim.WorkUnreported
 	case status.TurnOpen || status.JobsRunning || status.WorkOwed:

@@ -102,7 +102,7 @@ type Runtime struct {
 	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
 	gatewayDifferences    []runtime.GatewayClassTarget
 	gatewayDifferencesErr error
-	admissions            map[claim.Token]shimwire.LauncherAdmissionStatus
+	admissions            map[claim.Token][]shimwire.LauncherAdmissionStatus
 }
 
 type gatewayWrite struct {
@@ -131,7 +131,7 @@ func NewRuntime() *Runtime {
 		sandboxGone:   map[string]bool{},
 		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
 		stopped:       map[stoppedProcess]bool{},
-		admissions:    map[claim.Token]shimwire.LauncherAdmissionStatus{},
+		admissions:    map[claim.Token][]shimwire.LauncherAdmissionStatus{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
 	return fake
@@ -229,10 +229,12 @@ func (r *Runtime) ScriptIssuePod(issue, pod string) {
 	r.issuePods[issue] = pod
 }
 
-func (r *Runtime) ScriptAgentAdmission(token claim.Token, status shimwire.LauncherAdmissionStatus) {
+// ScriptAgentAdmission gives the launcher's answers for an agent, one for each question, and the last one for
+// each question after that.
+func (r *Runtime) ScriptAgentAdmission(token claim.Token, statuses ...shimwire.LauncherAdmissionStatus) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.admissions[token] = status
+	r.admissions[token] = statuses
 }
 
 func (r *Runtime) FailAgentAdmission(err error) { r.fail("AgentAdmission", err) }
@@ -244,11 +246,14 @@ func (r *Runtime) AgentAdmission(_ context.Context, token claim.Token, _ string,
 	if err := r.failures["AgentAdmission"]; err != nil {
 		return shimwire.LauncherAdmissionStatus{}, err
 	}
-	status, open := r.admissions[token]
-	if !open {
-		return status, runtime.ErrAgentNotOpen
+	statuses := r.admissions[token]
+	if len(statuses) == 0 {
+		return shimwire.LauncherAdmissionStatus{}, runtime.ErrAgentNotOpen
 	}
-	return status, nil
+	if len(statuses) > 1 {
+		r.admissions[token] = statuses[1:]
+	}
+	return statuses[0], nil
 }
 
 func (r *Runtime) ScriptKeptVolume(issue string, created time.Time) {

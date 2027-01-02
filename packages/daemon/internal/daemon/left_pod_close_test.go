@@ -258,8 +258,8 @@ func TestALeftPodCloseWaitsForActivity(t *testing.T) {
 
 func TestALeftPodOfALaunchersAgentClosesOnceTheLauncherSaysThatNothingRuns(t *testing.T) {
 	t.Parallel()
-	says := func(still shimwire.LauncherAdmissionStatus) func(*idleRig, supervise.Claim) {
-		return func(rig *idleRig, agent supervise.Claim) { rig.rt.ScriptAgentAdmission(agent.Token, still) }
+	says := func(still ...shimwire.LauncherAdmissionStatus) func(*idleRig, supervise.Claim) {
+		return func(rig *idleRig, agent supervise.Claim) { rig.rt.ScriptAgentAdmission(agent.Token, still...) }
 	}
 	quiet := func(rig *idleRig, agent supervise.Claim) {
 		rig.w.agentRuns = launcherRuns([]supervise.Claim{agent})
@@ -273,6 +273,8 @@ func TestALeftPodOfALaunchersAgentClosesOnceTheLauncherSaysThatNothingRuns(t *te
 	}{
 		{"nothing runs", workflow.IdleHoldNone, quiet},
 		{"a result waits for a next prompt", workflow.IdleHoldNone, says(shimwire.LauncherAdmissionStatus{ResultWaiting: true})},
+		{"a result starts a turn a moment later", workflow.IdleHoldBackgroundWork,
+			says(shimwire.LauncherAdmissionStatus{ResultWaiting: true}, shimwire.LauncherAdmissionStatus{TurnOpen: true})},
 		{"a job runs", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{JobsRunning: true})},
 		{"a turn began that the daemon has not heard of", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{TurnOpen: true})},
 		{"the agent tries a failed turn again", workflow.IdleHoldBackgroundWork, says(shimwire.LauncherAdmissionStatus{WorkOwed: true})},
