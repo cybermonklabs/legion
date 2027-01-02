@@ -451,7 +451,7 @@ func (w *takeoverWorld) createIssue(project, title string, done bool, priority i
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		return "", fmt.Errorf("create %q answered %s", title, answer)
 	}
-	patch := map[string]any{}
+	patch := map[string]any{"status": "todo"}
 	if done {
 		patch["status"] = "done"
 	}
