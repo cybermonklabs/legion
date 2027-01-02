@@ -939,9 +939,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	started := make(chan error, 1)
 	running = true
 	beside := m.startBeside(life, command, own, settings)
-	if m.inPane() {
-		settings.Admit = beside.admit
-	}
 	m.mu.Lock()
 	active.beside = beside
 	m.mu.Unlock()
