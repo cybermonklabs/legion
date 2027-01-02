@@ -83,7 +83,6 @@ import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
-import { selectionMarkdown } from "../threads/selection-markdown";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
@@ -480,14 +479,14 @@ export function AskBody({
   const answering = completed === null;
   const root = section === null ? ownRoot : answering ? section : null;
   const blockFooter = blockSlots?.footer;
-  const readInBlock =
+  const blockParts =
     section === null || blockFooter === undefined
       ? undefined
-      : (range: Range) =>
+      : () =>
           [
             section.querySelector(":scope > [data-proof-block-content]"),
             ...blockFooter.children,
-          ].flatMap((part) => (part === null ? [] : selectionMarkdown(range, part)));
+          ].filter((part) => part !== null);
   const recordQuote = quote?.record;
   useLayoutEffect(() => {
     if (section === null || !answering) return undefined;
@@ -885,7 +884,7 @@ export function AskBody({
         define: menu.define,
         form,
         name: quote?.answer,
-        read: readInBlock,
+        parts: blockParts,
         root,
         takesAnswer: answerTakesQuote(form, frame),
       }}
