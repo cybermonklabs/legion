@@ -26,12 +26,12 @@ func (h deployHandlers) list(ctx context.Context, in *deploys.ListInput) (*deplo
 	s := &Server{Server: h.server()}
 	_, listed, err := s.deploysIn(ctx, in.Repo, deployKeyQuery{
 		Program: in.Program, OriginRepositoryID: in.OriginRepositoryID,
-		RunID: in.RunID, RunAttempt: in.RunAttempt, RecordKey: in.RecordKey,
+		RunID: in.RunAttempt, RunAttempt: in.RunAttempt, RecordKey: in.RecordKey,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &deploys.ListAnswer{Body: routing.PageOf(listed, routing.PageQuery{Limit: in.Limit, Offset: in.Offset})}, nil
+	return &deploys.ListAnswer{Body: routing.PageOf(listed, routing.PageQuery{Limit: in.Limit, Offset: 0})}, nil
 }
 
 func (h deployHandlers) create(ctx context.Context, in *deploys.CreateInput) (*deploys.Answer, error) {
@@ -45,7 +45,7 @@ func (h deployHandlers) create(ctx context.Context, in *deploys.CreateInput) (*d
 		return nil, err
 	}
 	answer := &deploys.Answer{Status: http.StatusOK, Body: deploy}
-	if created {
+	if !created {
 		answer.Status = http.StatusCreated
 	}
 	return answer, nil
