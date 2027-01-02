@@ -3,6 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
+import { ACTION_BOUND_MS } from "../../../components/focus-place";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
@@ -145,6 +146,154 @@ test("an Undo Dispatch refuses says its reason, claims nothing, and can be press
     expect(planFoot().textContent).toContain("Made 2 changes");
     expect(header()).not.toContain("undo");
     expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
+const IN_FLIGHT = {
+  code: "KEY_IN_FLIGHT",
+  error:
+    "Another attempt under this Idempotency-Key took the request over; this attempt was not run: ask again under the same key.",
+};
+
+const UNDO_UNDER_WAY =
+  "Another undo of this run is already under way. Its result shows here when it ends.";
+
+const UNDO_UNDER_WAY_LATE =
+  "Another undo of this run is already under way. Press Undo again in a moment to see what it changed.";
+
+const bothLines = [
+  { fields: [reversed], plan: 1, row: 0 },
+  { fields: [reversed], plan: 1, row: 1 },
+];
+
+const bothReversed: UndoAnswer = { lines: bothLines, run: "run-1" };
+
+async function undoWhileAnotherRuns(bar: Bar, answer: () => UndoAnswer): Promise<void> {
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", answer);
+  await startRun(bar);
+  bar.runs.set("run-1", {
+    ...runOf(bar, "run-1"),
+    plan: changePlan(twoDone, { state: "done" }),
+    state: "done",
+    undoable: true,
+  });
+  await give(bar, "run-1", "end", { offers: [], state: "done" });
+  await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+  await flush();
+}
+
+test("an Undo sent while another undo of the run still writes waits for it and shows what it undid", async () => {
+  const bar = openBar();
+  let asked = 0;
+  try {
+    await undoWhileAnotherRuns(bar, () => {
+      asked += 1;
+      if (asked < 3) throw new ApiError(409, IN_FLIGHT, 1000);
+      bar.runs.set("run-1", {
+        ...runOf(bar, "run-1"),
+        reversals: bothLines,
+        undoable: false,
+      });
+      return bothReversed;
+    });
+    await tick(2500, 250);
+    await flush();
+    expect(asked).toBe(3);
+    expect(planFoot().textContent).toBe("Undone");
+    expect(runView().textContent).not.toContain("Idempotency-Key");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo that another undo of the run outlasts says so, and shows that undo's result as Dispatch keeps it", async () => {
+  const bar = openBar();
+  try {
+    await undoWhileAnotherRuns(bar, () => {
+      throw new ApiError(409, IN_FLIGHT, 1000);
+    });
+    await tick(ACTION_BOUND_MS + 1000, 500);
+    await flush();
+    expect(runView().textContent).toContain(UNDO_UNDER_WAY);
+    expect(runView().textContent).not.toContain("Idempotency-Key");
+    expect(runView().textContent).not.toContain("Dispatch did not answer the undo.");
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [{ fields: [reversed], plan: 1, row: 0 }],
+      undoable: true,
+    });
+    await tick(1500, 250);
+    await flush();
+    expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("done");
+    expect(runView().textContent).not.toContain(UNDO_UNDER_WAY);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: bothLines,
+      undoable: false,
+    });
+    await tick(1500, 250);
+    await flush();
+    expect(planFoot().textContent).toBe("Undone");
+    expect(runView().textContent).not.toContain(UNDO_UNDER_WAY);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo that another undo of the run outlasts asks for a second press when no result is kept within 20 s", async () => {
+  const bar = openBar();
+  try {
+    await undoWhileAnotherRuns(bar, () => {
+      throw new ApiError(409, IN_FLIGHT, 1000);
+    });
+    await tick(ACTION_BOUND_MS + 1000, 500);
+    await flush();
+    expect(runView().textContent).toContain(UNDO_UNDER_WAY);
+    await tick(20_000, 1000);
+    await flush();
+    expect(runView().textContent).toContain(UNDO_UNDER_WAY_LATE);
+    expect(runView().textContent).not.toContain(UNDO_UNDER_WAY);
+    expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo pressed in a second tab while the first tab's undo still writes shows that undo's result once Dispatch keeps it", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    throw new ApiError(409, IN_FLIGHT, 1000);
+  });
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(twoDone, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await tick(ACTION_BOUND_MS + 1000, 500);
+    await flush();
+    expect(runView().textContent).toContain(UNDO_UNDER_WAY);
+    expect(runView().textContent).not.toContain("Idempotency-Key");
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: bothLines,
+      undoable: false,
+    });
+    await tick(1500, 250);
+    await flush();
+    expect(planFoot().textContent).toBe("Undone");
+    expect(runView().textContent).not.toContain(UNDO_UNDER_WAY);
   } finally {
     bar.restore();
   }
