@@ -2161,6 +2161,46 @@ test("the list of slash commands an agent's box holds open lies under the Open a
   await expect(box).toHaveValue("/");
 });
 
+const isOnTop = (inHand: Locator) =>
+  inHand.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error("the row in hand is no element");
+    const { bottom, left, right, top } = element.getBoundingClientRect();
+    element.style.pointerEvents = "auto";
+    const drawn = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    element.style.pointerEvents = "";
+    return element.contains(drawn);
+  });
+
+test("Search, opened while a row of the Open agents column is in hand, stands over that row", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await expectPane(pane(page, "left"), second);
+  const column = openColumn(page);
+  await expectOrder(column, [first, second]);
+  const inHand = page.getByTestId("open-agent-drag-overlay");
+  const start = await centerOf(rowHandle(column, second));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(start.x, start.y - 40, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over the column", () => isOnTop(inHand))).toBe(true);
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("dialog", { name: "Search", exact: true });
+    await expect(search).toBeVisible();
+    const middle = await centerOf(search);
+    await page.mouse.move(middle.x, middle.y, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over Search", () => isOnTop(inHand))).toBe(false);
+  } finally {
+    await page.mouse.up();
+  }
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
@@ -2189,22 +2229,11 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     try {
       await page.mouse.move(start.x, start.y - 40, { steps: 8 });
       await expect(inHand).toBeVisible();
-      const drawn = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
-        inHand.evaluate((element) => {
-          if (!(element instanceof HTMLElement)) return "the row in hand is no element";
-          const box = element.getBoundingClientRect();
-          element.style.pointerEvents = "auto";
-          const top = document.elementFromPoint(
-            (box.left + box.right) / 2,
-            (box.top + box.bottom) / 2
-          );
-          element.style.pointerEvents = "";
-          return top !== null && element.contains(top)
-            ? null
-            : "the sheet is drawn over the row in hand";
-        })
+      const onTop = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
+        isOnTop(inHand)
       );
-      if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+      if (!onTop)
+        problems.push(`${size.width}x${size.height}: the sheet is drawn over the row in hand`);
       await page.mouse.move(start.x, start.y, { steps: 8 });
     } finally {
       await page.mouse.up();
