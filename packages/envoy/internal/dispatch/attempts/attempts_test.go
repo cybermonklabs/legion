@@ -506,20 +506,6 @@ func TestEachAttemptOfTheRoleKnowsTheEndOfItsKeptCopy(t *testing.T) {
 	}
 }
 
-func TestACopyThatASessionTookDidNotEndUndelivered(t *testing.T) {
-	r := newRig(t)
-	post := r.post("SENDS-1")
-	attempt := r.queued(post, reviewer)
-	r.exec(`update comment_deliveries set send_ended_envelopes = '{"envelope-1": {"session_id": "s-1", "forward_unconfirmed": false}}' where comment_id = $1`, post)
-	r.in(func(ctx context.Context, tx pgx.Tx) error {
-		_, found, err := attempts.KeptCopyEnd(ctx, tx, attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-1"})
-		if found {
-			t.Errorf("the copy of %+v that a session took reads as undelivered", attempt)
-		}
-		return err
-	})
-}
-
 func TestAClaimIsRenewedWhileTheHoldStands(t *testing.T) {
 	r := newRig(t)
 	attempt := r.queued(r.post("SENDS-1"), session)

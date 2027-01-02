@@ -34,19 +34,14 @@ func KeptCopyEnded(ctx context.Context, tx pgx.Tx, ended KeptCopy, forwardUnconf
 	return err
 }
 
-// KeptCopyEnd reads whether the copy ended with no session taking it (KeptCopyEnded). A copy that the listener passed on
-// to a session did not.
+// KeptCopyEnd reads whether the copy ended with no session taking it (KeptCopyEnded).
 func KeptCopyEnd(ctx context.Context, tx pgx.Tx, copied KeptCopy) (forwardUnconfirmed, found bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select coalesce(bool_or((ended.entry ->> 'forward_unconfirmed')::boolean), false), count(*) > 0
 		from comment_deliveries d cross join lateral (select d.send_ended_envelopes -> $3::text as entry) ended
-		where d.comment_id = $1 and d.target = $2 and `+endedUntakenSQL("ended.entry"),
+		where d.comment_id = $1 and d.target = $2 and ended.entry is not null`,
 		copied.PostID, copied.target(), copied.EnvelopeID).Scan(&forwardUnconfirmed, &found)
 	return forwardUnconfirmed, found, err
-}
-
-func endedUntakenSQL(entry string) string {
-	return `(` + entry + ` is not null and ` + entry + ` ->> 'session_id' is null)`
 }
 
 // KeptCopyEndedSQL is whether the attempt in row waits for a holder of its role although its copy ended, since the end
@@ -55,7 +50,7 @@ func KeptCopyEndedSQL(row string) string {
 	return `(` + row + `.state = 'queued' and ` + row + `.session_id is null and ` + row + `.reply_id is null and exists (
 		select 1 from comment_deliveries sibling
 		where sibling.comment_id = ` + row + `.comment_id and sibling.target = ` + row + `.target
-		  and ` + endedUntakenSQL("(sibling.send_ended_envelopes -> "+row+".envelope_id)") + `))`
+		  and (sibling.send_ended_envelopes -> ` + row + `.envelope_id) is not null))`
 }
 
 // FailedCopy is an attempt that failed with the copy that carried it.

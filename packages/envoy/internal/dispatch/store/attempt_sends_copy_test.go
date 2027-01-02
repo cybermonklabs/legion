@@ -180,7 +180,7 @@ func TestAttemptSendsCopy(t *testing.T) {
 	const session, role = "session:one", "role:crew"
 	outcomes := []string{"sent", "queued", "kept", "failed", "refused"}
 	ended := map[string]string{}
-	var waits, noTime, pair, sameTime, unqueued, twice, later, forwarded, elsewhere string
+	var waits, noTime, pair, sameTime, unqueued, twice, later, already, elsewhere string
 	gone := uuid.NewString()
 	w.beforeTheColumns(t, func(tx pgx.Tx) {
 		change := func(statement string, args ...any) {
@@ -225,9 +225,9 @@ func TestAttemptSendsCopy(t *testing.T) {
 		notice(twice, "env-2", "comment", "crew", false)
 		later = attemptWithoutKey(t, tx, role)
 		notice(later, "env-1", "comment", "crew", false)
-		forwarded = attemptWithoutKey(t, tx, role)
-		change(`update comment_deliveries set send_ended_envelopes = '{"env-1": {"session_id": "one"}, "env-3": {"session_id": "two"}}' where comment_id = $1`, forwarded)
-		notice(forwarded, "env-1", "comment", "crew", true)
+		already = attemptWithoutKey(t, tx, role)
+		change(`update comment_deliveries set send_ended_envelopes = '{"env-1": {"forward_unconfirmed": false}}' where comment_id = $1`, already)
+		notice(already, "env-1", "message", "crew", true)
 		elsewhere = attemptWithoutKey(t, tx, role)
 		notice(elsewhere, "env-1", "comment", "deck", true)
 		notice(gone, "env-1", "comment", "crew", true)
@@ -268,8 +268,7 @@ func TestAttemptSendsCopy(t *testing.T) {
 		{"two notices of two kinds and a second copy, on each attempt", twice,
 			`{"env-1": {"forward_unconfirmed": true}, "env-2": {"forward_unconfirmed": false}} {"env-1": {"forward_unconfirmed": true}, "env-2": {"forward_unconfirmed": false}}`},
 		{"a notice beside one that a trigger carried", later, `{"env-1": {"forward_unconfirmed": false}, "env-2": {"forward_unconfirmed": true}}`},
-		{"a notice of a forwarded copy beside a copy with no notice", forwarded,
-			`{"env-1": {"session_id": "one", "forward_unconfirmed": true}, "env-3": {"session_id": "two"}}`},
+		{"a notice that says more than the attempt", already, `{"env-1": {"forward_unconfirmed": true}}`},
 		{"a notice of another role", elsewhere, ``},
 	} {
 		var held string

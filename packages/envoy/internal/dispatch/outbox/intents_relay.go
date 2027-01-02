@@ -195,7 +195,6 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		fence.OnTakenByRoleService = func() { deps.relayed(time.Time{}) }
 	}
 	deps.armAfterIntentSend(&fence, intent)
-	deps.armAfterIntentHandOn(&fence, intent)
 	if holder != uuid.Nil {
 		fence.Hold = func(ctx context.Context, tx pgx.Tx) error {
 			mine, err := lockPublisherHold(ctx, tx, holder)
