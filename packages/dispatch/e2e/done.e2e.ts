@@ -1177,3 +1177,76 @@ test("Done's last page gives the first new row the focus and leaves the list whe
     await context.close();
   }
 });
+
+for (const by of ["wheel", "touch"] as const) {
+  test(`Done's last page leaves the page where the reader scrolled it by ${by}, after a resize from beside the reading pane to a phone's width while the page was held`, async ({
+    browser,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Mirror retries" });
+    await seedBulkReplyThreads({
+      count: INBOX_DISMISSED_PAGE + 1,
+      issueKey: issue.key,
+      prefix: "Mirror",
+    });
+    await sql(
+      `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
+    );
+    const { context, page } = await aliceAt(
+      browser,
+      WIDE,
+      by === "touch" ? { hasTouch: true } : {}
+    );
+    const held = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    try {
+      await page.route(
+        (url) =>
+          url.pathname === "/api/v1/me/replies" &&
+          url.searchParams.get("state") === "dismissed" &&
+          url.searchParams.has("cursor"),
+        async (route) => {
+          asked.resolve();
+          await held.promise;
+          await route.continue();
+        }
+      );
+      await page.goto("/?show=done");
+      const rows = inboxList(page).locator("[data-inbox-row]");
+      const more = page.locator('[data-inbox-show-more="done"]');
+      await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
+      await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await asked.promise;
+      await expect(more).toHaveText("Loading…");
+      await page.setViewportSize({ height: 844, width: 390 });
+      await expect(more).toBeFocused();
+      const pageTop = () => page.evaluate(() => window.scrollY);
+      const start = await settledValue("the page's place after the resize", pageTop);
+      if (by === "touch") {
+        await touchDrag(page, { x: 195, y: 620 }, { x: 195, y: 280 }, 0);
+      } else {
+        await inboxList(page).hover({ position: { x: 100, y: 100 } });
+        await page.mouse.wheel(0, 530);
+      }
+      await expect.poll(pageTop).toBeGreaterThan(start + 200);
+      const taken = await settledValue("the place the reader took the page to", pageTop);
+      await expect(more).toBeFocused();
+      held.resolve();
+      await expect(more, "the last page takes Show more away").toHaveCount(0);
+      await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE + 1));
+      expect(
+        await settledValue("the page's place after the last page", pageTop),
+        "the last page leaves the page where the reader took it"
+      ).toBe(taken);
+      await expect(
+        page.locator(":focus").locator("xpath=ancestor-or-self::*[@data-inbox-row]"),
+        "the focus stays on a row of the list"
+      ).toHaveCount(1);
+    } finally {
+      held.resolve();
+      await context.close();
+    }
+  });
+}
