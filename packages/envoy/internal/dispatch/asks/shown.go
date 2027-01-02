@@ -367,7 +367,7 @@ func OpenQuestions(key, spec string) Case {
 	}}
 }
 
-// Filter narrows Across. A zero field narrows nothing. Under Issue or Artifact, State is that of the ask
+// Filter narrows Across. A zero field narrows nothing. OwnState takes State as that of the ask
 // alone, so an open ask of a closed issue is open. Document narrows the asks of Issue to those of the
 // document's blocks and quotes, with the sources of the questions that it copied. Kind is approval for the requests
 // for an approval, or question for all other asks. Behind is the condition of the asks of a page and of all
@@ -377,6 +377,7 @@ type Filter struct {
 	Document        string
 	Kind            string
 	State           string
+	OwnState        bool
 	Projects        []string
 	// WaitsOn is a login that the asks wait on.
 	WaitsOn       *string
@@ -401,7 +402,7 @@ var ByCreation = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
 		s.terms, s.listed, s.behind = append(s.terms, s.sees(credential)), true, filter.Behind
-		if filter.State == rows.StateOpen && filter.Issue == "" && filter.Artifact == "" {
+		if filter.State == rows.StateOpen && !filter.OwnState {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
 		} else {

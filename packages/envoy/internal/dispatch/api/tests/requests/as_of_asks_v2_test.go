@@ -471,10 +471,10 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		{served + "&from=" + day, "from"},
 		{served + "&to=" + day, "to"},
 		{"/api/v2/asks?sort=created_at&source=artifact:" + issue.PrimaryArtifactID, "source"},
-		{"/api/v2/asks?sort=created_at", "project, author_session, issue, artifact"},
-		{"/api/v2/asks?sort=created_at&project=", "project, author_session, issue, artifact"},
-		{served + "&project=ASVG", "project, author_session, issue, artifact"},
-		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session, issue, artifact"},
+		{"/api/v2/asks?sort=created_at", "project, author_session, issue, artifact, ids"},
+		{"/api/v2/asks?sort=created_at&project=", "project, author_session, issue, artifact, ids"},
+		{served + "&project=ASVG", "project, author_session, issue, artifact, ids"},
+		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session, issue, artifact, ids"},
 	} {
 		for what, refusal := range refusalsAtCut(t, rig, reader, token, cut, form.target, form.named) {
 			if form.named == "sort" && !strings.HasSuffix(refusal, "send sort=created_at") {

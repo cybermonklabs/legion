@@ -112,8 +112,7 @@ func NoAsk(id string) *apicode.Refused { return askops.NoAsk(id) }
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error) {
-	placed := in.Issue != "" || in.Artifact != ""
-	if err := refusePlace(in); err != nil {
+	if err := refuseNamed(in); err != nil {
 		return AskListV2{}, err
 	}
 	if err := refuseListAtCut(r.Context(), in); err != nil {
@@ -128,15 +127,25 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		return AskListV2{}, err
 	}
 	sort, descending := strings.CutPrefix(in.Sort, "-")
-	if placed && !in.Address().Query().Has("sort") {
+	if namesAsks(in) && !in.Address().Query().Has("sort") {
 		sort = "created_at"
 	}
 	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
 		Issue: in.Issue, Artifact: in.Artifact, Kind: in.Kind, State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
 		Created: sort == "created_at", Descending: descending,
 	}}
-	if placed {
-		list.Filter.State = cmp.Or(list.Filter.State, asks.StateAll)
+	if namesAsks(in) {
+		list.Filter.State, list.Filter.OwnState = cmp.Or(list.Filter.State, asks.StateAll), true
+	}
+	if namesIDs(in) {
+		list.Filter.IDs = []string{}
+		for _, id := range in.IDs {
+			if canonical, whole := access.CanonicalID(id); whole {
+				list.Filter.IDs = append(list.Filter.IDs, canonical)
+			}
+		}
+	}
+	if in.Issue != "" || in.Artifact != "" {
 		place, err := h.Kit.RequirePlace(r, in.Issue, in.Artifact)
 		if err != nil {
 			return AskListV2{}, err
@@ -246,16 +255,24 @@ func nextPage(page resource.PlacePage, offset int, listed asking.Listed) (*askop
 	return &askops.NextPage{Address: next}, nil
 }
 
-func refusePlace(in *askops.ListInput) error {
+const mostIDs = 100
+
+func namesIDs(in *askops.ListInput) bool { return in.Address().Query().Has("ids") }
+
+func namesAsks(in *askops.ListInput) bool { return in.Issue != "" || in.Artifact != "" || namesIDs(in) }
+
+func refuseNamed(in *askops.ListInput) error {
 	switch {
-	case in.Issue == "" && in.Artifact == "":
+	case !namesAsks(in):
 		return nil
+	case len(in.IDs) > mostIDs:
+		return apicode.RefuseInput("ids", apicode.InvalidInput, "ids names %d asks; it names at most %d whole ids", len(in.IDs), mostIDs)
 	case in.Issue != "" && in.Artifact != "":
 		return apicode.Refuse(apicode.InvalidQuery, "issue, artifact: a list is of one issue or of one document; send one of them")
 	case in.Source != "":
-		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue and artifact; send source alone")
+		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue, artifact and ids; send source alone")
 	case in.Address().Query().Has("sort") && strings.TrimPrefix(in.Sort, "-") == "priority":
-		return apicode.Refuse(apicode.InvalidQuery, "sort: the asks of an issue or a document are in the order of created_at; send sort=created_at, sort=-created_at or no sort")
+		return apicode.Refuse(apicode.InvalidQuery, "sort: the asks of an issue or a document, and those that ids names, are in the order of created_at; send sort=created_at, sort=-created_at or no sort")
 	}
 	return nil
 }
