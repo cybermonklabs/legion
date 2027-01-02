@@ -443,4 +443,5 @@ func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
 		}
 		return 0
 	})
+	met.NewGaugeFunc("envoy_session_moves_late_old_path_sessions", "Sessions of which a program asked this listener for the old path within the last 5 minutes, and more than 30 minutes after the session's move to the new path had ended", func() int64 { return int64(paths.Measure().AskLate) })
 }

@@ -54,10 +54,40 @@ So first upgrade each daemon that writes to it, and then wait until its messages
 
 ## Several moves at the same time
 
-Move at most three sessions at the same time, each with its own run of the command.
-A session counts from the start of its move until its program has changed to the new path, which can be later than the end of the move.
-For that long the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
-That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three sessions stay below it, and four do not.
+Move at most 100 sessions at the same time, each with its own run of the command.
+
+Write the ids of the sessions in a file, one for each line, and start the runs together:
+
+```sh
+runs=$(mktemp -d)
+while IFS= read -r session; do
+  [ -n "$session" ] || continue
+  (
+    envoy-admin session move "$session" --to native \
+      --servers tls://hub.example.test:4222 \
+      --sign-in-url https://sign-in.example.test \
+      --token-file /run/session-move/token \
+      >"$runs/$session.log" 2>&1 </dev/null
+    echo "$?" >"$runs/$session.exit"
+  ) &
+done <sessions.txt
+wait
+for ended in "$runs"/*.exit; do
+  code=$(cat "$ended")
+  [ "$code" = 0 ] || echo "$(basename "$ended" .exit) ended with $code"
+done
+echo "The output of each run is in $runs."
+```
+
+The last loop names each session whose run did not end with 0.
+Read its output, and act on it as ["How it ends"](#how-it-ends) says.
+For 75 that is mostly to run the same command again.
+
+After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
+Each time the listener refuses it with `path_elsewhere`.
+If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail, and its agent does not know it.
+Start the agent's program again.
+["Alarms"](#alarms) says how to find the session.
 
 ## A move
 
@@ -192,6 +222,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
 | `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
+| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. |
 
 ## Reasons
 

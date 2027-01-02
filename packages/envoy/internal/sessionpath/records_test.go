@@ -2,6 +2,7 @@ package sessionpath_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,51 @@ func TestARecordThatHoldsASessionBackIsLoggedOnce(t *testing.T) {
 		require.Equal(t, times, h.lines(part), "%s in\n%s", part, h.log)
 	}
 	require.Equal(t, 1, strings.Count(h.log.String(), "every record"))
+}
+
+func TestAProgramThatStillAsksForTheOldPathLongAfterTheMoveEndedIsCounted(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	const stays, batch = "ses_never_changes_over", 100
+	moved := []string{stays}
+	for i := range batch {
+		moved = append(moved, fmt.Sprintf("ses_of_the_batch_%03d", i))
+	}
+	for _, sessionID := range moved {
+		h.putRecord(sessionID, closed, went(native.SideNative, morning))
+		require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, sessionID, nil).Side)
+	}
+	h.putRecord("ses_open")
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, "ses_open", nil).Side)
+	late := func() int { return h.Measure().AskLate }
+
+	h.clock.Advance(sessionpath.LateAfter - time.Minute)
+	for _, sessionID := range moved {
+		h.Refused(sessionID)
+	}
+	require.Zero(t, late(), "a batch of %d whose programs ask within their 30 minutes", batch)
+
+	h.clock.Advance(2 * time.Minute)
+	h.Refused(stays)
+	h.Refused(stays)
+	h.Refused("ses_open")
+	h.Refused("ses_without_a_record")
+	require.Equal(t, 1, late(), "the one session whose program still asks")
+	require.Equal(t, 1, h.lines("session="+stays), "the session is named once while it counts:\n%s", h.log)
+
+	h.startAnew()
+	require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, stays, nil).Side)
+	h.Refused(stays)
+	require.Equal(t, 1, late(), "a listener that starts anew counts from the record's own time")
+
+	h.clock.Advance(5 * time.Minute)
+	require.Zero(t, late(), "a session that no longer asks")
+
+	h.Refused(stays)
+	require.Equal(t, 1, late())
+	h.putRecord(stays, closed, went(native.SideLegacy, morning), kept)
+	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, stays, nil).Side)
+	require.Zero(t, late(), "a session that went back to the old path")
 }
 
 func (h *hub) askUntil(limit time.Duration) sessionpath.Answer {
