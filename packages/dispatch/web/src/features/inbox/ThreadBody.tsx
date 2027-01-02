@@ -42,6 +42,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -148,7 +149,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -453,7 +453,6 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
-      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
     >

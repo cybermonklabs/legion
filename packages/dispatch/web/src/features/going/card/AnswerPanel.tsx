@@ -180,18 +180,12 @@ export function ShortAnswerPanel({
               onClick={onStop}
               onMouseDown={(event) => event.preventDefault()}
               type="button"
-              variant="secondary-compact"
             >
               Stop
             </Button>
           )}
           {onOpenInPanel === undefined ? null : (
-            <Button
-              data-testid="going-answer-open"
-              onClick={onOpenInPanel}
-              type="button"
-              variant="secondary-compact"
-            >
+            <Button data-testid="going-answer-open" onClick={onOpenInPanel} type="button">
               Open in panel
             </Button>
           )}

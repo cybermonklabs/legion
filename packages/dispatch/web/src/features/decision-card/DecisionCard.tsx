@@ -1,6 +1,6 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
 import { Link } from "react-router-dom";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -380,7 +380,7 @@ export function DecisionCard({
 interface CardButtonProps {
   readonly children: string;
   readonly expanded?: boolean;
-  readonly look: "primary" | "secondary" | "secondary-compact";
+  readonly look: "primary" | "secondary";
   readonly marks: DecisionCardProps["marks"];
   readonly onClick: (event: MouseEvent<HTMLElement>) => void;
   readonly palette: CardPalette;
@@ -402,7 +402,6 @@ function CardButton({
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
-  const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
   return (
     <PaletteScope name={palette === "page" ? "page" : null}>
       <Button
@@ -411,8 +410,9 @@ function CardButton({
         pending={pending}
         ref={ref}
         type={type}
+        variant={look}
+        wrap
         {...refusedFor(refused)}
-        {...face}
         {...marks?.pageChrome}
       >
         {children}
@@ -451,10 +451,10 @@ function DecisionActs({
   };
   return (
     <div className="space-y-2">
-      <div className="flex gap-2">
+      <div className={CONTROL_WRAP}>
         {keep === undefined ? null : (
           <CardButton
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={(event) => {
               armHeldClick(event);
@@ -469,7 +469,7 @@ function DecisionActs({
         {change === undefined ? null : (
           <CardButton
             expanded={changing}
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={() => (changing ? close() : setChanging(true))}
             palette={palette}
@@ -539,7 +539,7 @@ function DecisionActs({
             </>
           )}
           <CardButton
-            look="secondary-compact"
+            look="secondary"
             marks={marks}
             onClick={(event) => {
               armHeldClick(event);

@@ -1019,10 +1019,12 @@ test("with a mouse in a low window Add's menu keeps its entries 28 px high and s
       all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
     );
     expect(heights).toEqual(heights.map(() => 28));
-    expect(
-      await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
-      "the menu does not scroll"
-    ).toBe(true);
+    await expect
+      .poll(
+        () => menu.evaluate((list) => list.scrollHeight > list.clientHeight),
+        "the menu does not scroll"
+      )
+      .toBe(true);
     await expect(menu, "Add's menu is out of view").toBeInViewport({ ratio: 1 });
     await page.keyboard.press("End");
     await expect(entries.last(), "End does not scroll to the last entry").toBeInViewport({
