@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -10,6 +10,7 @@ import type { DeliveryAnswer } from "@legion/envoy-client/transport";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { killProcess, type Owned, processesWhere, runs } from "@legion/test-fixtures/process-end";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
@@ -481,6 +482,33 @@ export interface Rpc {
   readonly pid: number;
 }
 
+const OMP_RUN = "LEGION_TEST_OMP_RUN";
+
+function processesOfRun(run: string): Owned[] {
+  return processesWhere((pid) => {
+    try {
+      return readFileSync(`/proc/${pid}/environ`, "latin1")
+        .split("\0")
+        .includes(`${OMP_RUN}=${run}`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function endOmp(omp: Bun.Subprocess, run: string): Promise<void> {
+  omp.kill("SIGKILL");
+  await omp.exited;
+  if (!existsSync("/proc/self/environ")) return;
+  for (let left = processesOfRun(run); left.length > 0; left = processesOfRun(run)) {
+    for (const one of left) killProcess(one);
+    await until(
+      `the processes that omp (pid ${omp.pid}) started to end: ${left.map(({ pid }) => pid).join(", ")}`,
+      () => !left.some(runs)
+    );
+  }
+}
+
 export function spawnRpc(
   binary: string,
   options: {
@@ -496,20 +524,18 @@ export function spawnRpc(
   },
   cleanup: Cleanup
 ): Rpc {
+  const run = randomUUID();
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
       cwd: options.workspace,
-      env: { ...ompEnv(options), ...options.env },
+      env: { ...ompEnv(options), ...options.env, [OMP_RUN]: run },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     }
   );
-  cleanup.push(async () => {
-    child.kill("SIGKILL");
-    await child.exited;
-  });
+  cleanup.push(() => endOmp(child, run));
 
   const stderr = new Response(child.stderr).text();
   const closed = (async (): Promise<never> => {
@@ -627,14 +653,20 @@ export function spawnInteractive(
       emulator.write(data);
     },
   });
+  const run = randomUUID();
   const child = Bun.spawn([binary, ...ompFlags(options), ...options.args], {
     cwd: options.workspace,
-    env: { ...ompEnv(options), TERM: "xterm-256color", OMP_SKIP_SETUP: "1", ...options.env },
+    env: {
+      ...ompEnv(options),
+      TERM: "xterm-256color",
+      OMP_SKIP_SETUP: "1",
+      ...options.env,
+      [OMP_RUN]: run,
+    },
     terminal,
   });
   cleanup.push(async () => {
-    child.kill("SIGKILL");
-    await child.exited;
+    await endOmp(child, run);
     terminal.close();
     emulator.dispose();
   });
