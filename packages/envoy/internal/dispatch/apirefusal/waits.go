@@ -58,12 +58,6 @@ func IsWaitRefusal(code string) bool {
 	return code == apicode.Overloaded.Name() || code == apicode.DatabaseBusy.Name()
 }
 
-// Busy is a refusal of the wait as DatabaseBusy, for an answer that never says that nothing ran.
-func (refusal WaitRefusal) Busy() WaitRefusal {
-	refusal.Code, refusal.Message = apicode.DatabaseBusy, databaseBusyMessage
-	return refusal
-}
-
 // Announce sets the answer's Retry-After and counts the refusal on r's line, before the caller writes
 // the refusal's code in form.
 func (refusal WaitRefusal) Announce(w http.ResponseWriter, r *http.Request, form Form) {
