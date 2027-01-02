@@ -40,7 +40,7 @@ This is new to read since `ef28347cfafe`:
 - **The label of a statement in a document:** it was still "Requirement", under the heading "Statements". It is "Statement" now in the editor, in the Inbox, in a comment and in a preview, from one line of `typed-block-drawing.ts`.
 - **Three lines that said something false or old:** the empty list of Threads under "Waiting on you" says "No unread reply is waiting on you.", since it holds unread replies alone. The link above a document counts "2 open asks", where it said "2 open decisions". The list of credential requests says "No agent named."
 - **A decision that a person kept** says "Agreed" where no name follows, in Spec and in Details, where it ended with "Agreed by". Where a name follows, it is "Agreed by alice" as before.
-- **Why a delivery failed:** the pages and `dispatch read` say "no live agent …" and "no agent confirmed in time that it read it". The stored causes keep their text, because the servers compare it. `deliveryCauseText` of `packages/contracts` makes the exchange in one place, and `--json` shows the stored text.
+- **Why a delivery failed:** the pages and `dispatch read` say "no live agent …" and "no agent confirmed in time that it read it". The stored causes keep their text, because the servers compare it. `deliveryCauseText` of `packages/contracts` makes the exchange in one place, and `--json` shows the stored text. An issue's thread and a row of Conversation drew the stored cause as it was. They say the same words now, and `ThreadRecord.test.tsx` holds it.
 
 @@RUNS@@
 
