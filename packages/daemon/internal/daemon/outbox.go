@@ -4465,8 +4465,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.StartedBy(ctx, row.ID); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
-		if err := r.supervisor.store.RetireLeftDelivery(ctx, machine.Claim()); err != nil {
-			return err
+		if r.supervisor.store != nil {
+			if err := r.supervisor.store.RetireLeftDelivery(ctx, machine.Claim()); err != nil {
+				return err
+			}
 		}
 		if lifts && r.readIssueAgain != nil {
 			r.readIssueAgain(issue.Key)
