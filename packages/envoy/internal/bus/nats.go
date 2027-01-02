@@ -2964,7 +2964,8 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	forward.Reply = conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
+	arrived := make(chan *nats.Msg, nats.RequestChanLen)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return subscribeReplies(conn, forward.Reply, arrived) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
@@ -2972,18 +2973,20 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, c.refusedAtSend(subject, err)
 	}
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	pending := &PendingForward{replies: replies, arrived: arrived, watch: watch, unconfirmed: err}
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+		if errors.Is(err, ErrRequestLostWithConnection) && replies.IsValid() && len(pending.arrived) > 0 {
+			return pending, nil
 		}
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+	return pending, nil
 }
 
 type PendingForward struct {
 	replies     *nats.Subscription
+	arrived     chan *nats.Msg
 	watch       connWatch
 	ctx         context.Context
 	deadline    time.Time

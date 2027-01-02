@@ -79,7 +79,7 @@ func (p *turnProcess) endPauseOf(t *testing.T, what string) {
 
 func turnReplace(artifactID, find, with string) turnRequest {
 	return turnRequest{
-		name: "edit of " + find + " to " + with, method: http.MethodPost, target: "/api/v1/artifacts/" + artifactID + "/edits",
+		name: "edit of " + find + " to " + with, method: http.MethodPost, target: "/api/v2/artifacts/" + artifactID + "/edits",
 		body: map[string]any{"ops": []map[string]string{{"op": "replace", "find": find, "with": with}}},
 	}
 }
@@ -191,7 +191,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 			body: map[string]any{"question": "How many regions?"}},
 		turnReplacement(t, process.handler, "/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
 		turnRebuild(document, "the rebuild"),
-		{name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + removed},
+		{name: "the removal", method: http.MethodDelete, target: "/api/v2/artifacts/" + removed},
 	}
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")

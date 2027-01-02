@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
+import { LEFT_ELSEWHERE } from "@legion/envoy-client/host/follow-answers"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -596,6 +597,28 @@ describe("the saved time of a topic that two live processes of a session follow"
     })
   })
 
+  test("it is that of this process's own follow where the other process follows the topic too while this one reads the list, and a message from between the two is shown here", async () => {
+    const world = await twoProcesses()
+    const { scheduler, second, two, notifier, begin, follow, bring, holdReads } = world
+    const before = second.process.now()
+    await scheduler.advance(10_000)
+    const release = holdReads(second)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await follow(TEAM)
+    const saved = savedTime(world)
+    release()
+    await followed()
+    await bring(second, storedAt)
+    await bring(second, before, `${MAIL}-before`)
+    expect({
+      shown: [shownBy(notifier), shownBy(notifier, "-before")],
+      isSavedTimeKept: savedTime(world) === saved,
+    }).toEqual({ shown: [1, 0], isSavedTimeKept: true })
+  })
+
   test("it is that of the later follow where one process left the topic in between, also after mail reached the other", async () => {
     const world = await twoProcesses({ isFollowedFirst: true })
     const { scheduler, first, one, second, follow, bring } = world
@@ -997,10 +1020,10 @@ describe("a topic that one process leaves and the other one is asked for", () =>
 
   test.each([
     ["before the first stays", 0, true],
-    ["between the two ends", 1, false],
+    ["between the two stays", 1, true],
     ["after the second ends", 2, false],
   ] as const)(
-    "counts from the first of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
+    "has the time of the last of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
     async (_when, place, isKept) => {
       const world = await twoProcesses()
       const { scheduler, start, kill, open, first, one, second, two } = world
@@ -1150,6 +1173,122 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     },
   )
 
+  test("stays where it came after an unsubscribe that waited for an older save of its own list", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, end, saved } = await bothFollow()
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(5_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const before = saved(SESSION).state?.topics
+    landed.resolve()
+    await followed()
+    await left()
+    await scheduler.settle()
+    expect({ before, answer, landed: saved(SESSION).state?.topics, end: await end() }).toEqual({
+      before: [TEAM],
+      answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+      landed: [OTHER_TEAM],
+      end: { row: true, followed: [true, true] },
+    })
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
+  })
+
+  test("stays where a removal by Dispatch was asked for before it, and the other one's unsubscribe from before both is saved late", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, pass, follow, isOnRow } =
+      await twoProcesses()
+    await follow(ISSUE)
+    await pass(HEARTBEAT_MS, first, second)
+    await acted(scheduler, second, "follow", () => two.follow([ISSUE]))
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process) => (process === "p1" ? landed.promise : undefined))
+    const followed = await begin(first, "follow-other", () => one.follow([OTHER_TEAM]))
+    await scheduler.advance(10_000)
+    const left = await begin(first, "unfollow", () => one.unfollow([ISSUE]))
+    await scheduler.advance(5_000)
+    const removedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow-again", () => two.follow([ISSUE]))
+    await scheduler.advance(10_000)
+    landed.resolve()
+    await followed()
+    await left()
+    await pass(HEARTBEAT_MS, second)
+    await scheduler.inject(`${second.process.name}:removal`, async () =>
+      dispatchRemoval(second, SESSION, "removed-late", removedAt, [ISSUE]),
+    )
+    await takeFrame(scheduler, second)
+    await scheduler.settle()
+    for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
+    expect({
+      row: isOnRow(ISSUE),
+      followed: [one, two].map((session) => session.topics().includes(ISSUE)),
+    }).toEqual({ row: true, followed: [true, true] })
+  })
+
+  test("is answered as followed where the other process left the topic before it, and this one has not read that yet", async () => {
+    const { scheduler, first, one, second, two, end } = await bothFollow()
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    expect({ answer, end: await end() }).toEqual({
+      answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+      end: { row: true, followed: [true, true] },
+    })
+  })
+
+  test("is refused where the other process left the topic after it and before its answer", async () => {
+    const { scheduler, first, one, second, two, begin, fail, end } = await bothFollow()
+    const beforeItsRegistration = Promise.withResolvers<undefined>()
+    let reads = 0
+    fail(async (_session, process) => {
+      if (process !== "p2") return undefined
+      reads += 1
+      return reads === 1 ? undefined : await beforeItsRegistration.promise
+    })
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(2_000)
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    beforeItsRegistration.resolve(undefined)
+    expect({ answer: await followed(), end: await end() }).toEqual({
+      answer: {
+        added: [],
+        already: [],
+        refused: [{ topic: TEAM, reason: LEFT_ELSEWHERE }],
+        warnings: [],
+      },
+      end: { row: false, followed: [false, false] },
+    })
+  })
+
+  test.each(["before-apply", "after-apply"] as const)(
+    "is refused where the other process left the topic while this one's registration was on its way (%s)",
+    async (when) => {
+      const { scheduler, listener, first, one, second, two, begin, end } = await bothFollow()
+      const registers = listener.holdNext(
+        ({ process, op }) => process === "p2" && op === "subscribe",
+        when,
+      )
+      const followed = await begin(second, "follow", () => two.follow([TEAM]))
+      await registers.reached
+      await scheduler.advance(1_500)
+      await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+      registers.release()
+      expect({ answer: await followed(), end: await end() }).toEqual({
+        answer: {
+          added: [],
+          already: [],
+          refused: [{ topic: TEAM, reason: LEFT_ELSEWHERE }],
+          warnings: [],
+        },
+        end: { row: false, followed: [false, false] },
+      })
+    },
+  )
+
   test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
     const { scheduler, first, one, second, two, begin, holdWrites, end } = await bothFollow()
     const landed = Promise.withResolvers<void>()
@@ -1190,7 +1329,10 @@ describe("a topic that one process leaves and the other one is asked for", () =>
 })
 
 describe("a start after envoy-agent, which saves its whole new list while another process follows a topic", () => {
-  async function startAfterEnvoyAgent(leaving: readonly string[] = []) {
+  async function startAfterEnvoyAgent(
+    leaving: readonly string[] = [],
+    rowIsRead: "before-apply" | "after-apply" = "before-apply",
+  ) {
     const world = await twoProcesses()
     const { scheduler, stateDirectory, listener, start, kill, first, one, second, pass } = world
     const { begin, follow, bring, firstNotifier, isOnRow, saved } = world
@@ -1202,15 +1344,31 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const third = start("p3", { offset: 3_000 })
     const reads = listener.holdNext(
       ({ process, op }) => process === "p3" && op === "read",
-      "before-apply",
+      rowIsRead,
     )
     let askedAt = 0
+    let datedAt = 0
     return {
       ...world,
       third,
       dateFile() {
-        const at = first.process.now() / 1_000
-        utimesSync(askedFile, at, at)
+        datedAt = first.process.now()
+        utimesSync(askedFile, datedAt / 1_000, datedAt / 1_000)
+      },
+      readAsOlderPlugin() {
+        const { state, position } = saved(SESSION)
+        return () => {
+          const line = world.records(SESSION).findLast(({ kind }) => kind === "follow-change")
+          if (line?.kind !== "follow-change") throw new Error("no follow is saved")
+          const list = { ...state, topics: state?.topics ?? [], since: position?.follows }
+          const payload = { operation: "replace", takenFrom: `older@${datedAt}000000`, ...list }
+          const recordedAt = third.process.now()
+          world
+            .records(SESSION)
+            .push({ ...line, id: "older-list", recordedAt, payload } as typeof line)
+          writeFileSync(askedFile, JSON.stringify({ session: SESSION, taken_over: true }))
+          return list
+        }
       },
       ask() {
         askedAt = first.process.now()
@@ -1252,8 +1410,62 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const answerRow = await reachRow()
     await (await ask())()
     const three = await answerRow()
-    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
     expect(await end(three)).toEqual(STAYS)
+  })
+
+  test.each([
+    ["after the start read the saved list", false, []],
+    ["before that, and the listener's row does not hold it yet", true, []],
+    ["before that, and after the agent left it through envoy-agent", true, [TEAM]],
+  ])(
+    "keeps the topic for this start and the next one where the other process was asked for it %s, and ends at once",
+    async (_when, isLate, leaving) => {
+      const world = await startAfterEnvoyAgent(leaving)
+      const { scheduler, listener, first, third, ask, dateFile, reachRow } = world
+      const { start, open, kill, pass, records, isOnRow } = world
+      dateFile()
+      await scheduler.advance(5_000)
+      const registers = isLate
+        ? listener.holdNext(
+            ({ process, op }) => process === "p1" && op === "subscribe",
+            "before-apply",
+          )
+        : undefined
+      const early = isLate ? await ask() : undefined
+      await registers?.reached
+      const answerRow = await reachRow()
+      if (!isLate) await (await ask())()
+      const three = await answerRow()
+      const made = records(SESSION).find(
+        ({ kind, payload }) =>
+          kind === "follow-change" && "takenFrom" in payload && payload.takenFrom !== undefined,
+      )
+      expect(made?.payload).toMatchObject({ topics: [OTHER_TEAM, TEAM], unfollowed: [] })
+      registers?.release()
+      await early?.()
+      kill(first)
+      await pass(HEARTBEAT_MS, third)
+      const held = { row: isOnRow(TEAM), followed: three.topics().includes(TEAM) }
+      kill(third)
+      const four = await open(start("p4", { offset: 4_000 }), new FakeNotifier())
+      expect({ held, next: four.topics().includes(TEAM) }).toEqual({
+        held: { row: true, followed: true },
+        next: true,
+      })
+    },
+  )
+
+  test("ends the topic in both where the other process left it after the start read the saved list and the listener's row", async () => {
+    const world = await startAfterEnvoyAgent([], "after-apply")
+    const { scheduler, first, one, ask, reachRow, end, saved } = world
+    await (await ask())()
+    await scheduler.advance(5_000)
+    const answerRow = await reachRow()
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    const three = await answerRow()
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(await end(three)).toEqual(ENDS)
   })
 
   test("leaves the topic in both where it was saved before that, and the listener's row does not hold it yet", async () => {
@@ -1268,7 +1480,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const three = await (await reachRow())()
     registers.release()
     await followed()
-    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
     expect(await end(three)).toEqual(STAYS)
   })
 
@@ -1328,9 +1540,20 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     }).toEqual({ row: true, followed: true, shown: 1 })
   })
 
-  test("leaves the topic in the running process, with its messages, where that one was asked for it again after the start read the list, and the new list copies its older unsubscribe, which the listener refused", async () => {
+  test("leaves the topic in the running process, with its messages, where that one was asked for it again after an older plugin read the list, and the new list that the older one then saves copies its older unsubscribe, which the listener refused", async () => {
     const world = await startAfterEnvoyAgent()
-    const { scheduler, listener, first, one, third, ask, dateFile, reachRow, pass, records } = world
+    const {
+      scheduler,
+      listener,
+      first,
+      one,
+      third,
+      ask,
+      dateFile,
+      readAsOlderPlugin,
+      reachRow,
+      pass,
+    } = world
     await (await ask())()
     await scheduler.advance(5_000)
     const refused = listener.holdNext(
@@ -1344,14 +1567,10 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     await scheduler.advance(5_000)
     dateFile()
     await scheduler.advance(5_000)
-    const answerRow = await reachRow()
+    const saveList = readAsOlderPlugin()
     await acted(scheduler, first, "follow-again", () => one.follow([TEAM]))
-    await answerRow()
-    const made = records(SESSION).find(
-      ({ kind, payload }) =>
-        kind === "follow-change" && "takenFrom" in payload && payload.takenFrom !== undefined,
-    )
-    expect(made?.payload).toMatchObject({ topics: [OTHER_TEAM], unfollowed: [TEAM] })
+    expect(saveList()).toMatchObject({ topics: [OTHER_TEAM], unfollowed: [TEAM] })
+    await (await reachRow())()
     const storedAt = first.process.now()
     await pass(HEARTBEAT_MS, third, first)
     await world.bring(first, storedAt)

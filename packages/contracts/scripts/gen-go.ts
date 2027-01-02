@@ -1832,10 +1832,6 @@ func GithubResourceSubject(owner string, repo string, resourceType string, resou
 
 const GhostWisprTopicPrefix = "notifications.ghostwispr."
 
-func GhostWisprSubject(sessionId string, kind string) string {
-	return GhostWisprTopicPrefix + sessionId + "." + kind
-}
-
 // AgentStreamSubjectPrefix roots the live agent conversation stream. Generated from
 // AGENT_STREAM_SUBJECT_PREFIX in packages/contracts so the session that publishes its own turns
 // and the Dispatch relay that forwards them to a browser cannot drift apart. It sits outside
@@ -1899,10 +1895,6 @@ func AgentStreamFramesSubject(sessionID string) string {
 
 func AgentStreamControlSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".control"
-}
-
-func WhatsappSubject(phone, jid, kind string) string {
-	return "notifications.whatsapp." + phone + "." + jid + "." + kind
 }`;
 
 function title(text: string) {

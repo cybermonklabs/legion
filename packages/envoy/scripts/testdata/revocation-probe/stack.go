@@ -160,11 +160,12 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	route, onV2 := strings.CutPrefix(r.URL.Path, "/api/v2/")
-	if !onV2 {
-		route = strings.TrimPrefix(r.URL.Path, "/api/v1/")
+	route := r.URL.Path
+	// The probe also runs a released broker, which reads on /api/v2 or /api/v1.
+	for _, prefix := range []string{"/api/internal/", "/api/v2/", "/api/v1/"} {
+		route = strings.TrimPrefix(route, prefix)
 	}
-	key, isProject := strings.CutPrefix(route, "access/projects/")
+	key, isProject := strings.CutPrefix(strings.TrimPrefix(route, "access/"), "projects/")
 	member, isMembership := strings.CutPrefix(route, "projects/")
 	member, endsMembership := strings.CutSuffix(member, "/membership")
 	isMembership = isMembership && endsMembership

@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -55,8 +54,17 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	}
 	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
 		"create table a (id integer primary key);\n"
-	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
+	withSide := set.with(crafted{"0002_baseline.up.sql": baseline})
+	if code, out := prove(t, withSide); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
 		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and %s", code, exitNoAnswer, side, fetchOfMain)
+	}
+	head, err := craftedHead(t, withSide)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofThePins := &proof{repo: repo.dir, head: head, drivers: t.TempDir()}
+	if _, err := ofThePins.baselines(context.Background()); err == nil || !strings.Contains(err.Error(), side) || !strings.Contains(err.Error(), pinsPath) || strings.Contains(err.Error(), fetchOfMain) {
+		t.Errorf("a proof over the history of the pins, which lacks %s, ends with %v; want the file %s, and no fetch of main", side, err, pinsPath)
 	}
 }
 
@@ -115,22 +123,20 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)
-	var histories sync.WaitGroup
 	for _, baseline := range baselines {
-		own := *p
-		own.log = &testLog{t: t}
-		histories.Go(func() {
+		t.Run(baseline.Name, func(t *testing.T) {
+			t.Parallel()
+			own := *p
+			own.log = &testLog{t: t}
 			findings, err := own.history(context.Background(), baseline)
 			if err != nil {
-				t.Errorf("the history of %s: %v", baseline.Name, err)
-				return
+				t.Fatal(err)
 			}
 			if len(findings) > 0 {
-				t.Errorf("the history of %s:%s", baseline.Name, findingsOf(findings))
+				t.Errorf("the findings:%s", findingsOf(findings))
 			}
 		})
 	}
-	histories.Wait()
 }
 
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {

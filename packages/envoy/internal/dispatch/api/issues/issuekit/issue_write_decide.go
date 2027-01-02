@@ -30,7 +30,10 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	w.locks.restoresRank = mutation != nil && mutation.Rank != nil
 	err := w.server.nameIssueWrite(ctx, tx)
 	if err == nil {
-		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, call)
+		err = w.readRankVisibility(ctx, tx)
+	}
+	if err == nil {
+		w.locks.rankPlan, err = PlanBoardMove(ctx, tx, w.call)
 	}
 	if err != nil {
 		return err
@@ -489,6 +492,9 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		set("rank", *core.GoingMutation(ctx).Rank)
 	} else if input.Rank != nil {
 		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
+			return nil, err
+		}
+		if err = requireRankNeighboursSeen(ctx, tx, call); err != nil {
 			return nil, err
 		}
 		set("rank", w.columns.rankPlaced.Rank)

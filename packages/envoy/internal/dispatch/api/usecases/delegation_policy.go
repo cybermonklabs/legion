@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -223,6 +224,20 @@ func delegationV1Body(operation routing.DelegationWrite, data []byte) (any, erro
 		return requestkit.DelegationInputOf[conversations.CommentReplyInput](data)
 	}
 	return nil, nil
+}
+
+// delegatedBodyType is the type as which delegatedTargetRefusal reads the body of operation, nil where
+// it reads none.
+func delegatedBodyType(operation routing.DelegationWrite) reflect.Type {
+	switch operation {
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
+		return reflect.TypeFor[core.CommentInput]()
+	case routing.DelegationIssueMessage:
+		return reflect.TypeFor[core.CreateMessageInput]()
+	case routing.DelegationMessageReply:
+		return reflect.TypeFor[conversations.MessageReplyInput]()
+	}
+	return nil
 }
 
 func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*requestkit.DelegatedDelivery, error) {

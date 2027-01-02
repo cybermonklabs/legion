@@ -1,11 +1,11 @@
 /** @stack real
  *  The card's head reads the priority the server answers an issue takes from its parent, and
  *  draws the words that name that parent on the line of the priority and the urgency. */
-import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
 import { inboxPane, readingViewOf, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, THREAD_SESSION } from "./inbox-threads";
+import { threadsAt } from "./issue-views";
 import { hasReadingPane } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
@@ -73,10 +73,6 @@ function readLine(head: Element): LineReading {
     source: inPriority.filter(({ parent }) => parent.closest("button") === null).map(word),
     urgency: word(urgencyWord),
   };
-}
-
-function threadsAt(key: string, record: string): string {
-  return `${buildIssuePath({ key, kind: "threads", record })}?threads=1`;
 }
 
 for (const width of WIDTHS) {
