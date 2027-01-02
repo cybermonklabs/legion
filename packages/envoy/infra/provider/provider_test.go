@@ -604,6 +604,31 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "integer", process.Properties["connections"].Type)
 	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
 
+	signInFrontend := dispatch.InputProperties["signInFrontend"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSignInFrontend", signInFrontend.Ref)
+	require.False(t, signInFrontend.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "signInFrontend")
+	frontend := s.Types["envoy-infra:gcp:DispatchSignInFrontend"]
+	require.ElementsMatch(t, []string{
+		"name", "stagingOnly", "issuer", "clientId", "clientSecret", "clientSecretName", "clientSecretKey", "group", "origin",
+		"tlsSecretName", "tlsImage", "allowNamespaces", "replicas",
+	}, slices.Collect(maps.Keys(frontend.Properties)))
+	require.ElementsMatch(t, []string{"name", "stagingOnly", "issuer", "clientId", "group", "origin", "tlsSecretName", "tlsImage", "allowNamespaces"}, frontend.Required)
+	require.Equal(t, "boolean", frontend.Properties["stagingOnly"].Type)
+	require.Equal(t, "string", frontend.Properties["clientSecret"].Type)
+	require.True(t, frontend.Properties["clientSecret"].Secret)
+	for _, field := range []string{"name", "issuer", "clientId", "clientSecretName", "clientSecretKey", "group", "origin", "tlsSecretName", "tlsImage"} {
+		require.Equal(t, "string", frontend.Properties[field].Type, field)
+		require.False(t, frontend.Properties[field].Secret, field)
+	}
+	require.Equal(t, "array", frontend.Properties["allowNamespaces"].Type)
+	require.Equal(t, "string", frontend.Properties["allowNamespaces"].Items.Type)
+	require.Equal(t, "integer", frontend.Properties["replicas"].Type)
+	for output, typ := range map[string]string{"signInFrontendService": "string", "signInFrontendPort": "integer", "signInFrontendClusterIp": "string"} {
+		require.Equal(t, typ, dispatch.Properties[output].Type, output)
+		require.False(t, dispatch.Properties[output].Secret, output)
+	}
+
 	existingDatabaseInstance := dispatch.InputProperties["existingDatabaseInstance"]
 	require.Equal(t, "string", existingDatabaseInstance.Type)
 	require.False(t, existingDatabaseInstance.Plain)

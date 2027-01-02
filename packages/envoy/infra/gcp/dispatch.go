@@ -168,6 +168,8 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	SignInFrontend *DispatchSignInFrontendArgs `pulumi:"signInFrontend,optional"`
+
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
 	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
@@ -762,6 +764,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "adoptedNetwork.subnetwork", true
 		}
 	}
+	if input, ok := dispatchSignInFrontendSeededInput(args.SignInFrontend); ok {
+		return input, true
+	}
 	return "", false
 }
 
@@ -771,15 +776,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 // tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
-	Url                   pulumi.StringOutput `pulumi:"url"`
-	ClusterName           pulumi.StringOutput `pulumi:"clusterName"`
-	DatabaseInstance      pulumi.StringOutput `pulumi:"databaseInstance"`
-	Kubeconfig            pulumi.StringOutput `pulumi:"kubeconfig"`
-	Principal             pulumi.StringOutput `pulumi:"principal"`
-	AgentToken            pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
-	ServiceAccountIssuer  pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
-	ServiceAccountSubject pulumi.StringOutput `pulumi:"serviceAccountSubject"`
-	ServiceAccountUid     pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	Url                     pulumi.StringOutput `pulumi:"url"`
+	ClusterName             pulumi.StringOutput `pulumi:"clusterName"`
+	DatabaseInstance        pulumi.StringOutput `pulumi:"databaseInstance"`
+	Kubeconfig              pulumi.StringOutput `pulumi:"kubeconfig"`
+	Principal               pulumi.StringOutput `pulumi:"principal"`
+	AgentToken              pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	ServiceAccountIssuer    pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
+	ServiceAccountSubject   pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	ServiceAccountUid       pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	SignInFrontendService   pulumi.StringOutput `pulumi:"signInFrontendService"`
+	SignInFrontendPort      pulumi.IntOutput    `pulumi:"signInFrontendPort"`
+	SignInFrontendClusterIp pulumi.StringOutput `pulumi:"signInFrontendClusterIp"`
 }
 
 type dispatchSettings struct {
@@ -791,6 +799,7 @@ type dispatchSettings struct {
 	trustedProxyRanges                          []string
 	conversationFrameOrigins                    []string
 	iap                                         bool
+	signInFrontend                              *dispatchSignInFrontend
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
@@ -1281,6 +1290,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
+		{"signInFrontend", args.SignInFrontend != nil},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
@@ -2463,6 +2473,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
+	if s.signInFrontend, err = newDispatchSignInFrontend(args, s, taken); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2975,19 +2988,21 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
+		comp.SignInFrontendService, comp.SignInFrontendClusterIp, comp.SignInFrontendPort = empty, empty, pulumi.Int(0).ToIntOutput()
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	appUID, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
 	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.ServiceAccountUid = appUID
+	comp.ServiceAccountUid = uids.app
+	comp.SignInFrontendService, comp.SignInFrontendPort, comp.SignInFrontendClusterIp = uids.signInFrontendService, uids.signInFrontendPort, uids.signInFrontendClusterIP
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()
