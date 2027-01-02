@@ -273,12 +273,14 @@ To halt merging in an incident:
 
 To give merging back to people, do these steps in this order:
 
-1. Halt merging as above: set the stop and get a `200`, then check the journal and the heads. In
-   `dispatch merge-bot-stops --repo <owner/name>`, note the time under `STOPPED` of the stop that
-   stands (`stopped_at` in `--json`). That stop must stand, with no resume, until you change the
-   ruleset: a resume lets the bot send merge calls again, and a stack merge that GitHub accepted in
-   that time runs on after a new stop answers `200`. Tell the other people who may stop or resume
-   the landings that a handback is under way.
+1. Halt merging as above: set the stop and get a `200`, then check the journal and the heads. Find
+   the record of the stop that stands: run `dispatch merge-bot-stops --repo <owner/name> --json`,
+   and while no item has `cleared_at: null`, read the next page with `--page` set to the
+   `page_token` of `next`. The list is in the order of the database's clock, so that record need not
+   come first. Note its `id`. That stop must stand, with no resume, until you change the ruleset: a
+   resume lets the bot send merge calls again, and a stack merge that GitHub accepted in that time
+   runs on after a new stop answers `200`. Tell the other people who may stop or resume the
+   landings that a handback is under way.
 2. Read `dispatch merge-bot-stops --repo <owner/name>` back to the last time that merging was given
    back, or to the start. Each record with a count under `SENDS REMOVED` (`removed_sends` is not
    null) removed sends that may still reach GitHub. The count of the current stop is not enough: a
@@ -294,9 +296,9 @@ To give merging back to people, do these steps in this order:
    the risk.
 4. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
    `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
-   the bot that it reads is still out. Then check in `dispatch merge-bot-stops --repo <owner/name>`
-   that the newest record still shows the `STOPPED` time of step 1 and `stands` under
-   `STARTED AGAIN`. If it does not, someone resumed in between: start again at step 1. Do not roll
+   the bot that it reads is still out. A stop that already stands keeps its record and its `id`.
+   Then find the record with `cleared_at: null` again, as in step 1, and check that its `id` is the
+   one that you noted. If it is not, someone resumed in between: start again at step 1. Do not roll
    Dispatch back below this release until merging is given back: a process of an earlier release
    does not read the stop.
 5. Remove `merge-bot` and `merge-window` from the ruleset in one change.
