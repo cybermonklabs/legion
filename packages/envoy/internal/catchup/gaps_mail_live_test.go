@@ -90,6 +90,7 @@ func (h *mailHub) damagesEverywhere(session string, seq, last uint64) {
 }
 
 func aCopyThatIsDamagedOnEveryServer(t *testing.T) {
+	t.Parallel()
 	for name, allAnswer := range map[string]bool{"one server has no word of it": false, "no server can read it": true} {
 		t.Run(name, func(t *testing.T) {
 			h, s, places := startLoss(t, 4)
