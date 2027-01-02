@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -202,6 +204,64 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
 }
 
+const sightStatementCase = "TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10"
+
+func checkSightStatementStats(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	pool := tour.Database.Pool
+	if _, err := pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("create statement statistics extension: %v", err)
+	}
+	var value int
+	if err := pool.QueryRow(t.Context(), `select 7492 as sight_reference_statement_control from pg_sleep(0.05)`).Scan(&value); err != nil || value != 7492 {
+		t.Fatalf("statement statistics control returned %d, error=%v", value, err)
+	}
+	var calls, plans int64
+	var planning, execution float64
+	if err := pool.QueryRow(t.Context(), `
+		select calls, plans, total_plan_time, total_exec_time
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+		  and toplevel and query like 'select % as sight_reference_statement_control from pg_sleep(%)'
+	`).Scan(&calls, &plans, &planning, &execution); err != nil || calls != 1 || plans != 1 || planning <= 0 || execution < 45 {
+		t.Fatalf("statement statistics control: calls=%d plans=%d planning=%.3fms execution=%.3fms error=%v", calls, plans, planning, execution, err)
+	}
+	t.Logf("sight-statement-control calls=%d plans=%d plan_ms=%.6f exec_ms=%.6f", calls, plans, planning, execution)
+}
+
+func snapshotSightStatements(t *testing.T, tour *testserver.RouteTour, label string) {
+	t.Helper()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("statement statistics output directory is missing")
+	}
+	pool := tour.Database.Pool
+	var raw []byte
+	if err := pool.QueryRow(t.Context(), `
+		select json_build_object('database', current_database(),
+		    'dealloc', (select dealloc from pg_stat_statements_info),
+		    'stats_reset', (select stats_reset from pg_stat_statements_info),
+		    'plan_cache_mode', current_setting('plan_cache_mode'),
+		    'join_collapse_limit', current_setting('join_collapse_limit'),
+		    'from_collapse_limit', current_setting('from_collapse_limit'),
+		    'statements', json_agg(s order by s.queryid))
+		from (
+		    select queryid::text, sum(calls)::bigint as calls, sum(plans)::bigint as plans,
+		           sum(total_plan_time)::float8 as plan_ms, sum(total_exec_time)::float8 as exec_ms,
+		           sum(shared_blks_hit)::bigint as hits, sum(shared_blks_read)::bigint as reads,
+		           min(query) as query
+		    from pg_stat_statements
+		    where dbid = (select oid from pg_database where datname = current_database()) and toplevel
+		    group by queryid
+		) s
+	`).Scan(&raw); err != nil {
+		t.Fatalf("capture %s statement statistics: %v", label, err)
+	}
+	if err := os.WriteFile(filepath.Join(output, "sight-"+label+".json"), raw, 0600); err != nil {
+		t.Fatalf("write %s statement statistics: %v", label, err)
+	}
+}
+
 func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
 
 func holdSightWalkIn(t *testing.T, world sightWorld) {
@@ -209,6 +269,10 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	part, began := testPartOf(t, sightWalkParts, world.tests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
+	if t.Name() == sightStatementCase {
+		checkSightStatementStats(t, tour)
+		snapshotSightStatements(t, tour, "seed-before")
+	}
 	w := &sightWalk{world: world, t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
@@ -230,6 +294,9 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	embedSightMeaning(t, tour)
 	storetest.TakeKeysAway(t, tour.Database)
+	if t.Name() == sightStatementCase {
+		snapshotSightStatements(t, tour, "seed-after")
+	}
 	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)

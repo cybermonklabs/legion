@@ -175,7 +175,24 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 		}
 	}
+	phase := ""
+	if w.t.Name() == sightStatementCase {
+		switch name {
+		case "GET /api/v1/reference-reads":
+			phase = "v1-reference"
+		case "GET /api/v2/reference-reads":
+			phase = "v2-reference"
+		}
+	}
+	if phase != "" {
+		snapshotSightStatements(w.t, w.tour, phase+"-before")
+	}
+	started := time.Now()
 	sideBySide(requests)
+	if phase != "" {
+		w.t.Logf("sight-statement-phase phase=%s calls=%d elapsed_ns=%d", phase, len(requests), time.Since(started).Nanoseconds())
+		snapshotSightStatements(w.t, w.tour, phase+"-after")
+	}
 	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
