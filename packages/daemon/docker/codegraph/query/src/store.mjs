@@ -6,6 +6,7 @@
 //   trees/<repo ID>/heads.json      commits seen as the default branch's head: first and last sight (R35's bound, eviction)
 //   trees/<repo ID>/builds.json     the repository's full builds (build Jobs) with their durations (R35's bound)
 //   staging/, bases/, tmp/, trash/  work in progress, bucket downloads, private homes, trees being removed
+//   running-builds.json            the build Jobs that run, with each one's staged checkout: a restart takes them back
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -39,9 +40,9 @@ export function sha256File(file) {
   return { sha256: hash.digest("hex"), size };
 }
 
-function writeJsonAtomic(file, value) {
+function writeJsonAtomic(file, value, mode = 0o644) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  const fd = fs.openSync(tmp, "w", 0o644);
+  const fd = fs.openSync(tmp, "w", mode);
   try {
     fs.writeSync(fd, `${JSON.stringify(value)}\n`);
     fs.fsyncSync(fd);
@@ -322,9 +323,10 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   // version). Each is renamed into trash at once (one staging checkout of legion is 64,773 files, about 2 s of rmSync)
   // and removed in the background; resolves { entries, ms } when all are gone. Eviction waits until then. Before such a
   // tree goes, onLegacy({ id, commit, ready }) gets its record when the record names a bucket base's generation: an
-  // earlier version kept the link between that generation and the commit nowhere else.
+  // earlier version kept the link between that generation and the commit nowhere else. keep: names in staging/ that
+  // stay, the checkouts of build Jobs the start may take back (running-builds.json).
   let clearing = 0;
-  function cleanWork({ onLegacy = () => {} } = {}) {
+  function cleanWork({ onLegacy = () => {}, keep = new Set() } = {}) {
     const started = Date.now();
     const toTrash = (from, name) =>
       fs.renameSync(
@@ -332,7 +334,8 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
         path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`)
       );
     for (const dir of [dirs.staging, dirs.tmp])
-      for (const name of fs.readdirSync(dir)) toTrash(path.join(dir, name), name);
+      for (const name of fs.readdirSync(dir))
+        if (!(dir === dirs.staging && keep.has(name))) toTrash(path.join(dir, name), name);
     for (const id of repositoryIds())
       for (const name of fs.readdirSync(path.join(dirs.trees, String(id)))) {
         if (!COMMIT.test(name) || readReady(id, name)) continue;
@@ -355,6 +358,15 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     });
   }
 
+  // The records of the build Jobs that run (server.mjs writes them as each Job is created and as builds end), for the
+  // next process. Each holds the build token's SHA-256, never the token, and the file is the service's alone (0600).
+  const runningFile = path.join(dataRoot, "running-builds.json");
+  const readRunning = () => {
+    const builds = readJson(runningFile)?.builds;
+    return Array.isArray(builds) ? builds : [];
+  };
+  const writeRunning = (builds) => writeJsonAtomic(runningFile, { builds }, 0o600);
+
   return {
     dirs,
     dataRoot,
@@ -376,5 +388,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     withdraw,
     evict,
     cleanWork,
+    readRunning,
+    writeRunning,
   };
 }

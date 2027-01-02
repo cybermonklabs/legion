@@ -492,7 +492,8 @@ export function createService(settings, deps = {}) {
   // A build holds its slot from here in state "creating"; it becomes "job" (polled by watchJobs, and answered on the
   // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing. The
   // build is bound to the UID of the Job that the create returned: only pods that this Job controls may use its
-  // endpoints. With buildTokenSource "secret" the token is in a Secret created after the Job and owned by it.
+  // endpoints. With buildTokenSource "secret" the token is in a Secret created after the Job and owned by it. Once the
+  // Job (and its Secret) exist, the build's record goes into running-builds.json, so a restart takes the Job back.
   async function startBuild(prep, asDefault = false) {
     const { info, commit } = prep;
     const id = info.repositoryId;
@@ -547,14 +548,20 @@ export function createService(settings, deps = {}) {
     build.state = "job";
     prep.state = "job";
     log({ event: "build", repositoryId: id, commit, job: name, state: "job-created" });
-    if (!secret) return;
+    if (secret) await createTokenSecret({ secret, name, uid: created.uid, token, id, commit });
+    if (builds.get(name) !== build) return; // failed while its Secret was created
+    build.recorded = true;
+    saveRunning();
+  }
+
+  async function createTokenSecret({ secret, name, uid, token, id, commit }) {
     try {
       await kube.createSecret(
         secretManifest({
           name: secret,
           namespace: settings.namespace,
           job: name,
-          jobUid: created.uid,
+          jobUid: uid,
           token,
           repositoryId: id,
           commit,
@@ -575,7 +582,7 @@ export function createService(settings, deps = {}) {
     prep.state = "failed";
     prep.failures += 1;
     prep.failedAt = now();
-    if (prep.job) builds.delete(prep.job);
+    endBuild(prep);
     const at = queue.indexOf(prep);
     if (at >= 0) queue.splice(at, 1);
     if (prep.staging) fs.rm(prep.staging, { recursive: true, force: true }, () => {});
@@ -593,7 +600,7 @@ export function createService(settings, deps = {}) {
   function finished(prep, ready) {
     prep.state = "ready";
     if (preps.get(prep.key) === prep) preps.delete(prep.key);
-    if (prep.job) builds.delete(prep.job);
+    endBuild(prep);
     const base = ready.base
       ? { objectGeneration: ready.base.objectGeneration, sha256: ready.base.sha256 }
       : {};
@@ -608,6 +615,40 @@ export function createService(settings, deps = {}) {
     });
     pump();
     evictNow();
+  }
+
+  // prep's build leaves the running builds, and its record running-builds.json.
+  function endBuild(prep) {
+    if (!prep.job) return;
+    const build = builds.get(prep.job);
+    builds.delete(prep.job);
+    if (build?.recorded) saveRunning();
+  }
+
+  // The running builds' records, for the next process (adoptJobs): each Job's name and UID, its commit, the engine, the
+  // token's SHA-256 and the staged checkout's name, and what the build's state needs back.
+  function saveRunning() {
+    const records = [...builds.values()]
+      .filter((b) => b.recorded)
+      .map((b) => ({
+        name: b.name,
+        uid: b.uid,
+        repositoryId: b.prep.info.repositoryId,
+        commit: b.prep.commit,
+        engineHash: engine.hash,
+        tokenHash: b.tokenHash,
+        staging: path.basename(b.prep.staging),
+        startedAt: b.startedAt,
+        since: b.prep.since,
+        explicit: b.prep.explicit,
+        default: b.default,
+        failures: b.prep.failures,
+      }));
+    try {
+      store.writeRunning(records);
+    } catch {
+      log({ event: "build", state: "records-unwritten", count: records.length });
+    }
   }
 
   // Every jobPollMs: each build's Job, then pump (which first drops the explicit builds nobody asks for any more).
@@ -707,16 +748,42 @@ export function createService(settings, deps = {}) {
   // The leftovers of an earlier process are removed in the background, so the server listens at once. A tree an earlier
   // version installed from a bucket base first leaves the link between its generation and its commit in the marks
   // (review finding F04): that version kept the link nowhere else, and a withdrawal of the generation, read now or after
-  // the index drops its entry, must still make the commit one the service builds itself.
+  // the index drops its entry, must still make the commit one the service builds itself. The staged checkouts of the
+  // builds recorded by a process of this engine stay for the start (adoptJobs), which may take their Jobs back.
   const servedById = new Map([...repos.values()].map((info) => [info.repositoryId, info]));
+  const priorBuilds = store.readRunning().filter(wellFormed);
+  const keptStaging = new Set(
+    priorBuilds.filter((r) => r.engineHash === engine.hash).map((r) => r.staging)
+  );
   void store
     .cleanWork({
       onLegacy: ({ id, commit, ready }) => {
         const info = servedById.get(id);
         if (info) marks.noteSeen(chainOf(info), ready.base.generation, commit);
       },
+      keep: keptStaging,
     })
     .then(({ entries, ms }) => log({ event: "startup", state: "cleaned", entries, ms }));
+
+  // A record of running-builds.json with every field of its shape: its Job's name is the one this instance gives its
+  // commit, and its staged checkout is a name in staging/ made for that commit.
+  function wellFormed(r) {
+    try {
+      return (
+        r.name === jobName(r.repositoryId, r.commit, settings.instance) &&
+        typeof r.uid === "string" &&
+        r.uid !== "" &&
+        typeof r.engineHash === "string" &&
+        /^[0-9a-f]{64}$/.test(r.tokenHash) &&
+        typeof r.staging === "string" &&
+        r.staging.startsWith(`${r.repositoryId}-${r.commit}.`) &&
+        !r.staging.includes("/") &&
+        [r.startedAt, r.since, r.failures].every(Number.isFinite)
+      );
+    } catch {
+      return false;
+    }
+  }
 
   // Every index read of the bucket reader lands here: its marks are merged, each withdrawal this bucket had not shown
   // is logged by generation and field (never the index's content), and trees and copies of withdrawn generations go.
@@ -1438,15 +1505,93 @@ export function createService(settings, deps = {}) {
     return tick;
   }
 
-  async function start() {
+  // Jobs of an earlier process of this instance (another instance's Jobs in the namespace are not this one's). A running
+  // Job is taken back (takeBack) when running-builds.json holds its record, of this engine, with the Job's UID, for a
+  // served repository whose commit is not ready, and the record's staged checkout is there; its pod keeps its token and
+  // uploads as usual. Any other running Job is deleted, with a startup row naming it and why. Then the kept checkouts of
+  // records not taken back go, and the file holds the builds taken back. All before the server listens, so the pod of a
+  // build taken back never finds its build unknown. When the Jobs cannot be listed, none is taken back or deleted.
+  async function adoptJobs() {
+    const byName = new Map(priorBuilds.map((r) => [r.name, r]));
+    let jobs = [];
     try {
-      // Jobs of an earlier process of this instance: their build tokens are gone with it, so those still running are
-      // deleted. Another instance's Jobs in the namespace are not this one's.
-      for (const job of await kube.listJobs(jobSelector(settings.instance)))
-        if (jobState(job) === "running") await kube.deleteJob(job.metadata.name);
+      jobs = await kube.listJobs(jobSelector(settings.instance));
     } catch {
       log({ event: "startup", state: "jobs-unlisted" });
     }
+    for (const job of jobs) {
+      if (jobState(job) !== "running") continue;
+      const name = job.metadata?.name;
+      const record = byName.get(name);
+      const reason = refusal(record, job);
+      if (!reason) {
+        takeBack(record);
+        continue;
+      }
+      const about = record ? { repositoryId: record.repositoryId, commit: record.commit } : {};
+      try {
+        await kube.deleteJob(name);
+        log({ event: "startup", state: "job-deleted", job: name, reason, ...about });
+      } catch {
+        log({ event: "startup", state: "job-undeleted", job: name, reason, ...about });
+      }
+    }
+    for (const r of priorBuilds)
+      if (keptStaging.has(r.staging) && !builds.has(r.name))
+        fs.rm(path.join(store.dirs.staging, r.staging), { recursive: true, force: true }, () => {});
+    saveRunning();
+  }
+
+  // Why a running Job of an earlier process is not taken back, or null.
+  function refusal(record, job) {
+    if (!record) return "no-record";
+    if (record.engineHash !== engine.hash) return "other-engine";
+    if (record.uid !== job.metadata?.uid) return "other-uid";
+    const info = servedById.get(record.repositoryId);
+    if (!info) return "not-served";
+    if (store.readReady(record.repositoryId, record.commit)) return "ready";
+    if (!fs.existsSync(path.join(store.dirs.staging, record.staging, info.name)))
+      return "no-checkout";
+    return null;
+  }
+
+  // The build of a Job taken back, as startBuild left it: in state "job", bound to the Job's UID and the token's SHA-256,
+  // timed from the Job's creation, with its staged checkout. An upload the restart cut left its part, which goes; the pod
+  // sends the database again.
+  function takeBack(record) {
+    const { repositoryId: id, commit, name } = record;
+    const staging = path.join(store.dirs.staging, record.staging);
+    for (const part of fs.readdirSync(staging))
+      if (/^upload-[0-9a-f]+\.db$/.test(part)) fs.rmSync(path.join(staging, part), { force: true });
+    const prep = {
+      key: `${id}/${commit}`,
+      info: servedById.get(id),
+      commit,
+      since: record.since,
+      askedAt: now(),
+      state: "job",
+      failures: record.failures,
+      explicit: record.explicit === true,
+      staging,
+      job: name,
+      fetched: Promise.resolve({ ok: true }),
+    };
+    preps.set(prep.key, prep);
+    builds.set(name, {
+      name,
+      prep,
+      tokenHash: record.tokenHash,
+      state: "job",
+      startedAt: record.startedAt,
+      default: record.default === true,
+      uid: record.uid,
+      recorded: true,
+    });
+    log({ event: "build", repositoryId: id, commit, job: name, state: "adopted" });
+  }
+
+  async function start() {
+    await adoptJobs();
     server = http.createServer((req, res) => {
       void handle(req, res);
     });

@@ -182,6 +182,7 @@ _CODEGRAPH_QUERY_MODERATE = [
     "pump-stalled-default",
     "pump-status-order",
     "queue",
+    "restart-adopt",
     "service-default-head",
 ]
 
