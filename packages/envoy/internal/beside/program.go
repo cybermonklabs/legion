@@ -120,11 +120,17 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l := &link{
 		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
+		dial: dial, forks: conversation.Forks,
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
+	var run func(Errand) bool
+	if s.DispatchURL != "" {
+		run = func(errand Errand) bool { return l.run(ctx, errand) }
+	}
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
+		Run: run, Shell: conversation.Shell,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
@@ -180,11 +186,15 @@ func Run(ctx context.Context, s Settings) error {
 	}
 }
 
-func (s Settings) capabilities() []string {
-	if !s.Viewed {
-		return abilities
+func (l *link) capabilities() []string {
+	offered := slices.Clone(abilities)
+	if l.Viewed {
+		offered = append(offered, "acp")
 	}
-	return slices.Concat(abilities, []string{"acp"})
+	if l.DispatchURL != "" && l.forks() {
+		offered = append(offered, modeSideQuestion)
+	}
+	return offered
 }
 
 func environment(name string) (string, bool) {
@@ -211,6 +221,8 @@ type link struct {
 	put      func(Message, func(refused string))
 	takeBack func(message string) bool
 	forget   func(message string) bool
+	dial     func(context.Context) (io.ReadWriteCloser, error)
+	forks    func() bool
 	changed  chan struct{}
 
 	early atomic.Bool
@@ -336,24 +348,30 @@ func refusedText(reason string) string {
 
 func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
 	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
+	told, _ := l.tell(ctx, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
+		TargetSession: e.SourceSession,
+		MessageBody: listenerwire.MessageBody{
+			Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
+		},
+	})
+	return told
+}
+
+// tell sends what a sender has to hear until the server took it or refused it for good. told is false when ctx ends
+// before that.
+func (l *link) tell(ctx context.Context, address string, body any) (told bool, refused *refusal) {
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
-			TargetSession: e.SourceSession,
-			MessageBody: listenerwire.MessageBody{
-				Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
-			},
-		}, new(json.RawMessage))
-		var refused *refusal
+		_, err := l.fetch(ctx, http.MethodPost, address, body)
 		switch {
 		case err == nil:
-			return true
+			return true, nil
 		case errors.As(err, &refused) && refused.final():
-			l.Log.Warn("the sender of a refused message was not told", "message", e.EventID, "error", err)
-			return true
+			l.Log.Warn("a sender was not told what became of a message", "address", address, "error", err)
+			return true, refused
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, nil
 		case <-time.After(wait):
 		}
 	}
@@ -407,7 +425,7 @@ func (l *link) fetch(ctx context.Context, method, address string, body any) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode/100 != 2 {
 		return nil, &refusal{status: response.StatusCode, body: string(raw)}
 	}
 	return raw, nil
