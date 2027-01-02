@@ -39,12 +39,26 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
+- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi, Claude Code or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
-  Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
+  Otherwise the plugin of Oh My Pi or Claude Code receives: exactly one of the two does, so that no message is lost or comes twice.
+  For Claude Code the hello must also say `envoyCommand`: the image has the commands `envoy` and `dispatch`, with which the agent then sends.
+  Such a start gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server.
+  The worker image puts the plugin's skills beside the skills of each role for Claude Code and Codex, because an agent without the plugin gets them from nowhere else.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
+
+- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
+  The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good.
+  It keeps a message that the gateway cannot take now without holding up the later ones: a conversation set aside, `forbidden` (which the gateway also answers while the conversation's tree has no free slot), a gateway with no submit method, and a call with no answer in 30 seconds.
+  A message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others and waits some seconds.
+  When the gateway refuses a message's pictures, as invalid or too large, the message goes again once with a line of text for each picture.
+  The program ends, and leaves the message to Envoy, when the gateway says the conversation has ended or holds no such conversation; it serves no `envoy` command socket, since that socket belongs to the agent that starts it.
+  A message that may wake starts a turn in an idle conversation, and goes into a running turn while that turn still takes input, else into the next one; a quiet one waits for the next turn.
+  An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
+  That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.

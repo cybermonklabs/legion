@@ -31,9 +31,20 @@ func BesideSocket(stateHome string) string {
 	return filepath.Join(stateHome, filepath.Dir(agentJournalDir), besideDir, "envoy.sock")
 }
 
+func (m *manager) envoyProgram() string { return cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram) }
+
 func (m *manager) runsEnvoyProgram() bool {
-	info, err := os.Stat(cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram))
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 && m.clientsSocket() != ""
+	return isProgram(m.envoyProgram()) && m.clientsSocket() != ""
+}
+
+func (m *manager) hasEnvoyCommand() bool {
+	commands := filepath.Dir(m.envoyProgram())
+	return m.runsEnvoyProgram() && isProgram(filepath.Join(commands, "envoy")) && isProgram(filepath.Join(commands, "dispatch"))
+}
+
+func isProgram(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
 func besideStateOf(settings agentrun.Settings) string {

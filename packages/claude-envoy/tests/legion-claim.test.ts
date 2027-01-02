@@ -835,7 +835,11 @@ async function bootOn(
   return { posted, transcript, booted: claim.booted }
 }
 
-async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim) {
+async function coldClaim(
+  env: NodeJS.ProcessEnv,
+  registration = registeredClaim,
+  refusedPath?: string,
+) {
   const configDir = await tempDir()
   const pane = await legionPane({
     LEGION_BOOT_TOKEN: "boot-1",
@@ -844,11 +848,12 @@ async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim)
     ...env,
   })
   if (pane === undefined) throw new Error("no Legion pane")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
+  const { posted, fetch } = daemonAnswering((path) => {
+    if (path === refusedPath) return Response.json({ error: "refused" }, { status: 409 })
+    return path.endsWith("/claims/register")
       ? Response.json(registration)
-      : new Response(null, { status: 204 }),
-  )
+      : new Response(null, { status: 204 })
+  })
   const polls: PromiseWithResolvers<void>[] = []
   const roles: SetRoleInput[] = []
   const stop = new AbortController()
@@ -960,6 +965,39 @@ test("a launcher socket registers and readies a cold session without a transcrip
     await pane.close()
   }
 })
+
+test.each([
+  ["registration", "/legion/v1/claims/register", "claims/register registration failed (409)"],
+  ["ready report", "/legion/v1/claims/ready", "the agent goes on, because its launcher decides"],
+] as const)(
+  "behind the launcher a refused %s is logged and stops nothing; without it the pane stops",
+  async (_name, refusedPath, line) => {
+    const behind = await coldClaim(
+      { [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock" },
+      registeredClaim,
+      refusedPath,
+    )
+    const pane = await coldClaim({}, registeredClaim, refusedPath)
+    try {
+      await behind.claim.claimed
+      expect(behind.posted.at(-1)?.path).toBe(refusedPath)
+      expect(behind.stopped()).toBe(false)
+      expect(behind.lines).toEqual([expect.stringContaining(line)])
+      expect(behind.roles).toEqual([])
+
+      await turnsUntil("the missing transcript wait", () => pane.polls.length === 1)
+      await mkdir(join(pane.transcript, ".."), { recursive: true })
+      await writeFile(pane.transcript, "{}\n")
+      pane.polls[0]?.resolve()
+      await pane.claim.claimed
+      expect(pane.posted.at(-1)?.path).toBe(refusedPath)
+      expect(pane.stopped()).toBe(true)
+    } finally {
+      await behind.close()
+      await pane.close()
+    }
+  },
+)
 
 test("a controller registers and takes its role, though it works for no issue", async () => {
   const pane = await coldClaim(
@@ -1290,27 +1328,40 @@ function paneServer() {
 
 const INBOUND_OFF =
   "a Legion pane's task reaches it over NATS, and inbound messages are off: no NATS server"
+const ENVOY_OFF =
+  "a Legion pane needs Envoy for its task; Envoy is off for this session: no Envoy address"
 
 // If this test fails because it is brittle, delete it.
-test("stopPane says why on the pane's log and ends the pane", () => {
-  const pane = paneServer()
-  try {
-    stopPane(INBOUND_OFF, pane.server)
+test.each([INBOUND_OFF, ENVOY_OFF])(
+  "stopPane says why and ends the pane, and behind the launcher it ends nothing: %s",
+  (why) => {
+    const pane = paneServer()
+    try {
+      stopPane(why, pane.server, { [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock" })
 
-    expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
-      `[legion] ${INBOUND_OFF}; stopping the pane so the daemon launches it again\n`,
-    ])
-    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
-  } finally {
-    pane.restore()
-  }
-})
+      expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+        `[legion] ${why}; the agent goes on, because its launcher decides when it ends\n`,
+      ])
+      expect(pane.kills).not.toHaveBeenCalled()
+
+      pane.written.mockClear()
+      stopPane(why, pane.server, {})
+
+      expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
+        `[legion] ${why}; stopping the pane so the daemon launches it again\n`,
+      ])
+      expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    } finally {
+      pane.restore()
+    }
+  },
+)
 
 test("stopPane once the server's stop has begun writes nothing and ends nothing", () => {
   const pane = paneServer()
   try {
     pane.stop()
-    stopPane(INBOUND_OFF, pane.server)
+    stopPane(INBOUND_OFF, pane.server, {})
 
     expect(pane.written).not.toHaveBeenCalled()
     expect(pane.kills).not.toHaveBeenCalled()

@@ -1,0 +1,13 @@
+kind: Changed
+body: >-
+  A Claude Code role now runs Envoy's own program beside it, as Oh My Pi and Codex do, where the
+  launcher says in its hello that its image also has the commands `envoy` and `dispatch`
+  (`envoyCommand`). Such a start has no Envoy plugin of Claude Code's (`claude-envoy`): no plugin
+  directory and no `legion` tool server, so each message comes once, from the program. The agent
+  sends with the two commands, and the role text names them. The plugin's hooks go with it for these
+  starts. With an older worker image, Claude Code keeps the plugin and no program runs for it. The
+  worker image now puts the plugin's skills, such as `using-dispatch` and `envoy`, beside the skills
+  of each role for Claude Code and Codex, which find them there by their names alone.
+time: 2027-01-02T06:10:05Z
+custom:
+  Issue: INFRA-8609
