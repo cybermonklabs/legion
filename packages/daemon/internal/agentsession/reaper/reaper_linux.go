@@ -124,6 +124,14 @@ type Attempt struct {
 	Cloned bool `json:"cloned,omitempty"`
 	// ExecError is why a failed attempt's exec failed inside its clone.
 	ExecError string `json:"exec_error,omitempty"`
+	// LeafID is the kernel id of the call leaf the clone was made into, zero when the reaper
+	// made none, as a standalone reaper does not.
+	LeafID uint64 `json:"leaf_id,omitempty"`
+	// LeafEmpty says a failed attempt's leaf, LeafID, read populated 0 once Start had reaped
+	// its clone, and that the reading is on disk. It proves that no process of the attempt runs,
+	// not that none existed: it closes a right as a failed exec, never as a right never used.
+	// startWithEnv says why the reading covers every process the attempt could have made.
+	LeafEmpty bool `json:"leaf_empty,omitempty"`
 }
 
 type attempt struct {
@@ -139,6 +147,12 @@ type attempt struct {
 	abortKept bool
 	// execError is why a failed attempt's exec failed.
 	execError string
+	// leafID is the kernel id of the leaf the clone was made into, kept on the cloned line
+	// before the clone. Zero is no leaf.
+	leafID uint64
+	// leafEmpty says the failed line kept that leafID read populated 0 after the clone was
+	// reaped. A reading the journal did not take proves nothing, as an unkept abort does not.
+	leafEmpty bool
 	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
 	// so ending it cannot end the reaper.
 	leaf *Instance
@@ -703,6 +717,13 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	// and execs inside the child: when it fails, a process may have existed and been reaped
 	// here, and only this mark — kept before the call, not after it — keeps a later reader,
 	// a restarted reaper among them, from reading the failure as a call that never started.
+	//
+	// The mark names the leaf the clone is made into, so a failed exec's later reading of that
+	// leaf can be tied to this clone and to no other cgroup.
+	var leafID uint64
+	if leaf != nil {
+		leafID = leaf.KernelID
+	}
 	s.mu.Lock()
 	var refused error
 	switch {
@@ -713,10 +734,10 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	case at.state == StateStarted || at.state == StateFailed || at.cloned:
 		refused = ErrStarted
 	default:
-		if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opCloned}); err != nil {
+		if err := s.keepAttempt(attemptLine{AttemptID: id, Op: opCloned, LeafID: leafID}); err != nil {
 			refused = fmt.Errorf("%w: %w", ErrNotRecorded, err)
 		} else {
-			at.cloned = true
+			at.cloned, at.leafID = true, leafID
 		}
 	}
 	s.mu.Unlock()
@@ -734,11 +755,40 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	if err := cmd.Start(); err != nil {
 		// The clone was made and its exec failed inside the child, which Start has already
 		// reaped. Go's Start reports no pid for it, so the record keeps what is known: a clone
-		// happened, it is gone, and why its exec failed.
+		// happened, it is gone, and why its exec failed. No pid is invented for it.
+		//
+		// What the record can also keep is a proof that nothing of the attempt runs, and the
+		// call leaf is what gives it. The clone is made with CLONE_INTO_CGROUP into this leaf,
+		// made and pinned for this attempt alone, and Go does not fall back to a plain clone when
+		// that one fails: the child is in the leaf from its first instruction, or it was never
+		// made. When Start fails, either no child was made — an argument Go could not convert, a
+		// clone the kernel refused — or the child reported its own failure through Go's status
+		// pipe before its exec took effect, and Start waited for it to exit. Either way nothing
+		// ran in the child but Go's pre-exec code, which neither forks nor moves any process to
+		// another cgroup. A process the child had made would have inherited the leaf, and the
+		// leaf's populated counts every live process in it and beneath it. So populated 0, read
+		// through the pinned descriptor now that Start has returned, says no process of this
+		// attempt is alive anywhere. It is the reading the drain trusts for a call leaf whose
+		// tool did run.
+		//
+		// A leaf that reads populated, or cannot be read, proves nothing, and a standalone
+		// reaper's clone has no leaf to read: those attempts are kept as failed with no proof,
+		// and their rights stay owed.
+		leafEmpty := false
+		if leaf != nil {
+			empty, readErr := leaf.Empty()
+			if readErr != nil {
+				s.logf("reaper: read the call leaf of the failed exec of %s: %v", id, readErr)
+			}
+			leafEmpty = readErr == nil && empty
+		}
 		s.mu.Lock()
 		at.state, at.execError = StateFailed, err.Error()
-		if keepErr := s.keepAttempt(attemptLine{AttemptID: id, Op: opFailed, ExecError: at.execError}); keepErr != nil {
+		line := attemptLine{AttemptID: id, Op: opFailed, ExecError: at.execError, LeafID: leafID, LeafEmpty: leafEmpty}
+		if keepErr := s.keepAttempt(line); keepErr != nil {
 			s.logf("reaper: keep the failed exec of %s: %v", id, keepErr)
+		} else {
+			at.leafEmpty = leafEmpty && leafID != 0 && leafID == at.leafID
 		}
 		s.mu.Unlock()
 		s.dropLeaf(at, leaf)
@@ -914,6 +964,7 @@ func (s *Supervisor) report(c Challenge, generation, requestSeq int64, observe f
 
 // Attempts is every attempt this reaper still owns, for an executor that reconnects after its
 // own restart. Live says whether a started attempt's child is the process the reaper recorded.
+// LeafEmpty is answered only for a failed attempt whose leaf reading the journal holds.
 func (s *Supervisor) Attempts() []Attempt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -923,6 +974,7 @@ func (s *Supervisor) Attempts() []Attempt {
 			AttemptID: id, State: at.state, Child: at.child,
 			Live:   at.state == StateStarted && procreap.Alive(at.child.PID, at.child.Start),
 			Cloned: at.cloned, ExecError: at.execError,
+			LeafID: at.leafID, LeafEmpty: at.state == StateFailed && at.leafEmpty,
 		})
 	}
 	return found

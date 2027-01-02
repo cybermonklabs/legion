@@ -14,8 +14,9 @@ import (
 
 // Attempts are kept beside the socket, one JSON line per transition, appended and fsynced before
 // the transition is answered or acted on: a claim, an abort, the mark that a clone is about to be
-// made, the child the clone became, and an exec that failed inside the clone. A reaper that
-// restarts on this socket reads them back, so it answers for every right it ever held.
+// made and the leaf it is made into, the child the clone became, and an exec that failed inside
+// the clone with what its leaf read afterwards. A reaper that restarts on this socket reads them
+// back, so it answers for every right it ever held.
 //
 // Memory alone is not enough. A restarted reaper that forgot a claim would answer ErrNoClaim for
 // a right it may already have used, and a tombstone it then wrote for that attempt would be a
@@ -38,6 +39,12 @@ type attemptLine struct {
 	Child *Child `json:"child,omitempty"`
 	// ExecError is why the clone's exec failed, on a failed line.
 	ExecError string `json:"exec_error,omitempty"`
+	// LeafID is the kernel id of the call leaf the clone was made into, on a cloned line, and of
+	// the leaf that was read, on a failed line. Zero is no leaf: a standalone reaper has none.
+	LeafID uint64 `json:"leaf_id,omitempty"`
+	// LeafEmpty says, on a failed line, that the leaf named by LeafID read populated 0 through
+	// its pinned descriptor after Start had reaped the clone.
+	LeafEmpty bool `json:"leaf_empty,omitempty"`
 }
 
 func attemptsPath(socket string) string { return filepath.Join(filepath.Dir(socket), attemptsName) }
@@ -130,7 +137,7 @@ func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
 				at.state, at.abortKept = StateAborted, true
 			}
 		case opCloned:
-			at.cloned = true
+			at.cloned, at.leafID = true, entry.LeafID
 		case opStarted:
 			at.cloned, at.state = true, StateStarted
 			if entry.Child != nil {
@@ -138,6 +145,9 @@ func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
 			}
 		case opFailed:
 			at.cloned, at.state, at.execError = true, StateFailed, entry.ExecError
+			// The reading counts only for the leaf the clone line named before the clone was made:
+			// a failed line that names no leaf, or another one, proves nothing of this clone.
+			at.leafEmpty = entry.LeafEmpty && entry.LeafID != 0 && entry.LeafID == at.leafID
 		default:
 			return nil, fmt.Errorf("reaper: a kept attempt records the unknown transition %q", entry.Op)
 		}
