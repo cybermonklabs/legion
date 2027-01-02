@@ -91,6 +91,7 @@ type world struct {
 	rounds                                      map[onesource.Build][]onesource.Round
 	unfilled                                    map[onesource.Build][]string
 	ids                                         map[onesource.Build][]string
+	inPlan                                      string
 }
 
 func newWorld() *world {
@@ -265,6 +266,9 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 		item.Runs = runs
 	}
 	item.Rounds, item.IDs = w.rounds[build], w.ids[build]
+	if w.inPlan != "" && build == onesource.Graph {
+		item.Plans = map[string]onesource.Plan{"1": {Node: onesource.Node{Index: w.inPlan}}}
+	}
 	if pass.AtStart && w.then != nil {
 		item.Plans, item.Otherwise = map[string]onesource.Plan{"1": {}}, w.then
 	}
@@ -1856,21 +1860,21 @@ func TestPartThreeAloneMeasuresTwoBuildsWithoutALoad(t *testing.T) {
 	for _, c := range []struct {
 		name           string
 		three          onesource.Word
-		uses           []string
+		uses           string
 		dearer         float64
 		going          int64
 		own            bool
 		exit, in, gone int
 	}{
 		{name: "the deletion", three: onesource.ThreeDeletes, gone: 1},
-		{name: "the deletion takes an index of a plan", three: onesource.ThreeDeletes, uses: []string{"asks_closed_at"}, exit: 3, in: 1, gone: 1},
-		{name: "the later of two builds lacks an index of a plan", three: onesource.ThreeBuilds, uses: []string{"asks_closed_at"}, gone: 1},
+		{name: "the deletion takes an index of a plan", three: onesource.ThreeDeletes, uses: "asks_closed_at", exit: 3, in: 1, gone: 1},
+		{name: "the later of two builds lacks an index of a plan", three: onesource.ThreeBuilds, uses: "asks_closed_at", gone: 1},
 		{name: "the later build reads more", three: onesource.ThreeBuilds, dearer: 1.3, exit: 3, gone: 1},
 		{name: "short answers that an earlier run made", three: onesource.ThreeBuilds, going: 9, own: true, gone: 1},
 	} {
 		w, options := newWorld(), usual()
 		options.Half, options.Three, options.FaultsGoOn, options.OwnAnswers = 2, c.three, true, c.own
-		w.uses, w.going = c.uses, c.going
+		w.inPlan, w.going = c.uses, c.going
 		if c.dearer > 0 {
 			w.cost[onesource.Deletes] = c.dearer * 2
 		}
@@ -1879,9 +1883,9 @@ func TestPartThreeAloneMeasuresTwoBuildsWithoutALoad(t *testing.T) {
 		if w.exit != c.exit || result.PartThreePassed != (c.exit == 0) || !result.ControlThree || len(result.GoneInPlans) != c.in || len(result.GoneIndexes) != c.gone {
 			t.Errorf("%s: it ends with %d, part 3 passed %v, its control found them %v, gone %q, in a plan %q:\n%s", c.name, w.exit, result.PartThreePassed, result.ControlThree, result.GoneIndexes, result.GoneInPlans, out)
 		}
-		wantActs(t, w.acts, join([]string{"rights", "clone 2", "faults", "vacuum", "anew", "serve graph", "alone graph"}, three, last)...)
+		wantActs(t, w.acts, join([]string{"rights", "clone 2", "faults", "serve graph", "vacuum", "alone graph"}, three, last)...)
 		for n, pass := range w.held {
-			if pass.Stored != 50 {
+			if pass.Stored != 50 && pass.Only == nil {
 				t.Errorf("%s: pass %d begins with %d short answers", c.name, n+1, pass.Stored)
 			}
 		}

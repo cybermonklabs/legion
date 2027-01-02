@@ -175,7 +175,7 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 		{name: "old work in an hour of the head", recounts: map[string]float64{"graph-2": 1}, p95: true, max: true, by: byLimit},
 		{name: "old work in two hours of the head, which are over the p95", recounts: map[string]float64{"graph-1": 1, "graph-2": 1}, shares: each("graph", 0.7, 0.7), max: true, by: byLimit},
 		{name: "old work in an hour of the original build, and the head misses the p95", recounts: map[string]float64{"original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), max: true, by: byLimit},
-		{name: "old work in an hour of the original build, which is over the p95 in it alone", recounts: map[string]float64{"original-3": 1}, shares: both(each("original", 0.66, 0.72, 0.4), each("graph", 0.72, 0.72, 0.72)), p95: true, max: true, by: byOriginal},
+		{name: "old work in an hour of the original build, which would be over the p95 with it alone", recounts: map[string]float64{"original-3": 1}, shares: both(each("original", 0.6, 0.72, 0.8), each("graph", 0.75, 0.75, 0.75)), max: true, by: byLimit},
 		{name: "old work in two hours of the original build, and the head misses the p95", recounts: map[string]float64{"original-2": 1, "original-3": 1}, shares: each("graph", 0.7, 0.7, 0.7), max: true, by: noResult},
 		{name: "old work in an hour, and minutes are missing in two hours", recounts: map[string]float64{"graph-2": 1}, gaps: []string{"graph-1", "graph-3"}, by: noResult},
 	} {

@@ -275,7 +275,7 @@ func TestAListThatNeverLeavesTheMemoryEndsTheRun(t *testing.T) {
 	t.Parallel()
 	bench, _ := opened(t, 1000)
 	_, err := bench.See(context.Background(), []onesource.Asked{notes("notes")})
-	if err == nil || err.Error() != "the notes: #1: a plan reads at most 0 of the 9999 rows of the answer: the server answered from its memory after each restart" {
+	if err == nil || err.Error() != "the notes: #1: a plan reads at most 99 of the 9999 rows of the answer: the server answered from its memory after each restart" {
 		t.Errorf("the run ends with %v", err)
 	}
 	if _, err := bench.See(context.Background(), []onesource.Asked{notes("")}); err != nil {

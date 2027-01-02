@@ -303,7 +303,9 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			if hour.holes {
 				incomplete++
 			}
-			hour.holes = hour.holes || build == Original && len(hour.old) > 0
+			if build == Original && len(hour.old) > 0 {
+				hour.Numbers = nil
+			}
 			out = append(out, hour)
 		}
 		return out, nil
