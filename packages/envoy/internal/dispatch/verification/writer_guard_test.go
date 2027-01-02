@@ -301,7 +301,7 @@ func (r *writerRig) projectManualPass() {
 	r.exec(`insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, event_seq)
 		select check_issue_key, commit_repo, commit_sha, check_block_id, check_artifact_id, check_version, 'yes', 1
 		from check_results where id = $1`, countedResultID)
-	r.exec(`delete from check_state_pull_scope_owed`)
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 1, head1)
 	r.writer.Reader = projectedCheckReader{writerReader: r.reader, q: r.db.Pool}
 }
@@ -343,7 +343,7 @@ func TestVerificationWaitsForRetractedPassToSettle(t *testing.T) {
 	}
 
 	r.exec(`update check_states set state = 'no', event_seq = 2 where issue_key = $1`, issue1)
-	r.exec(`delete from check_state_pull_scope_owed where issue_key = $1`, issue1)
+	r.settleCheckScopes()
 	r.round()
 	r.wantConclusion(head1, "failure", "the settled projection shows the pass stopped holding")
 }
@@ -368,7 +368,6 @@ func TestVerificationResultWritesWakeBeforeSettlement(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.clearMarks()
-	r.exec(`delete from check_state_pull_scope_owed`)
 	r.recordManualPass()
 	first := r.markOf(issue1)
 	if first.rows != 1 || !first.due || r.marks(issue2) != 0 {
@@ -391,7 +390,7 @@ func TestVerificationWaitsForCompleteAttribution(t *testing.T) {
 	r.reader.pass(issue1, 1, head1)
 	before := r.markOf(issue1)
 	r.changeAttribution(false)
-	r.exec(`delete from check_state_pull_scope_owed`)
+	r.settleCheckScopes()
 	if mark := r.markOf(issue1); mark.gen <= before.gen {
 		t.Errorf("the body edit left generation %d, want a newer mark than %d", mark.gen, before.gen)
 	}
@@ -403,7 +402,7 @@ func TestVerificationWaitsForCompleteAttribution(t *testing.T) {
 
 	r.clearMarks()
 	r.changeAttribution(true)
-	r.exec(`delete from check_state_pull_scope_owed`)
+	r.settleCheckScopes()
 	r.round()
 	r.wantConclusion(head1, "success", "completing the attribution marked the issue due again")
 }
@@ -412,11 +411,10 @@ func TestVerificationSendRejectsIncompleteAttribution(t *testing.T) {
 	t.Parallel()
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
-	r.exec(`delete from check_state_pull_scope_owed`)
 	r.reader.pass(issue1, 1, head1)
 	r.keepGenerationDuringSend(func() {
 		r.changeAttribution(false)
-		r.exec(`delete from check_state_pull_scope_owed`)
+		r.settleCheckScopes()
 	})
 
 	r.round()
@@ -424,4 +422,37 @@ func TestVerificationSendRejectsIncompleteAttribution(t *testing.T) {
 		t.Fatalf("plans handed to the publisher = %+v, want one success planned before the body edit", posts)
 	}
 	r.wantConclusion(head1, "", "the body edit kept the old owner and invalidated attribution before the send fence")
+}
+
+func TestVerificationWaitsOnlyForDecidingIssues(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		ownPR bool
+		want  string
+	}{
+		{name: "both forks decide", want: ""},
+		{name: "the repository pull excludes the fork", ownPR: true, want: "success"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t)
+			r.pull(1, head1, issue1)
+			r.pull(2, head1, issue2)
+			r.claim(1, test.ownPR)
+			r.claim(2, false)
+			r.reader.pass(issue1, 1, head1)
+			r.reader.pass(issue2, 2, head1)
+			r.exec(`select check_scope_owe_issue($1)`, issue2)
+			r.clearMarks()
+			r.owe(issue1)
+
+			r.round()
+			r.wantConclusion(head1, test.want, "only the second issue is waiting for settlement")
+			r.settleCheckScopes()
+			r.clock.Advance(time.Minute)
+			r.round()
+			r.wantConclusion(head1, "success", "the writer retries after settlement even if the passing evidence is unchanged")
+		})
+	}
 }

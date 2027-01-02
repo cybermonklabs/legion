@@ -54,6 +54,7 @@ func (r *writerRig) pullIn(repo string, number int, head, issue string) {
 	r.t.Helper()
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 		values ($1, $2, $3, $4, 'main', 'open', $5)`, repo, number, head, fmt.Sprintf("feature/%d", number), issue)
+	r.settleCheckScopes()
 }
 
 func (r *writerRig) passIn(repo, issue string, number int, head string) {

@@ -294,12 +294,13 @@ func (w *Writer) round(ctx context.Context, lease *pgxpool.Conn) (more bool, err
 }
 
 type headPlan struct {
-	repo, head string
-	prs        []DecidedPR
-	pulls      []openPull
-	works      []*owedWork
-	stable     bool
-	superseded bool
+	repo, head     string
+	prs            []DecidedPR
+	pulls          []openPull
+	works          []*owedWork
+	stable         bool
+	awaitingInputs bool
+	superseded     bool
 }
 
 type openHead struct {
@@ -375,19 +376,22 @@ func (w *Writer) issueHeads(ctx context.Context, q store.Queryer, issues []strin
 }
 
 type openPull struct {
-	number   int
-	headRef  string
-	inRepo   bool
-	issue    string
-	private  bool
-	mark     markVersion
-	revision int64
+	number      int
+	headRef     string
+	inRepo      bool
+	issue       string
+	private     bool
+	inputsReady bool
+	mark        markVersion
+	revision    int64
 }
 
 func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]openPull, error) {
 	rows, err := q.Query(ctx, `
 		select h.number, h.head_ref, pull_request_head_in_repo(h.repo, h.number),
 			coalesce(owner.issue, ''), coalesce(p.visibility = 'private', false),
+			h.attribution_complete and not exists (
+				select from check_state_pull_scope_owed scope where scope.issue_key = owner.issue),
 			o.id is not null, coalesce(o.id, 0), coalesce(o.gen, 0),
 			coalesce((select max(d.revision) from verification_decisions d
 				where lower(d.repo) = lower(h.repo) and d.number = h.number and d.head_sha = h.head_sha
@@ -404,7 +408,7 @@ func openPullsAt(ctx context.Context, q store.Queryer, repo, head string) ([]ope
 	}
 	pulls, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (openPull, error) {
 		var p openPull
-		err := row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private,
+		err := row.Scan(&p.number, &p.headRef, &p.inRepo, &p.issue, &p.private, &p.inputsReady,
 			&p.mark.present, &p.mark.id, &p.mark.gen, &p.revision)
 		return p, err
 	})
@@ -443,6 +447,8 @@ func (w *Writer) planHead(ctx context.Context, q store.Queryer, key openHead) (*
 			plan.stable = false
 		}
 	}
+	plan.awaitingInputs = hasUnreadyDecider(deciding) &&
+		!slices.ContainsFunc(plan.prs, func(pr DecidedPR) bool { return !pr.passes() })
 	return plan, nil
 }
 
@@ -461,6 +467,10 @@ func decidingPulls(pulls []openPull) []openPull {
 		return own
 	}
 	return pulls
+}
+
+func hasUnreadyDecider(pulls []openPull) bool {
+	return slices.ContainsFunc(pulls, func(p openPull) bool { return !p.inputsReady })
 }
 
 type markVersion struct {
@@ -506,14 +516,14 @@ func (w *Writer) storeDecision(ctx context.Context, q store.Queryer, head string
 	return revision, stored, nil
 }
 
-func current(repo, head string, prs []DecidedPR, planned []openPull) func(context.Context, store.Queryer) (bool, error) {
+func current(repo, head string, prs []DecidedPR, planned []openPull, success bool) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		pulls, err := openPullsAt(ctx, q, repo, head)
 		if err != nil {
 			return false, err
 		}
 		deciding := decidingPulls(pulls)
-		if !sameDeciders(deciding, planned) {
+		if !sameDeciders(deciding, planned) || (success && hasUnreadyDecider(deciding)) {
 			return false, nil
 		}
 		for i, decided := range prs {
@@ -527,7 +537,7 @@ func current(repo, head string, prs []DecidedPR, planned []openPull) func(contex
 
 func sameDeciders(a, b []openPull) bool {
 	return slices.EqualFunc(a, b, func(left, right openPull) bool {
-		left.revision, right.revision = 0, 0
+		left.revision, left.inputsReady = right.revision, right.inputsReady
 		return left == right
 	})
 }
@@ -558,12 +568,14 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 		if len(plan.pulls) == 0 {
 			continue
 		}
-		if !plan.stable {
+		if !plan.stable || plan.awaitingInputs {
 			for _, work := range plan.works {
 				work.failed = true
 			}
-			w.log().Info("dispatch: verification: the evidence changed between two reads; the head waits for a stable read",
-				"repository", repo, "head", plan.head)
+			if !plan.stable {
+				w.log().Info("dispatch: verification: the evidence changed between two reads; the head waits for a stable read",
+					"repository", repo, "head", plan.head)
+			}
 			continue
 		}
 		var revision int64
@@ -598,7 +610,7 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 			plan.prs[i].Private = pull.private
 		}
 		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
-		check := current(repo, plan.head, plan.prs, plan.pulls)
+		check := current(repo, plan.head, plan.prs, plan.pulls, conclusion == "success")
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
 			Current: func(ctx context.Context, q store.Queryer) (bool, error) {
 				ok, err := check(ctx, q)

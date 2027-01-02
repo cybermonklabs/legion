@@ -218,6 +218,7 @@ func (r *writerRig) pull(number int, head, issue string) {
 	}
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 		values ($1, $2, $3, $4, 'main', 'open', $5)`, wRepo, number, head, fmt.Sprintf("feature/%d", number), key)
+	r.settleCheckScopes()
 }
 
 func (r *writerRig) claim(number int, inRepo bool) {
@@ -225,9 +226,15 @@ func (r *writerRig) claim(number int, inRepo bool) {
 	r.exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo)
 		select repo, number, head_sha, '', $3 from pull_request_heads where repo = $1 and number = $2
 		on conflict (repo, number) do update set head_in_repo = excluded.head_in_repo`, wRepo, number, inRepo)
+	r.settleCheckScopes()
 }
 
 func (r *writerRig) clearMarks() { r.t.Helper(); r.exec(`delete from verification_owed`) }
+
+func (r *writerRig) settleCheckScopes() {
+	r.t.Helper()
+	r.exec(`delete from check_state_pull_scope_owed`)
+}
 
 func (r *writerRig) owe(issue string) { r.t.Helper(); r.exec(`select verification_owe($1)`, issue) }
 
@@ -323,6 +330,7 @@ func TestTheWriterPostsTheDecisionOfEachOpenPullRequestOfAnOwedIssue(t *testing.
 	r.pull(2, head2, issue1)
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 		values ($1, 3, $2, 'feature/3', 'main', 'closed', $3)`, wRepo, head3, issue1)
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 1, head1)
 	r.reader.failCheck(issue1, 2, head2)
 	r.reader.pass(issue1, 3, head3)
@@ -452,6 +460,7 @@ func TestAPullRequestLinkedFromAnIssueOfAnotherRepositoryIsDecidedForThatIssue(t
 	r := newWriterRig(t)
 	r.pull(5, head1, "")
 	r.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue1, "https://github.com/"+wRepo+"/pull/5")
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 5, head1)
 	r.clearMarks()
 	r.owe(issue1)
@@ -582,6 +591,7 @@ func TestTwoIssuesThatCountOnePullRequestStoreOneDecisionAndNoLoop(t *testing.T)
 	r := newWriterRig(t)
 	r.pull(1, head1, issue1)
 	r.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue2, "https://github.com/"+wRepo+"/pull/1")
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 1, head1)
 	r.reader.pass(issue2, 1, head1)
 	r.clearMarks()
@@ -1013,6 +1023,7 @@ func TestReturningToAnEarlierHeadStoresANewDefaultDecision(t *testing.T) {
 	r.round()
 	first := r.decisionRevision(1, head1)
 	r.exec(`update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head2)
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 1, head2)
 	r.round()
 	second := r.decisionRevision(1, head2)
@@ -1020,6 +1031,7 @@ func TestReturningToAnEarlierHeadStoresANewDefaultDecision(t *testing.T) {
 		t.Fatalf("fixture revisions = %d, %d, want an initial decision and a newer one at the second head", first, second)
 	}
 	r.exec(`update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head1)
+	r.settleCheckScopes()
 	r.reader.pass(issue1, 1, head1)
 	r.round()
 	var revision int64
