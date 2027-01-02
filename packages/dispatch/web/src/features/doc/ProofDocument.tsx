@@ -64,6 +64,8 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
 import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
@@ -98,7 +100,6 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, type DocumentOwner, documentRoute } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
-import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
   DOCUMENT_PLACE,
@@ -108,7 +109,6 @@ import {
   onHeldKeys,
   onLeaving,
 } from "../shell/typing-hold";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { doubtedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

@@ -12,6 +12,8 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
+import { moveTheScroll } from "../../lib/readers-place";
 import {
   pageFailedText,
   pageFocusedRow,
@@ -30,7 +32,6 @@ import {
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DECISION_STATE_WORDS } from "../decision-card/decision-card-words";
-import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -41,7 +42,6 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
