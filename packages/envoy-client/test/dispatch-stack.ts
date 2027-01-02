@@ -29,7 +29,6 @@ export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 export interface DispatchStack {
   readonly url: string;
   readonly token: string;
-  readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
   stop(): Promise<void>;
 }
@@ -135,30 +134,33 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
     throw error;
   }
-  const token = fixtureSecret("dsp");
-  const children: Subprocess[] = [];
-  const stopChild = async (child: Subprocess): Promise<void> => {
-    const at = children.indexOf(child);
-    if (at === -1) return;
-    children.splice(at, 1);
-    await stopProcess(child, "SIGINT");
-  };
+  let child: Subprocess | undefined;
   const stop = async (): Promise<void> => {
     try {
-      for (const child of [...children].reverse()) await stopChild(child);
+      if (child !== undefined) {
+        const stopping = child;
+        child = undefined;
+        await stopProcess(stopping, "SIGINT");
+      }
     } finally {
       await database.drop();
     }
   };
-  const serve = async (
-    server: string,
-    directory: string,
-    identity: DispatchIdentity | undefined,
-    env: Readonly<Record<string, string>>
-  ): Promise<{ readonly url: string; readonly log: string }> => {
-    const home = path.join(directory, "home");
-    mkdirSync(home, { recursive: true });
-    const log = path.join(directory, "dispatch.log");
+  try {
+    const server =
+      prebuilt ??
+      options.binary ??
+      (await buildDispatchServer({
+        bin: path.join(work, "bin"),
+        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
+        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }));
+    options.signal?.throwIfAborted();
+    const token = fixtureSecret("dsp");
+    const home = path.join(work, "home");
+    mkdirSync(home);
+    const log = path.join(work, "dispatch.log");
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
@@ -171,10 +173,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           token,
           port,
           webDist,
-          identity,
+          identity: options.identity,
           natsUrl: options.natsUrl,
         });
-        for (const [name, value] of Object.entries(env)) {
+        for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
               `the Dispatch stack sets ${name} itself; a caller's env may not replace it`
@@ -190,7 +192,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         };
       }
     );
-    children.push(started.child);
+    child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
     await untilStopped(options.signal, () =>
       untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
@@ -200,32 +202,17 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
-    return { url, log };
-  };
-  const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
-    const connection = new SQL(database.url);
-    try {
-      return await use(connection);
-    } finally {
-      await connection.close();
-    }
-  };
-  try {
-    const server =
-      prebuilt ??
-      options.binary ??
-      (await buildDispatchServer({
-        bin: path.join(work, "bin"),
-        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
-        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }));
-    options.signal?.throwIfAborted();
-    const first = await serve(server, work, options.identity, options.env ?? {});
+    const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
+      const connection = new SQL(database.url);
+      try {
+        return await use(connection);
+      } finally {
+        await connection.close();
+      }
+    };
     return {
-      url: first.url,
+      url,
       token,
-      log: first.log,
       readDatabase: withDatabase,
       stop,
     };

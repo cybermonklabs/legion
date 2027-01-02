@@ -178,13 +178,28 @@ begin
   return null;
 end $$;
 
+-- The node and the facts of a comment or a question, without its answer. It writes nothing for an item
+-- whose document has a name past the bound of an address, and answers whether it wrote.
+create function by_hand.write_item(p_kind text, p_id text, p_at timestamptz, p_author jsonb, p_issue text, p_anchor jsonb, p_owner uuid, p_block uuid, p_parties text[] default null)
+returns boolean language plpgsql as $$
+declare
+  documents by_hand.fact[] := by_hand.documents_of(p_anchor, p_owner, p_block);
+  owned record;
+  author record;
+begin
+  if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return false; end if;
+  select * into owned from by_hand.owner_of(p_issue, p_owner, p_block);
+  select * into author from by_hand.author_of(p_author);
+  perform by_hand.write(p_kind, p_id, p_at, p_author,
+    (p_kind, p_id, owned.project, coalesce(p_parties, owned.members))::by_hand.node || author.nodes, documents || author.facts, author.links);
+  return true;
+end $$;
+
 create function by_hand.give_facts() returns trigger language plpgsql as $$
 declare
   item text := case tg_table_name when 'comments' then 'comment' else 'ask' end;
   block uuid;
-  documents by_hand.fact[];
-  owned record;
-  author record;
+  parties text[];
   asker jsonb;
 begin
   if current_setting('by_hand.statement_names_node_kind')::boolean then return new; end if;
@@ -208,17 +223,13 @@ begin
     new.node_address := new.id::text;
     return new;
   end if;
-  if item = 'ask' then block := new.block_artifact_id; end if;
-  documents := by_hand.documents_of(new.anchor, new.artifact_id, block);
-  if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return new; end if;
-  select * into owned from by_hand.owner_of(new.issue_key, new.artifact_id, block);
-  if item = 'comment' then
-    owned.members := coalesce(by_hand.parties_of(to_jsonb(new) ->> 'direct_session_id',
-      coalesce((select head.author from public.comments head where head.id = new.reply_to), new.author)), owned.members);
+  if item = 'ask' then
+    block := new.block_artifact_id;
+  else
+    parties := by_hand.parties_of(to_jsonb(new) ->> 'direct_session_id',
+      coalesce((select head.author from public.comments head where head.id = new.reply_to), new.author));
   end if;
-  select * into author from by_hand.author_of(new.author);
-  perform by_hand.write(item, new.id::text, new.created_at, new.author,
-    (item, new.id::text, owned.project, owned.members)::by_hand.node || author.nodes, documents || author.facts, author.links);
+  if not by_hand.write_item(item, new.id::text, new.created_at, new.author, new.issue_key, new.anchor, new.artifact_id, block, parties) then return new; end if;
   if item = 'ask' then
     if new.state <> 'open' then
       perform by_hand.write_answer(new.id::text, new.state, new.answer, new.resolution);
