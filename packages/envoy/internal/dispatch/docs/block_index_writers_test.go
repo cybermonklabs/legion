@@ -89,6 +89,12 @@ func writeDocumentThroughTheRequestPathAs(t *testing.T, service *Service, databa
 	if err := causeInWritePhase(joined, tx, write, event); err != nil {
 		t.Fatalf("append what the write's block index stated: %v", err)
 	}
+	if err := write(joined, tx, func(b *store.WriteBatch) error {
+		refs.QueueStamp(b, "artifact", artifactID)
+		return nil
+	}); err != nil {
+		t.Fatalf("give the references of %s their position: %v", slug, err)
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the document write: %v", err)
 	}
