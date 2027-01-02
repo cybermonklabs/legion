@@ -2,11 +2,10 @@
 
 use crate::ability::Ability;
 use crate::clock::Clock;
-use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
     Answer, Asked, Asks, Claim, Complete, Do, Given, Group, Handed, Observer, Output, PutAnswer, Question, Ran, Reply,
-    Request, SPEAKS, ToPut, Two, Unit, Use, Why,
+    Request, SPEAKS, ToPut, Two, Unit, Unplaced, Use, Why,
 };
 use crate::place::Places;
 use crate::profile::{self, Class, Span};
@@ -263,6 +262,36 @@ pub struct Coming<'a> {
     pub unit: &'a str,
     /// The names of the outputs of the result that comes back, also of those that are in their places already.
     pub outputs: Vec<&'a str>,
+}
+
+/// How a unit ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// An earlier result was given out, and its outputs were in their place. This one vouches for its record.
+    Kept(Observer),
+    /// An earlier result was given out, and an output was put back.
+    Restored(Observer),
+    /// It ran and has a result. The text is how its language says that.
+    Ran(Why, Option<String>),
+    /// It ran and has no result.
+    Failed(Why, String),
+    /// It could not run.
+    CannotRun(String),
+    /// An earlier result held, and an output of it could not be put in its place: it has no result, and it did not run. This
+    /// says which output, where, and why.
+    Unplaced(Unplaced),
+}
+
+impl End {
+    /// Whether the unit has a result.
+    pub fn is_good(&self) -> bool {
+        matches!(self, Self::Kept(_) | Self::Restored(_) | Self::Ran(..))
+    }
+
+    /// Whether the unit ran or an output of it was put back.
+    pub(crate) fn did_something(&self) -> bool {
+        !matches!(self, Self::Kept(_) | Self::CannotRun(_) | Self::Unplaced(_))
+    }
 }
 
 /// How a unit ended that nobody had to run.
