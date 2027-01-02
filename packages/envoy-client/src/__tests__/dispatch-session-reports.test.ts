@@ -38,13 +38,21 @@ function client(answer: () => Response) {
   return { dispatch, sent };
 }
 
-test("the open unsubscribe requests are read page by page for the session", async () => {
-  const { dispatch, sent } = client(() =>
-    Response.json({ items: [ROW], total: 201, limit: 200, offset: 200 })
-  );
-  expect(await dispatch.unsubscribeRequests(SESSION, { limit: 200, offset: 200 })).toEqual([ROW]);
+test("the open unsubscribe requests are read until no next page is named, however few a page holds", async () => {
+  const list = "/api/internal/agents/ses_asked/unsubscribe-requests?limit=200";
+  const second = { ...ROW, event_id: "dispatch-8" };
+  const third = { ...ROW, event_id: "dispatch-9" };
+  const pages = [
+    { items: [ROW], total: 3, next: `${list}&page_token=after-7` },
+    { items: [second], total: 3, next: `${list}&page_token=after-8` },
+    { items: [third], total: 3, next: null },
+  ];
+  const { dispatch, sent } = client(() => Response.json(pages[sent.length - 1]));
+  expect(await dispatch.unsubscribeRequests(SESSION)).toEqual([ROW, second, third]);
   expect(sent.map(({ method, url }) => `${method} ${url}`)).toEqual([
-    "GET http://dispatch.test/api/v2/agents/ses_asked/unsubscribe-requests?limit=200&offset=200",
+    `GET http://dispatch.test${list}`,
+    `GET http://dispatch.test${list}&page_token=after-7`,
+    `GET http://dispatch.test${list}&page_token=after-8`,
   ]);
 });
 

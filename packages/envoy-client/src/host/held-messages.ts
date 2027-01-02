@@ -1,4 +1,9 @@
-import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  answeredByOlderBuild,
+  type DispatchClient,
+  DispatchServiceError,
+  isRouteEnded,
+} from "../dispatch-http";
 import { messageFor } from "../errors";
 import { retryPauseMs } from "./record-delivery";
 
@@ -29,8 +34,7 @@ interface Replaced {
 }
 
 const isRouteGone = (error: unknown): boolean =>
-  error instanceof DispatchServiceError &&
-  (error.status === 405 || (error.status === 410 && error.code === "API_ROUTE_ENDED"));
+  (error instanceof DispatchServiceError && error.status === 405) || isRouteEnded(error);
 
 export function heldMessagesOfSessions(): (options: HeldMessagesOptions) => HeldMessages {
   const newest = new Map<string, HeldMessages>();
