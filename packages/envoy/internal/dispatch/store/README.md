@@ -1857,8 +1857,12 @@ Do not make the trigger fill that row in when the attempt is stored, for two rea
 
 So store the attempt first, and set its key, its event, `send_queued_at` and `send_tries` together in one later statement of the same transaction, or give all of them in the insert.
 
-- The attempt and the row find each other by the post, the target, the number of the attempt, the key and the time at which it was queued.
-  Where two rows of the queue name one attempt, the attempt follows the first one.
+- A row of the queue reaches an attempt that has no key yet, or the key and the time of the row.
+  So where two rows of the queue name one attempt, the attempt follows the first one.
+
+- A write of the attempt passes on only the columns that it changed.
+  One statement of the build before can change both rows, and then the attempt's trigger runs first, while the attempt still has the older values of the sending.
+  All of them together would undo what the statement wrote to the queue.
 
 - The claim goes to the row only while both the attempt and its sending are open.
   A relay of the build before ends a row by the claim that it took, also where an answer has ended the attempt meanwhile.

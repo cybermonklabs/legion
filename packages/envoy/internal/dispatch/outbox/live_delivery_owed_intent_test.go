@@ -76,6 +76,7 @@ func TestAnEventIsNotTimedWhileAnIntentOfItIsPendingAtItsRecord(t *testing.T) {
 				if state == "" {
 					return
 				}
+				seedUnqueuedAttempt(t, database, post, "session:s1", attempt, state)
 				if _, err := database.Pool.Exec(ctx, `
 					insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at)
 					values ($6, $1, 'session:s1', $2, $3, 'T-1', $4, 's1', 'direct', 'steer', 'timed', $5, case when $5 <> 'pending' then now() end)

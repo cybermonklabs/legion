@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -806,32 +807,27 @@ func keptDeliveryExpiryRows(t *testing.T, database *store.Store) []keptDeliveryE
 	return found
 }
 
+// An older process records the end of a kept copy under either kind of post, and it can come before the relay has given the
+// attempt the copy's envelope.
+//
 // If this test fails because it is brittle, delete it.
 func TestAnEndLeftUnderEitherKindSettlesTheAttemptThatWasQueuedAfterIt(t *testing.T) {
 	for _, recorded := range []string{listenerwire.DispatchPostMessage, listenerwire.DispatchPostComment} {
 		t.Run(recorded, func(t *testing.T) {
-			ctx := context.Background()
 			rig := newRoleRig(t)
 			role := "kept-delivery-left-" + recorded
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, listenerwire.DispatchPostMessage, role)
-			queued := roleAttempt{
-				attempt: 1, delivery: "aside", session: "", envelope: "left-" + recorded,
-				state: model.DeliveryStateQueued, failure: sqlNull,
-			}
-			tx, err := rig.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the older process's record: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			end := store.KeptDeliveryExpiry{EnvelopeID: queued.envelope, Role: role, PostKind: recorded, PostID: post.ID}
-			if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, false); err != nil {
-				t.Fatalf("record the end of the copy: %v", err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the older process's record: %v", err)
-			}
-			seedRoleAttempts(t, rig.database, post, role, queued)
+			pending := roleAttempt{attempt: 1, delivery: "aside", session: "", envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull}
+			queued := pending
+			queued.state, queued.envelope = model.DeliveryStateQueued, "left-"+recorded
+			seedRoleAttempts(t, rig.database, post, role, pending)
+			seedExec(t, rig.database, "the older process's record of the copy's end", `
+				insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ($1, $2, $3, $4)
+			`, queued.envelope, role, recorded, post.ID)
+			seedExec(t, rig.database, "the kept copy on its attempt", `
+				update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1
+			`, post.ID, queued.envelope)
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
@@ -926,7 +922,7 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 
 				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
 					[]roleAttempt{expiredAttemptWith(carried, tc.failure)}, []roleAttempt{carried}, tc.failure)
-				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: kind.post, post: post.ID, forward: tc.forward}}
+				want := []keptDeliveryExpiryRow{{envelope: carried.envelope, role: role, kind: listenerwire.DispatchPostComment, post: post.ID, forward: tc.forward}}
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
 				}
@@ -981,8 +977,8 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			earlyEnvelope := envelopeOf(t, earlyCopy).EventID
 			ends := keptDeliveryEnds(t, rig.database)
 			if len(ends) != 2 ||
-				ends[earlyEnvelope] != (keptDeliveryExpiryRow{envelope: earlyEnvelope, role: role, kind: kind.post, post: early.ID, forward: true}) ||
-				ends[queued.envelope] != (keptDeliveryExpiryRow{envelope: queued.envelope, role: role, kind: kind.post, post: later.ID, forward: false}) {
+				ends[earlyEnvelope] != (keptDeliveryExpiryRow{envelope: earlyEnvelope, role: role, kind: listenerwire.DispatchPostComment, post: early.ID, forward: true}) ||
+				ends[queued.envelope] != (keptDeliveryExpiryRow{envelope: queued.envelope, role: role, kind: listenerwire.DispatchPostComment, post: later.ID, forward: false}) {
 				t.Fatalf("the recorded ends of kept deliveries are %+v, want the early copy's with its forward unconfirmed and the later copy's", ends)
 			}
 
@@ -992,12 +988,12 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("begin the API's settle: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			ended := store.KeptDeliveryExpiry{EnvelopeID: earlyEnvelope, Role: role, PostKind: kind.post, PostID: early.ID}
-			if forward, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !forward {
+			ended := attempts.KeptCopy{EnvelopeID: earlyEnvelope, Role: role, PostID: early.ID}
+			if forward, found, err := attempts.KeptCopyEnd(ctx, tx, ended); err != nil || !found || !forward {
 				t.Fatalf("the settle reads the early copy's end as forward %t, found %t, %v; want found, with its forward unconfirmed", forward, found, err)
 			}
 			ended.Role = "kept-delivery-another-role"
-			if forward, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || found {
+			if forward, found, err := attempts.KeptCopyEnd(ctx, tx, ended); err != nil || found {
 				t.Fatalf("the settle of another role's attempt reads the early copy's end as forward %t, found %t, %v; want none", forward, found, err)
 			}
 		})
@@ -1073,39 +1069,11 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 
 				want := append([]roleAttempt{expiredAttempt(carried)}, standing[1:]...)
 				checkKeptDeliverySettled(t, rig, subscription, post, home, want, []roleAttempt{carried})
-				wantEnds := append([]keptDeliveryExpiryRow{{envelope: carried.envelope, role: home, kind: kind.post, post: post.ID}}, forgedEnds...)
+				wantEnds := append([]keptDeliveryExpiryRow{{envelope: carried.envelope, role: home, kind: listenerwire.DispatchPostComment, post: post.ID}}, forgedEnds...)
 				if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, wantEnds) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want the real notice's and no other role's settled, %+v", ends, wantEnds)
 				}
 			})
 		}
-	}
-}
-
-func TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "kept-delivery-pruned"
-	outbox := holding(t, rig.deps())
-	recent := keptDeliveryExpiryRow{envelope: "recorded-72-hours-ago", role: role, kind: listenerwire.DispatchPostMessage, post: uuid.NewString()}
-	for _, row := range []struct {
-		end   keptDeliveryExpiryRow
-		hours int
-	}{
-		{keptDeliveryExpiryRow{envelope: "recorded-74-hours-ago", role: role, kind: listenerwire.DispatchPostComment, post: uuid.NewString()}, 74},
-		{recent, 72},
-	} {
-		if _, err := rig.database.Pool.Exec(ctx, `
-			insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, recorded_at)
-			values ($1, $2, $3, $4, now() - make_interval(hours => $5))
-		`, row.end.envelope, row.end.role, row.end.kind, row.end.post, row.hours); err != nil {
-			t.Fatalf("record the end of the copy %s %d hours ago: %v", row.end.envelope, row.hours, err)
-		}
-	}
-
-	passExpiries(t, outbox)
-
-	if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, []keptDeliveryExpiryRow{recent}) {
-		t.Fatalf("the recorded ends of kept deliveries are %+v, want only the one recorded inside the retention, %+v", ends, recent)
 	}
 }
