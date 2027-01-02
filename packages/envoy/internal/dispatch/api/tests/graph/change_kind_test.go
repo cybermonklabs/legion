@@ -100,6 +100,18 @@ func (r nodeOperationsRig) treeRowsOf(login string, addresses ...string) (rows [
 	return rows, listed
 }
 
+func (r nodeOperationsRig) postUnderRequirement(login, words string) string {
+	r.t.Helper()
+	holder := r.comment(login, map[string]any{"body": "Every write keeps its order."})
+	requirement := r.requirement(login, holder).Address
+	post := "dispatch://" + r.issue + "/comment/" + r.item("comment", "/api/v2/issues/"+r.issue+"/comments",
+		map[string]any{"body": words, "under": requirement}, login)
+	if rows, listed := r.treeRowsOf(login, post); len(rows) != 1 {
+		r.t.Fatalf("the conversation does not list the post %s under the requirement %s before any change: it lists %v", post, requirement, listed)
+	}
+	return post
+}
+
 func (r nodeOperationsRig) inboxOf(login string) (entries []meInboxEntryForTest, body string) {
 	r.t.Helper()
 	response := apitest.WantStatus(r.t, login+" reads the Inbox", apitest.DispatchRequest(r.t, r.handler, http.MethodGet, "/api/v2/me/inbox", nil, login), http.StatusOK)
@@ -123,8 +135,7 @@ func TestAPostThatBecomesAQuestionWaitsInTheAskedPersonsInboxAsOneRowAndWakesNob
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	const words = "Do two writes read back in the order they were sent?"
-	post := rig.comment("alice", map[string]any{"body": words})
-	rig.requirement("alice", post)
+	post := rig.postUnderRequirement("alice", words)
 	if _, body := rig.inboxOf("bob"); strings.Contains(body, addressedNode(post).ID) {
 		t.Fatalf("bob's Inbox names alice's post before any change: %s", body)
 	}
@@ -275,8 +286,7 @@ func TestAChangeOfKindSentTwiceUnderOneKeyChangesOnce(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	const words = "Is the order kept across a restart?"
-	post := rig.comment("alice", map[string]any{"body": words})
-	rig.requirement("alice", post)
+	post := rig.postUnderRequirement("alice", words)
 	since := rig.lastEvent()
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/node-operations",
