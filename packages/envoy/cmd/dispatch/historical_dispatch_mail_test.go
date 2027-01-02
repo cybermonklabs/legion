@@ -765,7 +765,8 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.True(t, retry.AlreadyDelivered)
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, rig.request.Sequence+3, info.State.LastSeq)
+		// The permit's pending record, its seal, the effect and the committed record.
+		require.Equal(t, rig.request.Sequence+4, info.State.LastSeq)
 	})
 	t.Run("recovers the same live permit after the authorization commit", func(t *testing.T) {
 		ctx := t.Context()
@@ -942,7 +943,8 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.ErrorIs(t, err, store.ErrHistoricalDispatchMailUnknown)
 		info, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, result.Sequence, info.State.LastSeq)
+		// The seal's close and the committed record follow the effect whose reply was lost.
+		require.Equal(t, result.Sequence+2, info.State.LastSeq)
 	})
 }
 
