@@ -63,6 +63,13 @@ const relayIssue = "T-1"
 // beside the outbox, reaching the Envoy listener at listener, and the Background it registered.
 // Each of options sets what a test needs on the server's inputs before they are built: an
 // AgentPublisher, a listener take-over window.
+func relayAPIOver(
+	t *testing.T, database *store.Store, broker *events.Broker, listener string, directory func(*dispatchenvoy.Client) dispatchenvoy.Directory,
+) (http.Handler, api.Background) {
+	t.Helper()
+	return relayAPI(t, database, broker, listener, func(input *api.DepsInput) { input.EnvoyDirectory = directory })
+}
+
 func relayAPI(
 	t *testing.T, database *store.Store, broker *events.Broker, listener string,
 	options ...func(*api.DepsInput),

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -93,10 +92,8 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	database, moveClock := databaseMoment(t, base, holdClock)
 	broker := events.NewBroker()
 	seedIssue(t, database, relayIssue, nil)
-	handler, background := relayAPI(t, database, broker, listener.URL, func(input *api.DepsInput) {
-		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(client, listener.Sessions(nil), oldHoldStream{Publisher: sends, listener: listener, session: session})
-		}
+	handler, background := relayAPIOver(t, database, broker, listener.URL, func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
+		return dispatchenvoy.NewDirect(client, listener.Sessions(nil), oldHoldStream{Publisher: sends, listener: listener, session: session})
 	})
 	rig := &relayRig{database: database, broker: broker, handler: handler, relay: background.RelayIntent, listener: listener}
 	rig.requireRelay(t)
