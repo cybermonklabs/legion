@@ -155,10 +155,12 @@ func PostClause(alias, viewerParam string) string {
 // ConversationClause passes a direct conversation, the row of any post of it at alias, when the viewer may read what the session
 // that it is addressed to answers in it (ConversationPartiesSQL). A list or a count of conversations asks it, and not PostClause of
 // the first post, which an agent reads that wrote to one whose answers it may not read. What became of the attempts to deliver a
-// post asks it too. For a comment of an issue or a document it is PostClause.
+// post asks it too. A viewer who is not open also has to see the project that the first post stands in (DirectProjectClause), since a
+// row of a list shows that post. For a comment of an issue or a document it is PostClause.
 func ConversationClause(alias, viewerParam string) string {
 	return clause("ConversationClause", `(case when `+alias+`.issue_key is null and `+alias+`.artifact_id is null
 		then `+partiesClause(ConversationPartiesSQL(alias+`.id`), viewerParam)+`
+			and `+DirectProjectClause(`case when `+alias+`.reply_to is null then `+alias+`.id else `+alias+`.reply_to end`, viewerParam)+`
 		else `+ItemClause(alias, viewerParam)+` end)`)
 }
 

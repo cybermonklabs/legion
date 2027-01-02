@@ -38,7 +38,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	if !access.SeesEveryRow(viewer) {
 		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.StoreOf(r.Context()).Pool.Query(r.Context(), `
 		select issue_key, pinned, last_read_seq, dismissed, seq
 		from user_issue_state where login = $1`+seen+` order by issue_key
 	`, args...)

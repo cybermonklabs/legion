@@ -23,7 +23,8 @@ func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
+	pool := s.StoreOf(r.Context()).Pool
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -31,7 +32,7 @@ func (s *Server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	read := model.DocumentRead{ArtifactID: document.ID}
 	var version *int
 	var at *time.Time
-	err = s.Deps.Store.Pool.QueryRow(r.Context(), `
+	err = pool.QueryRow(r.Context(), `
 		select version, read_at from user_document_reads where login = $1 and artifact_id = $2::uuid
 	`, model.CanonicalLogin(actor.ID), document.ID).Scan(&version, &at)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -60,13 +61,14 @@ func (s *Server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 		return
 	}
-	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
+	pool := s.StoreOf(r.Context()).Pool
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var read model.DocumentRead
-	if err := pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) (err error) {
+	if err := pgx.BeginFunc(r.Context(), pool, func(tx pgx.Tx) (err error) {
 		read, err = writeDocumentRead(r.Context(), tx, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
 		return err
 	}); err != nil {

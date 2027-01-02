@@ -1009,9 +1009,11 @@ The six share one module, which pins their dependency versions, and one image; t
   To such an agent they may write too, and they read the threads that they or an agent on a credential of theirs wrote in, answers included.
   In the conversation with their own agent, they also read what another agent wrote that they may write to.
   In both, a message that stands in a project that they do not see stays closed to them (`access.DirectProjectClause`).
+  A conversation whose first message is such a one is in none of their lists, counts and marks (`access.ConversationClause`).
   What the listener says of an agent (its title, folder, machine and roles, and whether it runs) reaches a limited member only for an agent that they signed in to, since a token that Dispatch made only names its agent (`ListenerVisibleSessions`, `internal/dispatch/api/core/visible_sessions.go`).
   An agent that only such a token named stays theirs on the items that it wrote, and reads as one that does not run.
   The claim that it holds reads as the claim of any session that they may not see: it stays while the agent runs, so another agent of theirs does not take its work.
+  The Inbox names an agent of theirs by the title that Dispatch stored, also one that only such a token named, and somebody else's agent by its id.
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -2593,6 +2595,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
   An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
   That holds while every project is public too, in each answer about an issue and in a kept answer that is repeated.
+  An entry of their Inbox carries no `priority_rank`.
   The lists of an issue's events and an events view empty an `issue.*` event in the same way: its `changed` still says that the priorities changed.
   The rule `idle` of a closed pull request still says that the issue has a priority; neither says which.
   No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.

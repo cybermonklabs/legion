@@ -5,6 +5,7 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 
@@ -46,6 +47,12 @@ func (s *Server) InboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	case "me":
 		return new(model.CanonicalLogin(caller.ID)), false, nil
 	default:
+		if _, limited := core.RestrictedPersonViewer(ctx); limited {
+			if !strings.Contains(value, "@") {
+				return nil, false, core.Errorf(apicode.AssigneeNotAllowed, "%q is no person's email", value)
+			}
+			return new(model.CanonicalLogin(value)), false, nil
+		}
 		login, err := core.AllowedLogin(ctx, s.Deps.Store.Pool, value)
 		if err != nil {
 			return nil, false, err

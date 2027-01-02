@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+		Sight: routing.SightFiltered,
 		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
@@ -22,7 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"waiting on them whose turn it is and that they have not snoozed past now), threads_unread (agent " +
 			"conversations included), needs_you (their sum) and by_type. state is inbox (the default), every thread in " +
 			"the Inbox, or unread; it narrows the thread entries and keeps every ask entry. waiting_on decides whose " +
-			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it), or " +
+			"asks: me (the default), one person's email (400 ASSIGNEE_NOT_ALLOWED where nobody signed in with it; for " +
+			"a limited member, an email that none of the asks they read waits on keeps no ask, whether or not somebody " +
+			"signed in with it), or " +
 			"anyone. An entry of a project that the caller does not read, and a conversation with an agent of one, is " +
 			"left out, of the counts too. type keeps the entries of the types it names (question, decision, approval, thread), and " +
 			"issue=<key> or artifact=<document id> one owner's entries, an agent conversation then in no answer; both " +
@@ -36,9 +38,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, its own or one inherited through issues that the caller reads, which an " +
-			"entry of no priority leaves out, and labels, the labels its issue carries now (at a cut, as it carried them " +
+			"entry of no priority, and each entry that a limited member reads, leaves out, and labels, the labels its " +
+			"issue carries now (at a cut, as it carried them " +
 			"then), which is empty for an entry with no issue, such as a conversation with an agent or an ask on a " +
-			"project document. Entries are newest first by at, ids breaking ties; total counts the " +
+			"project document. To a limited member, the name of an agent that is not theirs is its id. " +
+			"Entries are newest first by at, ids breaking ties; total counts the " +
 			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
 		Resource: "inbox", Kind: routing.KindReport,

@@ -239,6 +239,9 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		}
 	})
 	titles, err := decodeInboxTitles(page.Titles)
+	if err == nil {
+		err = s.withholdHiddenTitles(ctx, titles)
+	}
 	if err != nil {
 		return MeInbox{}, err
 	}
@@ -306,6 +309,10 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	if err := group.Wait(); err != nil {
 		return MeInbox{}, err
+	}
+	if _, limited := core.RestrictedPersonViewer(ctx); limited {
+		clear(askRanks)
+		clear(threadRanks)
 	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {

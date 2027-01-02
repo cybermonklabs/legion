@@ -427,17 +427,21 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 
 // TestSeenConversationsAreTheRulesOfAnAnswer: of each of a person's direct posts to agents,
 // SeenConversations and access.ConversationClause answer what access.PostClause answers of an
-// answer from the agent it is addressed to, for each kind of agent that a conversation can be with
-// or begun by and each kind of reader, whether the older build stored the first post as a message
-// or this one stored it as a comment. The first groups the conversations by their parties, the
-// second judges one conversation and the third one post.
+// answer from the agent it is addressed to and access.DirectProjectClause of the first post, for
+// each kind of agent that a conversation can be with or begun by and each kind of reader, whether
+// the older build stored the first post as a message or this one stored it as a comment. The first
+// groups the conversations by their parties, the second judges one conversation and the third one
+// post.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, bob))
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "OPEN", "name": "Open"}, alice))
 	const carol, dan = "carol@example.com", "dan@example.com"
 	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'full'), ($2, 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`, carol, dan)
 	exec(t, s.db, `insert into session_projects_filled default values`)
+	exec(t, s.db, `insert into agent_sessions (id, person, project_key, placed_by_broker, target_project_keys) values
+		('of-dan', $1, null, null, '{CORE}'), ('open', $2, 'OPEN', true, '{CORE}')`, dan, alice)
 	exec(t, s.db, `insert into session_owners (session_id, login) values ('core', $1), ('core-2', $1), ('secret', $2), ('both', $2), ('of-bob', $2), ('of-dan', $3)`, alice, bob, dan)
 	exec(t, s.db, `insert into session_projects (session_id, project_key) values
 		('core', 'CORE'), ('core-2', 'CORE'), ('secret', 'SECRET'), ('both', 'CORE'), ('both', 'SECRET'), ('of-bob', 'CORE'), ('of-dan', 'CORE')`)
@@ -454,6 +458,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		"an agent that nothing is known of": {"unknown", ""},
 		"core, by an agent of SECRET":       {"core", "secret"},
 		"core, by an agent of CORE":         {"core", "core-2"},
+		"of-dan, by an agent of OPEN":       {"of-dan", "open"},
 		"secret, by an agent of CORE":       {"secret", "core"},
 	} {
 		author := map[string]any{"kind": "user", "id": alice}
@@ -504,7 +509,7 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		slices.Sort(held)
 		return held
 	}
-	partly, beganAlone := 0, 0
+	partly, beganAlone, readBy := 0, 0, map[string][]string{}
 	for _, reader := range []struct {
 		name  string
 		actor model.Actor
@@ -530,7 +535,8 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
 			select root_id from seen_conversations`, viewer)
 		judged := seenOf(inboxsql.MyAgentInboxRoots+`
-			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
+			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`'
+			where `+access.PostClause("answer", "$4")+` and `+access.DirectProjectClause("r.root_id", "$4"), viewer)
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
 			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
@@ -539,6 +545,9 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 			if !slices.Equal(seen, judged) {
 				t.Errorf("%s reads %q by %s and %q by the rule of an answer", reader.name, named(seen), by, named(judged))
 			}
+		}
+		for _, id := range judged {
+			readBy[names[id]] = append(readBy[names[id]], reader.name)
 		}
 		beganAlone += len(of(access.PostClause)) - len(judged)
 		if held := len(judged); held > 0 && held < len(names) {
@@ -550,6 +559,14 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	}
 	if beganAlone != 2 {
 		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
+	}
+	for conversation, reads := range map[string]bool{"an agent of a restricted member": true, "of-dan, by an agent of OPEN": false} {
+		for _, kept := range []string{"a message", "a comment"} {
+			got := readBy[conversation+", stored as "+kept]
+			if !slices.Contains(got, "alice") || slices.Contains(got, "dan, a restricted member") != reads {
+				t.Errorf("the conversation %q, stored as %s, is read by %q, want alice among them, and the restricted member: %t", conversation, kept, got, reads)
+			}
+		}
 	}
 }
 

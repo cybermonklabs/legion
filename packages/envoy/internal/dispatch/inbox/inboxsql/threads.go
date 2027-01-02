@@ -186,10 +186,11 @@ func ThreadVisible(project, viewer string) string {
 
 // SeenConversations is the relation seen_conversations: those of roots, a set of a person's direct
 // posts to agents' sessions, that access.ConversationClause passes. None of them belongs to an issue
-// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties, which this asks
-// once for each set of parties: a person writes to one agent many times, and the clause reads several
-// tables for each agent. roots holds every conversation that the statement asks ConversationSeen
-// about: one that it lacks is answered as not seen.
+// (MyAgentRootFilter), so that clause is access.PartyClause of the conversation's parties and
+// access.DirectProjectClause of its first post. This asks the first once for each set of parties: a
+// person writes to one agent many times, and the clause reads several tables for each agent. roots holds
+// every conversation that the statement asks ConversationSeen about: one that it lacks is answered as
+// not seen.
 func SeenConversations(roots, viewer string) string {
 	return `seen_conversations as materialized (
 		` + roots + `,
@@ -198,7 +199,11 @@ func SeenConversations(roots, viewer string) string {
 			from (select root_id, ` + access.ConversationPartiesSQL("root_id") + ` as parties from roots) r
 			group by r.parties
 		)
-		select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+		select passed.root_id from (
+			select unnest(h.root_ids) as root_id from held h where ` + access.PartyClause("h.parties", viewer) + `
+			offset 0
+		) passed
+		where ` + access.DirectProjectClause("passed.root_id", viewer) + `
 	)`
 }
 

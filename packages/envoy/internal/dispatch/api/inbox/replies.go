@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -525,6 +526,9 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if err := tx.Commit(ctx); err != nil {
 		return myRepliesRows{}, fmt.Errorf("read my replies: %w", err)
 	}
+	if err := s.withholdHiddenTitles(ctx, titles); err != nil {
+		return myRepliesRows{}, err
+	}
 	response.Rows = append(response.Rows, rows...)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
@@ -533,6 +537,18 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
 	return myRepliesRows{MyRepliesResponse: response, labels: labels}, nil
+}
+
+func (s *Server) withholdHiddenTitles(ctx context.Context, titles map[string]string) error {
+	if _, limited := core.RestrictedPersonViewer(ctx); !limited {
+		return nil
+	}
+	hidden, err := s.SessionHidden(ctx, s.Database(), slices.Collect(maps.Keys(titles)))
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(titles, func(session, _ string) bool { return hidden(session) })
+	return nil
 }
 
 func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {

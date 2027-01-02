@@ -33,7 +33,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	const held, others, limit, offset = 10_000, 3, 50, 4_000
 	sent := &storetest.SentStatements{}
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
-	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, served: served}
 	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
 	either := func(ofPrivate, ofPublic string) string {
 		return fmt.Sprintf(`case when n %% 2 = 0 then '%s' else '%s' end`, ofPrivate, ofPublic)

@@ -13,7 +13,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/me/replies",
 	Caller:  routing.Caller{Kind: routing.CallerPerson},
-	Sight:   routing.SightOpenOnly,
+	Sight:   routing.SightFiltered,
 	Description: "The caller's Inbox threads, of the kinds ?kind= names: reply (the default) lists the threads they take part in by writing or being mentioned, in projects they can read. It leaves out an open ask already listed as waiting on them. " +
 		"agent lists their direct messages to an agent session holding a reply, in conversations they can read, including those taken as a turn except / or ! commands taken as a turn; reply,agent lists both in one order. " +
 		"?state= is unread (the default), which lists the rows somebody else has written in since they read them, newest reply first; inbox, every row in their Inbox, read or not, dismissed ones aside, newest reply first; or dismissed, what they have dismissed out of it, newest dismissal first, 200 rows at a time from ?cursor= (the next_cursor of the page before it; limit and offset are 400 INVALID_QUERY there, and cursor is 400 INVALID_QUERY under any other state). " +
@@ -27,7 +27,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
 		"Inbox Type filter draws the thread by that type. A thread with a check-in that is not removed " +
-		"carries it as check_in, and the Type filter draws that thread as a check-in.",
+		"carries it as check_in, and the Type filter draws that thread as a check-in. To a limited member, the name " +
+		"of an agent that is not theirs is its id.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listMyReplies(arg0, arg1)
 	},

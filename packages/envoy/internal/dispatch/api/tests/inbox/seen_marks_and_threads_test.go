@@ -36,23 +36,31 @@ const seenReader = "bob@example.com"
 
 var seenSessions = map[string]string{countsPublicProject: "s1", countsPrivateProject: "s2"}
 
-var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPrivateProject: "cobaltlantern"}
+const seenSecondProject = "DUSK"
+
+var seenWords = map[string]string{countsPublicProject: "paperlantern", countsPrivateProject: "cobaltlantern", seenSecondProject: "amberlantern"}
 
 type seenRig struct {
 	handler  http.Handler
 	database *store.Store
 	deps     core.Deps
-	agentOf  func(t *testing.T, person string, projects ...string) func(method, path string, body any) *httptest.ResponseRecorder
+	served   *testserver.BrokerTokenRig
 	asAgent  func(method, path string, body any) *httptest.ResponseRecorder
 }
 
 func newSeenRig(t *testing.T) seenRig {
 	t.Helper()
+	return newSeenRigOn(t, testserver.TestServerOptions{})
+}
+
+func newSeenRigOn(t *testing.T, serving testserver.TestServerOptions) seenRig {
+	t.Helper()
 	live := true
 	sent := []map[string]any{}
 	listener := apitest.SessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	serving.EnvoyURL = listener.URL
+	served := testserver.NewBrokerTokenRigOn(t, serving)
 	handler, database, deps := served.Handler, served.Database, served.Deps
 	apitest.CreateTestProject(t, handler, countsPublicProject, countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' projects", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -60,7 +68,7 @@ func newSeenRig(t *testing.T) seenRig {
 	apitest.SeedExec(t, database, "the sessions' people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`,
 		seenSessions[countsPublicProject], seenSessions[countsPrivateProject])
 	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
-	return seenRig{handler: handler, database: database, deps: deps, agentOf: served.AgentOf}
+	return seenRig{handler: handler, database: database, deps: deps, served: served}
 }
 
 func (rig seenRig) makePrivate(t *testing.T) {
@@ -88,7 +96,7 @@ func (rig seenRig) send(t *testing.T, method, path string, body any) *httptest.R
 
 func (rig seenRig) agent(t *testing.T) seenRig {
 	t.Helper()
-	rig.asAgent = rig.agentOf(t, seenReader, countsPublicProject)
+	rig.asAgent = rig.served.AgentOf(t, seenReader, countsPublicProject)
 	return rig
 }
 
@@ -169,16 +177,38 @@ func (rig seenRig) replyTo(t *testing.T, root string) string {
 
 func (rig seenRig) direct(t *testing.T, project string) string {
 	t.Helper()
-	session, word := seenSessions[project], seenWords[project]
-	created := apitest.PostAgentMessage(t, rig.handler, session, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"}, seenReader)
+	return rig.directTo(t, seenSessions[project], seenWords[project], serviceToken)
+}
+
+const serviceToken = "agent-token"
+
+func (rig seenRig) directTo(t *testing.T, session, word, answeredBy string) string {
+	t.Helper()
+	return rig.answered(t, session, word, answeredBy,
+		apitest.PostAgentMessage(t, rig.handler, session, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"}, seenReader))
+}
+
+func (rig seenRig) agentAsks(t *testing.T, asking, project, session, word string) string {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-of-"+asking
+	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	answer.Session, answer.Person, answer.Projects = asking, seenReader, []string{project}
+	rig.served.Broker.Says(token, answer)
+	request := caller.Presenting(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", token, map[string]any{"body": "Is the " + word + " lit?", "delivery": "aside"})
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	return rig.answered(t, session, word, serviceToken, rig.served.Serve(request))
+}
+
+func (rig seenRig) answered(t *testing.T, session, word, answeredBy string, created *httptest.ResponseRecorder) string {
+	t.Helper()
 	if created.Code != http.StatusCreated {
-		t.Fatalf("the reader's direct message to %s: %d %s", session, created.Code, created.Body.String())
+		t.Fatalf("the direct message to %s: %d %s", session, created.Code, created.Body.String())
 	}
 	root := apitest.DecodeBody[model.Message](t, created).ID
 	testserver.AwaitIntentsSettled(t, rig.database, root)
-	replied := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "The " + word + " burns.",
-	})
+	replied := apitest.AgentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
+		"actor": apitest.NamedSession(session), "attempt": 1, "body": "The " + word + " burns.",
+	}, answeredBy)
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("%s's reply to the reader: %d %s", session, replied.Code, replied.Body.String())
 	}
