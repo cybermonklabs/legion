@@ -678,7 +678,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.ConfirmTaskLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding")))
 		},
 		answer:   map[string]any{"report_write_route": report.DurableWriteRoute},
-		refusals: []string{"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"},
+		refusals: []string{"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", "RUN_REPORT_REVIEW_CHECKS_PENDING"},
 		routes:   []string{"GET /api/v2/openapi", "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"TaskLaunchEligible": {
@@ -882,6 +882,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
 		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
 		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"only a check with a selected join names its input attempt":                 {"WorkflowAttemptRead joined_input_attempt"},
 		"Dispatch may know the merge without its pull request": {
 			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
 		},

@@ -123,8 +123,7 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.RefusePlacement:
 		return true, s.refusePlacement(ctx)
 	case taskgraph.RefuseRevision:
-		return true, s.w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch,
-			fmt.Errorf("the workflow names no commit of %s#%d to start at", s.binding.Repository, s.binding.PullRequest))
+		return true, s.refuseRevision(ctx)
 	case taskgraph.RefusePodPlace:
 		return true, fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", s.slot.Key)
 	case taskgraph.RecordProcess:
@@ -195,11 +194,21 @@ func (s *taskStart) read(ctx context.Context) error {
 	f.PodPlaceOnly = s.tmux != nil && s.expected.Workspace == "pod"
 	f.Unbound = s.bindingErr != nil
 	f.RevisionMissing = s.bindingErr == nil && s.binding.Revision == "" &&
-		!(s.renamePossible || s.plannedCheck && identifiedPullHead(s.snapshot, s.binding.PullRequest)) &&
+		!(s.renamePossible || s.plannedCheck && identifiedPullHead(s.snapshot, s.plannedPullSource())) &&
 		(s.binding.PullRequest != 0 || s.attempt.PreparedPlacement != nil)
 	s.readDispatchLaunch()
 	s.readWorker()
 	return nil
+}
+
+func (s *taskStart) plannedPullSource() report.ResultPullRequest {
+	source := report.ResultPullRequest{Repository: s.binding.Repository, Number: s.binding.PullRequest}
+	if bound := s.attempt.BoundPull; bound != nil {
+		source.RepositoryID, source.PullID = bound.RepositoryID, bound.PullID
+	} else if named := taskLaunchPull(s.snapshot, source.Repository, source.Number, nil, false); named != nil {
+		source.RepositoryID, source.PullID = named.RepositoryID, named.PullID
+	}
+	return source
 }
 
 // serving is the worker without the task that an earlier release queued for this attempt, which the start
@@ -302,7 +311,7 @@ func (s *taskStart) needsNewProcess() bool {
 }
 
 func (s *taskStart) readPlace(ctx context.Context) error {
-	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository)
+	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository, s.binding.Revision)
 	if matches && s.podWorktrees && s.c.Locator.Sandbox != nil {
 		live := ""
 		for _, previous := range s.held {
@@ -539,7 +548,7 @@ func (s *taskStart) startForMessage(ctx context.Context) error {
 }
 
 func (s *taskStart) refusePlacement(ctx context.Context) error {
-	if owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
+	if _, owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
 		return nil
 	} else if err != nil {
 		return err
@@ -547,7 +556,39 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
+	s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "Dispatch has not confirmed it", s.bindingErr)
 	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
+}
+
+type taskPullRevisionMissing struct {
+	source         report.ResultPullRequest
+	architectIssue string
+}
+
+func (missing taskPullRevisionMissing) Error() string {
+	return fmt.Sprintf("the workflow names no commit of %s#%d to start at", missing.source.Repository, missing.source.Number)
+}
+
+func (missing taskPullRevisionMissing) stillUnread(snapshot dispatch.WorkflowSnapshot) bool {
+	if missing.architectIssue == "" {
+		return false
+	}
+	source := missing.source
+	pull := taskLaunchPull(snapshot, source.Repository, source.Number, &source, false)
+	if pull == nil || pull.Head != "" || pull.RepositoryID <= 0 || pull.PullID <= 0 {
+		return false
+	}
+	source.RepositoryID, source.PullID = pull.RepositoryID, pull.PullID
+	return !identifiedPullHead(snapshot, source)
+}
+
+func (s *taskStart) refuseRevision(ctx context.Context) error {
+	missing := taskPullRevisionMissing{source: report.ResultPullRequest{Repository: s.binding.Repository, Number: s.binding.PullRequest}}
+	if s.plannedCheck {
+		missing.source = s.plannedPullSource()
+		missing.architectIssue = cmp.Or(s.attempt.TeamIssue, s.issue)
+	}
+	return s.w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, missing)
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer
@@ -650,6 +691,9 @@ func (s *taskStart) checkConfirmed(ctx context.Context) error {
 	renamed := s.attempt.PreparedPlacement == nil && p.Repository != "" &&
 		(opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 || byIdentity && p.RepositoryID > 0 && p.PullID > 0)
 	revisionMatches := p.Revision == s.binding.Revision
+	if s.attempt.JoinedInputAttempt != "" && !revisionMatches {
+		return store.ErrTaskCustodyChanged
+	}
 	if s.binding.Revision == "" && byIdentity {
 		revisionMatches = preparedCommit(p.Revision)
 	}

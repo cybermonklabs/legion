@@ -1,0 +1,17 @@
+Fault: Treat a readable head at the assigned pull number as evidence for the assigned pull regardless of repository or provider identity.
+Expect: TestAnUnreadPullNoticeUsesTheAssignedPullIdentity/same_number_in_another_repository fails with got false, want true.
+
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1664,8 +1664,5 @@
+ func identifiedPullHead(snapshot dispatch.WorkflowSnapshot, source report.ResultPullRequest) bool {
+-	followRename := source.RepositoryID > 0 && source.PullID > 0
+-	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+-		return pull.Number == source.Number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0) &&
+-			source.MatchesIdentity(pull.RepositoryID, pull.PullID) &&
+-			(followRename || strings.EqualFold(pull.Repository, source.Repository))
+-	})
++	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
++		return pull.Number == source.Number && pull.Head != "" && (pull.RepositoryID != 0 || pull.PullID != 0)
++	})
+ }

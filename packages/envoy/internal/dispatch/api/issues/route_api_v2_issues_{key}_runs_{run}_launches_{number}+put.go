@@ -34,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.StoredVersionRefusals(core.SelectedPlanRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal,
+			{Condition: apicode.ReviewChecksNotEnded, Code: apicode.RunReportReviewChecksPending},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable}}...)...),
 	}
 })

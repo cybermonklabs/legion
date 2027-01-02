@@ -48,6 +48,18 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 		if err := applyTaskApprovalReadiness(ctx, tx, workflow); err != nil {
 			return err
 		}
+		if caller != nil {
+			requireAuthority := func(attempt *workflowstore.TaskAttempt, number int64) (bool, error) {
+				err := RequireTaskLaunchAuthority(ctx, tx, workflow, attempt, number)
+				if errors.Is(err, core.ErrReportStale) {
+					return false, nil
+				}
+				return err == nil, err
+			}
+			if err := workflow.ResolveAttestationJoins(ctx, tx, requireAuthority); err != nil {
+				return err
+			}
+		}
 		if err := workflow.FilterTaskDependencyEvidence(ctx, tx); err != nil {
 			return err
 		}
@@ -220,6 +232,17 @@ func RequireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
 }
 
+func RequireTaskLaunchAuthority(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, number int64) error {
+	if err := RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		return err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = workflow.Issue
+	}
+	return RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: workflow.Issue, Run: attempt.ID}, number, teamIssue)
+}
+
 func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
 	slot *workflowstore.TaskSlot, attempt *workflowstore.TaskAttempt,
 ) error {
@@ -299,7 +322,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		head := workflowstore.TestedHead(placement, facts.Commit)
 		if liveSubmission && !historical {
-			head = workflow.CompletionHead(placement, facts.Commit)
+			head = workflow.TestingReportHead(a, placement, facts.Commit)
 		}
 		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
 		if facts.Verdict != "" {

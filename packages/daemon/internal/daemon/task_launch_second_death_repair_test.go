@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -49,8 +51,10 @@ type secondDeathRepair struct {
 
 type repairDispatch struct {
 	*secondDeathDispatch
-	confirms map[uint64]int
-	refuse   map[uint64]map[int]error
+	confirms          map[uint64]int
+	refuse            map[uint64]map[int]error
+	resolveJoinedPull bool
+	retireIdleJoin    func(uint64) (report.Retirement, error)
 }
 
 // ConfirmTaskLaunch refuses the nth confirmation of a launch where the test asked for a refusal
@@ -61,7 +65,17 @@ func (d *repairDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt s
 	if err := d.refuse[number][d.confirms[number]]; err != nil {
 		return report.Confirmation{}, err
 	}
+	if d.resolveJoinedPull && number > 1 && binding.PullRequest == 0 {
+		binding.PullRequest = d.placement.PullRequest
+	}
 	return d.secondDeathDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+}
+
+func (d *repairDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if d.retireIdleJoin != nil && !slices.Contains(d.retired, number) {
+		return d.retireIdleJoin(number)
+	}
+	return d.secondDeathDispatch.RetireReportLaunch(ctx, issue, attempt, number)
 }
 
 func (f *secondDeathRepair) latest() store.SavedTaskLaunch {
@@ -120,6 +134,11 @@ func newSecondLaunch(t *testing.T, configure ...func(*issueRig, *specs)) *second
 
 func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issueRig, *specs)) *secondDeathRepair {
 	t.Helper()
+	return newFirstTaskProcessAt(t, "implementer", secondDeathPull, revision, configure...)
+}
+
+func newFirstTaskProcessAt(t *testing.T, role string, pull int, revision string, configure ...func(*issueRig, *specs)) *secondDeathRepair {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
@@ -140,7 +159,7 @@ func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issue
 
 	workspace := "worktree"
 	placement := report.Placement{Workspace: workspace, PlaceKey: custodyTestIssue + "/" + secondDeathTask,
-		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: revision}
+		Repository: secondDeathRepo, PullRequest: pull, Revision: revision}
 	client := &repairDispatch{
 		secondDeathDispatch: &secondDeathDispatch{store: st, placement: placement, confirmed: make(map[uint64]report.Binding)},
 		confirms:            map[uint64]int{},
@@ -150,8 +169,10 @@ func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issue
 		outbox: &outbox{supervisor: r.sup}}
 	f := &secondDeathRepair{t: t, ctx: ctx, st: st, rig: r, w: w, client: client, clock: clock, writes: writes}
 	writes.f = f
-	f.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: revision}}}
+	f.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
+	if pull != 0 {
+		f.snapshot.PullRequests = []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: pull, Head: revision}}
+	}
 	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: 5}
 
 	f.reconcile("take the selected task")
@@ -161,8 +182,15 @@ func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issue
 	}
 	f.team = team
 	f.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
-			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
+		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: role, Workspace: &workspace,
+			Repository: secondDeathRepo, PullRequest: pull}}}
+	if pull == 0 {
+		f.snapshot.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: "component-b", Attests: true}}
+		f.snapshot.Attempts = append(f.snapshot.Attempts, dispatch.WorkflowAttempt{
+			ID: "component-b", Task: "component-b", Definition: dispatch.WorkflowTask{Repository: secondDeathRepo},
+			Report: &report.Receipt{Facts: report.Facts{Commit: revision}},
+		})
+	}
 	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 
 	f.reconcile("start the first confirmed process")
@@ -227,6 +255,262 @@ func (f *secondDeathRepair) replaceFirstTaskProcess() {
 	}
 	f.snapshot.Attempts[0].Launches[0].Retired = true
 	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &f.client.placement})
+}
+
+func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) {
+	t.Parallel()
+	const joinedHead = "abcdef0123456789abcdef0123456789abcdef01"
+	const joinedPull = 70
+	for _, row := range []struct {
+		name        string
+		reportFirst bool
+		idle        bool
+		joinMoved   bool
+		pull        int
+	}{
+		{name: "retirement_first", pull: joinedPull},
+		{name: "report_first", reportFirst: true, pull: joinedPull},
+		{name: "report_first_idle", reportFirst: true, idle: true, pull: joinedPull},
+		{name: "report_first_idle_join_moved", reportFirst: true, idle: true, joinMoved: true, pull: joinedPull},
+		{name: "pull_free_retirement_first"},
+		{name: "pull_free_report_first", reportFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newFirstTaskProcessAt(t, "tester", 0, secondDeathHead)
+			first := f.latest()
+			live := f.persisted()
+			if first.Session == "" || first.Session != live.Session {
+				t.Fatalf("original launch session = %q, want its running session %q", first.Session, live.Session)
+			}
+			requireCheckout := func(launch store.SavedTaskLaunch, revision string) {
+				t.Helper()
+				starts := uint64(0)
+				var spec *runtime.SpawnSpec
+				calls := f.rig.rt.Calls()
+				for i := range calls {
+					if call := &calls[i]; call.Method == "Spawn" || call.Method == "Resume" {
+						starts++
+						spec = &call.Spec
+					}
+				}
+				if spec == nil || starts != launch.Launch || launch.ProcessLocator == nil || launch.ProcessGeneration == 0 {
+					t.Fatalf("launch %d recorded %d start orders and locator %v at generation %d",
+						launch.Launch, starts, launch.ProcessLocator, launch.ProcessGeneration)
+				}
+				if spec.Claim != launch.Claim || spec.Generation != launch.ProcessGeneration || spec.Role != claim.RoleTester ||
+					spec.Repository.String() != secondDeathRepo || spec.TaskWorktree == nil ||
+					spec.TaskWorktree.Name == "" || spec.TaskWorktree.Revision != revision {
+					t.Fatalf("process %s generation %d was ordered as %s in %s with checkout %+v; want tester in %s at %s",
+						spec.Claim, spec.Generation, spec.Role, spec.Repository, spec.TaskWorktree, secondDeathRepo, revision)
+				}
+				loc, found, err := f.rig.rt.FindTaskProcess(f.ctx, launch.Claim, launch.ProcessGeneration)
+				if err != nil || !found || loc.Incarnation != launch.ProcessLocator.Incarnation {
+					t.Fatalf("no runtime process matches launch %d's locator %v: found=%t locator=%v err=%v",
+						launch.Launch, launch.ProcessLocator, found, loc, err)
+				}
+			}
+			requireCheckout(first, secondDeathHead)
+
+			if _, err := f.st.Pool().Exec(f.ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, custodyTestIssue, f.clock.Now()); err != nil {
+				t.Fatal(err)
+			}
+			f.w.records, f.w.log, f.w.now = record.NewStore(), quietLogger(), f.clock.Now
+			f.snapshot.Status, f.snapshot.Labeled, f.snapshot.Admission.Eligible = "testing", true, true
+			f.slot.ID, f.slot.Role = secondDeathTask, "tester"
+			f.snapshot.Tasks = []dispatch.WorkflowTaskSlot{f.slot}
+			original := f.client.placement
+			check := &f.snapshot.Attempts[0]
+			check.Launches[0] = dispatch.WorkflowLaunch{Number: first.Launch, Session: first.Session, Placement: &original}
+			check.Definition.Needs = []string{"join"}
+			check.Definition.Attests = []string{"component-a", "component-b"}
+			check.Inputs = append([]dispatch.WorkflowInput{{Attempt: "component-a", Attests: true}, {Attempt: "join"}}, check.Inputs...)
+			f.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{check.Definition}}
+
+			joined := original
+			joined.Revision, joined.PullRequest = joinedHead, row.pull
+			joining := dispatch.WorkflowAttempt{
+				ID: "join", Task: "join", Definition: dispatch.WorkflowTask{Repository: secondDeathRepo},
+				Report: &report.Receipt{Launch: 1, Session: "session-joining-process", Facts: report.Facts{Commit: joinedHead}},
+			}
+			if row.pull != 0 {
+				joined.RepositoryID, joined.PullID = 3570, 7000
+				joining.Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: joining.Report.Session, Placement: &joined}}
+				f.client.resolveJoinedPull = true
+				f.snapshot.PullRequests = []dispatch.WorkflowPull{{
+					Repository: secondDeathRepo, Number: row.pull, RepositoryID: joined.RepositoryID, PullID: joined.PullID,
+					Head: joinedHead, State: "open",
+				}}
+			}
+			f.snapshot.Attempts = append(f.snapshot.Attempts,
+				dispatch.WorkflowAttempt{ID: "component-a", Task: "component-a", Definition: dispatch.WorkflowTask{Repository: secondDeathRepo},
+					Report: &report.Receipt{Facts: report.Facts{Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+				joining)
+			check = &f.snapshot.Attempts[0]
+			if err := json.Unmarshal([]byte(`{"joined_input_attempt":"join"}`), check); err != nil {
+				t.Fatal(err)
+			}
+			if row.reportFirst {
+				check.Decision, check.TestedCommit = string(report.TaskWaiting), secondDeathHead
+				check.Report = &report.Receipt{ID: "original", Issue: custodyTestIssue, Run: check.ID, Launch: first.Launch,
+					Session: first.Session, Status: report.Accepted, Facts: report.Facts{Commit: secondDeathHead}}
+				f.snapshot.Tasks[0].LaunchReady = false
+			}
+			apply := func(stage string) {
+				t.Helper()
+				if err := f.w.applyTaskSnapshot(f.ctx, f.snapshot, nil, nil); err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+			}
+			apply("read the joining attempt while the component process is live")
+			still := f.persisted()
+			if len(f.client.retired) != 0 || f.starts() != 1 || len(f.rig.rt.CallsOf("Stop")) != 0 ||
+				still.State != supervise.StateWorking || !still.ProcessEndedAt().IsZero() ||
+				still.Generation != first.ProcessGeneration || still.Session != first.Session ||
+				still.Locator == nil || still.Locator.Incarnation != first.ProcessLocator.Incarnation {
+				t.Fatalf("live component process changed: claim=%+v starts=%d retired=%v", still, f.starts(), f.client.retired)
+			}
+			retireCalls := 0
+
+			if row.idle {
+				for _, event := range []supervise.Event{
+					supervise.StreamTurnEnd{Claim: first.Claim},
+					supervise.StreamPromptResult{Claim: first.Claim, DeliveryID: first.BindingID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
+				} {
+					if err := f.m.Handle(f.ctx, event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				idle := f.persisted()
+				if idle.State != supervise.StateIdle || idle.Session != first.Session || !idle.ProcessEndedAt().IsZero() {
+					t.Fatalf("before retirement the checker is not idle in its original process: %+v", idle)
+				}
+				f.client.retireIdleJoin = func(number uint64) (report.Retirement, error) {
+					retireCalls++
+					c := f.persisted()
+					if number != first.Launch || c.Session != first.Session || !c.ProcessEndedAt().IsZero() ||
+						len(f.rig.rt.CallsOf("Stop")) != 0 {
+						t.Fatalf("Dispatch did not decide retirement while the original process was live: launch=%d claim=%+v", number, c)
+					}
+					if row.joinMoved {
+						return report.Retirement{Receipt: check.Report}, nil
+					}
+					f.client.retired = append(f.client.retired, number)
+					return report.Retirement{}, nil
+				}
+			}
+			f.clock.advance(time.Second)
+			var componentEndedAt time.Time
+			if !row.idle {
+				f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *first.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now(),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				componentEndedAt = f.persisted().ProcessEndedAt()
+			}
+			f.client.placement = joined
+			apply("request retirement of the component assignment")
+			dead := f.persisted()
+			if row.joinMoved {
+				if retireCalls != 1 || len(f.client.retired) != 0 || len(f.rig.rt.CallsOf("Stop")) != 0 || f.starts() != 1 ||
+					dead.Session != first.Session || !dead.ProcessEndedAt().IsZero() || f.latest().TaskLaunch != first.TaskLaunch ||
+					f.latest().EndedAt != nil || check.Report == nil || check.Report.ID != "original" {
+					t.Fatalf("refusal of the joined successor ended the original checker: claim=%+v launch=%+v", dead, f.latest())
+				}
+				return
+			}
+			if row.idle {
+				if latest := f.latest(); latest.TaskLaunch != first.TaskLaunch || latest.EndedAt != nil {
+					t.Fatalf("the local assignment changed before reading Dispatch's retirement: %+v", latest)
+				}
+				check.Launches[0].Retired = true
+				check.Report, check.Decision, check.TestedCommit = nil, "", ""
+				f.snapshot.Tasks[0].LaunchReady = true
+				apply("read committed retirement and reserve the joined successor")
+				reserved := f.latest()
+				if retireCalls != 1 || !slices.Equal(f.client.retired, []uint64{first.Launch}) ||
+					reserved.Launch != first.Launch+1 || reserved.ProcessGeneration != first.ProcessGeneration ||
+					dead.Session != first.Session || !dead.ProcessEndedAt().IsZero() || len(f.rig.rt.CallsOf("Stop")) != 0 || f.starts() != 1 {
+					t.Fatalf("the idle checker did not keep its process for one successor: claim=%+v launch=%+v", dead, reserved)
+				}
+				ended, err := f.st.ReadTaskLaunch(f.ctx, first.TaskLaunch, f.team)
+				if err != nil || ended.EndedAt == nil || ended.ExecutionEndedAt != nil {
+					t.Fatalf("handoff must end the assignment, not the checker process: launch=%+v err=%v", ended, err)
+				}
+				apply("deliver the joined assignment on the same checker process")
+				bound := f.latest()
+				got := f.client.confirmed[bound.Launch]
+				if bound.TaskLaunch != reserved.TaskLaunch || bound.ProcessGeneration != first.ProcessGeneration ||
+					bound.ProcessLocator == nil || bound.ProcessLocator.Incarnation != first.ProcessLocator.Incarnation || bound.Session != first.Session ||
+					got.Session != first.Session || got.Revision != joinedHead || got.PullRequest != row.pull || f.starts() != 1 {
+					t.Fatalf("the same checker did not take the exact joined checkout: launch=%+v confirmation=%+v", bound, got)
+				}
+				return
+			}
+			ended, err := f.st.ReadTaskLaunch(f.ctx, first.TaskLaunch, f.team)
+			if err != nil || !slices.Equal(f.client.retired, []uint64{first.Launch}) || ended.EndedAt == nil ||
+				!ended.EndedAt.Equal(componentEndedAt) || ended.Session != first.Session ||
+				ended.ProcessGeneration != first.ProcessGeneration || ended.ProcessLocator == nil ||
+				ended.ProcessLocator.Incarnation != first.ProcessLocator.Incarnation {
+				t.Fatalf("ordinary retirement did not use the exact component process end: launch=%+v retired=%v err=%v",
+					ended, f.client.retired, err)
+			}
+
+			check.Launches[0].Retired = true
+			if row.reportFirst {
+				if latest := f.latest(); latest.Launch != first.Launch || f.starts() != 1 {
+					t.Fatalf("a successor started before the receiver's readback: launch=%+v starts=%d", latest, f.starts())
+				}
+				check.Report, check.Decision, check.TestedCommit = nil, "", ""
+				f.snapshot.Tasks[0].LaunchReady = true
+				apply("read the reopened check and start it on the joined revision")
+			}
+
+			replacement := f.latest()
+			if replacement.Launch != first.Launch+1 || replacement.Claim != first.Claim ||
+				replacement.ProcessGeneration != first.ProcessGeneration+1 || replacement.EndedAt != nil {
+				t.Fatalf("replacement = %+v, want one later launch of the same check", replacement)
+			}
+			requireCheckout(replacement, joinedHead)
+			check.Launches = append(check.Launches, dispatch.WorkflowLaunch{Number: replacement.Launch, Placement: &joined})
+			apply("read back the local joined launch without a binding ID")
+			if latest := f.latest(); latest.TaskLaunch != replacement.TaskLaunch || f.starts() != 2 ||
+				!slices.Equal(f.client.retired, []uint64{first.Launch}) {
+				t.Fatalf("joined launch readback changed the launch, starts or retirements: latest=%+v starts=%d retired=%v",
+					latest, f.starts(), f.client.retired)
+			}
+		})
+	}
+}
+
+func TestJoinedLaunchBindingRequestsOnlyTheSelectedRevision(t *testing.T) {
+	t.Parallel()
+	const joinedHead = "abcdef0123456789abcdef0123456789abcdef01"
+	check := dispatch.WorkflowAttempt{
+		Definition: dispatch.WorkflowTask{Repository: secondDeathRepo},
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Retired: true,
+			Placement: &report.Placement{Repository: secondDeathRepo, Revision: secondDeathHead}}},
+	}
+	slot := dispatch.WorkflowTaskSlot{Key: secondDeathTask}
+	saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: 2}}
+	snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{{
+		ID: "join", Report: &report.Receipt{Facts: report.Facts{Commit: joinedHead,
+			PullRequest: &report.ResultPullRequest{Repository: secondDeathRepo, Number: 70}}},
+	}}}
+	old, err := taskLaunchBinding(snapshot, check, slot, saved, "tester")
+	if err != nil || old.Revision != secondDeathHead {
+		t.Fatalf("the control did not request the saved component without a join: %+v, %v", old, err)
+	}
+	check.JoinedInputAttempt = "join"
+	bound, err := taskLaunchBinding(snapshot, check, slot, saved, "tester")
+	if err != nil || bound.Revision != joinedHead || bound.PullRequest != 0 {
+		t.Fatalf("the binding must request the selected revision and leave the pull to Dispatch: %+v, %v", bound, err)
+	}
+	snapshot.Attempts = nil
+	if missing, err := taskLaunchBinding(snapshot, check, slot, saved, "tester"); err == nil || missing.Revision != "" {
+		t.Fatalf("an unreadable selection fell back to another revision: %+v, %v", missing, err)
+	}
 }
 
 type taskWorktreeUpgradeSpecs struct {

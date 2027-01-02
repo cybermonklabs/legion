@@ -96,7 +96,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
+		placement, joined, err := selectTaskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
 			func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 				return workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 			})
@@ -104,13 +104,19 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
-		if !workflow.CheckInputRevisionMatches(a, placement, task) {
+		if joined.Attempt == "" && !workflow.CheckInputRevisionMatches(a, placement, task) {
 			return nil
 		}
-		comparison = workflow.ReviewComparisonSubject(a, placement)
+		if placement == nil || placement.PullRequest <= 0 {
+			return nil
+		}
+		comparison, _, err = workflow.ReviewComparisonForLaunch(ctx, tx, a, placement)
+		if err != nil {
+			return err
+		}
 		if comparison != nil {
 			reviewPlacement = placement
-			identity, err = workflow.ReviewLaunchPullIdentity(ctx, tx, a, placement, opening)
+			identity, err = workflow.ReviewLaunchPullIdentity(ctx, tx, a, placement, opening, joined)
 			return err
 		}
 		return nil
@@ -215,7 +221,8 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 }
 
 func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, workflow *workflowstore.TaskWorkflow,
-	attempt *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn, placement *report.Placement, opening *report.ResultPullRequest) (*report.Placement, error) {
+	attempt *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn, placement *report.Placement, opening *report.ResultPullRequest,
+	joined workflowstore.JoinedLaunchBasis) (*report.Placement, error) {
 	if latest := attempt.LatestLaunch(); latest != nil && turn.Number <= latest.Number {
 		return placement, nil
 	}
@@ -226,9 +233,11 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 		return placement, nil
 	}
 	next := *placement
-	next.RepositoryID, next.PullID = 0, 0
+	if joined.Attempt == "" {
+		next.RepositoryID, next.PullID = 0, 0
+	}
 	if proof := write.review.pull; proof != nil {
-		identity, err := workflow.ReviewLaunchPullIdentity(ctx, write.tx, attempt, placement, opening)
+		identity, err := workflow.ReviewLaunchPullIdentity(ctx, write.tx, attempt, placement, opening, joined)
 		if err != nil {
 			return nil, err
 		}

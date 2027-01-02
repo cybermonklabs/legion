@@ -1,0 +1,5 @@
+kind: Fixed
+body: An idle checker keeps its running session when Dispatch replaces its component checkout with the recorded joined checkout.
+time: 2027-01-02T05:01:14Z
+custom:
+  Issue: INFRA-3570

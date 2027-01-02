@@ -54,6 +54,19 @@ type PullCheckScope struct {
 	Checks     []string `json:"checks"`
 }
 
+// IncludesPull reports whether the publication holds the exact pull, or its number in an unscoped set.
+func (scope *PublishedPullChecks) IncludesPull(numbers []int, repository string, number int) bool {
+	if !slices.Contains(numbers, number) {
+		return false
+	}
+	if scope == nil || scope.Pulls == nil {
+		return true
+	}
+	return slices.ContainsFunc(scope.Pulls, func(pull PullCheckScope) bool {
+		return pull.Number == number && strings.EqualFold(pull.Repository, repository)
+	})
+}
+
 func (w *TaskWorkflow) readChecks(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
 		select s.repo, s.head_sha, coalesce(v.serial, 0), s.pull_requests, s.pull_checks, s.event_seq, coalesce(s.check_artifact_id::text, ''),
@@ -197,6 +210,18 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		return false
 	}
 	repo := placement.Repository
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if joined.Pull == nil {
+			visit(repo, nil, 0)
+			return true
+		}
+		pull := w.ObservedJoinedPull(joined.Pull)
+		if pull == nil {
+			return false
+		}
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+		return true
+	}
 	if number := placement.PullRequest; number > 0 {
 		pull := w.Pull(repo, number)
 		if pull != nil {
@@ -205,10 +230,16 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	hasProducer, hasUndelivered := false, false
+	if joinedRepo, _ := w.JoinedCheckRepository(a); joinedRepo != "" &&
+		!report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision) {
+		return false
+	}
+	hasProducer, hasLocalProducer, hasUndelivered := false, false, false
+	inputs := make([]AttemptInput, 0, len(a.Inputs))
 	var producers []*TaskAttempt
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
+			inputs = append(inputs, edge)
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
@@ -217,20 +248,30 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		}
 		pull := w.ReportedPull(input)
 		if !w.suppliesPullOutput(input, pull) {
+			inputs = append(inputs, edge)
 			continue
 		}
 		hasProducer = true
 		if input.Report == nil {
 			return false
 		}
+		source, _ := w.testingInputRevision(input.ID)
+		named := ResultPullRequest(input)
+		localPull := pull != nil && (strings.EqualFold(repo, pull.Repository) || strings.EqualFold(repo, w.pullCheckRepository(pull)))
+		if source.Repository != "" && !strings.EqualFold(repo, source.Repository) &&
+			!localPull && (named == nil || !strings.EqualFold(repo, named.Repository)) {
+			continue
+		}
+		inputs = append(inputs, edge)
+		hasLocalProducer = true
 		hasUndelivered = hasUndelivered || !input.Delivered && input.Report.Commit != ""
-		if input.Report.Commit == head && ResultPullRequest(input) != nil {
+		if input.Report.Commit == head && named != nil {
 			producers = append(producers, input)
 		}
 	}
 	attested := len(producers)
 	if hasProducer {
-		if head != placement.Revision || !report.InputRevisionCovers(a.Inputs, repo, head, w.testingInputRevision) {
+		if !hasLocalProducer || head != placement.Revision || !report.InputRevisionCovers(inputs, repo, head, w.testingInputRevision) {
 			return false
 		}
 		for _, edge := range a.Inputs {

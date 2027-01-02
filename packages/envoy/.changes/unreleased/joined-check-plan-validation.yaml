@@ -1,0 +1,3 @@
+kind: Changed
+body: Dispatch refuses a new or structurally changed plan that assigns one tester or reviewer to several producers in the same repository without a joining task or a pull request for their joined revision.
+time: 2027-01-02T09:56:06Z

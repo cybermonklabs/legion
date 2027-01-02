@@ -1435,13 +1435,14 @@ func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t 
 					{"id": "runner", "role": "implementer", "merges": false},
 					{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
 					{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
-					{"id": "join", "role": "joiner", "merges": true, edge: inputs},
+					{"id": "join", "role": "joiner", "merges": true, "pull_request": apitest.SettlementPull, edge: inputs},
 					{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
 					{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}},
 				}
 			}
-			f := joinedInputFixture(t, plan("api", "runner")...)
+			f := joinedInputFixture(t)
 			holdInputPull(t, f, apiPull)
+			f.SetPlan(t, plan("api", "runner")...)
 			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
 			gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 			accepted := func(when string) bool {

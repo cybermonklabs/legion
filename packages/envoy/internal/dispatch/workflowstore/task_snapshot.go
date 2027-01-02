@@ -44,6 +44,7 @@ type taskAttemptState struct {
 	custodyReleased  bool
 	launchBindings   map[int64]string
 	launchRoleTypes  map[int64]string
+	joinedLaunches   map[int64]JoinedLaunchBasis
 	revokedByFold    bool
 	imported         bool
 }
@@ -436,7 +437,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		a.Definition, a.Authority, a.TeamIssue = report.AttemptPlanTask(stored.PlanTask), stored.TaskAuthority, stored.TeamIssue
 		w.byAttempt[a.ID] = taskAttemptState{round: round, testedFailure: stored.TestedFailure, launchRoleTypes: stored.LaunchRoleTypes,
 			custodyPrevious: stored.CustodyPrevious, custodyReleased: custodyReleased, revokedByFold: stored.RevokedByFold,
-			imported: imported && taskForm}
+			imported: imported && taskForm, joinedLaunches: stored.JoinedLaunches}
 		w.addAttempt(a)
 		return nil
 	}); err != nil {

@@ -360,6 +360,19 @@ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, aft
 	return id, err
 }
 
+// KeepWaitingTaskReportAsHistory changes the standing of an obsolete component report,
+// without replacing its receipt or the answer already returned to the worker.
+func KeepWaitingTaskReportAsHistory(ctx context.Context, tx pgx.Tx, receipt report.Receipt) error {
+	tag, err := tx.Exec(ctx, `update workflow_run_reports set state = 'historical'
+		where id = $1 and issue_key = $2 and run_id::text = $3 and launch = $4
+		  and state = 'accepted' and task_decision = 'waiting'`,
+		receipt.ID, receipt.Issue, receipt.Run, int64(receipt.Launch))
+	if err == nil && tag.RowsAffected() != 1 {
+		return ErrTaskStale
+	}
+	return err
+}
+
 // SetRunReportDisposition changes an accepted receipt after the caller checks
 // its authority. A task receipt may be applied, but never returned as a step.
 func SetRunReportDisposition(ctx context.Context, tx pgx.Tx, receipt report.Receipt, launch RunLaunch, state, reason string) error {

@@ -19,7 +19,13 @@ func (task PlanTask) ReviewsWork() bool {
 			len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil))
 }
 
-func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
+func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string, joined JoinedLaunchBasis) []*TaskPull {
+	if joined.Attempt != "" {
+		if pull := w.ObservedJoinedPull(joined.Pull); pull != nil {
+			return []*TaskPull{pull}
+		}
+		return nil
+	}
 	if placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
 			return []*TaskPull{pull}
@@ -50,7 +56,7 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 		return true
 	}
 	head := a.Report.Commit
-	pulls := w.reviewPulls(a, launch.Placement, head)
+	pulls := w.reviewPulls(a, launch.Placement, head, w.joinedBasisForPlacement(a, launch.Placement))
 	if len(pulls) == 0 {
 		return launch.Placement.PullRequest == 0
 	}
@@ -84,6 +90,9 @@ func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
 // no MergeProducer). With holding, the joined pull request must also hold a's report
 // (pullHoldsReport): its head is the reviewed commit, or the gate carried a's receipt to it.
 func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) *TaskPull {
+	if launch := a.LatestLaunch(); launch != nil && w.JoinedLaunchBasis(a, launch.Number).Attempt != "" {
+		return nil
+	}
 	if w.MergeProducer(pull.Repository, pull.Number) != nil {
 		return nil
 	}
@@ -111,9 +120,10 @@ func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) 
 type ReviewCheckReadiness = report.ReviewCheckReadiness
 
 type ReviewCIEvidence struct {
-	Known    bool
-	Runs     []cievidence.CheckRun
-	Statuses []cievidence.Status
+	Known       bool
+	EmptySuites bool
+	Runs        []cievidence.CheckRun
+	Statuses    []cievidence.Status
 }
 
 type ReviewCIEvidenceReader func(context.Context, store.Queryer, string, string) (ReviewCIEvidence, error)
@@ -124,8 +134,8 @@ func reviewChecksHold(reads []ReviewCheckReadiness) bool {
 	})
 }
 
-func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) (bool, error) {
-	reads, err := w.readReviewChecks(ctx, q, a, placement, head, evidence)
+func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, joined JoinedLaunchBasis, evidence ReviewCIEvidenceReader) (bool, error) {
+	reads, err := w.readReviewChecksForBasis(ctx, q, a, placement, head, joined, evidence)
 	return reviewChecksHold(reads), err
 }
 
@@ -139,7 +149,7 @@ func (w *TaskWorkflow) reviewPassAtALeftHead(a *TaskAttempt) bool {
 		return false
 	}
 	head := a.Report.Commit
-	for _, pull := range w.reviewPulls(a, launch.Placement, head) {
+	for _, pull := range w.reviewPulls(a, launch.Placement, head, w.joinedBasisForPlacement(a, launch.Placement)) {
 		at := head
 		if joined := w.joiningPull(a, pull); joined != nil {
 			pull, at = joined, joined.Head
@@ -170,10 +180,15 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer,
 }
 
 func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) ([]ReviewCheckReadiness, error) {
-	if head == "" || head != placement.Revision || !w.TaskForAttempt(a).ReviewsWork() {
+	return w.readReviewChecksForBasis(ctx, q, a, placement, head, w.joinedBasisForPlacement(a, placement), evidence)
+}
+
+func (w *TaskWorkflow) readReviewChecksForBasis(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, basis JoinedLaunchBasis, evidence ReviewCIEvidenceReader) ([]ReviewCheckReadiness, error) {
+	if head == "" || head != placement.Revision {
 		return nil, nil
 	}
-	pulls := w.reviewPulls(a, placement, head)
+	pulls := w.reviewPulls(a, placement, head, basis)
+	requireObservation := basis.Pull != nil
 	saved := w.byAttempt[a.ID].decision
 	if len(pulls) == 0 && (saved == report.TaskWaiting || placement.PullRequest > 0) {
 		return []ReviewCheckReadiness{{Repository: placement.Repository, Number: placement.PullRequest, Head: head, Reason: "pull_not_current"}}, nil
@@ -189,9 +204,12 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 		// (MergeEvidenceReads.JoinedContains) still decides whether the joined head keeps the
 		// reviewed commit, and so whether the joined merge carries the review. Without such a pull
 		// request the review keeps reading its own.
-		joined := w.joinedPull(a, pull, false)
-		if joined != nil {
-			pull = joined
+		var joined *TaskPull
+		if basis.Attempt == "" {
+			joined = w.joinedPull(a, pull, false)
+			if joined != nil {
+				pull = joined
+			}
 		}
 		if slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
 			return read.Number == pull.Number && strings.EqualFold(read.Repository, pull.Repository)
@@ -207,9 +225,16 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			required, hasRequiredResult := w.unfinishedReviewChecks(pull, head, held)
-			if !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
+			if requireObservation && len(held.Runs) == 0 && len(held.Statuses) == 0 {
+				held.Known = held.EmptySuites || !held.Known && pull.GitHubReadiness == nil
+			}
+			required, hasRequiredResult, rollupEnded := w.unfinishedReviewChecks(pull, head, held)
+			if !requireObservation && !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
 				continue
+			}
+			rollupSettled := hasRequiredResult
+			if requireObservation {
+				rollupSettled = rollupEnded
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
 			if len(required) != 0 {
@@ -219,7 +244,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 				read.Checks = append(read.Checks, required...)
 				slices.Sort(read.Checks)
 				read.Checks = slices.Compact(read.Checks)
-			} else if hasRequiredResult && (!held.Known || pull.State == "merged") {
+			} else if rollupSettled && (!held.Known || pull.State == "merged" && hasRequiredResult) {
 				read.Reason, read.Checks = "checks_complete", nil
 			}
 		default:
@@ -230,14 +255,22 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	return reads, nil
 }
 
-func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) ([]string, bool) {
+func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) (pending []string, hasRequiredResult, rollupEnded bool) {
 	policy := w.pullFacts(pull).reviewCheckPolicy
 	if policy == nil || policy.Head != head {
-		return nil, false
+		return nil, false, false
 	}
 	var rollup []taskPullCheck
 	if policy.HeadChecks != nil && policy.HeadChecks.Commit == head {
 		rollup = policy.HeadChecks.Contexts
+		rollupEnded = !slices.ContainsFunc(rollup, func(check taskPullCheck) bool {
+			switch check.State {
+			case "COMPLETED", "SUCCESS", "FAILURE", "ERROR":
+				return false
+			default:
+				return !checknames.DispatchWritten(check.Name)
+			}
+		})
 	}
 	observed := make([]taskPullCheck, 0, len(held.Runs)+len(held.Statuses))
 	for _, run := range held.Runs {
@@ -254,10 +287,10 @@ func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held 
 	for _, status := range held.Statuses {
 		observed = append(observed, taskPullCheck{Name: status.Context, State: strings.ToUpper(string(status.State)), At: status.CreatedAt})
 	}
-	hasRequiredResult := slices.ContainsFunc(rollup, func(check taskPullCheck) bool {
+	hasRequiredResult = slices.ContainsFunc(rollup, func(check taskPullCheck) bool {
 		return !checknames.DispatchWritten(check.Name) && slices.Contains(policy.Rules.Required, check.Name)
 	})
-	return policy.unfinishedRequiredChecks(observed), hasRequiredResult
+	return policy.unfinishedRequiredChecks(observed), hasRequiredResult, rollupEnded
 }
 
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
@@ -335,7 +368,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
 			continue
 		}
-		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit, evidence)
+		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit, w.JoinedLaunchBasis(a, launch.Number), evidence)
 		if err != nil {
 			return nil, err
 		}

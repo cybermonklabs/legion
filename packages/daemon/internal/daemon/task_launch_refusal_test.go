@@ -438,6 +438,48 @@ func TestARefusedLaunchSettlesItsEventAndStartsFromAPacedRead(t *testing.T) {
 	}
 }
 
+func TestAJoinedReviewWaitsForChecksWithoutATaskCustodyNotice(t *testing.T) {
+	t.Parallel()
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "review", Role: "reviewer", Repository: pacedLaunchRepo}, func(s *dispatch.WorkflowSnapshot) {
+		s.Attempts[0].JoinedInputAttempt = pacedLaunchInput
+		s.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: pacedLaunchInput}}
+		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: pacedLaunchInput, TaskKey: "join",
+			Definition: dispatch.WorkflowTask{ID: "join", Role: "implementer"},
+			Report:     &report.Receipt{Status: report.Applied, Commit: pacedLaunchHead}})
+	})
+	now := func() time.Time {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.now
+	}
+	var notices atomic.Int32
+	p.w.custodyRefusals.now = now
+	p.w.custodyRefusals.tell = func(context.Context, string, string, string) error {
+		notices.Add(1)
+		return nil
+	}
+	pending := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_REVIEW_CHECKS_PENDING"}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return pending } })
+	start := now()
+	p.deliverSettled()
+	p.waiting(1, pending.Code)
+	for asked := 1; now().Sub(start) <= refusalLastsAfter; asked++ {
+		p.nextPacedRead(asked)
+		p.waiting(asked+1, pending.Code)
+	}
+	if got := notices.Load(); got != 0 {
+		t.Errorf("a joined review waiting for checks produced %d task custody notices, want zero", got)
+	}
+	held := p.launch()
+	asked := p.dispatch.asked()
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.nextPacedRead(asked)
+	p.started(pacedLaunchHead)
+	if after := p.launch(); after.TaskLaunchProof != held.TaskLaunchProof {
+		t.Fatalf("review started with launch binding %+v, want the waiting binding %+v", after.TaskLaunchProof, held.TaskLaunchProof)
+	}
+}
+
 func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing.T) {
 	t.Parallel()
 	hidden := report.Receipt{ID: "report", Issue: custodyTestIssue, Run: pacedLaunchInput, Launch: 1, Status: report.Applied}
@@ -471,9 +513,12 @@ func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 	t.Parallel()
 	identified := openPullAt("")
 	identified[0].RepositoryID, identified[0].PullID = 102, 785
+	other := dispatch.WorkflowPull{Repository: "acme/other", Number: pacedLaunchPull, Head: pacedLaunchNextHead,
+		State: "open", RepositoryID: 200, PullID: 900}
 	for name, pulls := range map[string][]dispatch.WorkflowPull{
-		"Dispatch has not read the pull request":         nil,
-		"Dispatch knows the pull request but not a head": identified,
+		"Dispatch has not read the pull request":           nil,
+		"Dispatch knows the pull request but not a head":   identified,
+		"another repository has a head at the same number": append(slices.Clone(identified), other),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -490,6 +535,45 @@ func TestALaunchWithoutAReadableHeadWaitsForAPacedRead(t *testing.T) {
 			p.started(pacedLaunchNextHead)
 		})
 	}
+}
+
+func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
+	t.Parallel()
+	const repository, number, repositoryID, pullID = "acme/wanted", 70, 81, 81070
+	missing := taskPullRevisionMissing{source: report.ResultPullRequest{Repository: repository, Number: number},
+		architectIssue: custodyTestIssue}
+	unread := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: repositoryID, PullID: pullID}
+	for _, c := range []struct {
+		name       string
+		repository string
+		repoID     int64
+		pullID     int64
+		want       bool
+	}{
+		{"same number in another repository", "acme/other", 82, 82070, true},
+		{"reused repository name", repository, 82, 82070, true},
+		{"different pull ID", "acme/other", repositoryID, 82070, true},
+		{"different repository ID", "acme/other", 82, pullID, true},
+		{"the assigned pull is readable", "Acme/Wanted", repositoryID, pullID, false},
+		{"the renamed pull is readable", "acme/renamed", repositoryID, pullID, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			readable := dispatch.WorkflowPull{Repository: c.repository, Number: number, RepositoryID: c.repoID,
+				PullID: c.pullID, Head: pacedLaunchHead}
+			snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{unread, readable}}
+			if got := missing.stillUnread(snapshot); got != c.want {
+				t.Fatalf("unread notice for %s#%d with readable pull %+v: got %t, want %t", repository, number, readable, got, c.want)
+			}
+		})
+	}
+	t.Run("an unread replacement does not describe the assigned pull", func(t *testing.T) {
+		held := missing
+		held.source.RepositoryID, held.source.PullID = repositoryID, pullID
+		replacement := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: 82, PullID: 82070}
+		if held.stillUnread(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement}}) {
+			t.Fatal("an unread replacement produced a notice for the assigned pull")
+		}
+	})
 }
 
 func TestALaunchWithoutAReadableHeadWhoseReadinessMovesUnseenIsReadAgain(t *testing.T) {

@@ -16,6 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodDelete, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: routing.Caller{Kind: routing.CallerReportDaemon}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true, OutsideTeam: routing.OutsideTeamOfRun,
 		Description: "Retire the exact launch as the issue's own proven daemon or, for a task launch, as the proven daemon of the project that executes its attempt. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. " +
+			"If Dispatch can replace a legacy component checkout with its exact recorded join, ordinary retirement keeps its waiting report as history and leaves the original answer unchanged. " +
 			"With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. " +
 			"With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. " +
 			"If the daemon finds an accepted step report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. " +

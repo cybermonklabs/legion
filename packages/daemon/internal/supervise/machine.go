@@ -1549,6 +1549,28 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	return m.stopTaskProcess(ctx, generation)
 }
 
+// WithIdleTaskProcess runs replace while the exact settled task process cannot take another delivery.
+func (m *Machine) WithIdleTaskProcess(ctx context.Context, expected Claim, replace func(context.Context) error) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation ||
+		c.State != StateIdle || c.StopHolds() || !c.ProcessEndedAt().IsZero() || c.Pending != nil || m.send != nil || m.awaitsResult() {
+		return nil
+	}
+	if _, open := c.OpenTurn(); open {
+		return nil
+	}
+	return replace(ctx)
+}
+
 // StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
 func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) error {
 	m.mu.Lock()

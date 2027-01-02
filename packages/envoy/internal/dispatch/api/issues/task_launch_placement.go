@@ -42,37 +42,11 @@ func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.
 	if latest == nil {
 		return nil, nil
 	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
+	imported, err := workflowstore.ImportedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
 	return latest, nil
-}
-
-func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attempt string, place *report.Placement) (bool, error) {
-	if place == nil || place.Workspace != "worktree" || place.PlaceKey == "" || place.Repository == "" {
-		return false, nil
-	}
-	placement := *place
-	placement.RepositoryID, placement.PullID = 0, 0
-	var imported bool
-	err := tx.QueryRow(ctx, `select exists (
-		select from (
-			select imported.attempt
-			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = $1
-			union all
-			select c.contents->'attempt'
-			from workflow_task_import_continuations c
-			where c.issue_key = $1 and c.run_id = $2::uuid
-		) saved(attempt)
-		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where saved.attempt->>'id' = $2::uuid::text
-		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
-		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
-	)`, issue, attempt, placement).Scan(&imported)
-	return imported, err
 }
 
 func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {
@@ -157,6 +131,134 @@ func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
 }
 
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
+	place, _, err := selectTaskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, defaultHead, pullHead)
+	return place, err
+}
+
+func selectTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, workflowstore.JoinedLaunchBasis, error) {
+	if opening == nil && a.Definition.PullRequest == 0 && a.PreparedPlacement == nil {
+		if _, production := workflow.ProductionSource(a); !production {
+			place, basis, err := joinedTaskLaunchPlacement(ctx, tx, workflow, a, input, turn, pullHead)
+			if err != nil || place != nil {
+				return place, basis, err
+			}
+		}
+	}
+	place, err := ordinaryTaskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, defaultHead, pullHead)
+	return place, workflowstore.JoinedLaunchBasis{}, err
+}
+
+func joinedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+	input report.Binding, turn workflowstore.LaunchTurn, pullHead taskPullHeadReader) (*report.Placement, workflowstore.JoinedLaunchBasis, error) {
+	var basis workflowstore.JoinedLaunchBasis
+	var place *report.Placement
+	if latest := a.LatestLaunch(); latest != nil {
+		basis = workflow.JoinedLaunchBasis(a, latest.Number)
+		if basis.Attempt != "" {
+			if latest.Placement == nil || !joinedCheckoutMatches(input, latest.Placement) && !basis.MatchesRequest(input) {
+				return nil, basis, core.ErrReportStale
+			}
+			place = latest.Placement
+		} else if latest.Retired && turn.Next && a.Report == nil {
+			var err error
+			place, basis, err = workflow.LegacyJoinedSuccessor(ctx, tx, a, latest)
+			if errors.Is(err, workflowstore.ErrTaskStale) {
+				return nil, basis, core.ErrReportStale
+			}
+			if err != nil || place == nil {
+				return nil, basis, err
+			}
+			original := latest.Placement
+			earlierRequest := latest.EndResult == "" && input.PullRequest == 0 && input.Revision == original.Revision &&
+				strings.EqualFold(input.Repository, original.Repository)
+			if !earlierRequest && !joinedCheckoutMatches(input, place) {
+				return nil, basis, core.ErrReportStale
+			}
+		} else {
+			return nil, basis, nil
+		}
+	} else if turn.Next {
+		repository, problem := workflow.JoinedCheckRepository(a)
+		if problem != "" {
+			return nil, basis, core.Errorf(apicode.RunReportInput, "%s", problem)
+		}
+		if repository == "" {
+			return nil, basis, nil
+		}
+		if _, err := taskLaunchCapabilityRepository(workflow, a, repository); err != nil {
+			return nil, basis, err
+		}
+		joined, unjoined, err := workflow.JoinedAttestationInput(ctx, tx, a, repository)
+		if err != nil {
+			return nil, basis, err
+		}
+		if joined == nil {
+			return nil, basis, core.Errorf(apicode.RunReportInput,
+				"task %s has no reported join of its attested inputs (%s). Run a join that took those inputs", a.Definition.ID, strings.Join(unjoined, ", "))
+		}
+		place = &report.Placement{Workspace: "issue", PlaceKey: workflow.Issue, Repository: repository, Revision: joined.Report.Commit}
+		if a.Definition.Workspace != nil && *a.Definition.Workspace != "issue" {
+			place.Workspace = *a.Definition.Workspace
+			place.PlaceKey += "/" + a.TaskKey
+		}
+		basis = workflowstore.JoinedLaunchBasis{Attempt: joined.ID, Pull: workflow.JoinedReportPull(joined, repository)}
+		if basis.Pull != nil {
+			place.PullRequest, place.RepositoryID, place.PullID = basis.Pull.Number, basis.Pull.RepositoryID, basis.Pull.PullID
+		} else if workflowstore.ResultPullRequest(joined) != nil {
+			return nil, basis, core.ErrReportStale
+		}
+		if input.PullRequest == 0 {
+			inputAtJoin := input
+			inputAtJoin.Revision = ""
+			if !joinedCheckoutMatches(inputAtJoin, place) {
+				return nil, basis, core.ErrReportStale
+			}
+		} else if !joinedCheckoutMatches(input, place) {
+			return nil, basis, core.ErrReportStale
+		}
+	}
+	if place == nil {
+		return nil, basis, nil
+	}
+	return confirmJoinedPlacement(workflow, place, basis.WithRequest(input), pullHead)
+}
+
+func confirmJoinedPlacement(workflow *workflowstore.TaskWorkflow, place *report.Placement, basis workflowstore.JoinedLaunchBasis,
+	pullHead taskPullHeadReader) (*report.Placement, workflowstore.JoinedLaunchBasis, error) {
+	if !commitid.Valid(place.Revision) || commitid.Zero(place.Revision) || (basis.Pull == nil) != (place.PullRequest == 0) {
+		return nil, basis, core.ErrReportStale
+	}
+	if basis.Pull != nil {
+		if basis.Pull.RepositoryID <= 0 || basis.Pull.PullID <= 0 || basis.Pull.Number != place.PullRequest ||
+			basis.Pull.RepositoryID != place.RepositoryID || basis.Pull.PullID != place.PullID ||
+			!strings.EqualFold(basis.Pull.Repository, place.Repository) {
+			return nil, basis, core.ErrReportStale
+		}
+		current, err := pullHead(*basis.Pull)
+		if err != nil {
+			return nil, basis, err
+		}
+		observed := workflow.ObservedJoinedPull(basis.Pull)
+		if observed == nil || observed.Head != place.Revision || !strings.EqualFold(observed.HeadRepository, place.Repository) ||
+			current.Ambiguous || current.InRepository == nil || !*current.InRepository || current.Head != place.Revision ||
+			current.State != observed.State || current.State != "open" && current.State != "merged" ||
+			!strings.EqualFold(current.Repository, place.Repository) ||
+			current.RepositoryID != basis.Pull.RepositoryID || current.PullRequestID != basis.Pull.PullID {
+			return nil, basis, core.ErrReportStale
+		}
+	}
+	return place, basis, nil
+}
+
+func joinedCheckoutMatches(input report.Binding, place *report.Placement) bool {
+	return (input.Repository == "" || strings.EqualFold(input.Repository, place.Repository)) &&
+		(input.Revision == "" || input.Revision == place.Revision) &&
+		(input.PullRequest == 0 || input.PullRequest == place.PullRequest)
+}
+
+func ordinaryTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
 	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
 	capabilityRepository, err := taskLaunchCapabilityRepository(workflow, a, "")
 	if err != nil {

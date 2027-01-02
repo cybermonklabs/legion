@@ -508,41 +508,42 @@ const (
 
 // TaskAttempt carries the saved definition, exact inputs and evidence of one attempt.
 type TaskAttempt struct {
-	ID                string                 `json:"id"`
-	Task              string                 `json:"task"`
-	TaskKey           string                 `json:"task_key"`
-	TeamRun           string                 `json:"team_run,omitempty"`
-	TeamProject       string                 `json:"team_project,omitempty"`
-	TeamIssue         string                 `json:"team_issue,omitempty"`
-	Authority         TaskAuthority          `json:"-"`
-	PlanID            string                 `json:"plan_id,omitempty"`
-	PlanVersion       int                    `json:"plan_version,omitempty"`
-	Definition        AttemptPlanTask        `json:"definition"`
-	RoleType          string                 `json:"role_type,omitempty"`
-	Previous          string                 `json:"previous_attempt,omitempty"`
-	HeldWork          *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
-	CustodyPrevious   *string                `json:"custody_previous,omitempty"`
-	StartedAt         *time.Time             `json:"started_at,omitempty"`
-	FixCheck          string                 `json:"fix_check,omitempty"`
-	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`
-	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
-	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
-	BoundPull         *ResultPullRequest     `json:"bound_pull,omitempty" description:"The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."`
-	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
-	Report            *Receipt               `json:"report,omitempty"`
-	FailureRound      string                 `json:"failure_round,omitempty"`
-	Decision          TaskDecision           `json:"decision,omitempty"`
-	CheckSerial       int64                  `json:"check_serial,omitempty"`
-	RoundState        *TaskRoundState        `json:"round_state,omitempty"`
-	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
-	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
-	Current           bool                   `json:"current"`
-	PassStands        bool                   `json:"pass_stands"`
-	Delivered         bool                   `json:"delivered"`
-	Independent       []string               `json:"independent_for" nullable:"false"`
-	Findings          []string               `json:"findings" nullable:"false"`
-	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
-	Step              *StepRecord            `json:"step,omitempty"`
+	ID                 string                 `json:"id"`
+	Task               string                 `json:"task"`
+	TaskKey            string                 `json:"task_key"`
+	TeamRun            string                 `json:"team_run,omitempty"`
+	TeamProject        string                 `json:"team_project,omitempty"`
+	TeamIssue          string                 `json:"team_issue,omitempty"`
+	Authority          TaskAuthority          `json:"-"`
+	PlanID             string                 `json:"plan_id,omitempty"`
+	PlanVersion        int                    `json:"plan_version,omitempty"`
+	Definition         AttemptPlanTask        `json:"definition"`
+	RoleType           string                 `json:"role_type,omitempty"`
+	Previous           string                 `json:"previous_attempt,omitempty"`
+	HeldWork           *string                `json:"held_work,omitempty" description:"For a merger's attempt: the attempt id of the work that the merger holds from a separate CI fix now, or empty when it holds none. Absent for any other attempt."`
+	CustodyPrevious    *string                `json:"custody_previous,omitempty"`
+	StartedAt          *time.Time             `json:"started_at,omitempty"`
+	FixCheck           string                 `json:"fix_check,omitempty"`
+	Inputs             []AttemptInput         `json:"inputs" nullable:"false"`
+	JoinedInputAttempt string                 `json:"joined_input_attempt,omitempty"`
+	Launches           []AttemptLaunch        `json:"launches" nullable:"false"`
+	PreparedPlacement  *Placement             `json:"prepared_placement,omitempty"`
+	BoundPull          *ResultPullRequest     `json:"bound_pull,omitempty" description:"The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."`
+	LegacyReviewID     int64                  `json:"legacy_review_id,omitempty"`
+	Report             *Receipt               `json:"report,omitempty"`
+	FailureRound       string                 `json:"failure_round,omitempty"`
+	Decision           TaskDecision           `json:"decision,omitempty"`
+	CheckSerial        int64                  `json:"check_serial,omitempty"`
+	RoundState         *TaskRoundState        `json:"round_state,omitempty"`
+	TestedCommit       string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
+	ChecksNotPassed    []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
+	Current            bool                   `json:"current"`
+	PassStands         bool                   `json:"pass_stands"`
+	Delivered          bool                   `json:"delivered"`
+	Independent        []string               `json:"independent_for" nullable:"false"`
+	Findings           []string               `json:"findings" nullable:"false"`
+	ReviewChecks       []ReviewCheckReadiness `json:"review_checks,omitempty"`
+	Step               *StepRecord            `json:"step,omitempty"`
 }
 
 // TaskRoundState describes an attempt's individual standing in a retained failure round.

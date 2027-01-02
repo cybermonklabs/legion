@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -412,7 +411,8 @@ Test the joined A and C at D's head.
 			t.Fatalf("joined revision %s does not contain %s", joined, input)
 		}
 	}
-	_, pull := attestationPull(r, joinedBranch, joined, base)
+	provider, pull := attestationPull(r, joinedBranch, joined, base)
+	recordRetroCI(t, provider, r.key, joined, joinedBranch, 9300, "success")
 	recordAttestationCheck(r, joined, "pass")
 	checkSet := awaitAttestationCheck(r, client, joined, "yes", "")
 	resultD := d.submit(t, client, report.Facts{Summary: "Joined A and C.", Commit: joined, Body: "{}",
@@ -426,7 +426,7 @@ Test the joined A and C at D's head.
 	}
 
 	reviewD := takeAttestationTask(r, client, "review-d", claim.RoleReviewer, joined, pull)
-	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, 0)
+	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, pull)
 	if inputs := attestationAttempt(t, readTypedPlan(t, client, r.key), testD.start.Run).Inputs; len(inputs) == 0 || inputs[len(inputs)-1].Attempt == resultD.Run {
 		t.Fatalf("Dispatch lists the inputs of test-d as %+v, want the joined input %s before the last", inputs, resultD.Run)
 	}
@@ -467,6 +467,7 @@ func TestAnUnjoinedCheckStartsAfterItsPlanRepairsThePlacement(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, client := newAttestationRig(t)
+			recordOutboxWrites(t, r.st.Pool())
 			base := r.repo.Head(t, "main")
 			headA := r.repo.Commit(t, "input-a", map[string]string{"a.txt": "A\n"}, "Implement A")
 			headB := r.repo.Commit(t, "input-b", map[string]string{"b.txt": "B\n"}, "Implement B")
@@ -484,44 +485,66 @@ Implement B.
 			review := func(targets, attributes string) string {
 				return fmt.Sprintf(":::plan_task{#review role=\"reviewer\" attests=%q%s}\nReview the combined changes.\n:::\n", targets, attributes)
 			}
-			artifact := r.document("plan.md", producers+review(inputs, ""))
+			pullAttribute := func(number int) string {
+				return fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number))
+			}
+			provider, componentPull := attestationPull(r, "input-a", headA, base)
+			artifact := r.document("plan.md", producers+review(inputs, pullAttribute(componentPull)))
 			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-				t.Fatalf("register the plan with unjoined inputs = %d %s, want 200", status, body)
+				t.Fatalf("register the plan with the observed component pull = %d %s, want 200", status, body)
 			}
 			approveTypedPlan(r)
 			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
 			b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
 			a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+			tag, err := provider.Exec(t.Context(), `update pull_request_heads
+				set verified_head_repository = ''
+				where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`, liveRepo, componentPull, r.key, headA)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record a negative repository observation for the component pull: %d rows (%v)", tag.RowsAffected(), err)
+			}
 			a.worker.endTurn()
 			b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
 			b.worker.endTurn()
 
-			notices := func() int {
-				count := 0
-				topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
-				for _, message := range r.notices.acceptedOn(topic) {
-					if message.Message != "worker-died on "+r.key {
-						continue
-					}
-					var notice record.Notice
-					if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil {
-						t.Fatal(err)
-					}
-					if notice.Role == claim.RoleReviewer && notice.Failure != nil &&
-						notice.Failure.Cause == string(supervise.CauseLaunchRefused) &&
-						strings.Contains(notice.Failure.Detail, `task "review" attests inputs a, b`) {
-						count++
+			refusal := fmt.Sprintf("the workflow names no commit of %s#%d to start at", liveRepo, componentPull)
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the review to wait for a readable pull", func() bool {
+				return strings.Contains(r.logs.String(), refusal)
+			})
+			architect := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
+			notices := func() (held, died int) {
+				for _, message := range r.notices.acceptedOn(architect) {
+					switch message.Message {
+					case "pull-request-missing on " + r.key:
+						var notice record.Notice
+						if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil {
+							t.Fatal(err)
+						}
+						if !strings.Contains(notice.Reason, refusal) || !strings.Contains(notice.Reason, "#review@") {
+							t.Fatalf("the architect received a notice without the held review and pull: %+v", notice)
+						}
+						held++
+					case "worker-died on " + r.key:
+						died++
 					}
 				}
-				return count
+				return held, died
 			}
-			testwait.Eventually(t, "the architect to receive the unjoined check refusal", func() bool { return notices() > 0 })
+			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the architect to hear why the review is held", func() bool {
+				held, _ := notices()
+				return held > 0
+			})
 			before := readTypedPlan(t, client, r.key)
 			held := typedPlanSlot(t, before, "review")
 			if attempt := attestationAttempt(t, before, held.Attempt); len(attempt.Launches) != 0 {
 				t.Fatalf("the refused review acquired a confirmed launch: %+v", attempt.Launches)
 			}
+			if starts := taskRoleRuntimeStarts(r, claim.RoleReviewer); starts != 0 {
+				t.Fatalf("the refused review started %d processes", starts)
+			}
 			if explicitPull {
+				r.d.stop()
+				beforeRestart := len(r.logs.String())
 				r.restartAttestation()
 				testwait.Eventually(t, "the restarted daemon to finish its first task pass", func() bool {
 					var boots int
@@ -530,6 +553,20 @@ Implement B.
 						t.Fatal(err)
 					}
 					return boots == 2
+				})
+				testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the restarted daemon to hold the original review", func() bool {
+					for line := range strings.Lines(r.logs.String()[beforeRestart:]) {
+						var heldRead struct {
+							Attempt string `json:"attempt"`
+							Launch  uint64 `json:"launch"`
+							Error   string `json:"error"`
+						}
+						if json.Unmarshal([]byte(line), &heldRead) == nil &&
+							heldRead.Attempt == held.Attempt && heldRead.Launch == 1 && heldRead.Error == refusal {
+							return true
+						}
+					}
+					return false
 				})
 			}
 
@@ -540,7 +577,8 @@ Implement B.
 			var pull int
 			if explicitPull {
 				_, pull = attestationPull(r, branch, head, base)
-				plan = producers + review(inputs, fmt.Sprintf(" pull_request=%q", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull)))
+				recordRetroCI(t, provider, r.key, head, branch, 9300, "success")
+				plan = producers + review(inputs, pullAttribute(pull))
 			} else {
 				plan = producers + fmt.Sprintf(":::plan_task{#joined role=\"joiner\" needs=%q merges=\"false\" workspace=\"worktree\"}\nJoin A and B.\n:::\n\n", inputs)
 				plan += review(inputs+" "+block+"joined", "")
@@ -584,9 +622,18 @@ Implement B.
 					check.start.Run, check.start.Launch, held.Attempt)
 			}
 			c, found, err := r.st.ReadClaim(t.Context(), check.saved.Claim)
-			if err != nil || !found || c.Budgets.LaunchFailures != 0 || notices() != 1 {
-				t.Fatalf("the repaired review has %d launch failures, %d refusal notices, claim found %t (%v)",
-					c.Budgets.LaunchFailures, notices(), found, err)
+			if starts := taskRoleRuntimeStarts(r, claim.RoleReviewer); err != nil || !found || c.Budgets.LaunchFailures != 0 || starts != 1 {
+				t.Fatalf("the repaired review has %d launch failures and %d process starts, claim found %t (%v)",
+					c.Budgets.LaunchFailures, starts, found, err)
+			}
+			if held, died := notices(); held != 1 || died != 0 {
+				t.Fatalf("the architect received %d placement notices and %d worker-death notices, want one placement notice", held, died)
+			}
+			if written := writtenNotices(t, r.st.Pool(), r.key, "pull-request-missing"); len(written) != 1 {
+				t.Fatalf("the outbox recorded %d placement notices, want one across all reads", len(written))
+			}
+			if written := writtenNotices(t, r.st.Pool(), r.key, "worker-died"); len(written) != 0 {
+				t.Fatalf("the outbox recorded %d worker-death notices for a review waiting to start", len(written))
 			}
 		})
 	}

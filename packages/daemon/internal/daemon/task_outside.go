@@ -440,7 +440,8 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		TeamRun:  attempt.TeamRun,
 		Slots: []taskgraph.Slot{{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
+			LaunchReady: !waitingAttempts[slot.Attempt] &&
+				(attempt.Report == nil && (slot.LaunchReady || unselectedPlan) || needsJoinedCheckRetirement(attempt)),
 		}},
 	}
 	fillTaskReturnFacts(source, &facts)

@@ -643,6 +643,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The task, attempt and launch identify delivery to the worker and the report it sends.
   A lost answer can be retried with the same identity.
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
+  A waiting check that needs a joined revision keeps its session and workspace.
+  After its turn settles and Dispatch retires the exact assignment, the same idle process can take the successor without ending its enrollment.
   Dispatch takes the end of a launch as a checkout mismatch only where the launch has no session and its placement names a revision or is an imported worktree, so the daemon asks for that end first for a launch that no process served, and retires the launch in the ordinary way where Dispatch answers `RUN_REPORT_CONFLICT`.
   The worker can report to Dispatch during a daemon outage.
 

@@ -59,6 +59,12 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a merge asks for its gates", left(func(f *StartFacts) { f.Left.Merges = true }), StartStep{Do: ReadMergeGate}},
 		{"Dispatch hears of the end before the next launch", left(func(f *StartFacts) { f.Launch.Ended = true }), StartStep{Do: TellLaunchEnd}},
 		{"an end waits for the reports on their way", left(func(f *StartFacts) { f.Launch.Ended, f.Left.ReportsOwed = true, true }), StartStep{Do: StartWaits, Missing: MissingReports}},
+		{"the joined replacement waits for the original turn", left(func(f *StartFacts) {
+			f.Left.JoinedSuccessor = No
+		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"a settled original assignment can be replaced without a process end", left(func(f *StartFacts) {
+			f.Left.JoinedSuccessor = Yes
+		}), StartStep{Do: ReplaceJoinedAssignment}},
 		{"the next launch is reserved", left(func(f *StartFacts) { f.Launch.Ended, f.Left.EndTold = true, true }), StartStep{Do: ReserveLaunch}},
 		{"an old failure is not one of the launch just reserved", left(func(f *StartFacts) { f.Worker.State, f.Left.Reserved = WorkerGone, true }), StartStep{Do: HoldWorker}},
 		{"a worker that nobody knows is admitted", left(func(f *StartFacts) { f.Left.Exists = false }), StartStep{Do: AdmitWorker}},

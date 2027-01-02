@@ -50,11 +50,19 @@ func (w *TaskWorkflow) readTaskLaunchPulls(ctx context.Context, q store.Queryer)
 	var attempts []string
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		task, slot := a.Definition, w.Slot(a.TaskKey)
-		if task.PullRequest > 0 && a.PreparedPlacement == nil && (task.Role == "implementer" || task.Type == "implementation") &&
-			selectedAttempt(slot, a) && slot.ClosedAt == nil {
-			attempts = append(attempts, a.ID)
+		task, slot := PlanTask(a.Definition), w.Slot(a.TaskKey)
+		if task.PullRequest <= 0 || a.PreparedPlacement != nil || !selectedAttempt(slot, a) || slot.ClosedAt != nil {
+			continue
 		}
+		if task.Role != "implementer" && task.Type != "implementation" {
+			if !task.Checking() || task.Role == "merger" || task.Type == "production" {
+				continue
+			}
+			if opening, _ := w.TaskOpeningPull(task); opening != nil && a.PlanID == w.Plan.ID {
+				continue
+			}
+		}
+		attempts = append(attempts, a.ID)
 	}
 	if len(attempts) == 0 {
 		return nil
@@ -100,6 +108,7 @@ const taskLaunchPullsQuery = `
 		  and r.pull_identity_checked and r.pull_repository_id > 0 and r.pull_request_id > 0
 		order by r.seq desc limit 1
 	) prior on b.original_repository_id is null and b.original_pull_request_id is null
+		and (a.task->>'role' = 'implementer' or a.task->>'type' = 'implementation')
 	cross join lateral (values (coalesce(b.original_repository_id, prior.repository_id),
 	                            coalesce(b.original_pull_request_id, prior.pull_id))) held(repository_id, pull_id)
 	left join lateral (

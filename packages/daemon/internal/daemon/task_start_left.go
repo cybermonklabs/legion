@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -56,6 +58,10 @@ func (s *taskStart) readLeft() {
 	s.facts.Worker.State, s.facts.Worker.Process = startWorkerState(c.State), startProcess(c)
 	s.facts.Launch.Ended = launch.EndedAt != nil
 	open := s.found && launch.EndedAt == nil
+	l.JoinedSuccessor = taskgraph.Unread
+	if open && !s.outside && (needsJoinedCheckRetirement(s.attempt) || s.joinedPredecessorRetired()) {
+		l.JoinedSuccessor = startAnswer(c.State == supervise.StateIdle && c.Pending == nil && taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun))
+	}
 	l.Found, l.Imported = s.found, s.queued.ID != ""
 	l.Slot = s.podPlacement != nil
 	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
@@ -162,6 +168,8 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 		return false, s.readMergeGate(ctx)
 	case taskgraph.TellLaunchEnd:
 		return s.tellLaunchEnd(ctx)
+	case taskgraph.ReplaceJoinedAssignment:
+		return true, s.replaceJoinedAssignment(ctx)
 	case taskgraph.ReserveLaunch:
 		err = s.reserve(ctx)
 		l.Reserved = true
@@ -440,12 +448,60 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 		return true, w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, launch, err)
 	}
 	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
-	if retirement.Receipt != nil {
+	if retirement.Receipt != nil || needsJoinedCheckRetirement(s.attempt) {
 		w.readTaskIssueAgain(s.snapshot.Issue)
 		return true, nil
 	}
 	s.facts.Left.EndTold, s.endedLaunch = true, launch.Launch
 	return false, nil
+}
+
+func (s *taskStart) joinedPredecessorRetired() bool {
+	if s.attempt.JoinedInputAttempt == "" || s.attempt.Report != nil || s.launch.Session == "" {
+		return false
+	}
+	revision := taskJoinedRevision(s.snapshot, s.attempt)
+	return revision != "" && slices.ContainsFunc(s.attempt.Launches, func(prior dispatch.WorkflowLaunch) bool {
+		return prior.Number == s.launch.Launch && prior.Session == s.launch.Session && prior.Retired && prior.EndResult == "" &&
+			prior.Placement != nil && prior.Placement.PullRequest == 0 && prior.Placement.Revision != revision
+	})
+}
+
+func (s *taskStart) replaceJoinedAssignment(ctx context.Context) error {
+	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+		return err
+	}
+	w := s.w
+	release, unmoved := w.outbox.launchSettle.confirm(s.worker)
+	if !unmoved {
+		w.deferTaskLaunch(s.launch, s.snapshot.Revision, "a move ends its worker in a tree its issue left",
+			fmt.Errorf("%s in tree %s is ending", s.worker, s.c.Tree))
+		return nil
+	}
+	defer release()
+	reread := false
+	err := s.m.WithIdleTaskProcess(ctx, s.c, func(ctx context.Context) error {
+		if s.joinedPredecessorRetired() {
+			if err := w.bootStore.ReserveJoinedTaskSuccessor(ctx, s.launch); err != nil {
+				return err
+			}
+			reread = true
+			return nil
+		}
+		retirement, err := w.endTaskLaunch(ctx, s.launch)
+		if err != nil {
+			return err
+		}
+		reread = retirement.Receipt == nil
+		return nil
+	})
+	if err != nil {
+		return w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, err)
+	}
+	if reread {
+		w.readTaskIssueAgain(s.snapshot.Issue)
+	}
+	return nil
 }
 
 // reserve saves the next launch of the attempt. A living process whose session was lost serves it from the

@@ -1,0 +1,3 @@
+kind: Fixed
+body: A check that waits for the head of its assigned pull request tells the architect which task and pull need attention.
+time: 2027-01-02T08:15:49Z

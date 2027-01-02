@@ -220,6 +220,7 @@ const (
 	ReadMergeGate
 	// TellLaunchEnd ends the launch in Dispatch.
 	TellLaunchEnd
+	ReplaceJoinedAssignment
 	ReserveLaunch
 	AdmitWorker
 	// HoldWorker keeps the worker from a move to another tree until the pass is over.

@@ -190,11 +190,21 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		receipt, err := workflowstore.StandingRunReport(ctx, write.tx, write.Issue, write.Run)
 		if err == nil && receipt.Launch == uint64(number) && (!query.Downgrade || receipt.Status == report.Accepted) {
 			if !launch.Retired {
-				return report.Retirement{Receipt: &receipt}, nil
-			}
-			const reason = "The report's launch was already retired when downgrade preparation read it."
-			if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, report.Returned, reason); err != nil {
-				return nil, legionkit.TaskWriteError(err)
+				if query.Downgrade || query.Result != "" {
+					return report.Retirement{Receipt: &receipt}, nil
+				}
+				kept, err := s.keepLegacyComponentReportAsHistory(write, launch, receipt)
+				if err != nil {
+					return nil, err
+				}
+				if !kept {
+					return report.Retirement{Receipt: &receipt}, nil
+				}
+			} else {
+				const reason = "The report's launch was already retired when downgrade preparation read it."
+				if err := workflowstore.SetRunReportDisposition(ctx, write.tx, receipt, launch, report.Returned, reason); err != nil {
+					return nil, legionkit.TaskWriteError(err)
+				}
 			}
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -210,7 +220,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			if placement.Revision != "" || placement.PullRequest < 0 || launch.ReadinessRevision <= 0 {
 				return nil, core.ErrReportStale
 			}
-			imported, err := importedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)
+			imported, err := workflowstore.ImportedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)
 			if err != nil {
 				return nil, err
 			}
@@ -233,6 +243,67 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
+}
+
+func (s *Server) keepLegacyComponentReportAsHistory(write *runReportWrite, launch workflowstore.RunLaunch, receipt report.Receipt) (bool, error) {
+	if !write.open || launch.Placement == nil || launch.Placement.PullRequest != 0 ||
+		receipt.Status != report.Accepted || !receipt.ForLaunch(write.Issue, write.Run, uint64(launch.Number), launch.Session) {
+		return false, nil
+	}
+	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	a := workflow.Attempt(write.Run)
+	latest := workflow.WaitingLegacyCheckout(a)
+	if latest == nil || latest.Number != launch.Number || a.Report.ID != receipt.ID {
+		return false, nil
+	}
+	opening, err := taskLaunchOpeningPull(workflow, a)
+	if errors.Is(err, core.ErrReportStale) {
+		return false, nil
+	}
+	if err != nil || opening != nil {
+		return false, err
+	}
+	if err := legionkit.RequireTaskLaunchAuthority(ctx, write.tx, workflow, a, launch.Number); err != nil {
+		if errors.Is(err, core.ErrReportStale) {
+			return false, nil
+		}
+		return false, err
+	}
+	next, basis, err := workflow.LegacyJoinedSuccessor(ctx, write.tx, a, latest)
+	if errors.Is(err, workflowstore.ErrTaskStale) {
+		return false, nil
+	}
+	if err != nil || next == nil {
+		return false, err
+	}
+	if _, _, err := confirmJoinedPlacement(workflow, next, basis, func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+		return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
+	}); err != nil {
+		if errors.Is(err, core.ErrReportStale) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := workflowstore.KeepWaitingTaskReportAsHistory(ctx, write.tx, receipt); err != nil {
+		return false, legionkit.TaskWriteError(err)
+	}
+	if err := workflowstore.TaskReadinessChanged(ctx, write.tx, workflow.Plan, []string{workflow.Slot(a.TaskKey).ID}); err != nil {
+		return false, err
+	}
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(write.Issue).Event(write.writer.Actor), write.writer.Actor, report.TaskChanged{Task: a.Task}))
+	if err != nil {
+		return false, err
+	}
+	write.events = append(write.events, event)
+	return true, nil
 }
 
 // settleEndedMergerCI settles the held CI of the issue when the launch of run ends: the retirement

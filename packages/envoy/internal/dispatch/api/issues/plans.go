@@ -648,6 +648,20 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
+	if write.taskForm && (write.previous == nil || write.previous.ID != write.written.ID ||
+		!samePlanTaskStructure(write.previous.Tasks, heldAttestForms(write.previous.Tasks, write.written.Tasks))) {
+		var holder treelocks.Holder
+		if write.trees != nil {
+			holder = write.trees
+		}
+		problem, err := workflowstore.NewDependencyGraph(tx, holder).AttestationPlanProblem(ctx, write.written)
+		if err != nil {
+			return nil, nil, err
+		}
+		if problem != "" {
+			return nil, nil, core.Errorf(apicode.PlanInput, "%s", problem)
+		}
+	}
 	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)
 	if err != nil || selected == nil || selected.ID != write.written.ID {
 		return nil, nil, err

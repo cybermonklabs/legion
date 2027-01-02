@@ -307,11 +307,12 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 			requireUnchecked(t, "work", selectVersion(t, 4, mergeBuild, contextOnly, more, newReviewer))
 			requirePlanRefusalWorkflowKept(t, rig, corrected)
 
-			sharedReview := apitest.WithFields(newReviewer, map[string]any{"attests": []string{"work", "follow"}})
+			joined := map[string]any{"id": "join", "role": "joiner", "needs": []string{"work", "follow"}, "merges": false}
+			sharedReview := apitest.WithFields(newReviewer, map[string]any{"attests": []string{"work", "follow", "join"}})
 			eventsBefore := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key))
-			apitest.WantStatus(t, "add the missing target to the existing reviewer", selectVersion(t, 4, mergeBuild, contextOnly, more, sharedReview), http.StatusOK)
+			apitest.WantStatus(t, "add the missing target and its joined revision to the existing reviewer", selectVersion(t, 4, mergeBuild, contextOnly, more, joined, sharedReview), http.StatusOK)
 			restored := requireVersion(4)
-			if reviewer := restored.PlanTask("second-review"); reviewer == nil || !slices.Equal(reviewer.Attests, []string{"work", "follow"}) {
+			if reviewer := restored.PlanTask("second-review"); reviewer == nil || !slices.Equal(reviewer.Attests, []string{"work", "follow", "join"}) {
 				t.Fatalf("the corrected assignments were not selected: %+v", restored.Plan)
 			}
 			for _, run := range restored.Attempts {
@@ -319,7 +320,7 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 					t.Fatalf("the architect needed no report to select the corrected version, got %+v", run.Report)
 				}
 			}
-			apitest.WantStatus(t, "retry the identical corrected version", selectVersion(t, 4, mergeBuild, contextOnly, more, sharedReview), http.StatusOK)
+			apitest.WantStatus(t, "retry the identical corrected version", selectVersion(t, 4, mergeBuild, contextOnly, more, joined, sharedReview), http.StatusOK)
 			requirePlanRefusalWorkflowKept(t, rig, restored)
 			if events := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)); events != eventsBefore+1 {
 				t.Fatalf("correction and retry wrote %d plan records, want 1", events-eventsBefore)
@@ -1143,9 +1144,13 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 	f, g, h := apitest.GraphTask("f"), apitest.GraphTask("g"), apitest.GraphTask("h", "f")
 	f["child_issue"] = child.Issue.Key
 	f1, f2 := apitest.GraphTask("f1"), apitest.GraphTask("f2")
-	parentCheck, childCheck := apitest.GraphTester("check", "g", "h"), apitest.GraphTester("check", "f1", "f2")
-	apitest.WantStatus(t, "the parent's architect selects its plan", relay(parent, parentAttempt, parentArchitect, 1, f, g, h, parentCheck), http.StatusOK)
-	apitest.WantStatus(t, "the child's architect selects its plan", relay(child, childAttempt, childArchitect, 1, f1, f2, childCheck), http.StatusOK)
+	parentTasks := func(last map[string]any) []map[string]any {
+		return []map[string]any{f, g, last, apitest.GraphTester("check-g", "g"), apitest.GraphTester("check-h", "h")}
+	}
+	checkF2 := apitest.GraphTester("check-f2", "f2")
+	apitest.WantStatus(t, "the parent's architect selects its plan", relay(parent, parentAttempt, parentArchitect, 1, parentTasks(h)...), http.StatusOK)
+	apitest.WantStatus(t, "the child's architect selects its plan",
+		relay(child, childAttempt, childArchitect, 1, f1, f2, apitest.GraphTester("check-f1", "f1"), checkF2), http.StatusOK)
 	selected := func(rig testserver.TaskWorkflowRig) string {
 		t.Helper()
 		state := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan of "+rig.Issue.Key,
@@ -1163,10 +1168,10 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 		response   *httptest.ResponseRecorder
 	}{
 		{"the child's architect changes task h of the parent's plan", refusal + ", so this version cannot change or remove task h of " + parent.Issue.Key,
-			relay(parent, parentAttempt, childArchitect, 2, f, g, changedH, parentCheck)},
-		{"the parent's architect removes task f1 of the child's plan", refusal + ", so this version cannot change or remove task f1 of " + child.Issue.Key,
-			relay(child, childAttempt, parentArchitect, 2, f2, childCheck)},
-		{"the child's architect gives the parent's plan unchanged", refusal, relay(parent, parentAttempt, childArchitect, 2, f, g, h, parentCheck)},
+			relay(parent, parentAttempt, childArchitect, 2, parentTasks(changedH)...)},
+		{"the parent's architect removes task f1 and its checker from the child's plan", refusal + ", so this version cannot change or remove tasks f1, check-f1 of " + child.Issue.Key,
+			relay(child, childAttempt, parentArchitect, 2, f2, checkF2)},
+		{"the child's architect gives the parent's plan unchanged", refusal, relay(parent, parentAttempt, childArchitect, 2, parentTasks(h)...)},
 	} {
 		apitest.RequireRefused(t, tc.response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
 		if _, text := testserver.RefusalOf(t, tc.response); text != tc.want {
@@ -1176,8 +1181,9 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 	if selected(parent) != parentPlan || selected(child) != childPlan {
 		t.Fatal("a refused version replaced a selected plan")
 	}
-	apitest.WantStatus(t, "the parent's own architect changes task h", relay(parent, parentAttempt, parentArchitect, 2, f, g, changedH, parentCheck), http.StatusOK)
-	apitest.WantStatus(t, "the child's own architect removes task f1", relay(child, childAttempt, childArchitect, 2, f2, apitest.GraphTester("check", "f2")), http.StatusOK)
+	apitest.WantStatus(t, "the parent's own architect changes task h",
+		relay(parent, parentAttempt, parentArchitect, 2, parentTasks(changedH)...), http.StatusOK)
+	apitest.WantStatus(t, "the child's own architect removes task f1", relay(child, childAttempt, childArchitect, 2, f2, checkF2), http.StatusOK)
 	if selected(parent) == parentPlan || selected(child) == childPlan {
 		t.Fatal("the own architects' versions were not selected")
 	}

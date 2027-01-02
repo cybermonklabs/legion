@@ -4237,7 +4237,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
 			Ready: !legacyProduction && slot.Ready && !bound, Cancelled: slot.Cancelled,
-			LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt] &&
+			LaunchReady: (slot.LaunchReady || needsJoinedCheckRetirement(attempt)) && !bound && !waitingAttempts[slot.Attempt] &&
 				(!legacyProduction || continuing && (!closed || local.verifiedClose)),
 			Releasing:          slot.ClosedAt != nil || slot.ReleaseRequired,
 			ContinueAfterClose: legacyProduction && continuing,

@@ -899,12 +899,20 @@ func (w *TaskWorkflow) JoinedProofTask(task PlanTask) bool {
 
 // reportLaunch returns the launch that made the attempt's report in repo, or nil.
 func reportLaunch(attempt *TaskAttempt, repo string) *AttemptLaunch {
+	launch := receiptLaunch(attempt)
+	if launch != nil && strings.EqualFold(launch.Placement.Repository, repo) {
+		return launch
+	}
+	return nil
+}
+
+func receiptLaunch(attempt *TaskAttempt) *AttemptLaunch {
 	if attempt == nil || attempt.Report == nil {
 		return nil
 	}
 	i := slices.IndexFunc(attempt.Launches, func(launch AttemptLaunch) bool {
 		return uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session &&
-			launch.Placement != nil && strings.EqualFold(launch.Placement.Repository, repo)
+			launch.Placement != nil
 	})
 	if i < 0 {
 		return nil

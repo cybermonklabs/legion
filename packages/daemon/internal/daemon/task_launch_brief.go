@@ -85,6 +85,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
+		if joining, ok := taskAttemptOf(snapshot, attempt.JoinedInputAttempt); ok && joining.Report != nil && joining.Report.Commit == p.Revision {
+			text.WriteString(" Check this joined revision even if your existing workspace is at another commit. Keep its local work and report the revision you actually checked.")
+		}
 	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
@@ -377,6 +380,13 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 			fmt.Fprintf(text, "\n\nFor this repeat review, run `%s review-read diff %s`.", shellprefix.LegionProgram, comparison.Previous)
 		} else {
 			text.WriteString("\n\nDo not pass a preceding revision to `" + shellprefix.LegionProgram + " review-read diff`; this launch has no proved incremental comparison.")
+		}
+		return
+	}
+	if r := confirmed.PrecedingReview; r != nil {
+		if r.Issue == snapshot.Issue && r.Run == attempt.ID && r.ID != "" && r.Launch != 0 && r.Session != "" &&
+			r.Status == report.Historical && commitid.Valid(r.Commit) && !commitid.Zero(r.Commit) {
+			writeTaskReviewReport(text, *r, r.Commit)
 		}
 		return
 	}

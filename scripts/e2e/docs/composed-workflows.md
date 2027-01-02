@@ -60,6 +60,7 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
+One review needs the join, attests both original input attempts at their recorded revisions, and launches at the joined head.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
 A second child works on beside it, and the case fails if an architect of the tree is sent a notice that asks nothing of it.
 It writes the count of the messages to each architect, by kind, to `nested-join-architect-messages.json` in the evidence directory.
