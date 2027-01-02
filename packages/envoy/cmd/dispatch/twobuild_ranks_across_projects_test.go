@@ -188,8 +188,8 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds, beside ...*dispatchPr
 
 func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
 	beside := builds.startNamed(t, false, currentApplication)
 	failOnDeadlockLogged(t, builds, beside)
 	current := builds.startNamed(t, false, currentApplication)
