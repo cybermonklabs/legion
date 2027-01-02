@@ -93,7 +93,8 @@
     "consumer-drill",
     "capture-read",
     "session-move",
-    "session-watch"
+    "session-watch",
+    "cutover-operator"
   ],
   "services": [
     {
@@ -1129,6 +1130,16 @@
     },
     {
       "pattern": "notifications.envoy.kept.cursor.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.delivery-permit.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.delivery-duplicate.>",
       "writer_accounts": ["CLIENTS"],
       "capture_account": ""
     },

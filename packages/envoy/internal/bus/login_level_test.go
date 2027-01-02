@@ -25,6 +25,7 @@ func TestLoginLevelRecordListenerCapture(t *testing.T) {
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>",
 		"notifications.envoy.kept.for.*.role.>", "notifications.envoy.kept.cursor.>", "notifications.envoy.kept.for.*.cursor.>", "notifications.envoy.kept.unseen", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
 		"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
+		"notifications.envoy.kept.delivery-permit.*", "notifications.envoy.kept.delivery-duplicate.*",
 		"notifications.legion.wake", "notifications.legion.*.wake",
 		"private.*.notifications.legion.wake",
 		"notifications.legion.*.input.v1.>", "notifications.envoy.github_rate.>",
