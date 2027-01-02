@@ -178,6 +178,46 @@ func TestAPostThatBecomesAQuestionWaitsInTheAskedPersonsInboxAsOneRowAndWakesNob
 }
 
 // If this test fails because it is brittle, delete it.
+func TestAQuestionThatBecomesAPostLeavesTheAskedPersonsInboxAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	const words = "Which run keeps the order of the writes?"
+	question := "dispatch://" + rig.issue + "/ask/" + rig.item("ask", "/api/v2/issues/"+rig.issue+"/asks",
+		map[string]any{"question": words, "under": "dispatch://" + rig.issue, "asked_of": "bob"}, "alice")
+	if _, body := rig.inboxOf("bob"); !strings.Contains(body, addressedNode(question).ID) {
+		t.Fatalf("bob's Inbox does not hold the question %s before the change: %s", question, body)
+	}
+	since := rig.lastEvent()
+
+	post := rig.changedTo("alice makes her question to bob a post", "alice", question, graphstore.KindComment)
+
+	created, ended := false, false
+	for _, event := range rig.eventsSince(since) {
+		if event.notify {
+			t.Errorf("the change of kind appended %s %d with notify, want every event of it to wake nobody", event.kind, event.id)
+		}
+		if strings.HasPrefix(event.kind, "comment.") || strings.HasPrefix(event.kind, "ask.") {
+			if !event.quiet {
+				t.Errorf("the change of kind appended %s %d without quiet", event.kind, event.id)
+			}
+		}
+		created = created || event.kind == "comment.created" && event.item == addressedNode(post).ID
+		ended = ended || strings.HasPrefix(event.kind, "ask.") && event.item == addressedNode(question).ID
+	}
+	if !created || !ended {
+		t.Fatalf("the change of kind appended no comment.created of %s or no ask event of %s", post, question)
+	}
+	if _, body := rig.inboxOf("bob"); strings.Contains(body, addressedNode(question).ID) {
+		t.Errorf("bob's Inbox still holds the question %s after it became a post: %s", question, body)
+	}
+	rig.wantMoved("after the question became a post", question, post)
+	if rows := rig.treeRowsHolding("alice", words); len(rows) != 1 || rows[0] != post {
+		t.Errorf("the conversation holds the words in %v, want in the one row %s", rows, post)
+	}
+	apitest.RequireTheCensusAgreesOver(t, rig.database, "after a question became a post")
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAReplyEveryReaderSeesKeepsAPostsKindAndAHiddenReplyStaysUnderTheOldPost(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
