@@ -229,6 +229,9 @@ func (m *Mail) take(d *delivery, data []byte) {
 
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key = d.envelope.DedupeKey
+	if role, ok := strings.CutPrefix(d.topic, contracts.RoleTopicPrefix); ok {
+		message.Role = role
+	}
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)

@@ -101,6 +101,20 @@ func agentSent(id, text string) listenerwire.Envelope {
 	}
 }
 
+func TestAMessageToARoleNamesIt(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	toRole := agentSent("m2", "for the role")
+	toRole.Topic = "notifications.role.lead"
+	i.Receive(frame(t, 1, agentSent("m1", "for the session")))
+	i.Receive(frame(t, 2, toRole))
+	i.waitPut("m1", "m2")
+	i.read(func() {
+		require.Empty(t, i.put[0].Role)
+		require.Equal(t, "lead", i.put[1].Role)
+	})
+}
+
 func TestAMessageKeepsTheKeyOfItsSender(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)

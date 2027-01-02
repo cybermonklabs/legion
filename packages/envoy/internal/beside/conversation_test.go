@@ -916,6 +916,45 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	r.wantSettled("m1")
 }
 
+func TestARefusedMessageOfARoleHoldsBackTheLaterOnesOfThatRole(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.refuses["lead-1"] = true
+	r := join(t, h)
+	for _, m := range []Message{{ID: "lead-1", Role: "lead"}, {ID: "lead-2", Role: "lead"}, {ID: "review-1", Role: "reviewer"}, {ID: "own-1"}, {ID: "lead-3", Role: "lead"}} {
+		m.Blocks = textBlocks("text of " + m.ID)
+		r.Put(m, func(string) {})
+	}
+	testwait.Eventually(t, "the launcher to refuse the first message twice", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.entry("lead-1").refused == 2
+	})
+	h.waitFor("review-1", "own-1")
+	h.mu.Lock()
+	delete(h.refuses, "lead-1")
+	h.mu.Unlock()
+	h.waitFor("review-1", "own-1", "lead-1", "lead-2", "lead-3")
+}
+
+func TestAMessageThatIsRefusedAgainAndAgainDoesNotStopItsRole(t *testing.T) {
+	t.Parallel()
+	c := NewConversation(nil, nil)
+	for _, id := range []string{"first", "second"} {
+		c.Put(Message{ID: id, Role: "lead"}, func(string) {})
+	}
+	for range refusalsInOrder {
+		e, _, _ := c.next()
+		require.Equal(t, "first", e.ID)
+		e.state = sending
+		c.answered(t.Context(), e, acp.NewInternalError(nil), c.at)
+		e.after = time.Now()
+	}
+	c.entry("first").after = time.Now().Add(time.Minute)
+	e, _, _ := c.next()
+	require.Equal(t, "second", e.ID)
+}
+
 func TestAMessageThatIsForgottenJustBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 	c := NewConversation(nil, nil)
