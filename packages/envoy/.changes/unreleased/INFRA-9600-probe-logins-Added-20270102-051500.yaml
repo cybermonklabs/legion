@@ -2,7 +2,7 @@ kind: Added
 body: |-
   `envoy-probe` can sign in anew every 30 seconds at each NATS server that its settings name, as a
   session and as a service, and closes each connection at once. So a server that admits nobody any
-  more shows within about a minute, while the programs that are signed in already would notice it
+  more shows within about 80 seconds, while the programs that are signed in already would notice it
   only when their own logins end, after up to ten minutes. `ENVOY_PROBE_LOGIN_NATS_URLS` names
   today's servers, `ENVOY_PROBE_NATIVE_LOGIN_NATS_URLS` the new ones of the native path, and
   `ENVOY_PROBE_SERVICE_TOKEN_FILE` the service's token. Without them nothing changes.
