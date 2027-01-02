@@ -6,6 +6,8 @@ import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { keptEntries } from "./kept-text";
+import type { LostWordsWatch } from "./lost-words";
+import type { WordContext } from "./lost-words-store";
 import { addsParking, documentClients, ofAnotherHistory, scratchOf } from "./parking";
 import {
   keepInMemory,
@@ -76,6 +78,7 @@ export interface PendingSync {
   synced(): Promise<void>;
   saved(): Promise<SaveOutcome>;
   unconfirmed(): { at: number; update: Uint8Array }[];
+  unanswered(): Uint8Array[];
   awaitsAnswer(): boolean;
   mayCollect(): boolean;
   refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
@@ -118,6 +121,7 @@ export interface PendingSyncOptions {
   store: Promise<PendingEdits | undefined>;
   deleteCount?: number;
   writer?: RowWriter;
+  lostWords?: LostWordsWatch;
 }
 
 const RECOVERY = Symbol("recovery row");
@@ -457,6 +461,7 @@ export function startPendingSync({
   store,
   deleteCount,
   writer = { document: undefined, login: undefined },
+  lostWords,
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   let readOnly = false;
@@ -546,7 +551,11 @@ export function startPendingSync({
     return reporting;
   };
 
-  const record = (update: Uint8Array, ordinal: number): RecordedUpdate => {
+  const record = (
+    update: Uint8Array,
+    ordinal: number,
+    context?: WordContext
+  ): RecordedUpdate => {
     const entry: RecordedUpdate = {
       at: Date.now(),
       durable: undefined,
@@ -561,7 +570,7 @@ export function startPendingSync({
     writesOut += 1;
     entry.written = ready
       .then((edits) => {
-        const row = edits.record(update);
+        const row = edits.record(update, entry.at, context);
         entry.seq = row.seq;
         persistedSeqByOrdinal.set(entry.ordinal, row.seq);
         return row.written;
@@ -661,7 +670,7 @@ export function startPendingSync({
         }
         derived = [];
         nextOrdinal += 1;
-        record(update, nextOrdinal);
+        record(update, nextOrdinal, lostWords?.contextOf(transaction));
     }
   };
   doc.on("update", onUpdate);
@@ -916,6 +925,9 @@ export function startPendingSync({
           send(row.update);
           applied += 1;
         }
+        lostWords?.rowsRestored(
+          restored.filter((row) => row.kind !== "recovery" && !parked.includes(row))
+        );
       } finally {
         restoring = false;
       }
@@ -1153,6 +1165,12 @@ export function startPendingSync({
     unconfirmed() {
       const first = recorded.findIndex((entry) => entry.durable !== true);
       return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
+    },
+    unanswered() {
+      return [
+        ...restoredRows.map((row) => row.sent),
+        ...recorded.map((entry) => entry.update),
+      ];
     },
     awaitsAnswer() {
       return !readOnly && holdsUnanswered();

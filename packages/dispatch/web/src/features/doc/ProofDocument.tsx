@@ -152,6 +152,7 @@ import {
   markPlacements,
   selectionBarKindFor,
 } from "./marks";
+import { LostWords } from "./LostWords";
 import { NameVersionDialog } from "./NameVersionDialog";
 import { createPendingWaiter } from "./pending-waiter";
 import { refocusWhenSettled } from "./refocus-when-settled";
@@ -1498,6 +1499,15 @@ export function ProofDocument({
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
+      <LostWords
+        artifactId={artifact.id}
+        login={user.login}
+        putBack={
+          page && !isClosed && !schemaReadOnly && editorHandle !== undefined
+            ? (words) => editorHandle.putBackWords(words)
+            : undefined
+        }
+      />
       <HeldKeysLine held={heldKeys} text={textIs} />
       {removedAdmission === undefined ? null : (
         <div className="space-y-3" data-testid="removed-document">

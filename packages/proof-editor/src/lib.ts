@@ -149,6 +149,7 @@ import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-host
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import type { LostWords, PutBack } from "./lost-words-store";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
@@ -175,6 +176,7 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { putBackWords } from "./put-back";
 import { quotePosition } from "./quote-anchor";
 import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -395,6 +397,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  putBackWords(words: Pick<LostWords, "place" | "text">): PutBack | undefined;
   quoteSourceSnapshot(): string | undefined;
   returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
@@ -946,6 +949,7 @@ async function theConstruction(
     insertPendingPicture(place, picture) {
       return alive && insertPendingPicture(view, place, picture);
     },
+    putBackWords: (words) => (alive ? putBackWords(view, words) : undefined),
     blockIdAtSelection(): string | null {
       const $head = view.state.selection.$head;
       for (let depth = $head.depth; depth > 0; depth -= 1) {
