@@ -1348,6 +1348,35 @@ type ciRow struct {
 	passed       bool
 }
 
+func TestAnEarlierPullLifetimeCannotGiveUpTheSameCommit(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	head := unreadHead{repo: gitHubRepository, number: 7}
+	read := func() {
+		t.Helper()
+		if err := h.pool.QueryRow(h.ctx, `select head_sha, ci_head_version from pull_request_heads where repo = $1 and number = $2`,
+			head.repo, head.number).Scan(&head.sha, &head.headVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	previous := head
+	h.exec(`update pull_request_heads set ci_head_version = coalesce(ci_head_version, 0) + 1 where repo = $1 and number = $2`, head.repo, head.number)
+	read()
+	if head.sha == "" || previous.sha != head.sha || !head.headVersion.Valid || head.headVersion == previous.headVersion {
+		t.Fatalf("fixture did not advance the version while holding the commit: before %+v, after %+v", previous, head)
+	}
+	applied := h.reconciler.stampGivenUp(h.ctx, previous)
+	if read := h.ciRow(head.repo, int64(head.number)); applied || read.gaveUp != "" || read.read != "" {
+		t.Errorf("old version stamped CI on the same commit: applied=%t row=%+v", applied, read)
+	}
+	applied = h.reconciler.stampGivenUp(h.ctx, head)
+	if read := h.ciRow(head.repo, int64(head.number)); !applied || read.gaveUp != head.sha || read.read != head.sha {
+		t.Errorf("current version did not stamp its CI refusal: applied=%t row=%+v", applied, read)
+	}
+}
+
 func (h *harness) ciRow(repository string, number int64) ciRow {
 	h.t.Helper()
 	var row ciRow

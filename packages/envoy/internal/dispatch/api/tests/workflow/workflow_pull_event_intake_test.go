@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,14 +45,247 @@ func TestSignedPullIntakeWithoutGitHub(t *testing.T) {
 		rig := testserver.NewTaskWorkflowRig(t)
 		observe := startSignedPullIntake(t, rig)
 		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-		observe(apitest.SettlementRepo, number, repositoryID, pullID, at, "opened", "Dispatch: "+rig.Issue.Key)
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
-		observe(apitest.SettlementRepo, number, repositoryID, pullID, at.Add(time.Second), "closed", "Dispatch: "+rig.Issue.Key)
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
-		observe(apitest.SettlementRepo, number, repositoryID+1, pullID+1, at.Add(2*time.Second), "opened", "A new project under the same repository name.")
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID+1, pullID+1, "open", "", true, false)
-		observe(apitest.SettlementRepo, number, repositoryID, pullID, at.Add(time.Second), "closed", "Dispatch: "+rig.Issue.Key)
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID+1, pullID+1, "open", "", true, false)
+		observe(number, repositoryID, pullID, at, "opened", "Dispatch: "+rig.Issue.Key)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+		observe(number, repositoryID, pullID, at.Add(time.Second), "closed", "Dispatch: "+rig.Issue.Key)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
+		const countDelivery = `select count(*) from delivery_pull_requests where repo = $1 and number = $2 and issue_key = $3`
+		apitest.SeedExec(t, rig.Database, "store the old pull's delivery record", `
+			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+			values ($1, $2, 'The old pull', $3, 'example-author', $4, $5, $6)`,
+			apitest.SettlementRepo, number, fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SettlementRepo, number), at, at.Add(time.Second), rig.Issue.Key)
+		if got := apitest.CountRows(t, rig.Database, countDelivery, apitest.SettlementRepo, number, rig.Issue.Key); got != 1 {
+			t.Fatalf("the old merge has %d delivery records before the refused reopen, want 1", got)
+		}
+		observe(number, repositoryID+1, 0, at.Add(2*time.Second), "reopened", "A new project under the same repository name.")
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
+		if got := apitest.CountRows(t, rig.Database, countDelivery, apitest.SettlementRepo, number, rig.Issue.Key); got != 1 {
+			t.Fatalf("the refused signed reopen changed the old merge's delivery records to %d, want 1", got)
+		}
+
+		replacement := "A new project under the same repository name."
+		observe(number, repositoryID+1, pullID+1, at.Add(time.Second), "opened", replacement)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
+		observe(number, repositoryID+1, pullID+1, at.Add(2*time.Second), "opened", replacement, "updated_at")
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "merged", rig.Issue.Key, true, false)
+		observe(number, repositoryID+1, pullID+1, at.Add(2*time.Second), "edited", replacement)
+		checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "open", "", true, false)
+		observe(number, repositoryID, pullID, at.Add(time.Second), "closed", "Dispatch: "+rig.Issue.Key)
+		checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "open", "", true, false)
+	})
+
+	t.Run("a signed merge starts a replacement without the opening", func(t *testing.T) {
+		t.Parallel()
+		mergeFirst := func(t *testing.T, previousRepositoryID, previousPullID int64, omitPreviousMergeTime bool) {
+			t.Helper()
+			const repo = apitest.SettlementRepo
+			rig := testserver.NewTaskWorkflowRig(t)
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			previousMergedAt := at.Add(-time.Second)
+			newMerge := strings.Repeat("a", 40)
+			refusedMerge := strings.Repeat("b", 40)
+			incomingMerge := newMerge
+			incomingMergeAt := at.Add(time.Second)
+			omitIncomingMergeTime := false
+			observe := startSignedPullIntake(t, rig, func(event map[string]any) {
+				pull := event["pull_request"].(map[string]any)
+				if pull["id"] == pullID+1 {
+					pull["merge_commit_sha"] = incomingMerge
+					if omitIncomingMergeTime {
+						delete(pull, "merged_at")
+					} else {
+						pull["merged_at"] = incomingMergeAt.Format(time.RFC3339)
+					}
+					delete(pull, "user")
+				} else if _, dated := pull["merged_at"]; dated {
+					pull["merged_at"] = previousMergedAt.Format(time.RFC3339)
+				}
+			})
+			oldBody := "Dispatch: " + rig.Issue.Key
+			observe(number, repositoryID, pullID, at.Add(-2*time.Second), "opened", oldBody)
+			apitest.SeedExec(t, rig.Database, "store an earlier head of the original pull", `
+			insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+				repo, number, signedPullBase, at.Add(-time.Second))
+			var oldOmissions []string
+			if omitPreviousMergeTime {
+				oldOmissions = []string{"merged_at"}
+			}
+			observe(number, previousRepositoryID, previousPullID, at, "closed", oldBody, oldOmissions...)
+			checkOldMerge := func() {
+				t.Helper()
+				checkSignedPullHead(t, rig, number, previousRepositoryID, previousPullID, "merged", rig.Issue.Key, true, false)
+				checkSignedPullIdentityAt(t, rig, number, previousRepositoryID, previousPullID, at)
+				var oldMerge, oldAuthor string
+				var oldMergedAt *time.Time
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select merge_commit_sha, merged_at, coalesce(pull_request_author, '')
+				from pull_request_heads where repo = $1 and number = $2`, repo, number).
+					Scan(&oldMerge, &oldMergedAt, &oldAuthor); err != nil {
+					t.Fatal(err)
+				}
+				if oldMerge != apitest.TaskWorkflowHead || oldAuthor != "example-author" ||
+					omitPreviousMergeTime && oldMergedAt != nil ||
+					!omitPreviousMergeTime && (oldMergedAt == nil || !oldMergedAt.Equal(previousMergedAt)) {
+					t.Fatalf("original pull has merge %s at %v by %q, want %s at %s (merge time omitted: %t) by example-author",
+						oldMerge, oldMergedAt, oldAuthor, apitest.TaskWorkflowHead, previousMergedAt, omitPreviousMergeTime)
+				}
+			}
+			checkOldMerge()
+			const originalCIVersion = 7
+			checkCI := func(version int64, staleStamp bool) {
+				t.Helper()
+				var gotVersion int64
+				var stamp, gaveUp *string
+				var readVersion *int64
+				if err := rig.Database.Pool.QueryRow(t.Context(), `
+					select ci_head_version, ci_read_sha, ci_read_version, ci_gave_up_sha
+					from pull_request_heads where repo = $1 and number = $2`, repo, number).
+					Scan(&gotVersion, &stamp, &readVersion, &gaveUp); err != nil {
+					t.Fatal(err)
+				}
+				if gotVersion != version {
+					t.Errorf("same-head pull has CI version %d, want %d", gotVersion, version)
+				}
+				if staleStamp {
+					if stamp == nil || *stamp != apitest.TaskWorkflowHead || readVersion == nil || *readVersion != version ||
+						gaveUp == nil || *gaveUp != apitest.TaskWorkflowHead {
+						t.Fatalf("the original pull lacks its CI read and give-up stamps for the shared head")
+					}
+				} else if stamp != nil || readVersion != nil || gaveUp != nil {
+					t.Errorf("the replacement retained a CI read or give-up stamp from the original pull")
+				}
+			}
+			if previousPullID > 0 {
+				apitest.SeedExec(t, rig.Database, "record the original pull's CI read and give-up stamps", `
+					update pull_request_heads set ci_head_version = $3, ci_read_version = $3,
+						ci_read_sha = head_sha, ci_gave_up_sha = head_sha where repo = $1 and number = $2`,
+					repo, number, int64(originalCIVersion))
+				checkCI(originalCIVersion, true)
+			}
+			apitest.SeedExec(t, rig.Database, "store the original pull's delivery record", `
+			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, merge_commit_sha, issue_key)
+			values ($1, $2, 'The original pull', $3, 'old-author', $4, $4, $5, $6)`,
+				repo, number, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), at, apitest.TaskWorkflowHead, rig.Issue.Key)
+			const countDeliveries = `select count(*) from delivery_pull_requests where repo = $1 and number = $2`
+			const countFormerHeads = `select count(*) from pull_request_former_heads where repo = $1 and number = $2`
+			const branchProof = `select count(*) from branch_commits where repo = $1 and branch = 'main' and sha = $2 and on_branch`
+			if deliveries, former, ancestry := apitest.CountRows(t, rig.Database, countDeliveries, repo, number),
+				apitest.CountRows(t, rig.Database, countFormerHeads, repo, number),
+				apitest.CountRows(t, rig.Database, branchProof, repo, apitest.TaskWorkflowHead); deliveries != 1 || former != 1 || ancestry != 1 {
+				t.Fatalf("original pull fixture has %d deliveries, %d former heads and %d branch proofs, want one each", deliveries, former, ancestry)
+			}
+			if omitPreviousMergeTime {
+				incomingMerge = refusedMerge
+				for _, tc := range []struct {
+					offset time.Duration
+					omit   bool
+				}{
+					{omit: true},
+					{offset: -time.Second},
+					{offset: 0},
+				} {
+					incomingMergeAt, omitIncomingMergeTime = at.Add(tc.offset), tc.omit
+					t.Logf("require refusal with merge time offset %s from the old event (omitted: %t)", tc.offset, tc.omit)
+					observe(number, repositoryID+1, pullID+1, at.Add(2*time.Second), "closed", "Another repository's pull.")
+					checkOldMerge()
+					if deliveries, former := apitest.CountRows(t, rig.Database, countDeliveries, repo, number),
+						apitest.CountRows(t, rig.Database, countFormerHeads, repo, number); deliveries != 1 || former != 1 {
+						t.Fatalf("refused replacement left %d deliveries and %d former heads, want one each", deliveries, former)
+					}
+				}
+				if got := apitest.CountRows(t, rig.Database, branchProof, repo, refusedMerge); got != 1 {
+					t.Errorf("the refused replacement recorded %d branch proofs, want 1 independently of pull identity", got)
+				}
+				if got := apitest.CountRows(t, rig.Database, branchProof, repo, newMerge); got != 0 {
+					t.Fatalf("the later merge already has %d branch proofs before its delivery, want 0", got)
+				}
+			}
+			newEventAt := at.Add(time.Second)
+			mergedAt := at
+			if omitPreviousMergeTime {
+				mergedAt = newEventAt
+			}
+			incomingMerge, incomingMergeAt, omitIncomingMergeTime = newMerge, mergedAt, false
+			observe(number, repositoryID+1, pullID+1, newEventAt, "closed", "Another repository's pull.")
+			observe(number, previousRepositoryID, previousPullID, at, "closed", oldBody, oldOmissions...)
+			for _, sha := range []string{apitest.TaskWorkflowHead, newMerge} {
+				got := apitest.CountRows(t, rig.Database, branchProof, repo, sha)
+				t.Logf("merge %s has %d branch ancestry records", sha, got)
+				if got != 1 {
+					t.Errorf("ancestry for merge %s has %d branch proofs, want 1", sha, got)
+				}
+			}
+			checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "merged", "", true, false)
+			checkSignedPullIdentityAt(t, rig, number, repositoryID+1, pullID+1, newEventAt)
+			if previousPullID > 0 {
+				checkCI(originalCIVersion+1, false)
+			}
+			var gotMerge, gotAuthor string
+			var gotMergedAt time.Time
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select merge_commit_sha, merged_at, coalesce(pull_request_author, '')
+			from pull_request_heads where repo = $1 and number = $2`, repo, number).
+				Scan(&gotMerge, &gotMergedAt, &gotAuthor); err != nil {
+				t.Fatal(err)
+			}
+			if gotMerge != newMerge || !gotMergedAt.Equal(mergedAt) || gotAuthor != "" {
+				t.Errorf("replacement observed %s at %s by %q, want new merge %s at %s without old author", gotMerge, gotMergedAt, gotAuthor, newMerge, mergedAt)
+			}
+			if got := apitest.CountRows(t, rig.Database, countDeliveries, repo, number); got != 0 {
+				t.Errorf("merge-first replacement retained %d old delivery records, want 0", got)
+			}
+			if got := apitest.CountRows(t, rig.Database, countFormerHeads, repo, number); got != 0 {
+				t.Errorf("merge-first replacement retained %d old former heads, want 0", got)
+			}
+		}
+		t.Run("identified previous merge", func(t *testing.T) {
+			mergeFirst(t, repositoryID, pullID, false)
+		})
+		t.Run("unidentified previous merge", func(t *testing.T) {
+			mergeFirst(t, 0, 0, false)
+		})
+		t.Run("unidentified previous merge without a merge time", func(t *testing.T) {
+			mergeFirst(t, 0, 0, true)
+		})
+	})
+
+	t.Run("a replacement cannot inherit an unidentified merge's credit", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"project without repository ID", "incomplete signed body"} {
+			t.Run(name, func(t *testing.T) {
+				rig := testserver.NewTaskWorkflowRig(t)
+				observe := startSignedPullIntake(t, rig)
+				at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+				oldBody := "Dispatch: " + rig.Issue.Key
+				observe(number, repositoryID, pullID, at.Add(-time.Second), "opened", oldBody)
+				observe(number, 0, 0, at, "closed", oldBody)
+				checkSignedPullHead(t, rig, number, 0, 0, "merged", rig.Issue.Key, true, false)
+				body, complete := "Another repository's pull.", true
+				if name == "project without repository ID" {
+					project := core.LegionProjectOfForTest(rig.Issue.Key)
+					const recordedID = `select count(*) from project_repository_ids where project = $1 and repo = $2 and repository_id is not null`
+					if got := apitest.CountRows(t, rig.Database, recordedID, project, apitest.SettlementRepo); got != 1 {
+						t.Fatalf("project has %d recorded IDs before removal, want 1", got)
+					}
+					apitest.SeedExec(t, rig.Database, "remove the earlier repository observation",
+						`delete from project_repository_ids where project = $1 and repo = $2`, project, apitest.SettlementRepo)
+				} else {
+					var text strings.Builder
+					for i := range 5000 {
+						fmt.Fprintf(&text, " EXAMPLE-%d", 10000+i)
+					}
+					body, complete = text.String(), false
+				}
+				observe(number, repositoryID+1, pullID+1, at.Add(time.Second), "opened", body)
+				checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "open", "", complete, !complete)
+				var source string
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select attribution_source from pull_request_heads where repo = $1 and number = $2`,
+					apitest.SettlementRepo, number).Scan(&source); err != nil {
+					t.Fatal(err)
+				}
+				if source != "none" {
+					t.Fatalf("replacement without its own attribution has source %q, want none", source)
+				}
+			})
+		}
 	})
 
 	t.Run("a signed edit supplies attribution previously owed", func(t *testing.T) {
@@ -57,16 +293,735 @@ func TestSignedPullIntakeWithoutGitHub(t *testing.T) {
 		rig := testserver.NewTaskWorkflowRig(t)
 		observe := startSignedPullIntake(t, rig)
 		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-		observe(apitest.SettlementRepo, number, repositoryID, pullID, at, "opened", "This change addresses "+rig.Issue.Key+".")
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID, pullID, "open", "", false, true)
-		observe(apitest.SettlementRepo, number, repositoryID, pullID, at.Add(time.Second), "edited", "Dispatch: "+rig.Issue.Key)
-		checkSignedPullHead(t, rig, apitest.SettlementRepo, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+		observe(number, repositoryID, pullID, at, "opened", "This change addresses "+rig.Issue.Key+".")
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", "", false, true)
+		observe(number, repositoryID, pullID, at.Add(time.Second), "edited", "Dispatch: "+rig.Issue.Key)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 	})
+
+	t.Run("a signed edit without a pull ID keeps the identity in the same repository", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewTaskWorkflowRig(t)
+		observe := startSignedPullIntake(t, rig)
+		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+		body := "Dispatch: " + rig.Issue.Key
+		observe(number, repositoryID, pullID, at, "opened", body)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+		observe(number, repositoryID, 0, at.Add(time.Second), "edited", "Updated description.\n\n"+body)
+		checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+		checkSignedPullIdentityAt(t, rig, number, repositoryID, pullID, at.Add(time.Second))
+	})
+
+	t.Run("a partial signed edit needs a matching repository ID", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name         string
+			repositoryID int64
+		}{
+			{name: "conflicting", repositoryID: repositoryID + 1},
+			{name: "absent"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rig := testserver.NewTaskWorkflowRig(t)
+				observe := startSignedPullIntake(t, rig)
+				at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+				observe(number, repositoryID, pullID, at, "opened", "Dispatch: "+rig.Issue.Key)
+				checkSignedPullIdentityAt(t, rig, number, repositoryID, pullID, at)
+				editAt := at.Add(time.Second)
+				observe(number, tc.repositoryID, 0, editAt, "edited", "Updated description.")
+				if tc.repositoryID > 0 {
+					checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+					checkSignedPullIdentityAt(t, rig, number, repositoryID, pullID, at)
+				} else {
+					checkSignedPullIdentityAt(t, rig, number, 0, 0, editAt)
+				}
+			})
+		}
+	})
+
+	t.Run("a new signed opening supersedes an unidentified merge", func(t *testing.T) {
+		t.Parallel()
+		rig := testserver.NewTaskWorkflowRig(t)
+		observe := startSignedPullIntake(t, rig)
+		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+		oldBody := "Dispatch: " + rig.Issue.Key
+		observe(number, repositoryID, pullID, at.Add(-2*time.Second), "opened", oldBody)
+		apitest.SeedExec(t, rig.Database, "store the prior pull's former head", `
+			insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+			apitest.SettlementRepo, number, signedPullBase, at.Add(-time.Second))
+		observe(number, 0, 0, at, "closed", oldBody)
+		const readMerge = `select state, coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
+			coalesce(merge_commit_sha, ''), merged_at is not null, coalesce(issue_key, ''), closed_at
+			from pull_request_heads where repo = $1 and number = $2`
+		var state, merge, issue string
+		var repoID, id int64
+		var hasMergeTime bool
+		var closedAt time.Time
+		read := func() {
+			t.Helper()
+			if err := rig.Database.Pool.QueryRow(t.Context(), readMerge, apitest.SettlementRepo, number).
+				Scan(&state, &repoID, &id, &merge, &hasMergeTime, &issue, &closedAt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read()
+		if state != "merged" || repoID != 0 || id != 0 || merge != apitest.TaskWorkflowHead || !hasMergeTime || issue != rig.Issue.Key {
+			t.Fatalf("old observation = %s/%d/%d/%s/%t/%s, want the unidentified merge at %s credited to %s",
+				state, repoID, id, merge, hasMergeTime, issue, apitest.TaskWorkflowHead, rig.Issue.Key)
+		}
+		apitest.SeedExec(t, rig.Database, "store the previous pull's delivery record", `
+			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+			values ($1, $2, 'The old pull', $3, 'example-author', $4, $4, $5)`,
+			apitest.SettlementRepo, number, fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SettlementRepo, number), at, rig.Issue.Key)
+		const countDeliveries = `select count(*) from delivery_pull_requests where repo = $1 and number = $2`
+		const countFormerHeads = `select count(*) from pull_request_former_heads where repo = $1 and number = $2`
+		if got := apitest.CountRows(t, rig.Database, countFormerHeads, apitest.SettlementRepo, number); got != 1 {
+			t.Fatalf("the old pull has %d former heads before replacement, want 1", got)
+		}
+		if got := apitest.CountRows(t, rig.Database, countDeliveries, apitest.SettlementRepo, number); got != 1 {
+			t.Fatalf("the old pull has %d delivery records before replacement, want 1", got)
+		}
+		observe(number, repositoryID+1, pullID+1, at.Add(time.Second), "opened", "A new project under the same repository name.")
+		observe(number, 0, 0, at, "closed", oldBody)
+		observe(number, 0, 0, at, "closed", oldBody, "updated_at")
+		observe(number, 0, 0, at, "closed", oldBody, "updated_at", "merged_at")
+		read()
+		if state != "open" || repoID != repositoryID+1 || id != pullID+1 || merge != "" || hasMergeTime {
+			t.Fatalf("current observation = %s/%d/%d/%s/%t, want only the new opening (%d, %d) without the old merge",
+				state, repoID, id, merge, hasMergeTime, repositoryID+1, pullID+1)
+		}
+		if !closedAt.Equal(at) {
+			t.Fatalf("the rejected old merge advanced the close boundary to %s, want %s", closedAt, at)
+		}
+		checkSignedPullIdentityAt(t, rig, number, repositoryID+1, pullID+1, at.Add(time.Second))
+		checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "open", "", true, false)
+		if got := apitest.CountRows(t, rig.Database, countDeliveries, apitest.SettlementRepo, number); got != 0 {
+			t.Fatalf("the new pull still has %d delivery records from the previous lifetime, want 0", got)
+		}
+		if got := apitest.CountRows(t, rig.Database, countFormerHeads, apitest.SettlementRepo, number); got != 0 {
+			t.Fatalf("the new pull still has %d former heads from the previous lifetime, want 0", got)
+		}
+		observe(number, repositoryID+1, pullID+1, at.Add(2*time.Second), "closed", "The replacement merged.", "updated_at")
+		checkSignedPullHead(t, rig, number, repositoryID+1, pullID+1, "merged", "", true, false)
+	})
+}
+
+func TestSignedMergeWithLateDateSettlesItsDestination(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	rig := testserver.NewTaskWorkflowRig(t)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	merge := strings.Repeat("ab", 20)
+	observe := startSignedPullIntake(t, rig, func(event map[string]any) {
+		pull := event["pull_request"].(map[string]any)
+		base := pull["base"].(map[string]any)
+		switch event["action"] {
+		case "edited":
+			base["ref"] = "staging"
+			event["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+		case "closed":
+			base["ref"] = "staging"
+			pull["merge_commit_sha"] = merge
+			if _, dated := pull["merged_at"]; dated {
+				pull["merged_at"] = at.Format(time.RFC3339)
+			}
+		}
+	})
+	body := "Dispatch: " + rig.Issue.Key
+	observe(number, repositoryID, pullID, at, "opened", body)
+	observe(number, repositoryID, pullID, at, "edited", body)
+	observe(number, repositoryID, pullID, at, "closed", body, "merged_at")
+	checkMerge := func(wantBase string, wantUnordered bool, wantDate *time.Time) {
+		t.Helper()
+		var base, storedMerge string
+		var unordered bool
+		var mergedAt *time.Time
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select base_ref, merge_commit_sha, base_sha_unordered, merged_at
+			from pull_request_heads where repo = $1 and number = $2`, repo, number).
+			Scan(&base, &storedMerge, &unordered, &mergedAt); err != nil {
+			t.Fatal(err)
+		}
+		if base != wantBase || storedMerge != merge || unordered != wantUnordered ||
+			(wantDate == nil && mergedAt != nil) || (wantDate != nil && (mergedAt == nil || !mergedAt.Equal(*wantDate))) {
+			t.Fatalf("stored merge = %s %s unordered=%t at %v, want %s %s unordered=%t at %v",
+				base, storedMerge, unordered, mergedAt, wantBase, merge, wantUnordered, wantDate)
+		}
+	}
+	checkMerge("main", true, nil)
+	for range 2 {
+		observe(number, repositoryID, pullID, at.Add(time.Second), "closed", body)
+		checkMerge("staging", false, &at)
+	}
+}
+
+func TestSignedReplacementOfAnOpenPullStartsItsOwnLifetime(t *testing.T) {
+	t.Parallel()
+	const repo, number = apitest.SettlementRepo, apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	rig := testserver.NewTaskWorkflowRig(t)
+	send := startSignedPullEventSender(t, rig)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	body := "Dispatch: " + rig.Issue.Key
+	send(repo, number, repositoryID, pullID, at, "opened", body, func(event map[string]any) {
+		event["pull_request"].(map[string]any)["head"].(map[string]any)["sha"] = signedPullBase
+	})
+	send(repo, number, repositoryID, pullID, at.Add(time.Second), "synchronize", body, func(event map[string]any) {
+		event["before"] = signedPullBase
+	})
+	const countFormer = `select count(*) from pull_request_former_heads where repo = $1 and number = $2 and head_sha = $3`
+	formerHeads := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, rig.Database, countFormer, repo, number, signedPullBase)
+	}
+	if count := formerHeads(); count != 1 {
+		t.Fatalf("the original pull has %d signed former heads, want 1", count)
+	}
+	replacementAt := at.Add(2 * time.Second)
+	newBody := "A new repository under the same name."
+	send(repo, number, repositoryID+1, pullID+1, replacementAt, "opened", newBody, func(map[string]any) {})
+	checkSignedPullIdentityAt(t, rig, number, repositoryID+1, pullID+1, replacementAt)
+	if count := formerHeads(); count != 0 {
+		t.Fatalf("the replacement pull inherited %d signed former heads, want 0", count)
+	}
+	send(repo, number, repositoryID, pullID, at.Add(time.Second), "synchronize", body, func(event map[string]any) {
+		event["before"] = signedPullBase
+	})
+	checkSignedPullIdentityAt(t, rig, number, repositoryID+1, pullID+1, replacementAt)
+	if count := formerHeads(); count != 0 {
+		t.Fatalf("a replay restored %d former heads to the replacement pull, want 0", count)
+	}
+}
+
+func TestSignedSameTimestampMergeRequiresProtectedBase(t *testing.T) {
+	const repo, number, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	const sourceTask = "input"
+	merge := strings.Repeat("a", 40)
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	for _, tc := range []struct {
+		name, mergeBase                                  string
+		omitPullID, omitRepositoryID, advanceWithoutTime bool
+	}{
+		{name: "same_base_main", mergeBase: "main"},
+		{name: "retarget_at_same_timestamp", mergeBase: "staging"},
+		{name: "retarget_with_missing_merge_pull_id", mergeBase: "staging", omitPullID: true},
+		{name: "retarget_with_both_merge_ids_missing", mergeBase: "staging", omitPullID: true, omitRepositoryID: true},
+		{name: "retarget_with_undated_merge_update", mergeBase: "staging", omitPullID: true, omitRepositoryID: true, advanceWithoutTime: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			observe := startSignedPullIntake(t, rig, func(event map[string]any) {
+				pull := event["pull_request"].(map[string]any)
+				base := pull["base"].(map[string]any)
+				switch event["action"] {
+				case "edited":
+					base["ref"] = "staging"
+					event["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+				case "closed":
+					base["ref"] = tc.mergeBase
+					pull["merge_commit_sha"] = merge
+					if _, dated := pull["merged_at"]; dated {
+						pull["merged_at"] = at.Format(time.RFC3339)
+					}
+				}
+			})
+			apitest.WantStatus(t, "register the plan",
+				f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": sourceTask, "role": "implementer", "merges": true}},
+				}), http.StatusOK)
+			apitest.SeedExec(t, f.Database, "record the protected main branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, signedPullBase)
+
+			body := "Dispatch: " + f.Issue.Key
+			observe(number, repositoryID, pullID, at, "opened", body)
+			checkSignedPullHead(t, rig, number, repositoryID, pullID, "open", f.Issue.Key, true, false)
+			worker := f.Worker(t, "session-signed-retarget-input")
+			input := f.Take(t, sourceTask, f.Team)
+			receipt := f.ReportFor(t, input, f.Confirm(t, input, f.Team, worker), worker, report.Facts{
+				Summary: "Work published", Body: "{}", Commit: head,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
+			})
+
+			type observation struct {
+				state, head, merge, base, baseSHA      string
+				eventAt                                time.Time
+				mergedAt                               *time.Time
+				repositoryID, pullID                   int64
+				baseMatchesObservation, unordered, due bool
+			}
+			readPull := func() observation {
+				t.Helper()
+				var got observation
+				err := f.Database.Pool.QueryRow(t.Context(), `select state, head_sha, coalesce(merge_commit_sha, ''), base_ref,
+					coalesce(base_sha, ''), event_at, merged_at,
+					coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
+					coalesce(base_sha_head = head_sha and base_sha_ref = base_ref and base_sha_event_at = event_at, false),
+					base_sha_unordered, checked_at is null
+					from pull_request_heads where repo = $1 and number = $2`, repo, number).
+					Scan(&got.state, &got.head, &got.merge, &got.base, &got.baseSHA, &got.eventAt, &got.mergedAt,
+						&got.repositoryID, &got.pullID, &got.baseMatchesObservation, &got.unordered, &got.due)
+				if err != nil {
+					t.Fatalf("read signed pull observation: %v", err)
+				}
+				return got
+			}
+			mergeEventAt := at
+			checkMergedPull := func() observation {
+				t.Helper()
+				got := readPull()
+				if got.state != "merged" || got.head != head || got.merge != merge ||
+					!got.eventAt.Equal(mergeEventAt) || got.mergedAt == nil || !got.mergedAt.Equal(at) {
+					t.Fatalf("the signed close did not record the exact pull head, merge, and provider times: %+v", got)
+				}
+				return got
+			}
+			checkSettledBase := func(got observation) {
+				t.Helper()
+				if got.base != tc.mergeBase || got.baseSHA != signedPullBase || !got.baseMatchesObservation ||
+					got.unordered || got.repositoryID != repositoryID || got.pullID != pullID {
+					t.Errorf("the matching signed merge should settle the exact base %s at %s: %+v", tc.mergeBase, signedPullBase, got)
+				}
+			}
+			if tc.mergeBase == "staging" {
+				observe(number, repositoryID, pullID, at, "edited", body)
+				if got := readPull(); got.state != "open" || got.head != head || got.merge != "" || got.mergedAt != nil ||
+					!got.eventAt.Equal(at) || got.repositoryID != repositoryID || got.pullID != pullID ||
+					got.base != "main" || got.baseSHA != signedPullBase || !got.baseMatchesObservation || !got.unordered || !got.due {
+					t.Errorf("tied edit should retain the opening's exact base as unordered and leave a read due: %+v", got)
+				}
+			}
+
+			mergeRepositoryID, mergePullID := repositoryID, pullID
+			if tc.omitPullID {
+				mergePullID = 0
+			}
+			if tc.omitRepositoryID {
+				mergeRepositoryID = 0
+			}
+			observe(number, mergeRepositoryID, mergePullID, mergeEventAt, "closed", body)
+			stored := checkMergedPull()
+			if tc.omitPullID {
+				if !stored.unordered || !stored.due {
+					t.Errorf("a merge envelope missing the pull ID resolved the unordered base or cleared the read due: %+v", stored)
+				}
+				if tc.omitRepositoryID && (stored.repositoryID != 0 || stored.pullID != 0 || stored.base != "main") {
+					t.Fatalf("the ambiguous merge should retain the opening's base ref without either identity: %+v", stored)
+				}
+				if tc.advanceWithoutTime {
+					mergeEventAt = at.Add(time.Second)
+					observe(number, 0, 0, mergeEventAt, "closed", body, "merged_at")
+					if got := checkMergedPull(); got.repositoryID != 0 || got.pullID != 0 || got.base != "main" ||
+						got.baseSHA != "" || got.baseMatchesObservation || !got.unordered || !got.due {
+						t.Fatalf("advancing the event time without merge time or IDs made the old base usable: %+v", got)
+					}
+				}
+				if err := delivery.MarkPullRequestHeadChecked(t.Context(), f.Database.Pool, repo, number, 0, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if got := checkMergedPull(); !got.unordered || got.due {
+					t.Errorf("an unanswered read should leave the merged base unordered and record that the read ran: %+v", got)
+				}
+			} else {
+				checkSettledBase(stored)
+			}
+
+			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
+			workflow := f.Workflow(t)
+			wantDelivered := tc.mergeBase == "main"
+			if !tc.omitPullID && !slices.ContainsFunc(workflow.PullRequests, func(p workflowstore.TaskPull) bool {
+				return p.Repository == repo && p.Number == number && p.RepositoryID == repositoryID && p.PullID == pullID &&
+					p.Head == head && p.State == "merged" && p.Merge == merge && p.Base == tc.mergeBase &&
+					p.BaseCommit == signedPullBase && p.Protected == wantDelivered
+			}) {
+				t.Errorf("workflow does not project the exact signed merge on %s with protected=%t: %+v",
+					tc.mergeBase, wantDelivered, workflow.PullRequests)
+			}
+			if tc.omitPullID && slices.ContainsFunc(workflow.PullRequests, func(p workflowstore.TaskPull) bool {
+				return p.Repository == repo && p.Number == number && (p.Protected || p.BaseCommit != "")
+			}) {
+				t.Errorf("workflow offered a usable base for the unresolved merge: %+v", workflow.PullRequests)
+			}
+			if attempt := apitest.TaskAttemptIn(t, workflow, input); attempt.Report == nil ||
+				attempt.Report.ID != receipt.ID || attempt.Report.Commit != head || attempt.Delivered != wantDelivered {
+				t.Errorf("accepted report %s at %s should have Delivered=%t: %+v", receipt.ID, head, wantDelivered, attempt)
+			}
+			rig.ServeRepositoryRead(repo)
+			closer := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			if !wantDelivered {
+				if slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool {
+					return strings.HasPrefix(slot.Key, "generated/production/")
+				}) {
+					t.Errorf("the signed merge outside protected main offered a production-check slot: %+v", workflow.Tasks)
+				}
+				response := closer.Close(t, f.Daemon, uuid.NewString(), closer.Revision(t))
+				if state := closer.CloseState(t, f.Daemon); state.State != "open" || closer.Events(t, "issue.closed") != 0 {
+					t.Errorf("the signed merge outside protected main let the issue close: %+v", state)
+				}
+				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, sourceTask)
+				if tc.omitPullID {
+					observe(number, repositoryID, pullID, mergeEventAt, "closed", body)
+					checkSettledBase(checkMergedPull())
+				}
+				return
+			}
+
+			testserver.WantCloseRefused(t, closer.Close(t, f.Daemon, uuid.NewString(), closer.Revision(t)),
+				apicode.CloseCheckPending, "k1")
+			passAfterMerge(t, f, "k1", merge)
+			testserver.WantClosed(t, closer.Close(t, f.Daemon, uuid.NewString(), closer.Revision(t)), core.CloseOutcomeClosedForTest)
+			if state := closer.CloseState(t, f.Daemon); state.State != "closed" || state.Disposition == nil ||
+				*state.Disposition != "verified" || closer.Events(t, "issue.closed") != 1 {
+				t.Fatalf("the exact main merge and its standing checks should verify close once: %+v", state)
+			}
+		})
+	}
+}
+
+func TestSignedReplacementMergesFollowMergeTimeWhenUpdatesTie(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	for _, newestFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newest_first_%t", newestFirst), func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			send := startSignedPullEventSender(t, rig)
+			closePull := func(repoID, id int64, sha string, mergedAt time.Time) {
+				t.Helper()
+				send(apitest.SettlementRepo, number, repoID, id, at, "closed", "Dispatch: "+rig.Issue.Key, func(event map[string]any) {
+					pull := event["pull_request"].(map[string]any)
+					pull["merge_commit_sha"], pull["merged_at"] = sha, mergedAt.Format(time.RFC3339)
+				})
+			}
+			older := func() { closePull(repositoryID, pullID, strings.Repeat("a", 40), at.Add(-2*time.Second)) }
+			newer := func() { closePull(repositoryID+1, pullID+1, strings.Repeat("b", 40), at.Add(-time.Second)) }
+			if newestFirst {
+				newer()
+				older()
+			} else {
+				older()
+				newer()
+			}
+			checkSignedPullIdentityAt(t, rig, number, repositoryID+1, pullID+1, at)
+			var merge string
+			var mergedAt time.Time
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select merge_commit_sha, merged_at from pull_request_heads
+				where repo = $1 and number = $2`, apitest.SettlementRepo, number).Scan(&merge, &mergedAt); err != nil {
+				t.Fatal(err)
+			}
+			if merge != strings.Repeat("b", 40) || !mergedAt.Equal(at.Add(-time.Second)) {
+				t.Fatalf("stored merge = %s at %s, want the newer pull's merge", merge, mergedAt)
+			}
+		})
+	}
+}
+
+func TestSignedDirectBlockerDeliveryRequiresTheAcceptedRevisionAndIdentity(t *testing.T) {
+	t.Parallel()
+	const repo, number, acceptedHead = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	const task = "input"
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	for _, tc := range []struct {
+		name string
+		head string
+		id   int64
+		owed bool
+	}{
+		{name: "unrelated_force_push", head: strings.Repeat("b", 40), id: pullID, owed: true},
+		{name: "replacement_on_the_same_revision", head: acceptedHead, id: pullID + 1, owed: true},
+		{name: "exact_revision_and_identity", head: acceptedHead, id: pullID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			f.SetPlan(t, map[string]any{"id": task, "role": "implementer", "merges": true})
+			send := startSignedPullEventSender(t, rig)
+			apitest.SeedExec(t, f.Database, "record the protected main branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, signedPullBase)
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			body := "Dispatch: " + f.Issue.Key
+			send(repo, number, repositoryID, pullID, at, "opened", body, func(map[string]any) {})
+			worker := f.Worker(t, "session-signed-direct-blocker")
+			attempt := f.Take(t, task, f.Team)
+			receipt := f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{
+				Summary: "Work published", Verdict: "pass", Body: "{}", Commit: acceptedHead,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number},
+			})
+			var savedHead string
+			var savedRepoID, savedPullID int64
+			if err := f.Database.Pool.QueryRow(t.Context(), `select commit_id, pull_repository_id, pull_request_id
+				from workflow_run_reports where id = $1 and run_id = $2`, receipt.ID, attempt).
+				Scan(&savedHead, &savedRepoID, &savedPullID); err != nil {
+				t.Fatal(err)
+			}
+			if savedHead != acceptedHead || savedRepoID != repositoryID || savedPullID != pullID {
+				t.Fatalf("accepted report recorded %s (%d, %d), want %s (%d, %d)", savedHead, savedRepoID, savedPullID, acceptedHead, repositoryID, pullID)
+			}
+			merge := strings.Repeat("a", 40)
+			send(repo, number, repositoryID, tc.id, at.Add(time.Second), "closed", body, func(event map[string]any) {
+				pull := event["pull_request"].(map[string]any)
+				pull["head"].(map[string]any)["sha"] = tc.head
+				pull["merge_commit_sha"] = merge
+			})
+			if n := apitest.CountRows(t, f.Database, `select count(*) from events where issue_key = $1
+				and type = 'pull_request.finalized' and payload @> jsonb_build_object('repository', $2::text, 'number', $3::int,
+					'state', 'merged', 'protected', true, 'head', $4::text, 'merge', $5::text)`,
+				f.Issue.Key, repo, number, tc.head, merge); n != 1 {
+				t.Fatalf("found %d protected finalizations for the observed pull, want 1", n)
+			}
+			checkSignedPullIdentityAt(t, rig, number, repositoryID, tc.id, at.Add(time.Second))
+			var integrations, qualified, owed int64
+			if err := f.Database.Pool.QueryRow(t.Context(), `
+				select integrations, qualified, owed from issue_blocker_deliveries(array[$1::text])`, f.Issue.Key).
+				Scan(&integrations, &qualified, &owed); err != nil {
+				t.Fatal(err)
+			}
+			if integrations != 1 || (qualified == 1 && owed == 0) != !tc.owed || (qualified == 0 && owed == 1) != tc.owed {
+				t.Fatalf("blocker delivery = (%d integrations, %d qualified, %d owed), want one integration with owed = %t",
+					integrations, qualified, owed, tc.owed)
+			}
+		})
+	}
+}
+
+func TestSignedForwardedDeliveryWaitsForAnOrderedJoiner(t *testing.T) {
+	t.Parallel()
+	const repo, source, joiner, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.SettlementPull + 1, apitest.TaskWorkflowHead
+	const task = "input"
+	sourceMerge, joinerMerge := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	repositoryID, sourceID := apitest.TestPullIDs(repo, source)
+	_, joinerID := apitest.TestPullIDs(repo, joiner)
+	for _, order := range []string{"source_closes_first", "joiner_closes_first", "intermediate_order_confirmation"} {
+		t.Run(order, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+			send := startSignedPullEventSender(t, rig)
+			joinedIssue := apitest.CreateIssue(t, f.Handler, map[string]any{
+				"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Integrate the reported work", "force": true,
+			}, "alice")
+			f.SetPlan(t, map[string]any{"id": task, "role": "implementer", "merges": true})
+			apitest.SeedExec(t, f.Database, "record the protected main branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, signedPullBase)
+
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			sourceBody, joinerBody := "Dispatch: "+f.Issue.Key, "Dispatch: "+joinedIssue.Key
+			send(repo, source, repositoryID, sourceID, at, "opened", sourceBody, func(map[string]any) {})
+			checkSignedPullHead(t, rig, source, repositoryID, sourceID, "open", f.Issue.Key, true, false)
+			sendJoiner := func(action, base string, pullID int64) {
+				t.Helper()
+				send(repo, joiner, repositoryID, pullID, at.Add(2*time.Second), action, joinerBody, func(event map[string]any) {
+					pull := event["pull_request"].(map[string]any)
+					pull["head"].(map[string]any)["sha"] = sourceMerge
+					pull["base"].(map[string]any)["ref"] = base
+					switch action {
+					case "edited":
+						event["changes"] = map[string]any{"base": map[string]any{"ref": map[string]any{"from": "main"}}}
+					case "closed":
+						pull["merge_commit_sha"] = joinerMerge
+					}
+				})
+			}
+
+			worker := f.Worker(t, "session-signed-forward-input")
+			attempt := f.Take(t, task, f.Team)
+			receipt := f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{
+				Summary: "Work published", Verdict: "pass", Body: "{}", Commit: head,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: source},
+			})
+			closeSource := func() {
+				t.Helper()
+				send(repo, source, repositoryID, sourceID, at.Add(time.Second), "closed", sourceBody, func(event map[string]any) {
+					event["pull_request"].(map[string]any)["merge_commit_sha"] = sourceMerge
+				})
+			}
+			closeUnorderedJoiner := func() {
+				t.Helper()
+				sendJoiner("opened", "main", joinerID)
+				sendJoiner("edited", "staging", joinerID)
+				sendJoiner("closed", "staging", 0)
+			}
+			if order == "source_closes_first" {
+				closeSource()
+				var directlyFinalized bool
+				if err := f.Database.Pool.QueryRow(t.Context(), `select exists (
+					select from events where issue_key = $1 and type = 'pull_request.finalized'
+					and payload @> jsonb_build_object('repository', $2::text, 'number', $3::int,
+						'state', 'merged', 'merge', $4::text, 'protected', true)
+				)`, f.Issue.Key, repo, source, sourceMerge).Scan(&directlyFinalized); err != nil || !directlyFinalized {
+					t.Fatalf("the source did not have a protected finalization before the joiner arrived: %t, %v", directlyFinalized, err)
+				}
+				closeUnorderedJoiner()
+			} else {
+				closeUnorderedJoiner()
+				closeSource()
+			}
+
+			if order == "intermediate_order_confirmation" {
+				terminal := joiner + 1
+				_, terminalID := apitest.TestPullIDs(repo, terminal)
+				terminalMerge := strings.Repeat("c", 40)
+				send(repo, terminal, repositoryID, terminalID, at.Add(3*time.Second), "closed", joinerBody, func(event map[string]any) {
+					pull := event["pull_request"].(map[string]any)
+					pull["head"].(map[string]any)["sha"] = joinerMerge
+					pull["merge_commit_sha"] = terminalMerge
+				})
+			}
+			checkJoiner := func(wantUnordered bool) {
+				t.Helper()
+				var storedHead, merge, base, state, issue string
+				var storedRepositoryID, storedPullID int64
+				var unordered, complete bool
+				if err := f.Database.Pool.QueryRow(t.Context(), `select head_sha, merge_commit_sha, base_ref, state,
+					coalesce(issue_key, ''), coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0),
+					base_sha_unordered, attribution_complete
+					from pull_request_heads where repo = $1 and number = $2`, repo, joiner).
+					Scan(&storedHead, &merge, &base, &state, &issue, &storedRepositoryID, &storedPullID, &unordered, &complete); err != nil {
+					t.Fatal(err)
+				}
+				if storedHead != sourceMerge || merge != joinerMerge || base != "main" || state != "merged" ||
+					issue != joinedIssue.Key || storedRepositoryID != repositoryID || storedPullID != joinerID ||
+					unordered != wantUnordered || !complete {
+					t.Fatalf("joiner #%d stored %s/%s on %s, state %s, issue %s, IDs (%d, %d), complete %t, unordered %t (want %t)",
+						joiner, storedHead, merge, base, state, issue, storedRepositoryID, storedPullID, complete, unordered, wantUnordered)
+				}
+			}
+			checkDelivery := func(wantDelivered bool, wantQualified, wantOwed int64) {
+				t.Helper()
+				workflow := f.Workflow(t)
+				if !slices.ContainsFunc(workflow.PullRequests, func(p workflowstore.TaskPull) bool {
+					return p.Repository == repo && p.Number == source && p.RepositoryID == repositoryID && p.PullID == sourceID &&
+						p.Head == head && p.Merge == sourceMerge && p.Base == "main" && p.State == "merged" && !p.Protected
+				}) {
+					t.Fatalf("workflow did not show the source's exact unprotected merge: %+v", workflow.PullRequests)
+				}
+				result := apitest.TaskAttemptIn(t, workflow, attempt)
+				if result.Report == nil || result.Report.ID != receipt.ID || result.Report.Commit != head || result.Delivered != wantDelivered {
+					t.Errorf("the signed joiner should leave report %s at %s with Delivered=%t: %+v", receipt.ID, head, wantDelivered, result)
+				}
+				if slot := apitest.TaskSlotIn(t, workflow, task); slot.DeliveryReady == nil || *slot.DeliveryReady != wantDelivered {
+					t.Errorf("workflow delivery readiness should be %t: %+v", wantDelivered, slot)
+				}
+				var integrations, qualified, owed int64
+				if err := f.Database.Pool.QueryRow(t.Context(), `
+					select integrations, qualified, owed from issue_blocker_deliveries(array[$1::text])`, f.Issue.Key).
+					Scan(&integrations, &qualified, &owed); err != nil {
+					t.Fatal(err)
+				}
+				if integrations != 1 || qualified != wantQualified || owed != wantOwed {
+					t.Errorf("blocker delivery = (%d integrations, %d qualified, %d owed); want (1, %d, %d)",
+						integrations, qualified, owed, wantQualified, wantOwed)
+				}
+			}
+
+			checkJoiner(true)
+			checkDelivery(false, 0, 1)
+			if order == "intermediate_order_confirmation" {
+				waiter := apitest.CreateIssue(t, f.Handler, map[string]any{
+					"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Wait for the original work", "force": true,
+				}, "alice")
+				apitest.EnablePlannedBlockerDelivery(t, f.Database)
+				apitest.PatchRankOrderIssue(t, f.Handler, waiter.Key, map[string]any{"needs_add": []string{f.Issue.Key}})
+				readWait := func(want ...string) {
+					t.Helper()
+					var unmet []string
+					if err := f.Database.Pool.QueryRow(t.Context(), `select `+store.IssueUnmetBlockersOf("$1::text"), waiter.Key).Scan(&unmet); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(unmet, want) {
+						t.Fatalf("whole-issue wait = %v, want %v", unmet, want)
+					}
+				}
+				countNotices := func() int64 {
+					t.Helper()
+					return apitest.CountRows(t, f.Database, `select count(*) from events where issue_key = $1 and type = 'issue.eligibility_changed'`, waiter.Key)
+				}
+				countFinalizations := func() int64 {
+					t.Helper()
+					return apitest.CountRows(t, f.Database, `select count(*) from events where issue_key = $1 and type = 'pull_request.finalized'`, joinedIssue.Key)
+				}
+				readWait(f.Issue.Key)
+				before, finalized := countNotices(), countFinalizations()
+				if finalized != 2 {
+					t.Fatalf("the two joiners have %d finalizations before confirmation, want 2", finalized)
+				}
+				sendJoiner("closed", "main", joinerID)
+				checkJoiner(false)
+				readWait()
+				if after := countNotices(); after != before+1 {
+					t.Errorf("ordering the intermediate base changed the waiter's eligibility notices from %d to %d, want one new notice", before, after)
+				}
+				if after := countFinalizations(); after != finalized {
+					t.Errorf("ordering the intermediate base changed the joiners' number of finalizations from %d to %d", finalized, after)
+				}
+				sendJoiner("closed", "main", joinerID)
+				if after := countNotices(); after != before+1 {
+					t.Errorf("replaying the same base proof left %d eligibility notices, want %d", after, before+1)
+				}
+				checkDelivery(true, 1, 0)
+				return
+			}
+			sendJoiner("closed", "main", joinerID)
+			checkJoiner(false)
+			checkDelivery(true, 1, 0)
+		})
+	}
 }
 
 const signedPullBase = "0000000000000000000000000000000000000001"
 
-func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+func checkSignedPullIdentityAt(t *testing.T, rig testserver.TaskWorkflowRig, number int, repositoryID, pullID int64, at time.Time) {
+	t.Helper()
+	var gotRepositoryID, gotPullID int64
+	var gotAt time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), event_at
+		from pull_request_heads where repo = $1 and number = $2`, apitest.SettlementRepo, number).
+		Scan(&gotRepositoryID, &gotPullID, &gotAt); err != nil {
+		t.Fatal(err)
+	}
+	if gotRepositoryID != repositoryID || gotPullID != pullID || !gotAt.Equal(at) {
+		t.Fatalf("stored identity = (%d, %d) at %s, want (%d, %d) at %s", gotRepositoryID, gotPullID, gotAt, repositoryID, pullID, at)
+	}
+}
+
+func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig, customize ...func(map[string]any)) func(number int, repositoryID, pullID int64, at time.Time, action, body string, omittedFields ...string) {
+	t.Helper()
+	send := startSignedPullEventSender(t, rig)
+	return func(number int, repositoryID, pullID int64, at time.Time, action, body string, omittedFields ...string) {
+		t.Helper()
+		send(apitest.SettlementRepo, number, repositoryID, pullID, at, action, body, func(event map[string]any) {
+			pull := event["pull_request"].(map[string]any)
+			for _, field := range omittedFields {
+				delete(pull, field)
+			}
+			for _, edit := range customize {
+				edit(event)
+			}
+		})
+	}
+}
+
+func startSignedRepositoryPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+	t.Helper()
+	send := startSignedPullEventSender(t, rig)
+	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+		t.Helper()
+		send(repo, number, repositoryID, pullID, at, action, body, func(event map[string]any) {
+			pull := event["pull_request"].(map[string]any)
+			head := pull["head"].(map[string]any)
+			for _, edit := range changeHead {
+				edit(head)
+			}
+		})
+	}
+}
+
+func startSignedPullEventSender(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, edit func(map[string]any)) {
 	t.Helper()
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
@@ -126,26 +1081,31 @@ func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(re
 
 	const secret = "report-pull-webhook-test"
 	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, nil)
-	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, edit func(map[string]any)) {
 		t.Helper()
 		owner, name, _ := strings.Cut(repo, "/")
-		repository := map[string]any{"id": repositoryID, "full_name": repo, "name": name, "owner": map[string]any{"login": owner}}
-		head := map[string]any{"sha": apitest.TaskWorkflowHead, "ref": "legion/work", "repo": repository}
-		for _, change := range changeHead {
-			change(head)
+		repository := map[string]any{"full_name": repo, "name": name, "owner": map[string]any{"login": owner}}
+		if repositoryID > 0 {
+			repository["id"] = repositoryID
 		}
+		head := map[string]any{"sha": apitest.TaskWorkflowHead, "ref": "legion/work", "repo": repository}
 		pull := map[string]any{
-			"id": pullID, "number": number, "state": "open", "title": "Add widget support",
+			"number": number, "state": "open", "title": "Add widget support",
 			"body": body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number),
 			"user": map[string]any{"login": "example-author"}, "updated_at": at.Format(time.RFC3339),
 			"head": head,
 			"base": map[string]any{"sha": signedPullBase, "ref": "main", "repo": repository},
 		}
+		if pullID > 0 {
+			pull["id"] = pullID
+		}
 		if action == "closed" {
 			pull["state"], pull["merged"] = "closed", true
 			pull["merge_commit_sha"], pull["merged_at"] = apitest.TaskWorkflowHead, at.Format(time.RFC3339)
 		}
-		payload, err := json.Marshal(map[string]any{"action": action, "number": number, "repository": repository, "pull_request": pull})
+		event := map[string]any{"action": action, "number": number, "repository": repository, "pull_request": pull}
+		edit(event)
+		payload, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,12 +1126,17 @@ func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(re
 	}
 }
 
-func checkSignedPullHead(t *testing.T, rig testserver.TaskWorkflowRig, repository string, number int, repositoryID, pullID int64, state, issue string, complete, readDue bool) {
+func checkSignedPullHead(t *testing.T, rig testserver.TaskWorkflowRig, number int, repositoryID, pullID int64, state, issue string, complete, readDue bool) {
+	t.Helper()
+	checkSignedRepositoryPullHead(t, rig, apitest.SettlementRepo, number, repositoryID, pullID, state, issue, complete, readDue)
+}
+
+func checkSignedRepositoryPullHead(t *testing.T, rig testserver.TaskWorkflowRig, repository string, number int, repositoryID, pullID int64, state, issue string, complete, readDue bool) {
 	t.Helper()
 	var gotRepository, gotPull int64
 	var gotHead, gotBase, gotBaseSHA, gotState, gotIssue string
 	var gotComplete, awaitingRead bool
-	err := rig.Database.Pool.QueryRow(t.Context(), `select pull_repository_id, pull_request_id, head_sha, base_ref,
+	err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), head_sha, base_ref,
 		base_sha, state, coalesce(issue_key, ''), attribution_complete, checked_at is null
 		from pull_request_heads where repo = $1 and number = $2`, repository, number).
 		Scan(&gotRepository, &gotPull, &gotHead, &gotBase, &gotBaseSHA, &gotState, &gotIssue, &gotComplete, &awaitingRead)
@@ -191,7 +1156,7 @@ func TestBoundImplementerUsesTheProvedHeadAfterARename(t *testing.T) {
 	const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
 	repositoryID, pullID := apitest.TestPullIDs(original, number)
 	rig := testserver.NewTaskWorkflowRig(t)
-	observe := startSignedPullIntake(t, rig)
+	observe := startSignedRepositoryPullIntake(t, rig)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	body := "Dispatch: " + rig.Issue.Key
 	observe(original, number, repositoryID, pullID, at, "opened", body)
@@ -218,7 +1183,7 @@ func TestBoundImplementerUsesTheProvedHeadAfterARename(t *testing.T) {
 		t.Fatalf("reconciliation offer = %+v, want %s#%d with repository and pull IDs %d/%d", offer, original, number, repositoryID, pullID)
 	}
 	observe(renamed, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
-	checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+	checkSignedRepositoryPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 	var oldHead, newHead string
 	var oldSeen bool
 	for _, pull := range testserver.ReadOriginalPullWorkflow(t, rig).PullRequests {
@@ -285,7 +1250,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
 				Settler: apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(rig.Served), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
-			observe := startSignedPullIntake(t, rig)
+			observe := startSignedRepositoryPullIntake(t, rig)
 			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 			body := "Dispatch: " + rig.Issue.Key
 			observe(original, number, repositoryID, pullID, at, "opened", body)
@@ -344,13 +1309,13 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 				foreignNumber := number + tc.takeoverNumberOffset
 				foreignRepositoryID, foreignPullID := repositoryID+1000000, pullID+1000000
 				observe(original, foreignNumber, foreignRepositoryID, foreignPullID, at.Add(3*time.Second), "opened", body)
-				checkSignedPullHead(t, rig, original, foreignNumber, foreignRepositoryID, foreignPullID, "open", "", true, false)
+				checkSignedRepositoryPullHead(t, rig, original, foreignNumber, foreignRepositoryID, foreignPullID, "open", "", true, false)
 			}
 			if tc.takeover && !tc.takeoverBeforeReport {
 				observeTakeover()
 			}
 			if !tc.takeover || tc.takeoverNumberOffset != 0 {
-				checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+				checkSignedRepositoryPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 			}
 			view := f.Workflow(t)
 			// Decode the added field through JSON so this regression can run against a server that omits it.
@@ -389,7 +1354,7 @@ func TestReturnedImplementerUsesNewestObservationOfItsBoundPull(t *testing.T) {
 					t.Fatalf("exact launch placement = %+v, want %+v", placement, wantFormer)
 				}
 				observeTakeover()
-				checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+				checkSignedRepositoryPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 				result := report.ResultPullRequest{Repository: original, Number: number}
 				answer := f.Submit(t, returned, binding.BindingID, worker, report.Facts{
 					Summary: "Second implementation under the former name", Commit: firstHead, Body: "{}", PullRequest: &result,
@@ -560,7 +1525,7 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 	const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
 	repositoryID, pullID := apitest.TestPullIDs(original, number)
 	rig := testserver.NewTaskWorkflowRig(t)
-	observe := startSignedPullIntake(t, rig)
+	observe := startSignedRepositoryPullIntake(t, rig)
 	rig.Github.RejectRequests(t)
 	ctx, pool := t.Context(), rig.Database.Pool
 	apitest.SeedExec(t, rig.Database, "retain the opening name and immutable pull IDs", `update events set payload = jsonb_set(payload,
@@ -570,7 +1535,7 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	body := "Dispatch: " + rig.Issue.Key
 	observe(original, number, repositoryID, pullID, at, "opened", body)
-	checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+	checkSignedRepositoryPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 	apitest.WantStatus(t, "select the check-only plan for the original pull",
 		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 			"source": "default", "generation": 1,
@@ -606,7 +1571,7 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 	if attributionDue {
 		observe(renamed, number, repositoryID, pullID, at.Add(2*time.Second), "edited", "This change addresses "+rig.Issue.Key+".")
-		checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", "", false, true)
+		checkSignedRepositoryPullHead(t, rig, renamed, number, repositoryID, pullID, "open", "", false, true)
 		apitest.WantStatus(t, "refuse the first confirmation while the renamed pull's attribution is due",
 			rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusConflict)
 		var launches int
@@ -660,7 +1625,7 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 	ctx, pool := t.Context(), rig.Database.Pool
 	rig.ServeRepositoryRead(original)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), original)
-	observe := startSignedPullIntake(t, rig)
+	observe := startSignedRepositoryPullIntake(t, rig)
 	apitest.SeedExec(t, rig.Database, "record the original opening pull", `update events set payload = jsonb_set(payload,
 		'{opening_github_reference}', jsonb_build_object('repository', $2::text, 'number', $3::int, 'kind', 'pull_request',
 			'repository_id', $4::bigint, 'pull_id', $5::bigint)) where issue_key = $1 and type = 'issue.created'`,
@@ -668,7 +1633,7 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	body := "Dispatch: " + rig.Issue.Key
 	observe(original, number, repositoryID, pullID, at, "opened", body)
-	checkSignedPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+	checkSignedRepositoryPullHead(t, rig, original, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 	rig.SetPlan(t, map[string]any{"id": "checker", "role": "tester"},
 		map[string]any{"id": "acceptance", "role": "acceptance", "needs": []string{"checker"}, "repository": original, "pull_request": number, "merges": true})
 	team := uuid.NewString()
@@ -756,7 +1721,7 @@ func TestCheckerLaunchConfirmsTheRenamedPlacementAtEachDaemonRequest(t *testing.
 			rig := testserver.NewTaskWorkflowRig(t)
 			rig.ServeRepositoryRead(original)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), original)
-			observe := startSignedPullIntake(t, rig)
+			observe := startSignedRepositoryPullIntake(t, rig)
 			check := map[string]any{"id": "checker", "role": "tester"}
 			if tc.planned {
 				check["repository"], check["pull_request"] = original, number
@@ -863,7 +1828,7 @@ func TestRenamedCheckerConfirmationTracksHeadRepositoryProof(t *testing.T) {
 			const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
 			repositoryID, pullID := apitest.TestPullIDs(original, number)
 			rig := testserver.NewTaskWorkflowRig(t)
-			observe := startSignedPullIntake(t, rig)
+			observe := startSignedRepositoryPullIntake(t, rig)
 			rig.ServeRepositoryRead(renamed)
 			rig.Github.Answer(http.MethodGet, "/repos/"+renamed, func(w http.ResponseWriter, _ *http.Request) {
 				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamed, "default_branch": "main"})
@@ -879,7 +1844,7 @@ func TestRenamedCheckerConfirmationTracksHeadRepositoryProof(t *testing.T) {
 			body := "Dispatch: " + rig.Issue.Key
 			observe(original, number, repositoryID, pullID, at, "opened", body)
 			observe(renamed, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
-			checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
+			checkSignedRepositoryPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 			rig.SetPlan(t,
 				map[string]any{"id": "checker", "role": "tester"},
 				map[string]any{"id": "second-checker", "role": "tester"},

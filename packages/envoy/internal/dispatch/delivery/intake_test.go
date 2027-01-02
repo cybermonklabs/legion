@@ -251,10 +251,9 @@ func withTestFactIDs(facts attributionFacts) attributionFacts {
 }
 
 // seedHeadRowIDs stores the head row production writes beside a merged delivery row, from the
-// merge's envelope or GitHub's read: with GitHub's ids of the pull request (withTestHeadIDs) and
-// its merge commit, without which a merged row keeps no ids (upsertHeadNewIdentity). A pass over
-// stored rows holds a delivery row's issue by its head row's ids alone
-// (attributionStoredIdentity), so a delivery row with no head row is credited to nobody. The row
+// merge's envelope or GitHub's read: with GitHub's IDs of the pull request (withTestHeadIDs) and
+// its merge commit. A pass over stored rows holds a delivery row's issue by its head row's IDs
+// alone (attributionStoredIdentity), so a delivery row with no head row is credited to nobody. The row
 // credits issue, the issue the delivery row was stored crediting ("" for nobody), and is read
 // and complete under the current rule, so the reconcile offers it no refresh and the stored pass
 // moves it with the delivery row (storedJudgement.wants).

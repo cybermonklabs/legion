@@ -107,44 +107,71 @@ const mergeTargetsBound = `
 		where h.depth < 8 and h.state = 'merged'
 	)`
 
-// PullRequestMergeTargetJoinFrom joins a merged pull request h to j, the last pull request it merged
-// through (walkedMergeTargets), for a walk with the SQL expressions source, expected and crossed. j
-// carries pull_repository_id, GitHub's id of j's repository as j's row holds it, and renamed, whether
-// h or a pull request the walk took from h to j is stored under another name than source. j's merge
-// is delivered where the walk takes no further joiner.
+const mergeTargetsStartOrder = `, not h.base_sha_unordered as base_ordered`
+
+const mergeTargetsStepOrder = `, h.base_ordered and not other.base_sha_unordered`
+
+var terminalMerge = `h.state = 'merged' and h.merge_commit_sha <> '' and not ` + walkedMergedThrough
+
+var orderedTerminalMerge = `h.base_ordered and ` + terminalMerge
+
+// PullRequestMergeTargetJoinFrom joins a merged pull request h to the last pull request it merged
+// through, for a branch-ancestry walk with the SQL expressions source, expected and crossed.
+// The join gives that pull request's own repository id and whether the walk took a row under another name.
 func PullRequestMergeTargetJoinFrom(source, expected, crossed string) string {
-	return `left join lateral ` + mergeTargetsStartFrom(source, expected, crossed) + mergeTargetsStep + `
+	return pullRequestMergeTargetJoin(mergeTargetsStartFrom(source, expected, crossed), mergeTargetsStep, terminalMerge)
+}
+
+func pullRequestMergeTargetJoin(start, step, delivered string) string {
+	return `left join lateral ` + start + step + `
 			` + walkedMergeTargets + mergeTargetsBound + `
 	select h.repo, h.number, h.issue_key, h.merged_at, h.attribution_rule, h.head_sha, h.state, h.pull_repository_id,
 		h.renamed,
-		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + walkedMergedThrough + `
-			then h.merge_commit_sha else '' end as delivered_merge
+		case when ` + delivered + ` then h.merge_commit_sha else '' end as delivered_merge
 	from merge_targets h
 	where h.depth > 0
 	order by h.depth desc limit 1
 ) j on h.state = 'merged'`
 }
 
-// PullRequestMergeTargetJoin is PullRequestMergeTargetJoinFrom for a walk that starts at h.
-var PullRequestMergeTargetJoin = PullRequestMergeTargetJoinFrom("h.repo", "h.pull_repository_id", "false")
+// PullRequestMergeTargetJoin walks a merged pull request's joiners in the stored repository.
+// It returns the unresolved joiner so callers can tell what still holds delivery.
+var PullRequestMergeTargetJoin = pullRequestMergeTargetJoin(
+	mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false")+mergeTargetsStartOrder,
+	mergeTargetsStep+mergeTargetsStepOrder, orderedTerminalMerge,
+) + ` and not h.base_sha_unordered`
 
 // AttributedPullRequestMergeTargetJoin joins an attributed source pull h to the terminal pull
 // landed, following only observations of the same GitHub repository: each joiner carries h's
 // repository id and a pull request id of its own, so the walk never takes a row without an id.
-var AttributedPullRequestMergeTargetJoin = `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false") + `,
-			h.pull_request_id, h.attribution_complete` + mergeTargetsStep + `,
-				other.pull_request_id, other.attribution_complete
+var AttributedPullRequestMergeTargetJoin = attributedPullRequestMergeTargetJoin("", "", "")
+
+// AttributedPullRequestMergeTargetJoinThrough requires the selected path to contain the named observation.
+func AttributedPullRequestMergeTargetJoinThrough(repo, number string) string {
+	key := `(` + repo + `, ` + number + `)`
+	return attributedPullRequestMergeTargetJoin(
+		`, (h.repo, h.number) = `+key+` as includes_pull`,
+		`, (h.includes_pull or (other.repo, other.number) = `+key+`)`, `, h.includes_pull`,
+	) + ` and landed.includes_pull`
+}
+
+func attributedPullRequestMergeTargetJoin(seed, step, result string) string {
+	return `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false") +
+		mergeTargetsStartOrder + `,
+			h.pull_request_id, h.attribution_complete` + seed + mergeTargetsStep + mergeTargetsStepOrder + `,
+				other.pull_request_id, other.attribution_complete` + step + `
 			` + walkedMergeTargets + `
 				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
 				and other.pull_request_id <> h.pull_request_id` + mergeTargetsBound + `
 	select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
-		case when h.state = 'merged' and h.merge_commit_sha <> '' and not ` + walkedMergedThrough + `
-			then h.merge_commit_sha else '' end as merge_commit_sha
+		case when ` + orderedTerminalMerge + `
+			then h.merge_commit_sha else '' end as merge_commit_sha` + result + `
 	from merge_targets h
 	where h.depth > 0
 	order by h.depth desc limit 1
 ) landed on h.state = 'merged' and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
 	and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null`
+}
 
 const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)`
@@ -168,7 +195,7 @@ func RecordedDefaultBranchTipOf(window, branches string) string {
 }
 
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
-	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
+	and h.state = 'merged' and h.merge_commit_sha <> '' and not h.base_sha_unordered and not ` + PullRequestMergedThrough
 
 // BoundPullObservationOrder chooses the latest spelling for a pull's recorded GitHub IDs.
 const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,

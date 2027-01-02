@@ -211,17 +211,18 @@ func commitTrailerKeys(messages []string) []string {
 }
 
 type attributionFacts struct {
-	Repo           string
-	URL            string
-	Title          string
-	Body           string
-	HeadRef        string
-	CommitMessages []string
-	body           *attributiontext.BodyInputs
-	commits        *commitKeys
-	pull           PullRequestKey
-	row            PullRequestKey
-	ids            pullIdentity
+	Repo            string
+	URL             string
+	Title           string
+	Body            string
+	HeadRef         string
+	CommitMessages  []string
+	body            *attributiontext.BodyInputs
+	commits         *commitKeys
+	pull            PullRequestKey
+	previousCredit  PullRequestKey
+	checkRepository string
+	ids             pullIdentity
 }
 
 type commitKeys struct {
@@ -231,7 +232,7 @@ type commitKeys struct {
 // checkRepo is the repository whose merge window check shows the pull request of f, its head row's
 // (attributionColumns.CheckRepo), and f's own where f names no row.
 func (f *attributionFacts) checkRepo() string {
-	return cmp.Or(f.row.Repo, f.Repo)
+	return cmp.Or(f.checkRepository, f.Repo)
 }
 
 func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {

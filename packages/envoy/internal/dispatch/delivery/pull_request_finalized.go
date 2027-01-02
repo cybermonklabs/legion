@@ -24,7 +24,7 @@ var finalizedRowsQuery = `
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
-		select e.payload->>'protected' as protected
+		select e.payload->>'protected' as protected, e.payload
 		from events e
 		where e.issue_key = h.issue_key and e.type = '` + FinalizedEventType + `'
 			and lower(e.payload->>'repository') = lower(h.repo) and e.payload->>'number' = h.number::text
@@ -33,7 +33,9 @@ var finalizedRowsQuery = `
 	) previous on true
 	where ` + creditedFinishedPullRequest + `
 		and not exists (
-			select 1 where previous.protected = judged.protected::text)`
+			select 1 where previous.protected = judged.protected::text
+				and (not judged.protected or previous.payload @> jsonb_build_object(
+					'head', h.head_sha, 'merge', h.merge_commit_sha, 'base', h.base_ref)))`
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
@@ -98,11 +100,36 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, []string, error) {
+// Ordering a joiner's base can complete a delivery whose protected evidence already exists.
+func joinedBaseOrderBlockers(ctx context.Context, tx pgx.Tx, repo string, number int) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		select distinct h.issue_key
+		from pull_request_heads changed
+		join pull_request_heads h on lower(h.repo) = lower(changed.repo) and h.base_ref = changed.base_ref
+			and h.pull_repository_id = changed.pull_repository_id
+		`+store.AttributedPullRequestMergeTargetJoinThrough("changed.repo", "changed.number")+`
+		where changed.repo = $1 and changed.number = $2 and changed.state = 'merged' and not changed.base_sha_unordered
+		  and exists (select from issue_links l where l.kind = 'blocked_by' and l.target_key = h.issue_key)
+		  and (select final.payload @> jsonb_build_object('head', landed.head_sha, 'merge', landed.merge_commit_sha,
+		                   'base', landed.base_ref, 'protected', true)
+		       from events final
+		       where final.issue_key = landed.issue_key and final.type = '`+FinalizedEventType+`'
+		         and lower(final.payload->>'repository') = lower(landed.repo)
+		         and final.payload @> jsonb_build_object('number', landed.number, 'state', 'merged')
+		       order by final.seq desc limit 1)
+		order by h.issue_key`, repo, number)
+	if err != nil {
+		return nil, fmt.Errorf("read blockers delivered through ordered merge %s#%d: %w", repo, number, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event, newlyOrdered []string) ([]model.Event, []string, error) {
 	joined, err := joinedFinalizationBlockers(ctx, tx, finalized)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read blockers delivered by the finalized pull requests: %w", err)
 	}
+	joined = append(joined, newlyOrdered...)
 	blockers := append([]string(nil), joined...)
 	for _, event := range finalized {
 		pull, err := model.PullRequestFinalized.Payload(event)
@@ -151,7 +178,7 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil || len(finalized) == 0 {
 		return nil, err
 	}
-	finalized, joined, err := finalizedWithEligibilityNotices(ctx, tx, finalized)
+	finalized, joined, err := finalizedWithEligibilityNotices(ctx, tx, finalized, nil)
 	if err != nil {
 		return nil, err
 	}

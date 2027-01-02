@@ -1347,8 +1347,18 @@ func requirePullProviderIDs(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
+func TestReconcileRetriesAnAttributedLegacyPullAfterA404(t *testing.T) {
 	t.Parallel()
+	for _, state := range []string{"open", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			testReconcileRetriesAnAttributedLegacyPullAfterA404(t, state)
+		})
+	}
+}
+
+func testReconcileRetriesAnAttributedLegacyPullAfterA404(t *testing.T, state string) {
+	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 8)
 	const repo, number = "acme/widgets", 71
@@ -1359,12 +1369,19 @@ func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
 	head, branch := strings.Repeat("a", 40), "legion/"+issue
 	first := time.Now().UTC().Truncate(time.Second).Add(-2 * ReconcileInterval)
 	event := first.Add(-time.Minute)
+	providerState, merge := "open", ""
+	checkedAt := &event
+	var mergedAt *time.Time
+	if state == "merged" {
+		providerState, merge = "closed", strings.Repeat("c", 40)
+		checkedAt, mergedAt = nil, &event
+	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_heads (
 			repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
 			head_before_sha, attribution_complete, read_via, facts_at
-		) values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $5, $6, $7, $7, 18, '', null, null, true, null, $7)`,
-		repo, number, head, branch, issue, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), event); err != nil {
+		) values ($1, $2, $3, $4, 'main', $8, $5, 'title_body', $5, $6, $7, $9, 18, $10, $11, null, true, null, $7)`,
+		repo, number, head, branch, issue, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), event, state, checkedAt, merge, mergedAt); err != nil {
 		t.Fatal(err)
 	}
 	requirePullProviderIDs(t, ctx, pool, repo, number, 0, 0)
@@ -1376,7 +1393,8 @@ func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
 			return
 		}
 		mustEncode(t, w, map[string]any{
-			"id": 7171, "number": number, "title": issue, "state": "open", "updated_at": event.Format(time.RFC3339),
+			"id": 7171, "number": number, "title": issue, "state": providerState, "updated_at": event.Format(time.RFC3339),
+			"merged": mergedAt != nil, "merge_commit_sha": merge, "merged_at": mergedAt,
 			"head": map[string]any{"ref": branch, "sha": head, "repo": map[string]any{"id": 31, "full_name": repo}},
 			"base": map[string]any{"ref": "main", "sha": strings.Repeat("b", 40), "repo": map[string]any{"id": 31, "full_name": repo}},
 		})
@@ -1410,8 +1428,16 @@ func TestReconcileRetriesAnAttributedLegacyOpenPullAfterA404(t *testing.T) {
 	run(first.Add(ReconcileInterval), 2)
 	requirePullProviderIDs(t, ctx, pool, repo, number, 31, 7171)
 	if recovered := readHead(t, ctx, pool, repo, number); creditedTo(recovered.IssueKey) != issue ||
-		recovered.HeadSHA != head || recovered.State != "open" {
-		t.Fatalf("recovering provider IDs changed the retained open pull: %+v", recovered)
+		recovered.HeadSHA != head || recovered.State != state {
+		t.Fatalf("recovering provider IDs changed the retained pull lifecycle: %+v", recovered)
+	}
+	var storedMerge string
+	if err := pool.QueryRow(ctx, `select merge_commit_sha from pull_request_heads where repo = $1 and number = $2`,
+		repo, number).Scan(&storedMerge); err != nil {
+		t.Fatal(err)
+	}
+	if storedMerge != merge {
+		t.Fatalf("recovering provider IDs changed the stored merge to %q, want %q", storedMerge, merge)
 	}
 	run(first.Add(2*ReconcileInterval), 2)
 }
@@ -1960,6 +1986,56 @@ func TestSameEventPullWebhookLeavesTheStoredBaseForAConfirmingRead(t *testing.T)
 			expectUsable(true)
 		})
 	}
+}
+
+func TestAnUnansweredBaseReadDoesNotImmediatelyOfferTheSamePull(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 173)
+	head := foldHead(gadgetsRepo, 73, formerH0)
+	eventAt, checkedAt := formerHeadsAt(0), formerHeadsAt(1)
+	head.IssueKey, head.AttributionSource = &issue, string(sourceTitleBody)
+	head.EventAt, head.CheckedAt, head.BaseSHA = &eventAt, &checkedAt, formerH2
+	head.PullRepositoryID, head.PullRequestID = testRepositoryID(head.Repo), testPullRequestID(head.Repo, head.Number)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	head.FromEvent, head.BaseRef, head.BaseSHA = true, "release", formerH1
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	requireOffer := func(now time.Time, want bool) {
+		t.Helper()
+		offers, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.ContainsFunc(offers, func(offer PullRequestHead) bool {
+			return offer.Repo == head.Repo && offer.Number == head.Number
+		})
+		if got != want {
+			t.Fatalf("the unordered pull is offered = %t, want %t", got, want)
+		}
+	}
+	requireOffer(checkedAt, true)
+	if err := MarkPullRequestHeadChecked(ctx, pool, head.Repo, head.Number, 0, checkedAt); err != nil {
+		t.Fatal(err)
+	}
+	var unordered bool
+	if err := pool.QueryRow(ctx, `select base_sha_unordered from pull_request_heads where repo = $1 and number = $2`,
+		head.Repo, head.Number).Scan(&unordered); err != nil {
+		t.Fatal(err)
+	}
+	if !unordered {
+		t.Error("the unanswered read resolved the unordered base")
+	}
+	requireOffer(checkedAt, false)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set pull_request_id = null where repo = $1 and number = $2`,
+		head.Repo, head.Number); err != nil {
+		t.Fatal(err)
+	}
+	requireOffer(checkedAt, false)
+	requireOffer(checkedAt.Add(ReconcileInterval/2), true)
 }
 
 func TestPreviousReleaseCannotRevalidateAnOldPullBase(t *testing.T) {

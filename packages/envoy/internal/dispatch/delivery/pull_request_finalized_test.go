@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ const finalizedMerge = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
 
 func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []model.PullRequestFinalizedEventPayload {
 	t.Helper()
-	rows, err := pool.Query(ctx, `select payload from events where issue_key = $1 and type = $2 order by id`, issue, FinalizedEventType)
+	rows, err := pool.Query(ctx, `select payload from events where issue_key = $1 and type = 'pull_request.finalized' order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the finalized events of %s: %v", issue, err)
 	}
@@ -90,6 +91,62 @@ func TestAPullRequestFinalizedEventIsAppendedOnceForEachFinalStateOfAnAttributed
 	if len(found) != 2 || found[1] != wantClosed {
 		t.Fatalf("the close left %+v, want the merge's event and one %+v", found, wantClosed)
 	}
+}
+
+func TestAPullRequestFinalizedEventRecordsAReplacementProtectedMergeOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDefaultBranch(t, ctx, pool)
+	issue := seedHeadIssue(t, ctx, pool, 88)
+	broker := events.NewBroker()
+	const number = 188
+	headSHA := strings.Repeat("8c", 20)
+	replacementMerge := strings.Repeat("6d", 20)
+
+	write := func(what string, head PullRequestHead, wantApplied bool) {
+		t.Helper()
+		written, err := upsertPullRequestHead(ctx, pool, broker, head)
+		if err != nil || written.applied != wantApplied {
+			t.Fatalf("%s: applied = %t, error = %v, want applied = %t", what, written.applied, err, wantApplied)
+		}
+	}
+	requireEvents := func(what string, want ...model.PullRequestFinalizedEventPayload) {
+		t.Helper()
+		if found := finalizedPayloads(t, ctx, pool, issue); !slices.Equal(found, want) {
+			t.Fatalf("%s: got %d finalized events, want %d\n got: %+v\nwant: %+v", what, len(found), len(want), found, want)
+		}
+	}
+
+	originalAt := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	original := attributedHeadRow(number, &issue, sourceBranch)
+	original.HeadSHA, original.State, original.MergeCommitSHA = headSHA, "merged", finalizedMerge
+	original.PullRepositoryID, original.PullRequestID = 31, 7171
+	original.FromEvent, original.EventAt, original.MergedAt = true, &originalAt, &originalAt
+	write("record the original merge", original, true)
+	first := model.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: number,
+		Head: headSHA, Merge: finalizedMerge, State: "merged", Base: "main", Protected: true}
+	requireEvents("the original protected merge", first)
+
+	replacementAt := originalAt.Add(time.Second)
+	replacement := original
+	replacement.PullRepositoryID, replacement.PullRequestID = 32, 7172
+	replacement.MergeCommitSHA = replacementMerge
+	replacement.EventAt, replacement.MergedAt = &replacementAt, &replacementAt
+	write("record the replacement merge", replacement, true)
+	requirePullProviderIDs(t, ctx, pool, "acme/widgets", number, 32, 7172)
+	var storedMerge string
+	if err := pool.QueryRow(ctx, `select merge_commit_sha from pull_request_heads where repo = 'acme/widgets' and number = $1`,
+		number).Scan(&storedMerge); err != nil || storedMerge != replacementMerge {
+		t.Fatalf("the stored replacement merge = %q, error = %v, want %q", storedMerge, err, replacementMerge)
+	}
+	second := first
+	second.Merge = replacementMerge
+	requireEvents("the replacement protected merge", first, second)
+
+	write("replay the replacement merge", replacement, true)
+	requireEvents("the replacement replay", first, second)
+	write("replay the original merge", original, false)
+	requireEvents("the original replay", first, second)
 }
 
 func TestAPullRequestFinalizedEventReachesAnIssueThatAttributesAMergedRowLate(t *testing.T) {
