@@ -37,7 +37,13 @@ import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { askListResponse, askReadAnswer, asksOf, ownedAsksResponse } from "../../test/ask-answers";
+import {
+  type AskMembers,
+  askListResponse,
+  askReadAnswer,
+  asksOf,
+  ownedAsksResponse,
+} from "../../test/ask-answers";
 import { asksForLegion, onlyAsked, partsAskedIn, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
@@ -12532,7 +12538,7 @@ describe("executeDispatchTool", () => {
     const requestOver = async (
       blocks: string[],
       version4: string[],
-      asks: unknown[],
+      asks: readonly AskMembers[],
       live?: string[],
       liveAsks?: unknown[]
     ) => {

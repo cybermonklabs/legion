@@ -265,6 +265,11 @@ test("a past time says which person and which question it does not know, and nam
   expect(line).toContain(`asked of (left out at ${AS_OF}) · left out at ${AS_OF} · `);
 });
 
+const askedOf = (url: URL): Record<string, string> => ({
+  ...Object.fromEntries(url.searchParams),
+  path: url.pathname,
+});
+
 const OWNED_LISTS: readonly [
   string,
   string,
@@ -298,12 +303,11 @@ test.each(OWNED_LISTS)(
       const asks = await list(new DispatchClient(SERVER, credential, fetchImpl), read);
 
       expect(idsOf(asks)).toEqual(idsOf(rows(1, 236)));
-      const asked = { state: "open", limit: "200", ...("asOf" in read ? { as_of: AS_OF } : {}) };
-      expect(
-        calls.map(({ url }) => ({ path: url.pathname, ...Object.fromEntries(url.searchParams) }))
-      ).toEqual([
-        { path, ...asked, offset: "0" },
-        { path, ...asked, offset: "199" },
+      const page = { path, state: "open", limit: "200" };
+      const asked = "asOf" in read ? { ...page, as_of: AS_OF } : page;
+      expect(calls.map(({ url }) => askedOf(url))).toEqual([
+        { ...asked, offset: "0" },
+        { ...asked, offset: "199" },
       ]);
     }
   }
@@ -324,10 +328,8 @@ async function refusedRun(
     host: "omp",
     sessionId: "ses-1",
     config: {
-      enabled: true,
       url: SERVER,
       credential: bearerCredential(fixtureSecret("dsp")),
-      error: null,
     },
     env: {},
     exec: async () => ({ code: 1, stdout: "", stderr: "" }),
