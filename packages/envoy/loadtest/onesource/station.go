@@ -310,7 +310,7 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 			return err
 		}
 		if o.Client == nil {
-			o.Client = NewClient("", s.Agent, s.people())
+			o.Client = s.toOwn("")
 		}
 		o.Client.Base = o.server.Base
 		return nil

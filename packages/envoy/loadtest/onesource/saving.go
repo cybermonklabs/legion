@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -35,23 +36,23 @@ type Saving struct {
 
 var hides = []Status{http.StatusForbidden, http.StatusNotFound, http.StatusGone}
 
-type row struct{ id, login, token string }
+type row struct{ id, login, token, session string }
 
 const refusedField = "(refused)"
 
 func (s *Saver) rows(ctx context.Context, db *pgx.Conn, kind Word) ([]row, error) {
 	statement := map[Word]string{
-		aComment:     `select id::text, '', '' from public.comments order by id`,
-		aQuestion:    `select id::text, '', '' from public.asks order by id`,
-		aQueuedRun:   `select id::text, author_login, '' from public.going_runs order by id`,
-		aShortAnswer: `select id::text, case when author->>'kind' = 'user' then author->>'id' else '' end, coalesce(author->>'owner', '') from public.going_requests order by id`,
+		aComment:     `select id::text, '', '', coalesce(direct_session_id, '') from public.comments order by id`,
+		aQuestion:    `select id::text, '', '', '' from public.asks order by id`,
+		aQueuedRun:   `select id::text, author_login, '', '' from public.going_runs order by id`,
+		aShortAnswer: `select id::text, case when author->>'kind' = 'user' then author->>'id' else '' end, coalesce(author->>'owner', ''), '' from public.going_requests order by id`,
 	}[kind]
 	asked, err := db.Query(ctx, statement)
 	if err != nil {
 		return nil, Fail("the ids of each "+kind, err)
 	}
 	rows, err := pgx.CollectRows(asked, func(from pgx.CollectableRow) (one row, err error) {
-		return one, from.Scan(&one.id, &one.login, &one.token)
+		return one, from.Scan(&one.id, &one.login, &one.token, &one.session)
 	})
 	if err != nil {
 		return nil, Fail("the ids of each "+kind, err)
@@ -70,6 +71,9 @@ func (r row) call(kind Word) Call {
 	path := map[Word]string{aComment: "/api/v1/comments/", aQuestion: "/api/v1/asks/", aQueuedRun: "/api/v2/going-runs/", aShortAnswer: "/api/v2/going-requests/"}[kind] + r.id
 	if kind == aShortAnswer {
 		path += "/stream"
+	}
+	if r.session != "" {
+		path += "?session=" + url.QueryEscape(r.session)
 	}
 	call := get(r.login, path)
 	call.Token = r.token
@@ -120,7 +124,7 @@ func (s *Saver) Save(ctx context.Context, kind Word, keep Rows) (_ *Saving, err 
 			}
 		}
 		if before := done / progressEvery; (done+len(batch))/progressEvery > before {
-			s.Log.Say("rows are saved", Name("kind", kind), Count("rows", done+len(batch)), Count("of", len(rows)))
+			s.Log.Say("rows are saved", Name("kind", kind), Count("rows", done+len(batch)), Count("of", len(rows)), Count("failed", len(out.Failed)))
 		}
 		done += len(batch)
 	}

@@ -151,7 +151,7 @@ func (k *Keep) Run(ctx context.Context) (err error) {
 		return err
 	}
 	k.judge(v, first, second)
-	if err := k.answered(ctx, v, NewClient(serving.Base, k.Agent, k.people()), acts.Person, acts.Answered()); err != nil {
+	if err := k.answered(ctx, v, k.toOwn(serving.Base), acts.Person, acts.Answered()); err != nil {
 		return err
 	}
 	lost, err := k.deleted(ctx, stored)
@@ -290,7 +290,7 @@ func owed(ctx context.Context, db *pgx.Conn) ([]string, error) {
 }
 
 func (k *Keep) seed(ctx context.Context, serving *Serving) (acts *Acts, seeded Seeded, err error) {
-	client := NewClient(serving.Base, k.Agent, k.people())
+	client := k.toOwn(serving.Base)
 	err = onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
 		if acts, err = OpenActs(ctx, db, client, k.Domain); err != nil {
 			return err
@@ -346,7 +346,7 @@ func (k *Keep) save(ctx context.Context, build Build, serving *Serving, acts *Ac
 		return nil, err
 	}
 	saver := k.Saver
-	saver.Client, saver.Database, saver.Log = NewClient(serving.Base, k.Agent, k.people()), k.Database, k.Log
+	saver.Client, saver.Database, saver.Log = k.toOwn(serving.Base), k.Database, k.Log
 	saver.Tokens = map[string]string{acts.Person: acts.Token}
 	out := map[Word]*Saving{}
 	for _, kind := range k.kinds() {

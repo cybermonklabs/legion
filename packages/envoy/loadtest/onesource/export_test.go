@@ -461,6 +461,8 @@ func EndedBy(ctx context.Context, h *Hour, what Word, failed error) { h.endedBy(
 func Finished(ctx context.Context, h *Hour, log *Log, load Load) { h.finished(ctx, log, load, nil) }
 
 // StationOf gives the measuring as loadgen one-source-lists makes it.
+func (s *Station) ToOwn(base string) *Client { return s.toOwn(base) }
+
 func StationOf(args ...string) (*Station, error) {
 	var in listsInputs
 	fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)

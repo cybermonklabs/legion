@@ -135,7 +135,7 @@ func (s *Stopping) seed(ctx context.Context) (acts *Acts, seeded Seeded, err err
 		return nil, seeded, err
 	}
 	err = onDatabase(ctx, s.Database, func(db *pgx.Conn) error {
-		if acts, err = OpenActs(ctx, db, NewClient(serving.Base, s.Agent, s.people()), s.Domain); err != nil {
+		if acts, err = OpenActs(ctx, db, s.toOwn(serving.Base), s.Domain); err != nil {
 			return err
 		}
 		seeded, err = acts.Seed(ctx)

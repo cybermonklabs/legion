@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -331,6 +332,13 @@ func (h *Hour) endedBy(ctx context.Context, what Word, failed error) {
 	if failed != nil && h.Broken == "" && ctx.Err() == nil {
 		h.Broken = said(Fail(what, failed))
 	}
+}
+
+func (s *Station) toOwn(base string) *Client {
+	if slices.ContainsFunc(s.Settings, func(one string) bool { return strings.HasPrefix(one, "DISPATCH_IDENTITY=header:") }) {
+		return NewClient(base, s.Agent, &signin.People{})
+	}
+	return NewClient(base, s.Agent, s.people())
 }
 
 func (s *Station) people() *signin.People {

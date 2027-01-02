@@ -199,7 +199,7 @@ func (h *Here) client(ctx context.Context, build Build) (*Client, error) {
 	if err := h.start(ctx, build); err != nil {
 		return nil, err
 	}
-	return NewClient(h.serving.Base, h.Agent, h.people()), nil
+	return h.toOwn(h.serving.Base), nil
 }
 
 // Followed stops before a later build that refuses the follows of this clone.

@@ -90,6 +90,7 @@ type shownRows struct {
 	*onesource.Saver
 	conn           *pgx.Conn
 	answers, asked map[string]string
+	sessions       map[string]string
 	status         map[string]int
 }
 
@@ -109,6 +110,9 @@ func withRows(t *testing.T) *shownRows {
 		if by, only := s.asked[r.URL.Path]; !there || only && r.Header.Get("Authorization") != by {
 			w.WriteHeader(http.StatusNotFound)
 			answer = `{"code": "COMMENT_NOT_FOUND", "error": "a-planted-word"}`
+		} else if r.URL.Query().Get("session") != s.sessions[r.URL.Path] {
+			w.WriteHeader(http.StatusBadRequest)
+			answer = `{"code": "SESSION_REQUIRED"}`
 		} else if status := s.status[r.URL.Path]; status != 0 {
 			w.WriteHeader(status)
 			answer = `{"code": "A_CODE"}`
@@ -255,6 +259,20 @@ func TestTheSecondSetNamesEachRowThatChanged(t *testing.T) {
 	}
 	if only := s.save(t, "comment", onesource.Rows{keptComment: nil}); len(only.Rows) != 1 || only.Read != 1 {
 		t.Errorf("a save of one row keeps %d", len(only.Rows))
+	}
+}
+
+func TestAPostToASessionIsReadAsThatSession(t *testing.T) {
+	t.Parallel()
+	const post, to = "00000000-0000-4000-8000-0000000000c3", "a session & more"
+	s := withRows(t)
+	mustExec(t, s.conn, `insert into comments (id, author, body, created_at, direct_session_id) values ('`+post+`', '{"kind": "session", "id": "s"}', '', '2026-01-01', '`+to+`');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values ('comment', '`+post+`', 'comment', 'project', 'live', '{}', '2026-01-01', '{"kind": "session", "id": "s"}', 0)`)
+	path := "/api/v1/comments/" + post
+	s.answers[path] = strings.ReplaceAll(s.answers["/api/v1/comments/"+otherComment], otherComment, post)
+	s.sessions = map[string]string{path: to}
+	if saving := s.save(t, "comment", nil); saving.Read != 3 || len(saving.Failed) != 0 || len(saving.Differ) != 0 {
+		t.Errorf("read %d of 3, refused %v, failed %+v, differ %+v", saving.Read, saving.Refused, saving.Failed, saving.Differ)
 	}
 }
 

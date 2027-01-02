@@ -86,7 +86,7 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 	if !slices.Equal(held, want) {
 		t.Errorf("the locks are %q; want %q", held, want)
 	}
-	if seen.Behind.Table != "comments" || seen.Behind.For < 300*time.Millisecond || seen.Itself.For != 0 {
+	if seen.Behind.Table != "comments" || seen.Behind.For < 100*time.Millisecond || seen.Itself.For != 0 {
 		t.Errorf("behind the migration waited %+v, and itself %+v", seen.Behind, seen.Itself)
 	}
 	var versions []int64

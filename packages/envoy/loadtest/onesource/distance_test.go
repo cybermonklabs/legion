@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/loadtest/onesource"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
 func attended(t *testing.T, station *onesource.Station, out io.Writer) (*onesource.Distant, string) {
@@ -180,6 +182,42 @@ func TestTheAttendantSaysWhatACloneHeldAndWhatChanged(t *testing.T) {
 	}
 	if _, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoChanged, Server: client.Base}, nil); err == nil {
 		t.Error("nobody said what the clone held, and that is no error")
+	}
+}
+
+func TestTheAttendantSignsPeopleInAtTheClusterAndNamesThemToItsOwnServers(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		settings []string
+		names    bool
+	}{
+		"its own servers take a header":      {[]string{"DISPATCH_IDENTITY=header:X-Dispatch-User"}, true},
+		"its own servers sign people in too": {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, station, client, _ := besideAMigration(t)
+			issuer := httptest.NewTLSServer(http.NotFoundHandler())
+			t.Cleanup(issuer.Close)
+			root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw})
+			var err error
+			if station.People, err = signin.Through(issuer.URL, root); err != nil {
+				t.Fatal(err)
+			}
+			station.Settings = c.settings
+			signsIn := func() int { return s.times(func(one string) bool { return strings.Contains(one, " /auth/") }) }
+			_, err = station.ToOwn(client.Base).Do(t.Context(), onesource.Call{Method: http.MethodGet, Path: "/rows/one", Person: "reader@example.invalid"})
+			if named := err == nil && signsIn() == 0; named != c.names {
+				t.Errorf("a server of its own was asked with a header: %v, %v; want %v", named, err, c.names)
+			}
+			before := signsIn()
+			distant, _ := attended(t, station, io.Discard)
+			ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+			defer stop()
+			if _, err := distant.Ask(ctx, onesource.Asking{Do: onesource.DoHeld, Server: client.Base}, nil); err == nil || signsIn() == before {
+				t.Errorf("nobody signed in at a server of the cluster: %v", err)
+			}
+		})
 	}
 }
 

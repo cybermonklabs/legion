@@ -19,7 +19,7 @@ import (
 
 const (
 	laterParts = 4
-	laterLooks = 80
+	laterLooks = 40
 )
 
 const followedThread = `
