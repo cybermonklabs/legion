@@ -51,11 +51,15 @@ async function openSettings(page: Page): Promise<void> {
   await settingsDrawn(page);
 }
 
-async function openIssue(page: Page, key: string): Promise<void> {
+async function openIssue(
+  page: Page,
+  key: string,
+  landing: string | RegExp = `/issues/${key}`
+): Promise<void> {
   const links = await navigation(page);
   await links.locator(`a[href="/projects/${project}"]`).click();
   await page.locator(`a[data-issue-link][href="/issues/${key}"]`).click();
-  await expect(page).toHaveURL(`/issues/${key}`);
+  await expect(page).toHaveURL(landing);
 }
 
 function storedChoice(page: Page, login: string): Promise<string | null> {
@@ -151,7 +155,7 @@ test.describe("a reader who stored nothing", () => {
     await words.click();
     await expect(checkbox).not.toBeChecked();
     expect(await storedChoice(page, "alice")).toBe("tabs");
-    await openIssue(page, issue.key);
+    await openIssue(page, issue.key, new RegExp(`/issues/${issue.key}(?:/conversation)?$`, "u"));
     await expectTodaysPage(page);
     expect(await marked(page)).toBe(true);
     if (isPhone) await assertPageFits(page);
