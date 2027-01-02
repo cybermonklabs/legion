@@ -126,8 +126,9 @@ func (s *Server) DiscoverIssueChecks(
 		return body, nil, nil
 	}
 	var checks []displaymodel.CheckBlock
+	var words *checkWordsAtTheCut
 	if atCut {
-		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
+		checks, words, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
 		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
 	}
@@ -233,7 +234,11 @@ func (s *Server) DiscoverIssueChecks(
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
-			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
+			ordinary, err := words.hasOrdinaryResult(ctx, s.Deps.Store.Pool, check)
+			if err != nil {
+				return IssueCheckResults{}, reader, err
+			}
+			ci := ValidCICheck(*check, ordinary)
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}

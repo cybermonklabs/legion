@@ -389,8 +389,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"and the URL on separate lines. Counts are zero, screenshots is [] and event_seq is absent. Dispatch " +
 		"stores no derived result. The same comparison rules determine commit_stands and pass_stands for " +
 		"recorded and derived results.\n\n" +
-		"A check with ci_check that does not meet the CI rules, or already has an ordinary result, reads as an " +
-		"ordinary check. An agent's result for a check that names a CI job does not make the check ordinary.\n\n" +
+		"A check with ci_check that does not meet the CI rules, or has an ordinary result recorded against its " +
+		"current words, reads as an ordinary check. A check that gained ci_check after results were recorded " +
+		"against its earlier words reads as CI: those results stay listed as its history, with their " +
+		"check_version and check_sha256, and do not stand. An agent's result for a check that names a CI job " +
+		"does not make the check ordinary.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +
