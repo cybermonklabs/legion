@@ -42,6 +42,10 @@
 //! temporary directory of its own in `TMPDIR`, or in `state/tmp` where it has none. `<found>` is how many entries that
 //! directory had, else `-`. The worker's process ID goes to `state/workers.log`. Where `mute.txt` is there, a start whose
 //! engine already started it once (`state/greeted` holds the process ID of the engine) says nothing.
+//!
+//! Where `state/hook-<name>` is there, the plug-in waits at that moment until `state/go-<name>` comes ([`wait_at`]):
+//! `after-load`, right after it read the project, and `before-ran`, once a unit wrote its outputs and before the plug-in
+//! says that it ran.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -465,6 +469,7 @@ fn run(loaded: &Loaded, name: &str) -> Value {
         }
         settle(&written);
     }
+    wait_at("before-ran");
     log("events.log", &format!("ran {name} {} {wrote}", std::process::id()));
     let ended = if failed { "failed" } else { "done" };
     json!({"ran": {"unit": name, "ended": ended, "outputs": outputs, "asked": asked, "complete": true,

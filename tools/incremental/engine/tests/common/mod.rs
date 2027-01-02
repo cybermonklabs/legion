@@ -820,45 +820,36 @@ pub fn copy(from: &Path, to: &Path) {
     assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
 }
 
-/// A collection of what nobody used for a month, as a program of its own that is stopped each time that another file is in `records/`
-/// or one is not there any more, or that there is another file with what stays of results. It is looked at before and after each of its
-/// system calls, so these are all states that another process can find, and all in which this one can be killed.
+/// A program that stops before and after each of its system calls, where a test looks at what it changed, and can kill it there.
+/// Only the thread that starts the program stops: the threads that it starts go on, and so do the programs that it starts.
 #[cfg(target_os = "linux")]
-pub struct Collecting {
-    store: PathBuf,
+pub struct Traced {
     child: libc::c_int,
     /// The signal with which it goes on, where it is stopped.
     signal: Option<libc::c_int>,
-    is_over: bool,
+    /// How it ended, as `waitpid` says it, where it did.
+    ended: Option<libc::c_int>,
 }
 
 #[cfg(target_os = "linux")]
-impl Collecting {
-    /// It does nothing before [`Collecting::goes_on`].
-    pub fn start(store: &Path) -> Self {
+impl Traced {
+    /// It does nothing before [`Traced::until`].
+    pub fn start(mut command: Command) -> Self {
         use std::os::unix::process::CommandExt as _;
-        let mut collect = engine_program();
-        collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
         let traced = || {
             // SAFETY: it takes no memory of this process.
             let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
             if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
         };
         // SAFETY: between the fork and the start of the program it makes one system call.
-        unsafe { collect.pre_exec(traced) };
-        let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
-        Self { store: store.to_owned(), child, signal: None, is_over: false }
+        unsafe { command.pre_exec(traced) };
+        let child = libc::c_int::try_from(command.spawn().unwrap().id()).unwrap();
+        Self { child, signal: None, ended: None }
     }
 
-    fn there(&self) -> (Vec<String>, Option<(u64, u64)>) {
-        let left = fs::metadata(self.store.join("left")).map(|left| (left.ino(), left.len())).ok();
-        (names(&self.store.join("records")), left)
-    }
-
-    /// Goes on until it has changed something, and stops there. False once it has ended with no other change.
-    pub fn goes_on(&mut self) -> bool {
-        let before = self.there();
-        while !self.is_over {
+    /// Goes on until `is_there` says so at one of its stops, and stays stopped there. False where it ended first.
+    pub fn until(&mut self, mut is_there: impl FnMut() -> bool) -> bool {
+        while self.ended.is_none() {
             if let Some(signal) = self.signal.take() {
                 // SAFETY: the child is stopped, and this takes no memory of this process.
                 let did = unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.child, 0, signal) };
@@ -869,18 +860,82 @@ impl Collecting {
             let did = unsafe { libc::waitpid(self.child, &raw mut status, 0) };
             assert_eq!(did, self.child, "{}", std::io::Error::last_os_error());
             if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-                assert_eq!(status, 0, "the collection failed");
-                self.is_over = true;
+                self.ended = Some(status);
             } else {
                 // Its start and each system call say SIGTRAP. Any other signal is its own.
                 let stopped_by = libc::WSTOPSIG(status);
                 self.signal = Some(if stopped_by == libc::SIGTRAP { 0 } else { stopped_by });
-            }
-            if self.there() != before {
-                return true;
+                if is_there() {
+                    return true;
+                }
             }
         }
         false
+    }
+
+    /// How it ended, as `waitpid` says it, where it did.
+    pub fn ended(&self) -> Option<libc::c_int> {
+        self.ended
+    }
+
+    /// Kills it by signal 9 where it is stopped, and waits for its end.
+    pub fn kill(mut self) {
+        assert_eq!(self.ended, None, "it ended before");
+        // SAFETY: kill(2) of the child, which has not been waited for.
+        assert_eq!(unsafe { libc::kill(self.child, libc::SIGKILL) }, 0, "{}", std::io::Error::last_os_error());
+        let mut status = 0;
+        // SAFETY: as in [`Traced::until`].
+        let did = unsafe { libc::waitpid(self.child, &raw mut status, 0) };
+        assert_eq!(did, self.child, "{}", std::io::Error::last_os_error());
+        self.ended = Some(status);
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL, "it was not killed: {status}");
+    }
+}
+
+/// One that is left stopped, as by a test that failed, does not go on after it.
+#[cfg(target_os = "linux")]
+impl Drop for Traced {
+    fn drop(&mut self) {
+        if self.ended.is_none() {
+            // SAFETY: kill(2) and waitpid(2) of the child, which has not been waited for. What they give does not matter here.
+            unsafe {
+                libc::kill(self.child, libc::SIGKILL);
+                libc::waitpid(self.child, std::ptr::null_mut(), 0);
+            }
+        }
+    }
+}
+
+/// A collection of what nobody used for a month, as a program of its own that is stopped each time that another file is in `records/`
+/// or one is not there any more, or that there is another file with what stays of results. It is looked at before and after each of its
+/// system calls ([`Traced`]), so these are all states that another process can find, and all in which this one can be killed.
+#[cfg(target_os = "linux")]
+pub struct Collecting {
+    store: PathBuf,
+    traced: Traced,
+}
+
+#[cfg(target_os = "linux")]
+impl Collecting {
+    /// It does nothing before [`Collecting::goes_on`].
+    pub fn start(store: &Path) -> Self {
+        let mut collect = engine_program();
+        collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
+        Self { store: store.to_owned(), traced: Traced::start(collect) }
+    }
+
+    fn there(store: &Path) -> (Vec<String>, Option<(u64, u64)>) {
+        let left = fs::metadata(store.join("left")).map(|left| (left.ino(), left.len())).ok();
+        (names(&store.join("records")), left)
+    }
+
+    /// Goes on until it has changed something, and stops there. False once it has ended with no other change.
+    pub fn goes_on(&mut self) -> bool {
+        let store = &self.store;
+        let before = Self::there(store);
+        let has_changed = self.traced.until(|| Self::there(store) != before);
+        assert!(has_changed || self.traced.ended() == Some(0), "the collection failed");
+        has_changed
     }
 
     /// Goes on to its end.

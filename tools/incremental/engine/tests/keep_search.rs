@@ -2418,6 +2418,183 @@ fn a_file_that_is_not_there_beside_a_new_directory_costs_one_more_run() {
     }
 }
 
+/// Where the first engine of [`killed_in_the_gap`] is when it is killed: after `u0` wrote its output, and before the store has
+/// the record of that run under its name.
+#[derive(Clone, Copy, Debug)]
+enum Gap {
+    /// The plug-in waits at its hook `before-ran`: the output is written, and the engine did not hear that `u0` ran.
+    BeforeRan,
+    /// The engine is stopped at a system call while `scratch/` has the whole record and `records/` has none: right before the
+    /// engine gives the record its name, with the object of the output in the store.
+    BeforeTheName,
+}
+
+/// The first engine of [`killed_in_the_gap`], held in its gap.
+enum Held {
+    AtTheHook(Child),
+    Stopped(common::Traced),
+}
+
+/// An engine is killed after `u0` wrote its output and before the store has its record under its name ([`Gap`]). Nothing holds
+/// it there by time: the plug-in waits at a hook, or the engine is stopped at a system call. A second engine on the same store
+/// runs in that gap: in another checkout while the first one is still held there, and in the same checkout once the first one
+/// is killed, as that one has the checkout to itself until then. The second engine keeps and puts back nothing of the killed
+/// run: its `u0` runs, as it has no record, and its output is what `u0` gives for the input there. A third run in the first
+/// checkout is right too, a file of a person beside the output is untouched, and the store's own check finds nothing.
+#[test]
+fn an_engine_killed_before_its_record_has_a_name_leaves_nothing_that_another_one_takes() {
+    for gap in [Gap::BeforeRan, Gap::BeforeTheName] {
+        for is_other in [false, true] {
+            let began = Instant::now();
+            let case = killed_in_the_gap(gap, is_other);
+            println!("{case}: {} ms", began.elapsed().as_millis());
+        }
+    }
+}
+
+/// One case of [`an_engine_killed_before_its_record_has_a_name_leaves_nothing_that_another_one_takes`]: the input of `u0` is
+/// `one` in the first checkout and `two` in the other one. Gives its name.
+fn killed_in_the_gap(gap: Gap, is_other: bool) -> String {
+    use std::os::unix::process::ExitStatusExt as _;
+    let case = format!("{gap:?}, {}", if is_other { "another checkout" } else { "the same checkout" });
+    let mut first = Case::new(&format!("gap-{gap:?}-{is_other}"), &[("p0", &[])]);
+    let (root, store) = (first.root(), first.dir.join("store"));
+    first.state.files.insert("in/u0.txt".to_owned(), "one".to_owned());
+    first.state.put(&root);
+    let (mut other, other_root) = (first.state.clone(), first.dir.join("other"));
+    other.files.insert("in/u0.txt".to_owned(), "two".to_owned());
+    let mut checkouts = vec![(&first.state, root.as_path())];
+    if is_other {
+        other.put(&other_root);
+        checkouts.push((&other, other_root.as_path()));
+    }
+    let notes = |root: &Path| root.join("out/notes.txt");
+    for &(_, root) in &checkouts {
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(notes(root), "what a person wrote beside the output\n").unwrap();
+    }
+    let notes_before: Vec<_> = checkouts.iter().map(|&(_, root)| as_it_is(&notes(root))).collect();
+
+    let errors = first.dir.join("first-engine.err");
+    let mut command = first.state.command(&root, &store, "run", &[], 1);
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(&errors).unwrap());
+    let held = match gap {
+        Gap::BeforeRan => {
+            fs::write(root.join("state/hook-before-ran"), "").unwrap();
+            let mut child = command.spawn().unwrap();
+            let (at, began) = (root.join("state/at-before-ran"), Instant::now());
+            while !at.exists() {
+                let (ended, said) = (child.try_wait().unwrap(), text(&errors));
+                let waits = ended.is_none() && began.elapsed() < DEADLINE;
+                assert!(waits, "UNKNOWN, {case}: it did not wait at the hook ({ended:?}): {said}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Held::AtTheHook(child)
+        }
+        Gap::BeforeTheName => {
+            let mut traced = common::Traced::start(command);
+            let (records, scratch) = (store.join("records"), store.join("scratch"));
+            let is_there = traced.until(|| is_empty(&records) && has_whole_record(&scratch));
+            let said = text(&errors);
+            assert!(is_there, "UNKNOWN, {case}: it ended ({:?}) before it had a whole record: {said}", traced.ended());
+            Held::Stopped(traced)
+        }
+    };
+    // What the held run made, and what the store has of it: no record, and the object of the output only once the ran line came.
+    let made = fs::read(root.join("out/u0.txt")).unwrap_or_default();
+    let (made_text, expected_text) = (String::from_utf8_lossy(&made), expected(&first.state, &root));
+    assert_eq!(made_text, expected_text, "UNKNOWN, {case}: u0 did not write its output");
+    let object = store.join("objects").join(incremental::world::digest(&made));
+    let has = (!is_empty(&store.join("records")), object.exists());
+    let should = (false, matches!(gap, Gap::BeforeTheName));
+    assert_eq!(has, should, "{case}: (a record, the object of the output) where it is held");
+    let kill = |held: Held| {
+        match held {
+            Held::AtTheHook(mut child) => {
+                child.kill().unwrap();
+                assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL), "{case}");
+                // The plug-in goes on, and finds that its engine is gone.
+                fs::write(root.join("state/go-before-ran"), "").unwrap();
+            }
+            Held::Stopped(traced) => traced.kill(),
+        }
+        wait_for_programs(&root).unwrap();
+    };
+
+    let mut held = Some(held);
+    if !is_other {
+        kill(held.take().unwrap());
+    }
+    let (state, second_root) = checkouts[checkouts.len() - 1];
+    let (code, printed, said) = finish(spawn(state.command(second_root, &store, "run", &[], 1)));
+    wait_for_programs(second_root).unwrap();
+    let line = printed.lines().find(|line| unit_of(line).as_deref() == Some("u0")).unwrap_or_default();
+    let second = (code, ends(line).remove("u0"), line.ends_with(": it has no record"));
+    assert_eq!(second, (Some(0), Some("ran".to_owned()), true), "{case}: the second engine\n{printed}{said}");
+    let out = text(&second_root.join("out/u0.txt"));
+    assert_eq!(out, expected(state, second_root), "{case}: the output of the second engine");
+    if let Some(held) = held {
+        kill(held);
+    }
+
+    // In the same checkout nothing changed since the second engine ran `u0`. In the first of two, its only record has `two`.
+    // What was written within a tick of the clock before a look can not be kept ([`Case::kept_on_its_layer`]).
+    std::thread::sleep(Duration::from_millis(70));
+    let (code, printed, said) = finish(first.start());
+    wait_for_programs(&root).unwrap();
+    let third = (code, ends(&printed).remove("u0"));
+    let end = if is_other { "ran" } else { "kept" };
+    assert_eq!(third, (Some(0), Some(end.to_owned())), "{case}: the third run\n{printed}{said}");
+    assert_eq!(text(&root.join("out/u0.txt")), expected(&first.state, &root), "{case}: the output of the third run");
+
+    std::thread::sleep(Duration::from_millis(70));
+    for &(state, root) in &checkouts {
+        let rerun = ["--rerun".to_owned(), "1".to_owned()];
+        let (code, printed, said) = finish(spawn(state.command(root, &store, "check", &rerun, 1)));
+        wait_for_programs(root).unwrap();
+        let differ: Vec<&str> = printed.lines().filter(|line| line.starts_with('{')).collect();
+        assert_eq!((code, differ.len()), (Some(0), 0), "{case}: the check in {}: {differ:?}\n{said}", root.display());
+        let ran_again = said.contains("1 units that hold ran again, and 0 gave something else");
+        assert!(ran_again, "{case}: the check in {} ran nothing again: {said}", root.display());
+    }
+    let notes_after: Vec<_> = checkouts.iter().map(|&(_, root)| as_it_is(&notes(root))).collect();
+    assert_eq!(notes_after, notes_before, "{case}: the file of a person");
+    case
+}
+
+/// What `u0` writes if it runs now in the project at this root.
+fn expected(state: &State, root: &Path) -> String {
+    state.expect(root).unwrap().remove("u0").unwrap()
+}
+
+/// Whether a directory is empty, or not there.
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_none())
+}
+
+/// Whether this directory has a whole file of records: one whose first line names the digest of the rest.
+fn has_whole_record(dir: &Path) -> bool {
+    let is_whole = |path: PathBuf| {
+        let mut head = [0; 20];
+        let is_records = File::open(&path).and_then(|mut file| file.read_exact(&mut head)).is_ok();
+        if !is_records || head != *b"incremental records " {
+            return false;
+        }
+        let Ok(bytes) = fs::read(&path) else { return false };
+        let first = bytes.split(|byte| *byte == b'\n').next().and_then(|first| std::str::from_utf8(first).ok());
+        let name = first.and_then(|first| first.rsplit_once(' ')).map(|(_, name)| name.to_owned());
+        name.is_some_and(|name| incremental::file::Unread::new(name, bytes).is_ok())
+    };
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| is_whole(entry.path()))
+}
+
+/// The text of a file, the file, and the time of its last change.
+fn as_it_is(path: &Path) -> (String, Option<(u64, i64, i64)>) {
+    use std::os::unix::fs::MetadataExt as _;
+    let file = fs::metadata(path).ok().map(|there| (there.ino(), there.mtime(), there.mtime_nsec()));
+    (text(path), file)
+}
+
 /// Seeds from `KEEP_SEARCH_SEED` (1) on, until `KEEP_SEARCH_SECONDS` (3600) are over, or `KEEP_SEARCH_SEQUENCES` ran, in
 /// `KEEP_SEARCH_THREADS` (4) threads, with `KEEP_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
 /// `KEEP_SEARCH_GO_ON` set it goes on. One seed again: `KEEP_SEARCH_SEED=<seed> KEEP_SEARCH_SEQUENCES=1`. Some seeds again,
