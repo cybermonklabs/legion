@@ -80,6 +80,10 @@
     },
     "version": {
       "type": "integer"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [

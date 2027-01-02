@@ -8,16 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func artifactReviewReads(reviews []model.ArtifactReview, reader *texttrees.Reader) []documentkit.ArtifactReviewRead {
-	if reviews == nil {
-		return nil
-	}
-	reads := make([]documentkit.ArtifactReviewRead, len(reviews))
+func artifactReviewReads(reviews []documentkit.ArtifactReviewRead, reader *texttrees.Reader) []documentkit.ArtifactReviewRead {
 	for index := range reviews {
-		reads[index] = documentkit.ArtifactReviewRead{ArtifactReview: reviews[index]}
-		reads[index].Shape(reader)
+		reviews[index].Shape(reader)
 	}
-	return reads
+	return reviews
 }
 
 func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {

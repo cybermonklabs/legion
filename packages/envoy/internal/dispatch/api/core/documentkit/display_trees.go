@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -18,7 +19,8 @@ import (
 
 type ArtifactReviewRead struct {
 	model.ArtifactReview
-	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`
+	ReasonTree  displaymodel.DisplayTree `json:"reason_tree,omitempty"`
+	WithdrawnAt *time.Time               `json:"withdrawn_at,omitempty"`
 }
 
 func (a *ArtifactReviewRead) Shape(reader *texttrees.Reader) {

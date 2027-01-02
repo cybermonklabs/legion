@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -35,17 +37,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-func (s *Server) loadReviews(ctx context.Context, q core.Queryer, artifactID string) ([]model.ArtifactReview, error) {
-	rows, err := q.Query(ctx, `select `+docs.ReviewColumns+` from artifact_reviews where artifact_id = $1 order by `+docs.ReviewOrder, artifactID)
+type reviewHistoryRow struct {
+	pgx.Row
+	withdrawnAt *time.Time
+}
+
+func (r *reviewHistoryRow) Scan(dest ...any) error {
+	return r.Row.Scan(append(dest, &r.withdrawnAt)...)
+}
+
+func (s *Server) loadReviews(ctx context.Context, q core.Queryer, artifactID string) ([]documentkit.ArtifactReviewRead, error) {
+	rows, err := q.Query(ctx, `select `+docs.ReviewColumns+`, `+reviewbasis.ReviewWithdrawnAtSQL+`
+		from artifact_reviews where artifact_id = $1 order by `+docs.ReviewOrder, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.ArtifactReview, error) { return docs.ScanReview(row) })
+	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (documentkit.ArtifactReviewRead, error) {
+		history := reviewHistoryRow{Row: row}
+		review, err := docs.ScanReview(&history)
+		return documentkit.ArtifactReviewRead{ArtifactReview: review, WithdrawnAt: history.withdrawnAt}, err
+	})
 	if err != nil {
 		return nil, err
 	}
 	if reviews == nil {
-		reviews = []model.ArtifactReview{}
+		reviews = []documentkit.ArtifactReviewRead{}
 	}
 	return reviews, nil
 }

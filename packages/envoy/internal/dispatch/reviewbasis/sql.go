@@ -39,11 +39,23 @@ func ReviewStandsThroughSQL(sequence string) string {
 	and (artifact_reviews.carries_version is null or not exists (` + carriedAnswerWithdrawn + through + `)))`
 }
 
-const reviewAnswerWithdrawn = `select from events withdrawal
+const reviewAnswerWithdrawn = `select ` + reviewAnswerWithdrawalRows
+
+const carriedAnswerWithdrawn = `select ` + carriedAnswerWithdrawalRows
+
+// ReviewWithdrawnAtSQL is the time the given review or its original approval was taken back.
+const ReviewWithdrawnAtSQL = `coalesce(
+	(select min(withdrawal.created_at) ` + reviewAnswerWithdrawalRows + `),
+	case when artifact_reviews.carries_version is not null then
+		(select min(withdrawal.created_at) ` + carriedAnswerWithdrawalRows + `)
+	end
+)`
+
+const reviewAnswerWithdrawalRows = `from events withdrawal
 		where withdrawal.type = 'ask.opened' and withdrawal.payload->>'id' = artifact_reviews.ask_id::text
 			and (withdrawal.payload->'withdrawn_answer'->>'at')::timestamptz = artifact_reviews.created_at`
 
-const carriedAnswerWithdrawn = `select from (
+const carriedAnswerWithdrawalRows = `from (
 			select carried.ask_id, carried.created_at from artifact_reviews carried
 			where carried.artifact_id = artifact_reviews.artifact_id and carried.version = artifact_reviews.carries_version
 				and carried.carries_version is null and carried.kind = artifact_reviews.kind and carried.state = 'approved'
