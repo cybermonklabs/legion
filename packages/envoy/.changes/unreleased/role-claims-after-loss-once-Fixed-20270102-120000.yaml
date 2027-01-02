@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a noted loss of the role service's leases, the listener asks about a role only until it has had a
+  lease again. Before, it asked at each heartbeat for 72 hours. Where a session has several roles, it asks
+  about them in a new order each time, so one slow answer no longer holds back the same roles at every
+  heartbeat.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-8537
