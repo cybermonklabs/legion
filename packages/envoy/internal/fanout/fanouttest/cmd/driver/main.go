@@ -116,6 +116,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	fmt.Fprintf(stderr, "driver run: %s\n", driver.Build())
 	d, err := driver.New(cfg)
 	if err != nil {
 		return fail(errors.Join(err, listener.Close()))
