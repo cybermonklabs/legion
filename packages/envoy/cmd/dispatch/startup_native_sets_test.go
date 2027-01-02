@@ -34,7 +34,7 @@ func apiStartup(t *testing.T, seed, first string, native ...string) *startupStat
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	return &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: apiRole}, env: envGetter(nil), met: metrics.New(),
-		boot:        bootConfig{Roles: apiRole, NATSCredential: natscred.EnvironmentCredential(testnats.SeedOnly(seed)), NativeNATSURLs: native},
+		boot:        bootConfig{Roles: apiRole, RoleCaller: testRoleCaller(t), NATSCredential: natscred.EnvironmentCredential(testnats.SeedOnly(seed)), NativeNATSURLs: native},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{first}}}}
 }
 

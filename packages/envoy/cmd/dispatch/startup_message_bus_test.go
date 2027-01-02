@@ -56,7 +56,7 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		sender windowSender
 		prefix string
 	}{
-		{"the outbox's reply path", state.replyPath, natsgrant.DispatchOutboxInbox("host.example") + "."},
+		{"the outbox's reply path", state.replyPath, natsgrant.DispatchOutboxInbox(testMachineID) + "."},
 		{"Dispatch's publishing connection", state.natsClient, natsgo.InboxPrefix},
 	} {
 		testwait.Until(t, row.name+" connected", func() (bool, bool) { return true, row.sender.Connected() })
@@ -139,6 +139,15 @@ func openAt(t *testing.T, servers ...*testnats.Server) map[string]bool {
 	return open
 }
 
+func testRoleCaller(t *testing.T) dispatchenvoy.RoleCaller {
+	t.Helper()
+	caller, err := dispatchenvoy.NewRoleCaller(testMachineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return caller
+}
+
 func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
 	return startWithOutboxOn(t, clock.Real(), urls...)
@@ -146,12 +155,8 @@ func startWithOutbox(t *testing.T, urls ...string) (state *startupState, exit fu
 
 func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (state *startupState, exit func()) {
 	t.Helper()
-	caller, err := dispatchenvoy.NewRoleCaller(testMachineID)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
-	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: testMachineID, RoleCaller: caller}, met: metrics.New(),
+	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: testMachineID, RoleCaller: testRoleCaller(t)}, met: metrics.New(),
 		natsTries: envoybustest.StartTries{Clock: startClock}, natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeNATS := state.connectMessageBus()

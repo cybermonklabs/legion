@@ -414,6 +414,7 @@ func TestResolveBootConfigDisablesNATS(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		machineIDSetting:                   testMachineID,
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_NATS_DISABLED":           "1",
@@ -431,6 +432,7 @@ func TestResolveBootConfigLeavesAgentSecretsOffByDefault(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		machineIDSetting:                   testMachineID,
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}))
@@ -444,6 +446,7 @@ func TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile(t *testing.T) {
 	boot, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                              "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":                      "agent-token",
+		machineIDSetting:                            testMachineID,
 		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_URL":                "https://broker.internal/",
@@ -465,6 +468,7 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 	base := map[string]string{
 		"DATABASE_URL":                              "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":                      "agent-token",
+		machineIDSetting:                            testMachineID,
 		"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
@@ -487,6 +491,7 @@ func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *te
 		return envGetter(map[string]string{
 			"DATABASE_URL":                              "postgres://dispatch",
 			"DISPATCH_AGENT_TOKEN":                      "agent-token",
+			machineIDSetting:                            testMachineID,
 			"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 			"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 			"DISPATCH_AGENT_SECRETS_URL":                brokerURL,
@@ -540,6 +545,7 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 			_, err := resolveBootConfig(envGetter(map[string]string{
 				"DATABASE_URL":                              "postgres://dispatch",
 				"DISPATCH_AGENT_TOKEN":                      "agent-token",
+				machineIDSetting:                            testMachineID,
 				"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
 				"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
 				"DISPATCH_AGENT_SECRETS_URL":                row.brokerURL,
@@ -670,6 +676,7 @@ func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *t
 	_, err := resolveBootConfig(envGetter(map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		machineIDSetting:                   testMachineID,
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_AGENT_SECRETS_URL":       "https://broker.internal",
@@ -823,6 +830,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 	base := map[string]string{
 		"DATABASE_URL":                     "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		machineIDSetting:                   testMachineID,
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 	}
