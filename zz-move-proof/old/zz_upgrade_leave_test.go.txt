@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -87,6 +88,17 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 	}
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel}
+	if row.pause {
+		proof.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+			Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
+			Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
+			RepositoryCache: config.DefaultRepositoryCache(),
+			IdleRelease:     config.IdleReleaseConfig{IdleMinutes: pauseRigIdleMinutes, BackstopMinutes: pauseRigBackstopMinutes},
+		}}
+		if setting, unavailable := pause.Unavailable(proof.cfg); unavailable {
+			t.Fatalf("the old daemon cannot pause under this configuration: %s", setting)
+		}
+	}
 	r := &planRolesRig{ownerStepsRig: newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{binary: os.Getenv("UPGRADE_DISPATCH")}), 1, config.Project{})}
 	plan, next := deploymentPlanOf("implementer", "tester"), phase.Testing
 	if role == planProber {
