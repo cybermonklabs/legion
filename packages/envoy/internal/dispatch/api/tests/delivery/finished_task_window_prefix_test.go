@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,11 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 		maxPositionalRows     = maxScanLoops * stepsPerIssue
 		maxBuffersPerLookup   = 128
 	)
+	caseStarted := time.Now()
+	t.Cleanup(func() { observeFinishedWindowPhase(t, "total", caseStarted) })
+	started := time.Now()
 	q := storetest.Open(t).Pool
+	observeFinishedWindowPhase(t, "clone", started)
 	asOf := time.Now()
 	seedFinishedWindowProjects(t, q, []string{project})
 	seedFinishedWindowPositionalHistory(t, q, []string{project}, 1, issueCount, tasksPerIssue, asOf.Add(-24*time.Hour))
@@ -80,6 +85,7 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	seedFinishedWindowPositionalHistory(t, q, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
 	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
 
+	started = time.Now()
 	var targetIssues, targetRows, otherProjectsWithRows, otherRows int
 	if err := q.QueryRow(t.Context(), `select
 		count(distinct i.key) filter (where i.project_key = $1),
@@ -90,6 +96,7 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 		where i.status = 'done' and i.closed_at <= $2`, project, asOf).Scan(&targetIssues, &targetRows, &otherProjectsWithRows, &otherRows); err != nil {
 		t.Fatal(err)
 	}
+	observeFinishedWindowPhase(t, "fixture-count", started)
 	if targetIssues != issueCount || targetRows != issueCount*stepsPerIssue {
 		t.Fatalf("fixture has %d done %s issues with %d positional rows, want %d issues with %d rows",
 			targetIssues, project, targetRows, issueCount, issueCount*stepsPerIssue)
@@ -99,6 +106,7 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 			otherProjectsWithRows, otherRows, otherProjectCount, want)
 	}
 
+	started = time.Now()
 	tx, err := q.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +115,11 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), `set local statement_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
+	observeFinishedWindowPhase(t, "read-transaction", started)
+	started = time.Now()
 	read := &explaintest.RecordedTx{Tx: tx}
 	window, err := core.ReadFinishedTaskWindow(t.Context(), read, *model.ServerViewer, project, asOf)
+	observeFinishedWindowPhase(t, "live-read", started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +138,9 @@ func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	statement := read.Sent[0]
 	for _, mode := range explaintest.PlanCacheModes {
 		t.Run(mode, func(t *testing.T) {
+			started := time.Now()
 			plan := explaintest.ExplainBuffered(t, t.Context(), tx, statement, mode, "json")
+			observeFinishedWindowPhase(t, "explain", started)
 			var rowsRead, probes, nodeRowsRead float64
 			var sawRepeatedLookup bool
 			for _, scan := range explaintest.ScanReads(t, plan) {
@@ -177,7 +190,11 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 		maxRowsPerTable = 4000
 	)
 	ctx := t.Context()
+	caseStarted := time.Now()
+	t.Cleanup(func() { observeFinishedWindowPhase(t, "total", caseStarted) })
+	started := time.Now()
 	q := storetest.Open(t).Pool
+	observeFinishedWindowPhase(t, "clone", started)
 	asOf := time.Now()
 	projects := []string{project}
 	seedFinishedWindowProjects(t, q, projects)
@@ -197,16 +214,19 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 		from workflow_task_attempts a where split_part(a.issue_key, '-', 1) = $1`, project)
 	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_task_slots; analyze workflow_task_attempts; analyze workflow_run_launches`)
 
+	started = time.Now()
 	var slots, attempts int
 	if err := q.QueryRow(ctx, `select
 		(select count(*) from workflow_task_slots where split_part(issue_key, '-', 1) = $1),
 		(select count(*) from workflow_task_attempts where split_part(issue_key, '-', 1) = $1)`, project).Scan(&slots, &attempts); err != nil {
 		t.Fatal(err)
 	}
+	observeFinishedWindowPhase(t, "fixture-count", started)
 	if slots != issueCount || attempts != issueCount {
 		t.Fatalf("native fixture has %d slots and %d attempts, want %d of each", slots, attempts, issueCount)
 	}
 
+	started = time.Now()
 	tx, err := q.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +235,11 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
+	observeFinishedWindowPhase(t, "read-transaction", started)
+	started = time.Now()
 	read := &explaintest.RecordedTx{Tx: tx}
 	window, err := core.ReadFinishedTaskWindow(ctx, read, *model.ServerViewer, project, asOf)
+	observeFinishedWindowPhase(t, "live-read", started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +257,9 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 	}
 	for _, mode := range explaintest.PlanCacheModes {
 		t.Run(mode, func(t *testing.T) {
+			started := time.Now()
 			plan := explaintest.ExplainBuffered(t, t.Context(), tx, read.Sent[0], mode, "json")
+			observeFinishedWindowPhase(t, "explain", started)
 			rows := map[string]float64{}
 			for _, scan := range explaintest.ScanReads(t, plan) {
 				rows[scan.Relation] += scan.RowsRead
@@ -285,8 +310,27 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last)
 }
 
+func observeFinishedWindowPhase(t *testing.T, phase string, started time.Time) {
+	t.Helper()
+	name, _, _ := strings.Cut(t.Name(), "/")
+	switch name {
+	case "TestFinishedTaskWindowStopsAfterEnoughPositionalTasks", "TestFinishedTaskWindowBoundsNativeLookups":
+		if sql, ok := strings.CutPrefix(phase, "fixture "); ok {
+			fields := strings.Fields(sql)
+			if fields[0] == "insert" {
+				phase = "insert-" + fields[2]
+			} else {
+				phase = "analyze-" + strings.TrimSuffix(fields[1], ";")
+			}
+		}
+		t.Logf("finished-window-stage %s %s %d", t.Name(), phase, time.Since(started).Nanoseconds())
+	}
+}
+
 func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...any) {
 	t.Helper()
+	started := time.Now()
+	defer func() { observeFinishedWindowPhase(t, "fixture "+sql, started) }()
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local enable_seqscan = off`); err != nil {
