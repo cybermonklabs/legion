@@ -97,7 +97,6 @@ func TestANewBlockOfASpecThatShrankAnswersOnceThePassRan(t *testing.T) {
 	upload := func(spec string) apitest.UploadedArtifact {
 		return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "spec.md", spec)
 	}
-	// An upload may delete as many as 4,000 blocks itself.
 	rig.Owed = upload(strings.Repeat("- x\n", 2*apitest.ItemsOverTheBlockBound)).Version.Number
 	rig.Reconcile()
 	shrunk := upload(":::requirement{#r1}\nEvery write is idempotent.\n:::\n")

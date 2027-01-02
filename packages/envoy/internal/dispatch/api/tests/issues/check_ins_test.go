@@ -1512,7 +1512,6 @@ func TestAListPageJudgesItsRowsAndTheirCheckInsByOneViewer(t *testing.T) {
 	}
 }
 
-// statementGate holds the first statement that holds fragment, once armed, until release closes.
 type statementGate struct {
 	fragment         string
 	armed            atomic.Bool
@@ -1536,8 +1535,6 @@ func (g *statementGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (*statementGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// hold sends a request held at the gate's statement, makes ANS private while it waits there, and
-// answers what the request answers after it goes on.
 func (g *statementGate) hold(t *testing.T, f checkInFixture, step string, send func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	release := sync.OnceFunc(func() { close(g.release) })

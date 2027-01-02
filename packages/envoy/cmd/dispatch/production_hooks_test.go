@@ -99,7 +99,6 @@ func TestTheProductionBinaryHoldsNoHookPath(t *testing.T) {
 	t.Parallel()
 	var paths []string
 	for _, hook := range documentedHooks(t) {
-		// The server makes a hook's /api/v2 path out of its /api/v1 path, so no binary holds it.
 		if strings.HasPrefix(hook.path, "/api/v1/") {
 			paths = append(paths, hook.path)
 		}

@@ -266,7 +266,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
-			// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
 			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
 				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
