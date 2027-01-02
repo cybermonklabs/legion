@@ -15,7 +15,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { rowIdOf } from "./row-id";
-import { AGENT, conversationPage, KEY, READER, treeNode } from "./tree-fixtures";
+import { AGENT, conversationPage, KEY, READ_MARK_ANSWERS, READER, treeNode } from "./tree-fixtures";
 import { rowAboveTurn, type TreeTurn } from "./tree-turn";
 
 beforeAll(async () => {
@@ -80,10 +80,17 @@ const LOOSE = comment("c-loose", READER);
 const COMMENTS = [HEAD, REPLY, PERSON, LOOSE];
 const DAEMONS: MessageRead = { message: message("m-daemon"), replies: [] };
 
+const OPENING_ROW = rowIdOf("comment", "c-opening");
 const HEAD_ROW = rowIdOf("comment", HEAD.id);
 const PERSON_ROW = rowIdOf("comment", PERSON.id);
 
 const NODES = [
+  treeNode({
+    id: "c-opening",
+    kind: "comment",
+    made_at: "2026-12-20T07:00:00Z",
+    text: "The first post, where the tree opens.",
+  }),
   treeNode({
     id: HEAD.id,
     kind: "comment",
@@ -124,7 +131,10 @@ function drawTree(turn: TreeTurn | undefined, commentsHeld?: Promise<void>): Dra
     defaultOptions: { queries: { retry: false, retryDelay: 1 } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
-  answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+  answerRequests(
+    http.get("/api/v1/issues/:key/asks", () => Response.json([])),
+    ...READ_MARK_ANSWERS
+  );
   restores.push(
     spyOn(api, "get").mockImplementation((async (path: string) => {
       if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
@@ -185,9 +195,9 @@ async function landedWithNote(tree: Drawn, id: string, what: string): Promise<vo
 test("a daemon's message the tree does not draw, addressed, lands the tree on its own landing row with the note that the thread is in the history, which leaves when the reader moves to another row", async () => {
   const user = userEvent.setup();
   const tree = drawTree({ id: DAEMONS.message.id, kind: "message" });
-  await landedWithNote(tree, PERSON_ROW, "the daemon's message");
+  await landedWithNote(tree, OPENING_ROW, "the daemon's message");
   expect(tree.row(rowIdOf("comment", DAEMONS.message.id)), "the tree drew the message").toBeNull();
-  await user.keyboard("k");
+  await user.keyboard("j");
   await waitFor(() => expect(selected()).toEqual([HEAD_ROW]));
   expect(notes(), "the note stayed after the reader moved on").toEqual([]);
 });
@@ -204,14 +214,18 @@ test("an agent's reply the tree does not draw, addressed, lands on the row it an
 
 test("a turn followed after the tree opened moves the landing to the row above it with the note", async () => {
   const tree = drawTree(undefined);
-  await waitFor(() => expect(selected()).toEqual([PERSON_ROW]));
+  await waitFor(() => expect(selected()).toEqual([OPENING_ROW]));
   expect(notes()).toEqual([]);
   tree.turnTo({ id: REPLY.id, kind: "comment" });
   await landedWithNote(tree, HEAD_ROW, "the followed reply");
 });
 
 test.each([
-  ["a person's comment the tree does not draw and the history does not hold", LOOSE.id, PERSON_ROW],
+  [
+    "a person's comment the tree does not draw and the history does not hold",
+    LOOSE.id,
+    OPENING_ROW,
+  ],
   ["a history turn the tree draws itself", HEAD.id, HEAD_ROW],
 ] as const)("%s, addressed, lands with no note", async (_, id, row) => {
   const tree = drawTree({ id, kind: "comment" });
@@ -219,4 +233,24 @@ test.each([
   await waitFor(() => expect(document.activeElement).toBe(tree.row(row)));
   await act(() => Bun.sleep(30));
   expect(notes()).toEqual([]);
+});
+
+test("a thread whose reads answer after the reader went to a field selects its row with the note and leaves the focus in the field, and a thread followed later takes the focus", async () => {
+  const comments = Promise.withResolvers<void>();
+  const tree = drawTree({ id: REPLY.id, kind: "comment" }, comments.promise);
+  await waitFor(() => expect(tree.row(PERSON_ROW)).not.toBeNull());
+  await act(() => Bun.sleep(50));
+  const field = document.body.appendChild(document.createElement("input"));
+  try {
+    act(() => field.focus());
+    comments.resolve();
+    await waitFor(() => expect(notes()).toEqual([KEY_REPORTS.agents_thread]));
+    await act(() => Bun.sleep(50));
+    expect(selected()).toEqual([HEAD_ROW]);
+    expect(document.activeElement, "the thread took the reader out of the field").toBe(field);
+    tree.turnTo({ id: HEAD.id, kind: "comment" });
+    await waitFor(() => expect(document.activeElement).toBe(tree.row(HEAD_ROW)));
+  } finally {
+    field.remove();
+  }
 });
