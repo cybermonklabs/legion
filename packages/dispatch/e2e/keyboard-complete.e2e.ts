@@ -1,6 +1,6 @@
 /** @stack real the lists the keys narrow are the server's rows and the listener's live sessions */
 
-import { KEYMAP_CATALOGUE } from "../web/src/features/shell/keymap-catalogue";
+import { type CatalogueEntry, KEYMAP_CATALOGUE } from "../web/src/features/shell/keymap-catalogue";
 import { openAgents, shownAgentRows } from "./agents";
 import {
   createAsk,
@@ -616,7 +616,7 @@ const SECOND_KEYS = ["Alt+Shift+I", "Alt+Shift+U", "Alt+Shift+Y", "Alt+Shift+J"]
 
 function keyNoActionHolds(): string {
   const held = new Set(
-    Object.values(KEYMAP_CATALOGUE).flatMap((entry) =>
+    (Object.values(KEYMAP_CATALOGUE) as readonly CatalogueEntry[]).flatMap((entry) =>
       [...entry.keys, ...(entry.fixedKeys ?? [])].map((key) => key.toLowerCase())
     )
   );
