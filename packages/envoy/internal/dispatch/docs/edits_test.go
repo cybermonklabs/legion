@@ -92,10 +92,11 @@ func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testin
 func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "Keep anchored words here.")
+	seedServiceText(t, service, artifactID, "Keep anchored words here, and anchored words there.")
+	first := 0
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkComment, ID: "comment-1", By: model.Actor{Kind: "user", ID: "alice"},
-	}, "anchored words", nil); err != nil {
+	}, "anchored words", &first); err != nil {
 		t.Fatalf("anchor a comment: %v", err)
 	}
 	result, err := joinedApplyOps(service, artifactID, []model.EditOp{
