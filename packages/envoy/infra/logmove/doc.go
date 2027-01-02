@@ -29,10 +29,15 @@
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
 //   - A server that just died never answers, so the first try of a request waits for half a second alone.
 //   - A reader just made is not known to the other servers yet, so a request to it that nobody takes is sent again.
+//   - The server puts a reader with one copy where it likes, and rather not on a server that is behind. So compare
+//     makes one again and again until each server has had one, and leaves it time between the tries.
+//   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
+//     So the stores that were opened are watched for five seconds, and one that is held again is opened again.
 //   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
 //   - A program that connects again can be given the old address by a name server that keeps an answer for 30
 //     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own
 //     connection is left alone: agents leave the old servers before the log moves.
+//   - A server passes over a request to end a connection that names no reply, so each one waits for its answer.
 //   - A Pulumi provider takes over each field that a manager whose name begins with "kubectl" wrote, and turns
 //     it back, so the command writes to Kubernetes under a name of its own.
 package logmove

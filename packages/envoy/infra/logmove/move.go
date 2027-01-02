@@ -18,6 +18,7 @@ const (
 	healthWait    = 5 * time.Minute
 	backLimit     = 2 * time.Minute
 	readPause     = 100 * time.Millisecond
+	lateFor       = 5 * time.Second
 )
 
 // Store is a stream that goes over. To is the new servers, in the account where it stands there, and MaxBytes
@@ -380,6 +381,26 @@ func unhold(ctx context.Context, at Asker, store *streamInfo) error {
 	return updateStream(ctx, at, next)
 }
 
+func (m *Move) keepOpen(ctx context.Context, pairs []*pair, side func(p *pair) (Asker, *streamInfo)) error {
+	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+		for end := time.Now().Add(lateFor); time.Now().Before(end); {
+			if err := pause(ctx, readPause); err != nil {
+				return err
+			}
+			if err := m.read(ctx, p); err != nil {
+				return err
+			}
+			if at, store := side(p); store != nil && store.Config.isHeld() {
+				if err := unhold(ctx, at, store); err != nil {
+					return err
+				}
+				end = time.Now().Add(lateFor)
+			}
+		}
+		return nil
+	})
+}
+
 func (m *Move) settle(ctx context.Context, p *pair) error {
 	if p.at() == held {
 		return nil
@@ -482,6 +503,9 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	group, both := errgroup.WithContext(ctx)
 	group.Go(func() error { return going("end the connections to the old servers", m.World.Leave(both)) })
 	group.Go(func() error { return going("start the webhook listener", m.World.Listener(both, true)) })
+	group.Go(func() error {
+		return going("see that the new stores stay open", m.keepOpen(both, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
+	})
 	if err := group.Wait(); err != nil {
 		return err
 	}
@@ -530,6 +554,9 @@ func (m *Move) Back(ctx context.Context) error {
 	m.Say("the old stores take messages again")
 	if err := m.World.Listener(ctx, true); err != nil {
 		return fmt.Errorf("start the webhook listener: %w", err)
+	}
+	if err := m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return m.Old, p.old }); err != nil {
+		return fmt.Errorf("see that the old stores stay open: %w", err)
 	}
 	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
 		if p.at() != held {

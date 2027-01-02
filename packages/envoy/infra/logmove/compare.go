@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	readAhead  = 2
-	batch      = 64
-	placements = 60
-	told       = 10
+	readAhead = 2
+	batch     = 64
+	placeWait = 2 * time.Minute
+	told      = 10
 )
 
 type copied struct {
@@ -70,7 +70,7 @@ func makeCursor(ctx context.Context, at Asker, stream string) (name, server stri
 		Cluster *clusterInfo `json:"cluster"`
 	}
 	err = call(ctx, at, "CONSUMER.CREATE."+stream, settings{"stream_name": stream, "config": settings{
-		"deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant", "num_replicas": 1, "mem_storage": true, "inactive_threshold": int64(time.Minute),
+		"deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant", "num_replicas": 1, "mem_storage": true, "inactive_threshold": int64(2 * placeWait),
 	}}, &made)
 	if err == nil && made.Cluster != nil {
 		server = made.Cluster.Leader
@@ -233,10 +233,8 @@ func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 		}
 	}
 	var copies []*cursor
-	for range placements {
-		if len(wanted) == 0 {
-			return copies, nil
-		}
+	rest := readPause
+	for end := time.Now().Add(placeWait); len(wanted) > 0; {
 		name, server, err := makeCursor(ctx, p.To, p.Stream)
 		if err != nil {
 			return nil, err
@@ -245,12 +243,20 @@ func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 			if err := call(ctx, p.To, "CONSUMER.DELETE."+p.Stream+"."+name, settings{}, nil); err != nil {
 				return nil, err
 			}
+			if time.Now().After(end) {
+				return nil, fmt.Errorf("no reader came to %v in %s, so look whether it is behind", slices.Sorted(maps.Keys(wanted)), placeWait)
+			}
+			if err := pause(ctx, rest); err != nil {
+				return nil, err
+			}
+			rest = min(2*rest, time.Second)
 			continue
 		}
+		rest = readPause
 		delete(wanted, server)
 		copies = append(copies, follow(ctx, p.To, p.Stream, name, server, upTo))
 	}
-	return nil, fmt.Errorf("no reader came to %v in %d tries", slices.Sorted(maps.Keys(wanted)), placements)
+	return copies, nil
 }
 
 func (m *Move) judge(ctx context.Context, p *pair, doubts map[uint64][]string) error {

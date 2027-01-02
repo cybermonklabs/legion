@@ -4,6 +4,7 @@ package logmove
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -202,6 +203,33 @@ func TestALogMovesWhileProgramsWriteAndRead(t *testing.T) {
 	require.ErrorContains(t, m.Copy(t.Context(), ""), "the old store is held")
 	s.requireOnTheNewServers()
 	require.ErrorContains(t, m.Back(t.Context()), "has taken messages")
+}
+
+type tardy struct {
+	Asker
+	subject string
+	once    sync.Once
+}
+
+func (a *tardy) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	first := false
+	if subject == a.subject {
+		a.once.Do(func() { first = true })
+	}
+	if !first {
+		return a.Asker.Ask(ctx, subject, body)
+	}
+	time.AfterFunc(time.Second, func() { _, _ = a.Asker.Ask(context.WithoutCancel(ctx), subject, body) })
+	return nil, errors.New("the answer is lost")
+}
+
+// A switch goes back while its request to hold a store is still on its way. The store ends open all the same.
+func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
+	s := startHubs(t).copied(t)
+	m := s.move(&life{})
+	m.Old = &tardy{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE." + s.name("LOG")}
+	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back")
+	s.requireOnTheOldServers()
 }
 
 // The command dies at each of its changes, once before the change and once after it. Started again, it ends

@@ -227,6 +227,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 	t.Helper()
 	s := &scene{hubs: h, t: t, tag: strconv.FormatInt(h.nextID.Add(1), 10), stored: map[string]int{}, read: map[string]map[string]int{}, values: map[string]int{}}
 	s.listener.Store(true)
+	t.Cleanup(s.drop)
 	day := int64(24 * time.Hour)
 	log := settings{"subjects": []string{"log." + s.tag + ".>"}, "max_bytes": 4 << 30, "max_age": 3 * day, "duplicate_window": 3 * day, "deny_delete": true, "deny_purge": true}
 	copies := settings{"subjects": []string{"copies." + s.tag + ".>"}, "max_bytes": 1 << 30, "max_age": day / 2, "duplicate_window": day / 2, "deny_delete": true}
@@ -256,6 +257,16 @@ func (h *hubs) scene(t *testing.T) *scene {
 	require.NoError(t, purge(t.Context(), h.oldAt, s.name("KV_empty"), settings{}))
 	s.put("$KV."+s.name("state")+".deleted", "deleted by a call")
 	return s
+}
+
+func (s *scene) drop() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.t.Context()), askWait)
+	defer cancel()
+	for _, store := range s.stores {
+		for _, at := range []Conn{s.oldAt, s.newAt} {
+			_ = deleteStream(ctx, at, store.Stream)
+		}
+	}
 }
 
 func (s *scene) reader(store, name, policy, subject string) {

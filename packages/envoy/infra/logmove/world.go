@@ -192,6 +192,19 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	}
 }
 
+func (c *Cluster) end(ctx context.Context, held listed) bool {
+	asked, cancel := context.WithTimeout(ctx, listWait)
+	defer cancel()
+	answer, err := c.System.RequestWithContext(asked, fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server), fmt.Appendf(nil, `{"cid":%d}`, held.ID))
+	if err != nil {
+		return false
+	}
+	var told struct {
+		Error *apiError `json:"error"`
+	}
+	return json.Unmarshal(answer.Data, &told) == nil && told.Error == nil
+}
+
 // Leave ends the connections of programs to the old servers for LeaveFor, and then names who came back.
 func (c *Cluster) Leave(ctx context.Context) error {
 	ended := 0
@@ -201,10 +214,9 @@ func (c *Cluster) Leave(ctx context.Context) error {
 			return err
 		}
 		for _, held := range found {
-			if err := c.System.Publish(fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server), fmt.Appendf(nil, `{"cid":%d}`, held.ID)); err != nil {
-				return err
+			if c.end(ctx, held) {
+				ended++
 			}
-			ended++
 		}
 		if err := pause(ctx, c.LeaveEvery); err != nil {
 			return err

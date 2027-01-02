@@ -84,7 +84,7 @@ func TestTheOldServersSendTheProgramsAway(t *testing.T) {
 	cluster := testnats.StartClusterConfig(t, 3, `
 accounts {
   $SYS { users: [{user: connection-cut, password: x}] }
-  ALL { users: [{user: anyone, password: x}, {user: dispatch, password: x}, {user: "session/one", password: x}] }
+  ALL { jetstream: enabled, users: [{user: anyone, password: x}, {user: dispatch, password: x}, {user: "session/one", password: x}] }
 }
 no_auth_user: anyone
 `)

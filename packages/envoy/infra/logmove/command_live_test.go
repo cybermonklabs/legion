@@ -93,13 +93,12 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		o.leaveFor = time.Second
 		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
 	}
-	stays, ends := testnats.Connect(t, h.old.URL()), testnats.Connect(t, h.old.URL())
-	ends.Opts.AllowReconnect = false
+	ends := testnats.Connect(t, h.old.URL())
 	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {
-		return ends.Status().String(), ends.IsClosed() && stays.Statistics.Reconnects > 0
+		return ends.Status().String(), ends.IsClosed() && h.oldAt.Stats().Reconnects > 0
 	})
 	service, err := kube.CoreV1().Services("envoy").Get(t.Context(), "envoy-log", metav1.GetOptions{})
 	require.NoError(t, err)
