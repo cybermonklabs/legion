@@ -66,3 +66,26 @@ func TestARunOfRanksStandsInOrderBesideTheBoundItStartsFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestARunPassesTheNextRankWhereNoneIsFreeBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		list  sortedRanks
+		count int
+		want  []string
+	}{
+		{sortedRanks{"a", "a", "a0"}, 2, []string{"a0U", "b"}},
+		{sortedRanks{"a", "a", "a0", "a1"}, 2, []string{"a0U", "a0V"}},
+		{sortedRanks{"a", "a", "a", "a00"}, 3, []string{"a0", "a00U", "b"}},
+		{sortedRanks{"a", "a", "a", "a0"}, 3, []string{"a0U", "b", "c"}},
+		{sortedRanks{"a", "a", "b"}, 2, []string{"aU", "aV"}},
+	} {
+		made, err := PlaceRun(t.Context(), row.list, "a", "", row.count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(made, row.want) {
+			t.Errorf("%d rows placed after \"a\" in %v: got %v, want %v", row.count, row.list, made, row.want)
+		}
+	}
+}

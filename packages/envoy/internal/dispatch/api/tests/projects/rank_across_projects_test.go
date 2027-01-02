@@ -28,6 +28,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	}
 	run("a", testCrossRankConcurrentGap)
 	run("b", testCrossRankEqualRun)
+	run("equal run with no rank free before the next issue", testCrossRankEqualRunWithNoRankFree)
 	run("d", testCrossRankProjectOrders)
 	run("e", testCrossRankEvents)
 	run("f", testCrossRankScalePlan)
@@ -90,6 +91,25 @@ func testCrossRankEqualRun(t *testing.T) {
 			r.Move(moved, a, b)
 			r.Between(moved, a, b, true)
 			r.KeepsOthers(before, moved)
+			r.Events(before, moved)
+		})
+	}
+}
+
+func testCrossRankEqualRunWithNoRankFree(t *testing.T) {
+	for _, third := range []bool{false, true} {
+		t.Run(strconv.FormatBool(third), func(t *testing.T) {
+			r := testserver.NewCrossRankRig(t, nil)
+			a, b := r.Issue("AA", "a", 1), r.Issue("BB", "a", 2)
+			if third {
+				r.Issue("CC", "a", 3)
+			}
+			next := r.Issue("DD", "a0", 4)
+			moved := r.Issue("PP", "z", 5)
+			before := r.Snapshot()
+			r.Move(moved, a, b)
+			r.Between(moved, a, b, false)
+			r.KeepsOthers(before, moved, next)
 			r.Events(before, moved)
 		})
 	}
