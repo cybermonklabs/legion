@@ -1115,6 +1115,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
+- The daemon stores the messages of its state lane and its worker lane in Envoy's stream itself, over its own NATS connection (`notify.Lanes`).
+  The first claim of such a row writes a nonce into it, and the message's id ends in that nonce, so the stream keeps one copy of a message that is sent again.
+  A state message's id also names the last event that the message holds: a release that cuts the messages elsewhere sends another message, and not one that the stream drops as a repeat.
+  Only where the daemon's login may not publish to the lane does the message go by the listener's publish route, since then the stream holds nothing of it.
+  Any other failure leaves the row queued, because a message that had no answer can be in the stream.
+
 - An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.

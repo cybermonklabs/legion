@@ -284,6 +284,7 @@ type OutboxRow struct {
 	// first publish before it was sent (StampFirstAttempt). It is nil until then, and on a row that
 	// published before the column existed.
 	FirstAttemptAt *time.Time
+	PublishNonce   string
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role

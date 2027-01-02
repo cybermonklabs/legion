@@ -1752,7 +1752,7 @@ stream acknowledges each such message on `_INBOX.>`. Replies to the API requests
 back on `_INBOX.>`.
 
 The last two rows are for the daemon's state and worker events.
-The daemon publishes these events through the listener's HTTP route and uses neither row.
+A daemon whose login lacks them sends these events through the listener's HTTP route.
 The login of a `daemon/-/-` entry holds `notifications.legion.<token>.state` and `notifications.legion.<token>.worker` for each of its projects in place of the two lanes.
 
 With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's

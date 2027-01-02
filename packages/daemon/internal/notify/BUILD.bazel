@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "notify",
     srcs = [
+        "lanes.go",
         "notify.go",
         "role_answer.go",
         "role_service.go",
@@ -15,6 +16,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/publish",
         "//packages/envoy/rolecaller",
         "//packages/envoy/roleholder",
         "@com_github_google_uuid//:uuid",

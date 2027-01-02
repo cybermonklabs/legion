@@ -69,7 +69,7 @@ func reportsOf(published []listenerPublish) []string {
 	return reports
 }
 
-func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, acceptedOn func(topic string) []listenerPublish) {
+func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, onLane func(topic string) []listenerPublish) {
 	t.Helper()
 	kinds := append(stateKindNames(), string(record.OutboxKindWorkerEvent))
 	testwait.Eventually(t, "the daemon to publish each report it queued", func() bool {
@@ -80,7 +80,7 @@ func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, 
 		return queued == 0
 	})
 	for _, topic := range []string{notify.WorkerTopic(project), notify.StateTopic(project)} {
-		reports := reportsOf(acceptedOn(topic))
+		reports := reportsOf(onLane(topic))
 		if len(reports) == 0 {
 			t.Fatalf("the daemon published no report on %s, so this check proves nothing", topic)
 		}
@@ -152,13 +152,13 @@ func (r *pauseDaemonRig) startsBlockedBy(issue, blocker string) {
 	}
 }
 
-func (r *pauseDaemonRig) workerEventsOf(delivery string) []string {
-	r.t.Helper()
+func workerEventsOf(t *testing.T, reports []listenerPublish, delivery string) []string {
+	t.Helper()
 	var kinds []string
-	for _, published := range r.envoy.acceptedOn(notify.WorkerTopic(r.project)) {
+	for _, published := range reports {
 		var report record.WorkerEvent
 		if err := json.Unmarshal([]byte(published.Payload), &report); err != nil {
-			r.t.Fatalf("decode the worker report %q: %v", published.Payload, err)
+			t.Fatalf("decode the worker report %q: %v", published.Payload, err)
 		}
 		for _, event := range report.Events {
 			if event.Delivery == delivery {
@@ -221,11 +221,12 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 				t.Fatalf("the implementer holds the task %+v, want the task of wait live-wait", held.Pending)
 			}
 			sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+			onLane := laneReader(t, workflowJetStream(t, r.cfg.NatsURLs[0]))
 			r.eventually("the reports of the wait's prompt and of its answer", func() bool {
-				kinds := r.workerEventsOf(prompt.DeliveryID)
+				kinds := workerEventsOf(t, onLane(notify.WorkerTopic(r.project)), prompt.DeliveryID)
 				return slices.Contains(kinds, workerevent.Prompt) && slices.Contains(kinds, workerevent.PromptResult)
 			})
-			requireNoReportHolds(t, r.pool, r.project, waitingOn, r.envoy.acceptedOn)
+			requireNoReportHolds(t, r.pool, r.project, waitingOn, onLane)
 		})
 	}
 }

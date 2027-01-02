@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon stores its state messages and its worker messages in Envoy's stream over its own NATS
+  connection, and no longer through the listener's publish route. Where its NATS login may not
+  publish to `notifications.legion.<token>.state` or `.worker`, it still uses the route and raises
+  one `lane-not-stored` alert for each of the two. A message that the stream refuses for its subject
+  or its size stays queued, with the same alert. The migration
+  `20270102034509_outbox_publish_nonce` adds the column `outbox.publish_nonce`.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-8524
