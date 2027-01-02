@@ -3,7 +3,7 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-held-list
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -462,6 +462,12 @@
+@@ -463,6 +463,12 @@
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
  	paths.store.PoolReadsByKey = pathPool != login.Pool
@@ -13,6 +13,6 @@
 +		fatal(err)
 +		paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
 +	}
+ 	fatal(paths.endOldPath(ctx, thisStart(), slog.Default()))
  	paths.log()
  	watchPathPool(registry, pathPool, login.Pool)
- 	provider, err := oauth.New(oauth.Config{

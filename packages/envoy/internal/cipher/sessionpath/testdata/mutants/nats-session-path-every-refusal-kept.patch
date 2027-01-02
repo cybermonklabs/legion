@@ -4,8 +4,8 @@
 # must fail: TestARefusalThatCanEndIsNotKept/program-too-old-on-the-way-back
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -243,9 +243,9 @@
- 	case RefusedNoPath, RefusedOtherPath:
+@@ -292,9 +292,9 @@
+ 	case RefusedNoPath, RefusedOtherPath, RefusedOldPathEnded:
  		return true
  	case RefusedProgramTooOld, RefusedNotOffered:
 -		return !moved

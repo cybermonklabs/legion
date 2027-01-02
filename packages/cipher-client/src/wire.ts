@@ -34,6 +34,8 @@ export const PATH_TRY_AGAIN = "try_again";
 
 export const PATH_ANOTHER_LIST = "another_list";
 
+export const PATH_OLD_ENDED = "old_path_ended";
+
 export function isPathPlace(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }

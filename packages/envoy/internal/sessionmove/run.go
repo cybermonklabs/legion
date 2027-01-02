@@ -105,6 +105,8 @@ func (r *run) start(ctx context.Context, path Path, refusal *Refused) Result {
 	case entry.Damage != nil:
 		why, _ := r.damage(path, entry)
 		return r.refuse(ctx, why)
+	case path.Path == PathEnded && r.record.State != native.TransferOpen:
+		return r.refuse(ctx, sessionEnded(path))
 	case r.To == native.SideLegacy && entry.Record.State != native.TransferUnknown:
 		return r.goBack(ctx, path, entry)
 	case r.record.State == native.TransferOpen:

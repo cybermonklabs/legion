@@ -97,9 +97,11 @@ type OldSide interface {
 	Brings(sessionID, topic string) bool
 }
 
-// The answers for a session's path beside the two sides.
+// The answers for a session's path beside the two sides. PathEnded is a session whose old path has ended and
+// that has no new one.
 const (
 	PathNone    = "none"
+	PathEnded   = "ended"
 	PathUnknown = "unknown"
 )
 
