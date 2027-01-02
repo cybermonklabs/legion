@@ -25,15 +25,11 @@ const GoingCallSlotsForTest = goingCallSlots
 
 type GoingCancellationForTest = goingCancellation
 
-const GoingEventsAfterForTest = goingEventsAfter
-
 var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
-
-var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 

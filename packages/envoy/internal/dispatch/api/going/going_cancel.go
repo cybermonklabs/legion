@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingCancellation struct {
@@ -65,15 +66,17 @@ func (s *Server) cancelGoingRun(ctx context.Context, requestID, code string) (ti
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := endGoingRun(ctx, tx, requestID, going.Fault(code)); err != nil {
-		return time.Time{}, err
-	}
 	var cancelled time.Time
-	if err := tx.QueryRow(ctx, `
-		update going_requests set cancelled_at = coalesce(cancelled_at, now())
-		where id = $1::uuid
-		returning cancelled_at
-	`, requestID).Scan(&cancelled); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerEndsOwnAnswer, func(tx pgx.Tx) error {
+		if _, err := endGoingRun(ctx, tx, requestID, going.Fault(code)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			update going_requests set cancelled_at = coalesce(cancelled_at, now())
+			where id = $1::uuid
+			returning cancelled_at
+		`, requestID).Scan(&cancelled)
+	}); err != nil {
 		return time.Time{}, err
 	}
 	return cancelled, tx.Commit(ctx)

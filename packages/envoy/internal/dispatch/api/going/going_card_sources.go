@@ -7,32 +7,35 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
-	pool := s.StoreOf(ctx).Pool
-	viewer, err := access.Resolve(ctx, pool, reader)
+func (s *Server) canReplayShortCard(ctx context.Context, id string, reader model.Actor, askPolicies bool) (bool, error) {
+	ctx, err := s.CallerAfterWait(ctx)
 	if err != nil {
 		return false, err
 	}
+	viewer, _ := core.ViewerFrom(ctx)
+	pool := s.StoreOf(ctx).Pool
 	if !access.SeesEveryRow(viewer) {
 		// A project can turn private, or a limited member can leave it, while the answer streams.
-		if _, err := s.ReadGoingRequest(ctx, id, reader); err != nil {
+		if _, err := s.ReadGoingRequest(ctx, id, reader, viewer); err != nil {
 			return false, err
 		}
 	}
+	askPolicies = askPolicies && pool.IsRequest() && !access.SeesEveryRow(viewer)
 	var readable bool
 	var evidence []cardSource
 	if err := store.AsOwnerIn(ctx, pool, store.OwnerReadsGoingReplayEvidence, func(run store.Queryer) (err error) {
-		if readable, err = refs.ShortCardSourcesReadable(ctx, run, viewer, id); err != nil || !readable || !pool.IsRequest() {
+		if readable, err = refs.ShortCardSourcesReadable(ctx, run, viewer, id); err != nil || !readable || !askPolicies {
 			return err
 		}
 		evidence, err = readCardSources(ctx, run, id)
 		return err
-	}); err != nil || !readable || !pool.IsRequest() {
+	}); err != nil || !readable || !askPolicies {
 		return readable, err
 	}
 	return requestReads(ctx, pool, evidence)

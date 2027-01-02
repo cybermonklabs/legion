@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,7 +276,8 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 
 // A stream of an answer or of a command run is observed before its response starts, and once. Each
 // poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
-// row holds that read, by which time the observation is made and after which it is unchanged.
+// row holds that read, by which time the observation is made and after which it is unchanged. The first
+// read of them admits the request, so it is part of the observation.
 //
 // Control: a stream that leaves its timer to TimeAuth has no observation at either point.
 func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
@@ -296,6 +298,8 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		held := apitest.NewHeldStatement(t, access.VisibleProjectsSQL)
+		var reads atomic.Int32
+		held.When = func(context.Context, *pgx.Conn) bool { return reads.Add(1) > 1 }
 		handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Metrics: registry, Tracer: held})
 		issue := apitest.CreateInteractionIssue(t, handler, "GSO", "Where the answer reads", "The issue the comment is on.")
 		const phrase = "zarquonobservedcomment"
@@ -315,6 +319,7 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		}
 		before := testserver.AuthCounts(t, registry)
 
+		reads.Store(0)
 		held.Armed.Store(true)
 		sink, served := open(handler, "/api/v2/going-requests/"+run.ID+"/stream")
 		testwait.Receive(t, "the stream's poll to read its reader's grants", held.Reached)

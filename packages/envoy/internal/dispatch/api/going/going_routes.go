@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
@@ -316,7 +317,12 @@ func (s *Server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false
 	}
-	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor)
+	r, viewer, _, err := s.RequestViewerOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return GoingRequest{}, model.Actor{}, false
+	}
+	request, err := s.ReadGoingRequest(r.Context(), id.String(), actor, viewer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteGoingRequestNotFound(w, r)
 		return GoingRequest{}, model.Actor{}, false
@@ -403,8 +409,8 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			endWithdrawn(state)
 			return
 		}
-		for _, frame := range frames {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
+		for at, frame := range frames {
+			visible, err := s.canReplayShortCard(ctx, id, actor, at == 0)
 			if err != nil {
 				return
 			}
@@ -423,7 +429,7 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case state.PastDeadline:
-			if _, err := endGoingRun(ctx, s.Deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+			if _, err := endGoingRun(store.WithSystemWork(ctx), s.Deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
 				return
 			}

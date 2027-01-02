@@ -56,6 +56,7 @@ func (s *Server) RecordBorrowedSession(handler http.HandlerFunc) http.HandlerFun
 }
 
 func (s *Server) CallerStillResolves(r *http.Request) error {
+	r = r.WithContext(store.WithSystemWork(r.Context()))
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.BrokerTokenCheck(r)
 	}

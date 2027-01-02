@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -66,7 +67,11 @@ var ServerHoldShortCardForTest = func(s *server, arg0 context.Context, arg1 cont
 }
 
 var ServerReadGoingRequestForTest = func(s *server, arg0 context.Context, arg1 string, arg2 model.Actor) (apigoing.GoingRequest, error) {
-	return (&apigoing.Server{Server: s.Server}).ReadGoingRequest(arg0, arg1, arg2)
+	viewer, err := access.Resolve(arg0, s.Deps.Store.Pool, arg2)
+	if err != nil {
+		return apigoing.GoingRequest{}, err
+	}
+	return (&apigoing.Server{Server: s.Server}).ReadGoingRequest(arg0, arg1, arg2, viewer)
 }
 
 var ServerReadGoingStreamAtForTest = func(s *server, arg0 context.Context, arg1 string, arg2 int, arg3 *time.Time) ([]core.GoingEvent, apigoing.GoingRunState, error) {

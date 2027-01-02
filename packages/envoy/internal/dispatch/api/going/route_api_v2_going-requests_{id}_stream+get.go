@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsOwnAnswer, store.OwnerReadsGoingReplayEvidence},
 		Read: routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory,
 			WriteNote: "When a run is a second past its ends_at without a terminal frame, the reader attempts to insert the deadline error frame into going_events; the write does nothing if another writer ended the run first."},
