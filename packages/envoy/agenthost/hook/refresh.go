@@ -78,9 +78,6 @@ func runAnswersRefresh(ctx context.Context, run *Run) int {
 	if err := answersRefresh(ctx, run, session, cwd); err != nil {
 		run.Err("envoy: answers-refresh: " + run.Held.MessageFor(err) + "\n")
 	}
-	for refreshHoldsLoginLock(run) {
-		time.Sleep(100 * time.Millisecond)
-	}
 	return 0
 }
 

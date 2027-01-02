@@ -519,3 +519,29 @@ func TestAnswersDeadlines(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswersRefreshExitsWhileItsOwnLoginLockIsLeft(t *testing.T) {
+	root := t.TempDir()
+	login := filepath.Join(root, "device-login.json")
+	if err := os.WriteFile(login+".lock", []byte(strconv.Itoa(os.Getpid())+" 2027-01-02T00:00:00.000Z"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := answersTestRun(t, map[string]string{"HOME": root, "DISPATCH_STATE_DIR": filepath.Join(root, "state"), refreshDeviceLoginFile: login})
+	run.Args = []string{answersTestSession, root}
+	done := make(chan int, 1)
+	go func() { done <- runAnswersRefresh(context.Background(), run) }()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("answers-refresh exited %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("answers-refresh kept running while its own device-login lock was left")
+	}
+	if _, err := os.Stat(filepath.Join(root, "state", "sessions", answersTestSession, readerOutcomeFile)); err != nil {
+		t.Fatalf("no outcome: %v", err)
+	}
+	if _, err := os.Stat(login + ".lock"); err != nil {
+		t.Fatalf("the device-login lock is gone: %v", err)
+	}
+}
