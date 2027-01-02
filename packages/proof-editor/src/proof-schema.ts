@@ -2,6 +2,7 @@ import { type DOMOutputSpec, type Mark, Schema } from "@milkdown/prose/model";
 import type { MarkSchema, NodeSchema } from "@milkdown/transformer";
 import { relaxAskContentCheck } from "./ask-content";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { coveredCellsWritten } from "./covered-cells";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { BLOCK_ID_NODES, withBlockIdSpec } from "./editor/schema/block-ids";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
@@ -18,7 +19,6 @@ import {
 import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
 import { sublistOnMarkerLine } from "./empty-list-paragraph";
-import { coveredCellsWritten } from "./table-writer";
 
 export const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 

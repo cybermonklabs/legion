@@ -7,6 +7,7 @@ import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-c
 import { extendListItemSchemaForTask, tableSchema } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { coveredCellsWritten } from "./covered-cells";
 import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -27,7 +28,6 @@ import {
   type TypedBlocksPolicy,
   type WithoutSchema,
 } from "./remark-plugins";
-import { coveredCellsWritten } from "./table-writer";
 
 export const frontmatterSchema = $nodeSchema("frontmatter", () => frontmatterSpec);
 

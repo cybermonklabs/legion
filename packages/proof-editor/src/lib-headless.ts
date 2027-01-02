@@ -6,7 +6,6 @@ import remarkStringify from "remark-stringify";
 import { unified } from "unified";
 import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
-import { codeSpanHandlers } from "./code-span-breaks.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -127,7 +126,6 @@ export async function createHeadlessProof(
         dispatchMark: dispatchMarkHandler,
         ...hardBreakHandlers,
         ...autolinkHandlers,
-        ...codeSpanHandlers,
         ...footnoteHandlers,
         ...rootHandlers,
         ...tableHandlers,

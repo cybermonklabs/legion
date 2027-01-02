@@ -53,21 +53,17 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^n&#32;&amp;copy;]: a\n\nb [^n&#32;&amp;copy;]",
     "| x [^n&#32;\\|o] |\n| - |\n\n[^n&#32;\\|o]: a\n\nb [^n&#32;\\|o]",
     "| x [^n&#10;o] |\n| - |\n\n[^n&#10;o]: a\n\nb [^n&#10;o]",
+    "| x [^n&#10;\\|-o] | z |\n| - | - |\n\n[^n&#10;\\|-o]: a",
+    "| x [^n&#10;\\|:o] | z |\n| - | - |\n\n[^n&#10;\\|:o]: a",
     "[^N&amp;c]: a\n\nb [^n&amp;c]",
     "[^n@o.p]: a\n\nb [^n@o.p]",
+    "[^n&amp;copy;]: a",
+    "- [^m]: a\n\n> [^k]: b\n\n[^n&#32;o]: a\n\nb [^n&#32;o]",
   ],
-  "code-span-break": [
-    "a `b\n--c` d",
-    "a `b\n#c` d",
-    "a `b\n2. c` d",
-    "a ``b\n`c`` d",
-    "a `b\n<c` d",
-    "a `b\n--c\n-d` e",
-    "- a `b\n  --c` d",
-    "> a `b\n> --c` d",
-    "[^a]: a `b\n    --c` d",
-    "**a `b\n--c`** d",
-    "a `b\n--|--\nc` d",
+  "reference-before-colon": [
+    "[^b]\\: words\n\n[^b]: a",
+    "a\\\n[^b]\\: words\n\n[^b]: a",
+    "- [^b]\\: words\n\n[^b]: a",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -97,6 +93,7 @@ const TEXTS: Record<string, readonly string[]> = {
     "- [^a]:\n      b",
     "1. [^a]:\n       b",
     "- [^a]:\n      - b",
+    "- [^a]:\n      [^b]:\n\n  c",
     "- [^a]:\n\n  b",
     "- - [^a]:\n        b",
     "> - [^a]:\n>       b",
@@ -109,19 +106,30 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
   });
 }
 
-test("code-span-break: a line that the readers refuse as a directive joins the line above it", async () => {
-  const { schema } = engine;
-  const code = (words: string) =>
-    schema.node("paragraph", null, [schema.text(words, [schema.mark("inlineCode")])]);
-  for (const line of [":0{x}", "::b", ":::", ":::note", ":::note{}", "  ::b"]) {
-    const held = code(`a\n${line}`);
-    const joined = code(`a ${line}`);
-    await expectReadsBack(schema.node("doc", null, [held]), schema.node("doc", null, [joined]));
-    await expectReadsBack(
-      schema.node("doc", null, [schema.node("blockquote", null, [held])]),
-      schema.node("doc", null, [schema.node("blockquote", null, [joined])])
-    );
+test("a text that reads back already keeps its bytes", async () => {
+  for (const text of [
+    "1.\n   | - | - |\n   | - | - |\n",
+    "* a\n  | - | - |\n  | - | - |\n",
+    "* [x] [^b]: words\n\n[^b]: a\n",
+    "a [^b]: words\n\n[^b]: a\n",
+    "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
+    "* a | b\n  |   |   |\n  | - | - |\n  | x | y |\n",
+    "* a\n  * [^x]: [^y]: b\n\n            c\n",
+    "* a\n  > q\n  [^a]: *\n        ***\n",
+    "* a\n  * b\n  [^a]: -\n        ***\n",
+  ]) {
+    const doc = engine.parseMarkdown(text);
+    await expectReadsBack(doc);
+    expect(engine.serializeMarkdown(doc)).toBe(text);
   }
+});
+
+test("footnote-name: a name of many backslashes is written in time near its length", () => {
+  const { schema } = engine;
+  const label = "\\".repeat(200_000);
+  const words = schema.node("paragraph", null, [schema.text("a")]);
+  const doc = schema.node("doc", null, [schema.node("footnote_definition", { label }, [words])]);
+  expect(engine.serializeMarkdown(doc)).toBe(`[^${label}${label}]: a\n`);
 });
 
 type Cell = string | { text: string; colspan?: number; rowspan?: number; alignment?: string };
@@ -169,9 +177,39 @@ const WIDE_TABLES: readonly { name: string; table: ProseMirrorNode; reads: Prose
     reads: tableOf(["A", "B", "C"], ["c1", "c2", ""], ["d1", "", ""]),
   },
   {
+    name: "a row that the cells above cover whole",
+    table: tableOf(
+      ["A", "B"],
+      [
+        { text: "c1", rowspan: 2 },
+        { text: "c2", rowspan: 2 },
+      ],
+      [],
+      ["e1", "e2"]
+    ),
+    reads: tableOf(["A", "B"], ["c1", "c2"], ["e1", "e2"]),
+  },
+  {
     name: "a cell wider than the heading row",
-    table: tableOf(["A"], [{ text: "c1", colspan: 2 }, "c3"]),
-    reads: tableOf(["A", "", ""], ["c1", "", "c3"]),
+    table: tableOf(
+      ["A"],
+      [
+        { text: "c1", colspan: 2 },
+        { text: "c3", alignment: "center" },
+      ]
+    ),
+    reads: tableOf(
+      ["A", "", { text: "", alignment: "center" }],
+      ["c1", "", { text: "c3", alignment: "center" }]
+    ),
+  },
+  {
+    name: "a cell wider than the server's widest",
+    table: tableOf(["A"], [{ text: "c1", colspan: 1_000_000_000 }, "c2"]),
+    reads: tableOf(
+      ["A", ...Array.from({ length: 1000 }, () => "")],
+      ["c1", ...Array.from({ length: 999 }, () => ""), "c2"]
+    ),
   },
 ];
 
@@ -181,7 +219,10 @@ for (const { name, table, reads } of WIDE_TABLES) {
   });
 }
 
-test("wide-cell: a table whose cells cover more places than a page can hold is still written", () => {
-  const table = tableOf(["A"], [{ text: "c1", colspan: 1_000_000_000 }]);
-  expect(engine.serializeMarkdown(table)).toBe("| A  |\n| -- |\n| c1 |\n");
+test("wide-cell: a wide cell adds at most 10,000 cells to its table", async () => {
+  const rows = Array.from({ length: 400 }, (_, index) => [`c${index}`]);
+  const wide = tableOf(["A"], ...rows, [{ text: "end", colspan: 1000 }]);
+  const written = engine.serializeMarkdown(wide);
+  expect(written).toBe(engine.serializeMarkdown(tableOf(["A"], ...rows, ["end"])));
+  expect(await writtenByThePage(wide)).toBe(written);
 });

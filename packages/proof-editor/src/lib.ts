@@ -89,7 +89,6 @@ import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
 import { clipboardPastePlugin } from "./clipboard-paste";
 import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
-import { codeSpanHandlers } from "./code-span-breaks";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
@@ -699,7 +698,6 @@ async function theConstruction(
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
           ...autolinkHandlers,
-          ...codeSpanHandlers,
           ...footnoteHandlers,
           ...rootHandlers,
           ...tableHandlers,

@@ -41,7 +41,7 @@ function interruptsParagraph(html: string, alone: boolean): boolean {
   );
 }
 
-function indexIn(parent: Parent, node: Break | Html, state: State): number {
+export function indexIn(parent: Parent, node: unknown, state: State): number {
   const index = state.indexStack[state.indexStack.length - 1] ?? -1;
   return parent.children[index] === node
     ? index
