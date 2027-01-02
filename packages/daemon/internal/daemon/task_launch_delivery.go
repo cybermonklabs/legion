@@ -31,6 +31,42 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
+	return w.retireUnrecordedEndsOfDroppedTasks(ctx, snapshot)
+}
+
+func (w *workflowRuntime) retireUnrecordedEndsOfDroppedTasks(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	for _, slot := range snapshot.Tasks {
+		if !slot.Cancelled || slot.Attempt == "" {
+			continue
+		}
+		a, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !slices.ContainsFunc(a.Launches, func(held dispatch.WorkflowLaunch) bool {
+			return held.Session == "" && !held.Retired && held.EndedAt == nil && held.ScopeEndedAt == nil
+		}) {
+			continue
+		}
+		launches, err := w.bootStore.TaskLaunches(ctx, snapshot.Issue, slot.Key)
+		if err != nil {
+			return err
+		}
+		for _, launch := range launches {
+			if launch.Attempt != slot.Attempt || launch.TeamRun != slot.TeamRun || isOutsideTaskLaunch(launch) ||
+				launch.EndedAt == nil || launch.Session != "" || launch.ExecutionEndedAt != nil || launch.ScopeEnd != nil ||
+				a.Report != nil && a.Report.Launch == launch.Launch {
+				continue
+			}
+			held, open, err := w.openDispatchTaskLaunch(ctx, launch)
+			if err != nil {
+				return err
+			}
+			if !open || held.Session != "" {
+				continue
+			}
+			if _, err := w.retireTaskLaunchInDispatch(ctx, launch); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

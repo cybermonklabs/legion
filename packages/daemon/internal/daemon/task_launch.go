@@ -1926,9 +1926,6 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	var retired []claim.TaskLaunch
 	for _, launch := range local {
 		gone, err := w.endGrantLaunch(ctx, launch)
-		if err == nil && !gone {
-			gone, err = w.retireUnrecordedTaskEnd(ctx, launch)
-		}
 		if err != nil {
 			return nil, err
 		}
@@ -1937,23 +1934,6 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 		}
 	}
 	return retired, nil
-}
-
-func (w *workflowRuntime) retireUnrecordedTaskEnd(ctx context.Context, launch store.SavedTaskLaunch) (bool, error) {
-	if isOutsideTaskLaunch(launch) {
-		return false, nil
-	}
-	saved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-	if err != nil {
-		return false, err
-	}
-	if saved.EndedAt == nil || saved.Session != "" || saved.ExecutionEndedAt != nil || saved.ScopeEnd != nil {
-		return false, nil
-	}
-	if _, open, err := w.openDispatchTaskLaunch(ctx, saved); err != nil || !open {
-		return false, err
-	}
-	return w.retireTaskLaunchInDispatch(ctx, saved)
 }
 
 func (w *workflowRuntime) closedTaskGrantWait(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (string, error) {
@@ -2048,14 +2028,22 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
-	retired, err := w.endTaskGrant(ctx, issue, closed.Task, team)
+	closed, err := w.endClosedTaskGrant(ctx, issue, team, closed)
 	if err != nil {
 		return err
+	}
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
+}
+
+func (w *workflowRuntime) endClosedTaskGrant(ctx context.Context, issue, team string, closed dispatch.TaskRelease) (dispatch.TaskRelease, error) {
+	retired, err := w.endTaskGrant(ctx, issue, closed.Task, team)
+	if err != nil {
+		return closed, err
 	}
 	closed.Launches = slices.DeleteFunc(slices.Clone(closed.Launches), func(ended dispatch.TaskLaunchEnd) bool {
 		return slices.Contains(retired, claim.TaskLaunch{Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number})
 	})
-	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
+	return closed, nil
 }
 
 func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
