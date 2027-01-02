@@ -64,17 +64,49 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep), events: []string{"decision.kept"}},
 }
 
-// TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
-// of each route of routeOwnerLockTable and requires the route to wait for it having written
-// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock). The shared
-// server waits for earlier detached work before the next row starts.
+func ownerLockParts() []func(*testing.T) {
+	return []func(*testing.T){
+		TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID1,
+		TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID2,
+		TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID3,
+	}
+}
+
+// TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID1
+// and the parts after it hold the owner lock of each route of routeOwnerLockTable, a route in one
+// part, and require the route to wait for it having written nothing, then to finish once the lock
+// is given back (apitest.HoldWriterBehindOwnerLock). The server that a part's rows share waits for earlier
+// detached work before the next row starts.
 // If this test fails because it is brittle, delete it.
-func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID1(t *testing.T) {
 	t.Parallel()
+	holdOwnerLocksOfAPart(t)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID2(t *testing.T) {
+	t.Parallel()
+	holdOwnerLocksOfAPart(t)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID3(t *testing.T) {
+	t.Parallel()
+	holdOwnerLocksOfAPart(t)
+}
+
+func holdOwnerLocksOfAPart(t *testing.T) {
+	t.Helper()
+	parts := ownerLockParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("ownerLockParts does not list %s, so nothing says which routes it holds", t.Name())
+	}
 	rig := testserver.NewBrokerTokenRig(t)
 	served := rig.Served
 	server := &ownerLockServer{rig: rig, ItemRowFixture: testserver.ItemRowFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: served}}
-	for _, row := range routeOwnerLockTable {
+	for at, row := range routeOwnerLockTable {
+		if at%len(parts) != part {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			testserver.AwaitBackgroundWrites(t, served)
 			write := row.ready(t, server)
