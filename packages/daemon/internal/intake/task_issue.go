@@ -1624,6 +1624,11 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
+			if c.lagging(hint, err) && c.spec.Clock.Now().Sub(metadata.Timestamp) >= 10*time.Second {
+				c.unpark(metadata)
+				run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
+				return
+			}
 			if c.lagging(hint, err) {
 				c.park(metadata, hint.Issue)
 			} else {
