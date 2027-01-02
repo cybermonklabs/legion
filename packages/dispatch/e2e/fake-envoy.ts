@@ -10,7 +10,7 @@ import {
   topicForms,
 } from "@legion/contracts";
 import { type KV, Kvm } from "@nats-io/kv";
-import type { NatsConnection } from "@nats-io/nats-core";
+import type { Msg, MsgCallback, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import {
   dispatchPostRefusal,
@@ -271,27 +271,28 @@ async function claimedHolder(roles: KV, role: string): Promise<string> {
 
 async function readBusFrames(): Promise<void> {
   const connection = await connectedBus();
-  connection.subscribe("notifications.agent.>", {
-    callback: (error, message) => {
-      if (error !== null) {
-        console.error(`fake envoy: the read of the bus's agent subjects ended: ${error.message}`);
-        return;
-      }
-      const text = message.string();
-      let envelope: unknown;
-      try {
-        envelope = JSON.parse(text);
-      } catch {
-        envelope = text;
-      }
-      const { subject } = message;
-      state.busFrames.push({
-        envelope,
-        session: subject.slice(subject.lastIndexOf(".") + 1),
-        subject,
-      });
-    },
-  });
+  const callback: MsgCallback<Msg> = (error, message) => {
+    if (error !== null) {
+      console.error(`fake envoy: the read of the bus's session subjects ended: ${error.message}`);
+      return;
+    }
+    const text = message.string();
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(text);
+    } catch {
+      envelope = text;
+    }
+    const { subject } = message;
+    state.busFrames.push({
+      envelope,
+      session: subject.slice(subject.lastIndexOf(".") + 1),
+      subject,
+    });
+  };
+  for (const subjects of ["notifications.agent.>", "notifications.dispatch.agent.>"]) {
+    connection.subscribe(subjects, { callback });
+  }
   await connection.flush();
 }
 

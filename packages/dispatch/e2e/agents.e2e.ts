@@ -373,7 +373,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       expect.objectContaining({
         dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
-        subject: `notifications.agent.${planner.session_id}`,
+        subject: `notifications.dispatch.agent._.${planner.session_id}`,
       }),
     ]);
     expect(JSON.parse(queued[0]?.payload ?? "null")).toMatchObject({

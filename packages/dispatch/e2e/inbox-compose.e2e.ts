@@ -941,7 +941,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     expect(queuedRead.comment.deliveries?.at(-1)?.state).toBe("queued");
     const envelopes = await queuedEnvelopesOf(queuedMessage.id);
     expect(envelopes.map((envelope) => envelope.subject)).toEqual([
-      `notifications.agent.${unknown.session_id}`,
+      `notifications.dispatch.agent._.${unknown.session_id}`,
     ]);
     const queuedOutcome = outcomeOf(page, unknown.session_id);
     await expect(queuedOutcome).toContainText(
