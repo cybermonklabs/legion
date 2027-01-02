@@ -298,6 +298,72 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 	}
 }
 
+func TestBootDropsOnlyItsProjectsNoticesOfAHeldRefresh(t *testing.T) {
+	t.Parallel()
+	const held = `{"kind":"refresh-held","role":"tester","claim":"legion-legion-legion-208-tester","heldSince":"2027-01-01T00:00:00Z","reason":"a turn"}`
+	store := migratedStore(t)
+	ctx := t.Context()
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+		(1, 'notice', 'LEGION-208', $1::jsonb, 3, now(), 'retry'),
+		(2, 'notice', 'LEGION-208', '{"kind":"child-closed","role":"architect","reason":"a child"}', 0, now(), ''),
+		(3, 'dispatch_message', 'LEGION-208', '{"kind":"refresh-held","body":"unrelated row"}', 0, now(), ''),
+		(4, 'notice', 'CIVIC-208', $1::jsonb, 0, now(), '')`, held); err != nil {
+		t.Fatal(err)
+	}
+	for _, boot := range []struct {
+		project string
+		want    []string
+	}{
+		{"LEGION", []string{"2", "3", "4"}},
+		{"LEGION", []string{"2", "3", "4"}},
+		{"CIVIC", []string{"2", "3"}},
+	} {
+		if err := store.RetireObsoleteWorkAtBoot(ctx, boot.project, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if got := rowsAsText(t, store, `select id::text from outbox order by id`); !slices.Equal(got, boot.want) {
+			t.Errorf("the queue after a boot of %s holds the rows %q, want %q", boot.project, got, boot.want)
+		}
+	}
+}
+
+func TestBootTakesTheLeastPluginContractOutOfItsProjectsQueuedStarts(t *testing.T) {
+	t.Parallel()
+	const start = `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"task":"t1"}`
+	const least = `{"minPluginContract":481}`
+	store := migratedStore(t)
+	ctx := t.Context()
+	if _, err := store.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error) values
+		(1, 'supervise', 'LEGION-208', $1::jsonb || $2::jsonb, 2, now(), 'retry'),
+		(2, 'supervise', 'LEGION-208', $1::jsonb, 0, now(), ''),
+		(3, 'dispatch_message', 'LEGION-208', $1::jsonb || $2::jsonb, 0, now(), ''),
+		(4, 'supervise', 'CIVIC-208', $1::jsonb || $2::jsonb, 0, now(), '')`, start, least); err != nil {
+		t.Fatal(err)
+	}
+	const others = `select (to_jsonb(outbox) - 'payload')::text from outbox order by id`
+	before := rowsAsText(t, store, others)
+	for _, boot := range []struct {
+		project string
+		want    []string
+	}{
+		{"LEGION", []string{"1 plain", "2 plain", "3 least", "4 least"}},
+		{"LEGION", []string{"1 plain", "2 plain", "3 least", "4 least"}},
+		{"CIVIC", []string{"1 plain", "2 plain", "3 least", "4 plain"}},
+	} {
+		if err := store.RetireObsoleteWorkAtBoot(ctx, boot.project, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		got := rowsAsText(t, store, `select id || ' ' || case payload when $1::jsonb then 'plain'
+			when $1::jsonb || $2::jsonb then 'least' else payload::text end from outbox order by id`, start, least)
+		if !slices.Equal(got, boot.want) {
+			t.Errorf("the queue after a boot of %s = %q, want %q", boot.project, got, boot.want)
+		}
+		if got := rowsAsText(t, store, others); !slices.Equal(got, before) {
+			t.Errorf("the rest of each row after a boot of %s = %q, want it as it was: %q", boot.project, got, before)
+		}
+	}
+}
+
 func TestIssueStopSourceMigrationKeepsTheDonorColumn(t *testing.T) {
 	t.Parallel()
 	const version = 20261228153503
