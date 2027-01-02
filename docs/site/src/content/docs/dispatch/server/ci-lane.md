@@ -222,6 +222,9 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    It reads a commit from before the activation that an issue comes to need later, and nothing else does.
    Run `ci-backfill --needed=all` once, for the closed issues: until then a check that CI proves there can read unread.
 
+8. In the first full hour after `ci-lane serve`, read in Cloud SQL's Query Insights how long the database works on each of the CI intake's own writes, and compare it with the time calculated for that write before the serve.
+   If a write is slower than calculated, say so on the issue that tracks the switch.
+
 ## The way back
 
 Go back from `ci-lane serve` in two steps, in this order:

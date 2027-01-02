@@ -106,7 +106,7 @@ func TestDispatchJournalDrainsBacklogWithoutLosingSources(t *testing.T) {
 		t.Fatalf("journal: results=%d missing=%d duplicate=%d direct=%d concurrent=%d wrong or absent heads=%d", result, missing, duplicate, direct, concurrent, other)
 	}
 	exec(`insert into merge_window_dispatch_changes (issue, kind, source_id, changed_at) values ('ACME-2', 'rank', 'legacy', now())`)
-	exec(`select merge_window_journal_dispatch_changes()`)
+	exec(`select merge_window_journal_claimed_dispatch_changes('{}'::text[])`)
 	var legacy int
 	if err := pool.QueryRow(ctx, `select count(*) from merge_window_events where source_id = 'legacy' and number in (7, 8)`).Scan(&legacy); err != nil || legacy != 2 || pending() != 0 {
 		t.Fatalf("legacy journal attributed %d of 2 heads: %v", legacy, err)

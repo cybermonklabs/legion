@@ -114,6 +114,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.ReferenceExcerptLease, wake: docs.ExcerptsOwedChannel,
 		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
+	{name: docs.BlockTextCompactionLease, fill: "document_block_text_compaction", fenced: true, doneSQL: pastBlockTextShortened},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
 	{name: hnswfreeze.Lease},
 	{name: embedqueue.ReportLease},
@@ -160,6 +161,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "rewrite-links", otherTest: bootRepairTakeoverTest},
 }
 
 func (row workerTakeover) passRan() lineWant {
@@ -533,6 +535,7 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
+	{job: jobBlockTextCompaction, seed: func(r *workerAloneRig) { seedPastBlockText(r.exec, "ACME-1") }, check: workerAloneSQL(pastBlockTextShortened)},
 	{job: jobSearchCoverageReport, check: (*workerAloneRig).checkCoverageReport},
 	{job: jobSearchUpkeep, check: workerAloneSQL(`select activated_at is not null from search_upkeep_state where id`)},
 	{job: jobSearchUpkeepRecount, unitTests: []string{"TestTheHeadRecountRepairsCountsAndWindowAges"}},

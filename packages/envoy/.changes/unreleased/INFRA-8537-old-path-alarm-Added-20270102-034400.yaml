@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The alert `envoy_session_move_program_left_behind` fires where a session's program still asks the listener
+  for the old message path more than 30 minutes after the session's move to the new path ended. Such a
+  program gets no mail. The listener's new gauge `envoy_session_moves_late_old_path_sessions` counts these
+  sessions, and its log names each one. The alert `envoy_registration_refused` no longer counts refusals of the
+  cause `path_elsewhere`, so a batch of moves does not fire it. The guide to moves says how to move up to
+  100 sessions at the same time.
+time: 2027-01-02T03:44:00Z
+custom:
+    Issue: INFRA-8537

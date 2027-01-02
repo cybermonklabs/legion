@@ -88,6 +88,7 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 				l.Holder.Process, l.Holder.Context, l.Holder.Sees = "", "", seeing()
 			}),
 			heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Known, l.Holder.Sees.Projects = false, nil }),
+			heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Limited = true }),
 			released(gap, time.Time{}),
 			{Role: architect, GapAt: gap},
 		},
@@ -103,6 +104,7 @@ func TestLeasesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a holder without a session":                 heldBy(func(l *rolelease.Lease) { l.Holder.Session = "" }),
 			"a holder with another word for its context": heldBy(func(l *rolelease.Lease) { l.Holder.Context = "ctx" }),
 			"a holder that never claimed":                heldBy(func(l *rolelease.Lease) { l.Holder.ClaimedAt = time.Time{} }),
+			"a holder that is limited to nothing known":  heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{Limited: true} }),
 			"projects out of order":                      heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE", "ACME") }),
 			"a project twice":                            heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("ACME", "ACME") }),
 			"what is no project":                         heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("acme") }),
