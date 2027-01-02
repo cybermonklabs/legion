@@ -20,6 +20,13 @@ func namedPartSQL(kind ItemKind, node string) string {
 		where starts_with(` + node + `, '` + string(kind) + `/'))`
 }
 
+// EditionTimeSQL is the time at which the edition, a row of text_editions, began. It has no time of its own where neither
+// the old tables nor an event had one, and then the edition before it says when it was replaced.
+func EditionTimeSQL(edition string) string {
+	return `coalesce(` + edition + `.at, (select prior.replaced_at from text_editions prior
+		where prior.comment_id = ` + edition + `.comment_id and prior.place < ` + edition + `.place order by prior.place desc limit 1))`
+}
+
 // standingPartSQL is one row for the part that node names while its item holds it: item, part, edition (the present row
 // of text_editions), place (the part's place in the lists of that row, from 1), and gone and gone_at, which are null.
 func standingPartSQL(tables itemTables, node string) string {
@@ -42,7 +49,7 @@ func lastPartSQL(tables itemTables, node string) string {
 			order by one.number desc limit 1
 		) held
 		left join lateral (
-			select later.number, later.at from text_editions later
+			select later.number, ` + EditionTimeSQL("later") + ` as at from text_editions later
 			where later.` + tables.item + ` = named.item and later.number > (held.edition).number
 			order by later.number limit 1
 		) behind on true)`

@@ -210,7 +210,7 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 	refs.ItemComment: `
 		select c.body, e.number, false, e.text_sha256,
 		       e.part_ids, e.part_types, null::text[], null::integer[], e.part_changed, array(
-				select coalesce(since.at, e.at) from unnest(e.part_changed) with ordinality as part (changed, step)
+				select coalesce(` + refs.EditionTimeSQL("since") + `, ` + refs.EditionTimeSQL("e") + `) from unnest(e.part_changed) with ordinality as part (changed, step)
 				left join text_editions since on since.comment_id = c.id and since.number = part.changed
 				order by part.step
 		       ), c.author, e.part_from
