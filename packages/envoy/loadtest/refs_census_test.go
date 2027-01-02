@@ -19,6 +19,7 @@ import (
 	"time"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -165,7 +166,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
+	t.Cleanup(app.MountAPI(mux, t.Context(), deps).Wait)
 	const person = "dispatch://person/alice@example.com"
 	missing := address("30303030-3030-4030-8030-303030303030")
 	for _, row := range []struct {
