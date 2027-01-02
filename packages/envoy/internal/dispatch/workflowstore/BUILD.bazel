@@ -14,6 +14,7 @@ go_library(
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
+        "merge_records.go",
         "milestones.go",
         "native_runs.go",
         "native_steps.go",
