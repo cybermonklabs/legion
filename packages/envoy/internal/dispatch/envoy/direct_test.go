@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
@@ -335,6 +337,17 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 			}
 			if known := row.err == nil && row.listed != ""; (plugin == "pi-envoy" && version == "9.1.0") != known {
 				t.Errorf("SessionPlugin = %q %q, want it known: %t", plugin, version, known)
+			}
+			holder, holderErr := NewHolderSessions(sessions, clocktest.New(now), slog.New(slog.DiscardHandler)).Holder(t.Context(), "s1")
+			lastSeen, lookupErr := found.LastSeen, row.err
+			if errors.Is(row.err, ErrNotFound) {
+				lookupErr = nats.ErrKeyNotFound
+				if answer, _ := row.read(); answer.Session.State == listenerwire.ResolvedGone {
+					lastSeen, lookupErr = answer.Session.LastSeen, nil
+				}
+			}
+			if holder.UpdatedAt != lastSeen || !errors.Is(holderErr, lookupErr) || (holderErr == nil) != (lookupErr == nil) {
+				t.Errorf("the holder's entry was last seen at %d (%v), want %d and the error %v", holder.UpdatedAt, holderErr, lastSeen, lookupErr)
 			}
 			every, everyErr := row.listed, error(nil)
 			if row.listed == "" {

@@ -2962,6 +2962,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So once a probe shows that the grant admits the inbox again, the type ends the connection and connects again.
   It also does so about every 30 seconds while a refusal lasts, because a server that signs clients in through a callout fixes their rights at the sign-in: there a probe stays refused after the grant has the inbox, until the next sign-in.
   Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
+  At `DISPATCH_SESSION_DELIVERY=envoy` they also read whether the holder's session runs on the connection of `envoybus.DispatchSessions`, with the same effect while that one is silent.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
   Of the outbox's readings, the gating probes, `/healthz` and `/readyz`, use `Status()` alone to decide readiness.
