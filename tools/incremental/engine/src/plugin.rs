@@ -538,8 +538,10 @@ impl Program {
     fn reply(&mut self, request: &Request, count: usize) -> Result<Reply> {
         while let Ok(said) = self.from.try_recv() {
             let said = said.map_err(|error| self.wrong(&error.to_string()))?;
-            if self.take(said)?.is_some() {
-                return Err(self.wrong("it said something that nobody asked"));
+            match self.take(said)? {
+                None => {}
+                Some(Reply::Failed(why)) => return Err(self.wrong(&why)),
+                Some(_) => return Err(self.wrong("it said something that nobody asked")),
             }
         }
         self.ask(request)?;

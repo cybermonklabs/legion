@@ -28,6 +28,8 @@ struct One {
     listed: Vec<PathBuf>,
     /// Whether this is the last run of the unit.
     is_last: bool,
+    /// Whether nobody knows what it changed, as nobody heard of its end.
+    broke_off: bool,
 }
 
 /// A unit that looked at a place of its own which another one changed while both ran.
@@ -37,8 +39,10 @@ pub struct Raced {
     pub unit: String,
     /// The one that changed the place.
     pub other: String,
-    /// What that one changed.
+    /// What that one changed. Where it broke off, a place at which the unit looked.
     pub path: PathBuf,
+    /// Whether the other one did not come to its end, so that nobody knows what it changed.
+    pub broke_off: bool,
 }
 
 /// What the units changed that ended while another one ran.
@@ -78,6 +82,7 @@ impl Races {
             seen: Vec::new(),
             listed: Vec::new(),
             is_last: false,
+            broke_off: false,
         });
     }
 
@@ -85,6 +90,32 @@ impl Races {
     pub fn did_not_run(&mut self, unit: &str) {
         self.running.remove(unit);
         self.forget();
+    }
+
+    /// The units that run now.
+    pub fn running(&self) -> Vec<String> {
+        self.running.keys().cloned().collect()
+    }
+
+    /// Notes that this unit was ended in the middle, or that nobody hears of its end any more. It can have changed any place, and
+    /// nobody will say which. So each unit that looked at a place of its own while this one ran is given, as [`Races::ends`] gives
+    /// them, and so is each that ends after this.
+    pub fn breaks_off(&mut self, unit: &str) -> Vec<Raced> {
+        let Some(began) = self.running.remove(unit) else { return Vec::new() };
+        let one = One {
+            unit: unit.to_owned(),
+            began,
+            ended: nanos(SystemTime::now()),
+            changed: Vec::new(),
+            seen: Vec::new(),
+            listed: Vec::new(),
+            is_last: false,
+            broke_off: true,
+        };
+        let raced = self.all.iter().filter(|other| other.is_last).filter_map(|other| other.raced(&one)).collect();
+        self.all.push(one);
+        self.forget();
+        raced
     }
 
     /// Notes that this unit ended and has these outputs, and gives each unit, this one or another, that looked at a place of its
@@ -107,6 +138,7 @@ impl Races {
             seen: places(&own.seen),
             listed: places(&own.listed),
             is_last: true,
+            broke_off: false,
         };
         self.all.iter_mut().filter(|other| other.unit == one.unit).for_each(|other| other.is_last = false);
         let mine = self.all.iter().find_map(|other| one.raced(other));
@@ -135,6 +167,10 @@ impl One {
         if self.began >= other.ended || other.began >= self.ended {
             return None;
         }
+        if other.broke_off {
+            let path = self.seen.iter().chain(&self.listed).next()?.clone();
+            return Some(Raced { unit: self.unit.clone(), other: other.unit.clone(), path, broke_off: true });
+        }
         let is_seen = |changed: &&Changed| {
             let is_it = |looked: &PathBuf| *looked == changed.path;
             let is_above = |looked: &PathBuf| changed.has_below && looked.starts_with(&changed.path);
@@ -143,6 +179,6 @@ impl One {
                 || self.listed.iter().any(|listed| is_entry(listed) || is_above(listed))
         };
         let changed = other.changed.iter().find(is_seen)?;
-        Some(Raced { unit: self.unit.clone(), other: other.unit.clone(), path: changed.path.clone() })
+        Some(Raced { unit: self.unit.clone(), other: other.unit.clone(), path: changed.path.clone(), broke_off: false })
     }
 }

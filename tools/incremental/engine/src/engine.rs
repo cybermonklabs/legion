@@ -6241,7 +6241,9 @@ impl<'a> Engine<'a> {
             if matches!(ran.ended, Ended::NotRun | Ended::Again) {
                 continue;
             }
+    /// What still ran has no end that anybody hears, and can have changed what one of these looked at ([`Races::breaks_off`]).
             if let Some(record) = self.took_over_record(&mut ran, &outputs) {
+        self.break_off(&self.races.running());
                 self.keep_later(record);
             } else if let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None) {
                 self.keep_later(record);
@@ -6263,6 +6265,7 @@ impl<'a> Engine<'a> {
         self.shared.clear();
         Ok(open)
     }
+        self.break_off(&open);
 
     /// Takes what was said of the units that run.
     pub fn hear(&mut self, event: Event) -> Result<Heard> {
@@ -6491,9 +6494,13 @@ impl<'a> Engine<'a> {
         }
         let own = ran.own.take().map_or_else(Own::default, |own| *own);
         let raced = if matches!(ran.ended, Ended::NotRun | Ended::Again) {
-            self.races.did_not_run(&unit);
             self.did_not_start([unit.as_str()]);
-            Vec::new()
+            if ran.ended == Ended::NotRun {
+                self.races.breaks_off(&unit)
+            } else {
+                self.races.did_not_run(&unit);
+                Vec::new()
+            }
         } else {
             let ats = self.ats_of(&outputs);
             let real = ats.iter().flatten().flat_map(At::without_links).map(Path::to_owned);
@@ -6515,8 +6522,15 @@ impl<'a> Engine<'a> {
     /// Takes back that the record of this unit has all that it rests on, since another one changed what it looked at. Its run may
     /// be over for long, and its record written: then one that says so takes its place.
     fn strike(&mut self, raced: Raced) {
-        let Raced { unit, other, path } = raced;
+        let Raced { unit, other, path, broke_off } = raced;
         let root = self.world.root();
+    /// These units were ended in the middle, or nobody hears of their end.
+    fn break_off(&mut self, units: &[String]) {
+        for unit in units {
+            self.races.breaks_off(unit).into_iter().for_each(|one| self.strike(one));
+        }
+    }
+
         let path = root
             .canonicalize()
             .ok()
@@ -6524,8 +6538,14 @@ impl<'a> Engine<'a> {
             .unwrap_or(&path)
             .display()
             .to_string();
-        let why =
-            format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself");
+        let why = if broke_off {
+            format!(
+                "{other} ran beside it and did not come to its end, so nobody knows whether that one changed {path}, where \
+                 it looked once more after it had changed that itself"
+            )
+        } else {
+            format!("{other} changed {path} while it ran, where it looked once more after it had changed that itself")
+        };
         let all = self.raced.entry(unit.clone()).or_default();
         all.insert(other.clone());
         let others: Vec<String> = all.iter().filter(|one| **one != other).cloned().collect();
