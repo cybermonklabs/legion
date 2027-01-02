@@ -78,6 +78,7 @@ scripted() {
   plugin packages/pi-legion dist/legion.js
   plugin plugins/pi-dispatch dist/extension.js
   (cd packages/claude-envoy && bun scripts/build.ts --out "$out/legion/claude-envoy")
+  cp -R packages/pi-legion/preload "$out/legion/preload"
   cd packages/dispatch
   bun run build:contracts
   bun run build:web

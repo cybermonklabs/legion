@@ -24,6 +24,7 @@ export type Github = {
   over: Record<string, string>;
   podEnv: Record<string, string>;
   dispatchEnv: Settings;
+  listenerEnv: Settings;
   config: Kube;
   secret: Record<string, string>;
 };
@@ -77,6 +78,12 @@ export async function startGithub(
       DISPATCH_GITHUB_API_BASE: url,
       DISPATCH_APP_CLIENT_ID: "1001",
       DISPATCH_APP_PEM_B64: Buffer.from(key).toString("base64"),
+    },
+    listenerEnv: {
+      ENVOY_WEBHOOKS: "github",
+      ENVOY_VERDICT_APP_ID: "1002",
+      ENVOY_GITHUB_CI_COPIES: "on",
+      ENVOY_GITHUB_REPOSITORY_CACHE: "on",
     },
     config: { github_apps: { implement: app("1001"), review: app("1002") } },
     secret: { "app.pem": key },
