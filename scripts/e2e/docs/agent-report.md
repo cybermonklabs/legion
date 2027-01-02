@@ -90,7 +90,7 @@ In these three cases the run deletes the issue's pod without a grace period (`do
 |`lost-disk`|Away until the report is saved, then the pod is lost and the fault ends|One new launch of the same attempt starts and Dispatch counts one report, from that launch. It names the pull request of the saved report, and a commit that is the head of that pull request at the loss or comes after it|
 |`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent runs in a pod of the issue. After the fault, as `lost-disk`|
 
-The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`.
+The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`, and on a copy of the system the GitHub that `STAGING_RUN_GITHUB_URL` names.
 When the pod still has the same ID 5 minutes after the deletion, the run exits 2.
 The saved reports are on the issue's volume, which goes with the pod where it is an ephemeral volume; a kept issue volume of a microVM stays.
 When the new pod's disk holds the saved report, the disk was not lost, and `lost-disk` and `lost-disk-unread` exit 2.

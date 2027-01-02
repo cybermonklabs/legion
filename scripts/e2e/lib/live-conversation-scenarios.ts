@@ -2068,11 +2068,11 @@ export async function scenarios(
   ]);
 
   await arm("Claude Code followed Dispatch issue");
-  const ccFollowed = "Dispatch comment.created on Claude Code's followed issue";
-  const issueComment = "Reply CONVERSATION-CLAUDE-FOLLOWED-ACK only.\n  The blue kite stays here.";
-  let storedIssueCommentId = "";
+  const ccFollowed = "Dispatch message.created on Claude Code's followed issue";
+  const issueMessage = "Reply CONVERSATION-CLAUDE-FOLLOWED-ACK only.\n  The blue kite stays here.";
+  let storedIssueMessageId = "";
   const followedCard = (row: TranscriptRow): boolean => {
-    if (!storedIssueCommentId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
+    if (!storedIssueMessageId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
       return false;
     }
     const card = messageBody(row).join("\n");
@@ -2090,12 +2090,12 @@ export async function scenarios(
     return (
       envoy.from === "dispatch" &&
       /^dispatch-\d+$/.test(text(envoy.id)) &&
-      dispatch.type === "comment.created" &&
+      dispatch.type === "message.created" &&
       dispatch.owner === rig.issue &&
       actor.kind === "user" &&
       actor.id === rig.person &&
-      payload.id === storedIssueCommentId &&
-      payload.body === issueComment
+      payload.id === storedIssueMessageId &&
+      payload.body === issueMessage
     );
   };
   await attempt(ccFollowed, async () => {
@@ -2129,29 +2129,25 @@ export async function scenarios(
     );
     const stored = await post(
       rig.url,
-      `/api/v1/issues/${encodeURIComponent(rig.issue)}/comments`,
-      { body: issueComment },
+      `/api/v1/issues/${encodeURIComponent(rig.issue)}/messages`,
+      { body: issueMessage },
       signal,
       { "X-Dispatch-User": rig.person }
     );
     const id = text(stored.id);
     const author = fields(stored.author);
-    const mentions = stored.mentions ?? [];
     if (
       !id ||
       stored.issue_key !== rig.issue ||
-      !Array.isArray(mentions) ||
-      mentions.length !== 0 ||
-      stored.body !== issueComment ||
+      stored.target !== null ||
+      stored.body !== issueMessage ||
       author.kind !== "user" ||
       author.id !== rig.person
     ) {
-      throw new Error(
-        "Dispatch did not store the fixture person's exact issue comment, with no mention"
-      );
+      throw new Error("Dispatch did not store the fixture person's exact untargeted issue message");
     }
-    storedIssueCommentId = id;
-    await seen("the stored Dispatch issue comment in Claude Code's journal", followedCard);
+    storedIssueMessageId = id;
+    await seen("the stored Dispatch issue message in Claude Code's journal", followedCard);
     await idle(rig.cc);
   });
   await check([
@@ -2320,7 +2316,7 @@ export async function claudeCommandScenario(
       pickOperation = "Dispatch /model as the live view's model picker sends it";
       await post(
         rig.url,
-        `/api/v2/agents/${encodeURIComponent(runtime.id)}/comments`,
+        `/api/v1/agents/${encodeURIComponent(runtime.id)}/messages`,
         { body: "/model anthropic/haiku", connected_only: true, delivery: "steer" },
         signal,
         { "X-Dispatch-User": rig.person }
