@@ -92,7 +92,7 @@ func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
 	if l.service != nil {
 		origins, texts = l.service.origins, l.service.texts
 	}
-	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins).ReadingWith(texts)
+	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins, texts)
 }
 
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }
