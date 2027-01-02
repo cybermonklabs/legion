@@ -193,9 +193,9 @@ Each of the 218 current cases that those rows name exists at the head: the top-l
    At `a7537aa6:issue_stop_old_start_test.go:57` and at `ba5f4cfa1bd2` the same check requires a nil error ("want it finished").
 3. TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain (root 12) has a new assertion text with no `none` row.
    The head form (podupdate_drift_kinds_test.go:671) implies the original, so the verdict is `same (strengthened)`; the entry lists it for the reader to confirm.
-4. Map line 96 (TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart) is a `none` row for a test whose assertions did not change.
+4. TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart had a `none` row ("replaced") although its assertions did not change. The map now keeps only its `bazel treatment` row.
    The only change between podupdate_repository_test.go:621 at `a7537aa6` and :605 at the head is the wait helper `awaitAsked` becoming `awaitInRound`.
-5. Map line 91 (comparison root TestAControllersTodo…) cites `ba5f4cfa1bd2:issue_reconcile_test.go:724`, which holds `toTodo := func…`.
+5. The `none` row of the comparison root TestAControllersTodo… cited `ba5f4cfa1bd2:issue_reconcile_test.go:724`, which holds `toTodo := func…`; it now cites lines 726-729.
    The stored-asker replay that the product gap is about is at lines 726–729, with `recordOwnWriteIn` at line 727.
 6. Three current cases that the notes cite are not named in any `none` row: TestAChildArchitectsRepeatedFailureReachesItsImmediateParent (architect_failing_notice_test.go:27; bazel line 79), TestTheReparentSeedTellsTheNewParentTreeRootOnce (reparent_seed_test.go:42; bazel line 81) and TestTheRetiredTaskParkGateAndPodReleaseRoutesRecordNothing (`packages/daemon/internal/api/retired_routes_test.go:18`; bazel line 67).
    Each has its own `bazel treatment` row, so this is a gap in the successor lists only.
