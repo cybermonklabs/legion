@@ -1,0 +1,11 @@
+Fault: the plan facts redact no reference of a plan's tasks, so a Finished read names an issue of a project the reader may not see
+Expect: Expected: \"the sealed issue in the second Finished page's answer: none\"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/plan_facts.go b/packages/envoy/internal/dispatch/api/core/legionkit/plan_facts.go
+index b85378851b22..a663dd1e43a9 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/plan_facts.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/plan_facts.go
+@@ -22,3 +22,3 @@ func PlanFactsOf(ctx context.Context, q store.Queryer, issues []workflowstore.Is
+ 	}
+-	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks); err != nil {
++	if _, err := core.RedactVisiblePlanReferences(ctx, q, tasks[:0]); err != nil {
+ 		return nil, err

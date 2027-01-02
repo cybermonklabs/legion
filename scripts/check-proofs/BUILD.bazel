@@ -4,13 +4,39 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
-harness_test(
+test_suite(
     name = "check_proofs_test",
+    tests = [
+        ":check_proofs_driver_test",
+        ":check_proofs_parser_test",
+    ],
+)
+
+harness_test(
+    name = "check_proofs_driver_test",
     size = "small",
+    shard_count = 8,
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/check-proofs",
-        "check_proofs_test",
+        "check_proofs_test.driver_tests",
+    ],
+    cacheable = True,
+    data = [
+        "check_proofs.py",
+        "check_proofs_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+harness_test(
+    name = "check_proofs_parser_test",
+    size = "small",
+    shard_count = 5,
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/check-proofs",
+        "check_proofs_test.parser_tests",
     ],
     cacheable = True,
     data = [

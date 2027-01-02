@@ -5,6 +5,7 @@ Commit 4d26a7c3db0f (fix(legion): retire implicit post-merge testers, #19888) re
 - TestTheProductionCheckOfATestedMergeGoesToItsTester: replaced by TestAttestedProtectedDeliveriesDoNotOfferAutomaticTesters. No fault of 1 to 14 needed it.
 - TestGeneratedProductionFollowsEachProtectedMerge: replaced by TestSeparateProtectedDeliveriesKeepTheirOwnDependencies and the new TestSeparateDeliveryVerificationControls (a census test).
 - TestGeneratedProductionChecksTheVerifiedProtectedDelivery: replaced by TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks. Fault 8 uses it, with a treatment row.
+The map carries no rows for the three removed names: no head will hold them again. Each successor has a treatment row on main's //packages/envoy/internal/dispatch/api/tests/workflow targets.
 ## A patch that shows more than one fault
 - 1.patch shows faults 1 and 3. The patch makes Dispatch add the generated production task after each protected merge again. That task is an unplanned tester (fault 1) and also a check step that Dispatch adds on behalf of the architect (fault 3). The same assertion in TestSeparateDeliveryVerificationControls proves both: the plan comparison finds the generated production slot (the protected merges exposed an automatic tester). Four cases fail. omitted_reviewer-only_delivery returns before that comparison.
 ## Treatment rows added (05:16Z rule)

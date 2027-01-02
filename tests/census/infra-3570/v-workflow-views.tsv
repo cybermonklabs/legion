@@ -1,7 +1,7 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_native_steps_test	TestIssueListsKeepNativeStepsInTheirOrderedPrefix	-	treatment	-	-
-e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/dispatch:e2e_full_shard_1070	Plan opens only the addressed task and lists each run of its steps @phone	-	treatment	-	-
-e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/dispatch:e2e_full_shard_1070	a child whose work finished and whose production check has no pass reads unverified on its parent and its own pages	-	treatment	-	-
+e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/dispatch:e2e_full_shard_1070	[chromium] Plan opens only the addressed task and lists each run of its steps @phone	-	treatment	-	-
+e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/dispatch:e2e_full_shard_1070	[chromium] a child whose work finished and whose production check has no pass reads unverified on its parent and its own pages	-	treatment	-	-
 e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test_shard_1	TestIssueListStepsAreTheIssuePagesForEachReader	-	treatment	-	-
 e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test_shard_1	TestIssueListStepsAreTheIssuePagesForEachReader	bob	control	1	tests/census/infra-3570/faults/v-workflow-views/1.patch
 e433de7a9036d2cf8416b2bbf09b02d1ceba64cbdd3cbacf6c634a8b7c35222a	bazel	//packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_native_steps_test	TestIssueListsKeepNativeStepsInTheirOrderedPrefix	-	control	1	tests/census/infra-3570/faults/v-workflow-views/1.patch

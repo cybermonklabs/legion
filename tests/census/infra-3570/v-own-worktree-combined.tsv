@@ -6,7 +6,6 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_25	TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd	-	treatment	-	-
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_25	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/workspace:workspace_test_shard_3	TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone	-	treatment	-	-
-2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_25	TestFirstMessageInIssuePod	-	treatment	-	-
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/runtime/tmux:tmux_test_shard_1	TestAPlansReviewPanesUseTheIssueWorkspace	-	control	1	tests/census/infra-3570/faults/v-own-worktree/1.patch
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/runtime/tmux:tmux_test_shard_1	TestAPlansReviewPanesUseTheIssueWorkspace	-	control	2	tests/census/infra-3570/faults/v-own-worktree/2.patch
 2cc7f491743c8f2d23f59e791bca2731d8f6ba9b1a66b89a9be20ea496b8ceb9	bazel	//packages/daemon/internal/daemon:daemon_test_shard_24	TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn	-	treatment	-	-

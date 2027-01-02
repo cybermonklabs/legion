@@ -24,11 +24,16 @@ GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
 GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
+GO_EMPTY_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s*$")
 GO_CONTINUATION = " " * 8
+GO_FILTER_REJECTION = re.compile(
+    r"(?m)^[\w-]+: the test ran with -test\.run=.+, a test-name filter, instead of the complete assertions$"
+)
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
-BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
-BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
-ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
+BUN_MATCHER_HEADER = re.compile(r"(?:error: )?expect\(")
+BUN_STACK = re.compile(r"(?m)^[ \t]+at[ \t]+\S")
+ABSENCE = {"UNMAPPED", "ABSENT", "AMBIGUOUS_CASE", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED",
+           "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 CASE_NAME_LIMIT = 300
 
 
@@ -181,7 +186,9 @@ def go_cases(log):
                 continue
             if closes:
                 message = messages.pop(current)
-                if GO_DIAGNOSTIC.match(message[0]):
+                if GO_DIAGNOSTIC.match(message[0]) or (
+                    GO_EMPTY_DIAGNOSTIC.match(message[0]) and any(part.strip() for part in message[1:])
+                ):
                     assertions[current].append("\n".join(part.strip() for part in message))
     cases = {}
     for name, outcomes in ends.items():
@@ -191,24 +198,20 @@ def go_cases(log):
     return cases, package_end
 
 
-def bun_failure_details(failure, assertion_count):
-    message = failure.get("message", "")
+def bun_failure_details(failure):
     body = "".join(failure.itertext())
-    words = f"{message}\n{body}"
-    if CRASH.search(words):
+    text = body if body.strip() else failure.get("message", "")
+    text = BUN_STACK.split(text, maxsplit=1)[0].rstrip()
+    if CRASH.search(text):
         return (), True
-    if (failure.get("type") == "Error" and re.fullmatch(r"[1-9][0-9]*", assertion_count)
-            and BUN_MATCHER_DIFF.search(message) and body.startswith(f"Error: {message}")):
-        return (message.split("\n", 1)[0],), False
-    assertion = BUN_ASSERTION.search(words)
-    if assertion:
-        return (words[assertion.start():].splitlines()[0],), False
+    if failure.get("type") == "AssertionError" or BUN_MATCHER_HEADER.match(text.lstrip()):
+        return (text,), False
     return (), False
 
 
 def xml_cases(xml):
     if not xml:
-        return {}, False, None
+        return {}, False, None, set()
     root = ElementTree.fromstring(xml)
     results = defaultdict(list)
     crashed = False
@@ -228,23 +231,21 @@ def xml_cases(xml):
             crashed = True
             result = ("fail", ())
         elif failure is not None:
-            messages, crash = bun_failure_details(failure, node.get("assertions", ""))
+            messages, crash = bun_failure_details(failure)
             crashed |= crash
             result = ("fail", messages)
         elif node.find("skipped") is not None or node.get("status") in {"notrun", "skipped", "disabled"}:
             result = ("skip", ())
         else:
             result = ("pass", ())
-        display_suites = suites[1:] if suites and suites[0] == node.get("file") else suites
-        display_name = " > ".join([*display_suites, name])
+        full_name = " > ".join([*suites, name])
         if first_failed is None and result[0] == "fail":
-            first_failed = display_name
-        titles = {name, display_name, " > ".join([*suites, name]), " ".join([*suites, name])}
-        for title in titles:
-            results[title].append(result)
+            first_failed = full_name
+        results[full_name].append(result)
 
     collect(root, [])
-    return {name: items[0] for name, items in results.items() if len(items) == 1}, crashed, first_failed
+    ambiguous = {name for name, items in results.items() if len(items) > 1}
+    return {name: items[0] for name, items in results.items() if name not in ambiguous}, crashed, first_failed, ambiguous
 
 
 @dataclass
@@ -257,6 +258,10 @@ class TestRun:
     diagnostic: str | None
     cached_locally: list = field(default_factory=list)
     cached_remotely: list = field(default_factory=list)
+    filter_rejected: bool = False
+    unexpected_attempt: bool = False
+    ambiguous_cases: set = field(default_factory=set)
+    bun: bool = False
 
     @property
     def cached(self):
@@ -270,15 +275,8 @@ def diagnostic_case_name(name):
     return name
 
 
-def target_failure_line(log):
-    lines = [line.strip("\x16\x0e\x0f \t") for line in log.split("\n")]
-    end = max((index for index, line in enumerate(lines) if GO_END.match(line)), default=-1)
-    return next((line for line in lines[end + 1:] if line and line not in {"PASS", "FAIL"}
-                 and not line.startswith("===")), None)
-
-
 def read_attempts(events, target, go, code):
-    observed = TestRun(code, [], {}, False, False, None)
+    observed = TestRun(code, [], {}, False, False, None, bun=not go)
     cases = defaultdict(list)
     if not events.is_file():
         return observed
@@ -288,7 +286,15 @@ def read_attempts(events, target, go, code):
             event_id = event.get("id", {})
             if "buildFinished" in event_id:
                 observed.complete = event.get("finished", {}).get("exitCode", {}).get("code", 0) == code
-            if event_id.get("testResult", {}).get("label") != target:
+            if event_id.get("testSummary", {}).get("label") == target:
+                summary = event.get("testSummary", {})
+                if summary.get("runCount", 1) != 1 or summary.get("attemptCount", 1) != 1:
+                    observed.unexpected_attempt = True
+            attempt = event_id.get("testResult", {})
+            if attempt.get("label") != target:
+                continue
+            if attempt.get("run") != 1 or attempt.get("attempt") != 1:
+                observed.unexpected_attempt = True
                 continue
             result = event.get("testResult", {})
             observed.statuses.append(result.get("status", ""))
@@ -306,14 +312,15 @@ def read_attempts(events, target, go, code):
             log = reports.get("test.log", "")
             observed.crash |= bool(CRASH.search(log))
             if go:
-                if observed.statuses[-1] == "FAILED":
-                    observed.diagnostic = observed.diagnostic or target_failure_line(log)
                 reported, terminal = go_cases(log)
+                if terminal == "PASS" and not observed.crash and GO_FILTER_REJECTION.search(log):
+                    observed.filter_rejected = True
                 required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(observed.statuses[-1])
                 if required is not None and terminal != required and reported:
                     observed.crash = True
             else:
-                reported, crashed, first_failed = xml_cases(reports.get("test.xml"))
+                reported, crashed, first_failed, ambiguous = xml_cases(reports.get("test.xml"))
+                observed.ambiguous_cases.update(ambiguous)
                 observed.crash |= crashed
                 if observed.statuses[-1] == "FAILED" and first_failed and not observed.diagnostic:
                     observed.diagnostic = f"Bun case failed: {diagnostic_case_name(first_failed)}"
@@ -321,6 +328,8 @@ def read_attempts(events, target, go, code):
                 cases[name].append(finding)
     if observed.cached:
         cases, observed.diagnostic = {}, None
+    if not go:
+        observed.ambiguous_cases.update(name for name, items in cases.items() if len(items) > 1)
     observed.cases = {name: items[0] for name, items in cases.items() if len(items) == 1}
     return observed
 
@@ -343,24 +352,48 @@ def run_bazel(row, directory, commands, test_flags=None):
                "--runs_per_test=1", "--remote_download_minimal", "--build_event_json_file_path_conversion=false",
                *flags, f"--build_event_json_file={events}", *test_flags]
     started = time.monotonic()
-    run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    run = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     receipt = {"argv": command, "exit": run.returncode, "seconds": round(time.monotonic() - started, 3)}
     commands.append(receipt)
     try:
         observed = read_attempts(events, row.target, row.go, run.returncode)
     except (OSError, ValueError, ElementTree.ParseError) as error:
-        receipt["report_error"] = str(error)
+        receipt["report_error"] = type(error).__name__
         observed = TestRun(run.returncode, [], {}, True, False, None)
     receipt.update(statuses=observed.statuses, cached_locally=observed.cached_locally,
                    cached_remotely=observed.cached_remotely)
-    if run.returncode and not observed.cached:
-        if observed.diagnostic:
-            observed.diagnostic = redact_output(observed.diagnostic)
-        receipt["diagnostic"] = observed.diagnostic or redact_output("\n".join(run.stdout.splitlines()[-20:]))
+    if run.returncode and observed.diagnostic and not observed.cached:
+        receipt["diagnostic"] = observed.diagnostic
     return observed
 
 
-def expected_cases(observed, names, control, expect=None):
+def run_baseline(row, directory, report, flags, names, results):
+    key = (row.target, flags)
+    whole_flags = ("--test_arg=-test.v",)
+    whole_key = (row.target, whole_flags)
+    if row.go and whole_key in results:
+        return results[whole_key]
+    if key in results:
+        return results[key]
+
+    commands = report["commands"]
+    observed = run_bazel(row, directory, commands, flags)
+    assert_clean(report["head"])
+    if (row.go and flags and observed.filter_rejected and observed.complete and observed.code == 3
+            and not observed.unexpected_attempt and set(observed.statuses) == {"FAILED"}
+            and all(case_end(observed, name) == "pass" for name in names)):
+        commands[-1]["filter_rejected"] = True
+        observed = run_bazel(row, directory, commands, whole_flags)
+        assert_clean(report["head"])
+        commands[-1]["baseline_scope"] = "whole_target"
+        key = whole_key
+    results[key] = observed
+    return observed
+
+
+def expected_cases(observed, names, control, expect=None, *, matches=None):
+    if observed.unexpected_attempt:
+        return "UNEXPECTED_ATTEMPT"
     if observed.cached:
         return "CACHED_RESULT"
     if control and not observed.statuses and observed.code == 1:
@@ -368,6 +401,8 @@ def expected_cases(observed, names, control, expect=None):
     if control and (observed.crash or not observed.complete or observed.code not in {0, 3}
                     or any(status not in {"PASSED", "FAILED"} for status in observed.statuses)):
         return "CONTROL_CRASH"
+    if observed.ambiguous_cases.intersection(names):
+        return "AMBIGUOUS_CASE"
     ends = [observed.cases.get(name, ("absent", None))[0] for name in names]
     if "absent" in ends:
         return "ABSENT"
@@ -385,8 +420,14 @@ def expected_cases(observed, names, control, expect=None):
         return "CONTROL_CRASH"
     if any(not observed.cases[name][1] for name in names):
         return "CONTROL_NO_OWN_FAILURE"
-    if expect is not None and any(not any(map(expect.search, observed.cases[name][1])) for name in names):
-        return "CONTROL_WRONG_FAILURE"
+    if expect is not None:
+        if observed.bun:
+            expect = re.compile(expect.pattern, expect.flags | re.MULTILINE)
+        spans = [expect_match(observed.cases[name][1], expect) for name in names]
+        if any(span is None for span in spans):
+            return "CONTROL_WRONG_FAILURE"
+        if matches is not None:
+            matches.extend(spans)
     return None
 
 
@@ -406,11 +447,10 @@ def no_own_failure_detail(observed, names, go):
     return " ".join(details)
 
 
-def expect_line(messages, expect):
+def expect_match(messages, expect):
     for message in messages:
-        found = expect.search(message)
-        if found:
-            return message.split("\n")[message.count("\n", 0, found.start())]
+        if found := expect.search(message):
+            return found.group()
     return None
 
 
@@ -434,7 +474,7 @@ def apply_fault(row, patch_root, head, fault, execute):
     fault["expect"] = expect.pattern
     result = git("apply", "--index", "-", input_text=patch, check=False)
     if result.returncode:
-        raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} did not apply: {result.stderr.strip()}")
+        raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} did not apply (git exited {result.returncode})")
     try:
         if not git("diff", "--cached", "--name-only").stdout:
             raise Refusal("CONTROL_NOT_APPLIED", f"Patch {row.patch!r} made no change")
@@ -443,7 +483,7 @@ def apply_fault(row, patch_root, head, fault, execute):
     finally:
         result = git("apply", "--index", "--reverse", "-", input_text=patch, check=False)
         if result.returncode:
-            raise Refusal("CONTROL_NOT_APPLIED", f"Could not reverse patch {row.patch!r}: {result.stderr.strip()}")
+            raise Refusal("CONTROL_NOT_APPLIED", f"Could not reverse patch {row.patch!r} (git exited {result.returncode})")
         assert_clean(head)
 
 
@@ -476,7 +516,7 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
         if row.role != "treatment":
             faults[(row.role, row.fault_id, row.patch)].append(row)
     fault_reports = {key: {"kind": key[0], "id": key[1], "patch": key[2] or None,
-                           "applied": False, "first_failing_line": None, "expect_line": None} for key in faults}
+                           "applied": False, "first_failing_line": None} for key in faults}
     report["faults"] = list(fault_reports.values())
     if not treatments:
         raise Refusal("UNMAPPED", "The map has no treatment")
@@ -491,8 +531,8 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             results[key] = run_bazel(row, temporary, report["commands"])
         return results[key]
 
-    def record(row, phase, names, observation, expect=None):
-        reason = expected_cases(observation, names, phase == "fault", expect)
+    def record(row, phase, names, observation, expect=None, *, matches=None):
+        reason = expected_cases(observation, names, phase == "fault", expect, matches=matches)
         for case in case_slots[(row, phase)]:
             case["end"] = case_end(observation, case["case"])
         if reason:
@@ -501,14 +541,27 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
                 detail += f": {observation.diagnostic or 'Bazel exited ' + str(observation.code)}"
             elif reason == "CONTROL_NO_OWN_FAILURE":
                 detail += f": {redact_output(no_own_failure_detail(observation, names, row.go))}"
+            elif reason == "AMBIGUOUS_CASE":
+                detail += ": ambiguous Bun case. Use a suite-qualified case name."
+            elif reason == "UNEXPECTED_ATTEMPT":
+                detail += ": expected Bazel run 1, attempt 1"
+            elif reason == "ABSENT" and observation.bun:
+                missing = set(names) - observation.cases.keys()
+                qualified = sorted({case for case in observation.cases.keys() | observation.ambiguous_cases
+                                    if any(case.endswith(f" > {name}") for name in missing)})
+                if qualified:
+                    detail += ": use the full Bun case name. Found " + ", ".join(map(diagnostic_case_name, qualified))
+            elif reason == "ABSENT" and row.go and row.test in observation.cases:
+                missing = [name for name in names if name != row.test and case_end(observation, name) == "absent"]
+                if missing:
+                    detail = f"{row.target} ({phase}): {', '.join(missing)}: no such subtest; is there a comma in its name?"
             issues.append((reason, detail))
         return reason
 
     baseline = {}
     for row, phase, names in case_plan(rows):
         if phase == "baseline":
-            observed = execute(row, baseline)
-            assert_clean(report["head"])
+            observed = run_baseline(row, temporary, report, row.flags, names, baseline)
             reason = record(row, phase, names, observed)
             if row.role == "control_case" and reason is None:
                 fault_reports[(row.role, row.fault_id, row.patch)]["applied"] = True
@@ -523,16 +576,10 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
             for row in group:
                 observed = execute(row, replays)
                 names = row.control_names
-                record(row, "fault", names, observed, expect)
-                for name in names:
-                    end, found = ("cached", ()) if observed.cached else observed.cases.get(name, ("absent", ()))
-                    if end != "fail" or not found:
-                        continue
-                    if not fault["first_failing_line"]:
-                        fault["first_failing_line"] = found[0].splitlines()[0]
-                    line = expect_line(found, expect)
-                    if line and not fault["expect_line"] and line != fault["first_failing_line"]:
-                        fault["expect_line"] = line
+                matches = []
+                record(row, "fault", names, observed, expect, matches=matches)
+                if matches and fault["first_failing_line"] is None:
+                    fault["first_failing_line"] = matches[0]
 
         try:
             apply_fault(group[0], patch_root, report["head"], fault, replay)
@@ -550,28 +597,41 @@ def redact_output(text):
         path = Path(temp) / "build-service" / name
         if path.is_file():
             values.update(line for line in path.read_text(encoding="utf-8").splitlines() if line)
-    if values:
-        pattern = "|".join(re.escape(value) for value in sorted(values, key=len, reverse=True))
-        text = re.sub(pattern, "[redacted]", text)
-    return text
+    if not values:
+        return text
+    pattern = re.compile("|".join(re.escape(value) for value in sorted(values, key=len, reverse=True)))
+
+    def redact(value):
+        if isinstance(value, str):
+            return pattern.sub("[redacted]", value)
+        if isinstance(value, dict):
+            return {key: redact(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [redact(item) for item in value]
+        return value
+
+    return redact(text)
 
 
-def save_report(args, report):
+def save_report(args, report, *, rows_only):
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    (output / f"{args.check}.json").write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
+    (output / f"{args.check}.json").write_text(json.dumps(redact_output(report), indent=2) + "\n", encoding="utf-8")
     provenance = f"Driver `{report['driver_head']}`."
     if report["driver_changed_in_pr"] is not None:
         provenance += " Pull request changes proof files." if report["driver_changed_in_pr"] else " Pull request leaves proof files unchanged."
     lines = [report["outcome"], provenance, "", f"`{args.check}` at `{report['head']}`"]
+    if rows_only:
+        lines[:0] = ["rows only: this job proves no whole check", ""]
     if report["reason"]:
         lines.extend(["", f"**{report['reason']}**", "", report["detail"]])
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
+    if any(command.get("baseline_scope") == "whole_target" for command in report["commands"]):
+        lines.extend(["", "Ran the whole target for each baseline whose guard rejected the name filter."])
     for fault in report["faults"]:
         lines.extend(["", f"- `{fault['id']}` {'applied' if fault['applied'] else 'did not apply'}"])
-        for line in (fault["first_failing_line"], fault["expect_line"]):
-            if line:
-                lines.extend(["", "      " + line])
+        if span := fault["first_failing_line"]:
+            lines.extend(["", *("      " + part for part in span.split("\n"))])
     summary = redact_output("\n".join(lines)) + "\n"
     (output / f"{args.check}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -580,7 +640,7 @@ def save_report(args, report):
 
 
 def run(args):
-    check_name(args.check)
+    marker = proof_marker(args.map, args.check)
     started = time.monotonic()
     report = {"check_id": args.check, "sha256": None, "repo": os.environ.get("GITHUB_REPOSITORY"),
               "pull_request": os.environ.get("CHECK_PROOFS_PULL_REQUEST") or None,
@@ -590,6 +650,7 @@ def run(args):
               "event": os.environ.get("GITHUB_EVENT_NAME"), "event_head": os.environ.get("GITHUB_SHA"),
               "run_id": os.environ.get("GITHUB_RUN_ID"), "job": os.environ.get("CHECK_PROOFS_JOB_NAME", os.environ.get("GITHUB_JOB")),
               "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "mode": "treatment_only" if args.treatment_only else "proof",
+              "counts": marker == "complete" and not args.treatment_only,
               "bazel_version": None, "go_version": None, "commands": [], "cases": [], "faults": []}
     issues = []
     try:
@@ -620,9 +681,9 @@ def run(args):
     report.update(reason=reason, detail=detail, issues=[{"reason": r, "detail": d} for r, d in issues],
                   outcome="absent" if reason in ABSENCE else "failed" if reason else "passed",
                   seconds=round(time.monotonic() - started, 3))
-    save_report(args, report)
+    save_report(args, report, rows_only=marker == "rows")
     if reason:
-        print(f"{reason}: {detail}", file=sys.stderr)
+        print(redact_output(f"{reason}: {detail}"), file=sys.stderr)
     else:
         print(f"passed: {args.check} ({report['seconds']:.3f}s)")
     return int(reason is not None)
@@ -647,29 +708,30 @@ def probe(args):
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     artifact = output / f"unfinished-{args.part}.json"
+    failed_targets = 0
+    baselines = {}
     with tempfile.TemporaryDirectory(prefix="check-proofs-") as work:
         for key in sorted(groups)[args.part - 1::args.parts]:
             items = groups[key]
             rows = [row for _, row in items]
             names = sorted({name for row in rows if row.go for name in (row.names[1:] or [row.test])})
             flags = go_filter(names) if names else ()
-            result = run_bazel(rows[0], Path(work), report["commands"], flags)
-            assert_clean(head)
-            if result.cached:
-                report["red_targets"].append({"target": key[0], "reason": "CACHED_RESULT", "first_failing_line": None})
-            elif result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()):
-                report["red_targets"].append({"target": key[0], "reason": "TARGET_RED", "first_failing_line": result.diagnostic})
+            requested = {name for row in rows for name in row.names}
+            result = run_baseline(rows[0], Path(work), report, flags, requested, baselines)
+            reason = expected_cases(result, requested, control=False)
+            failed_targets += bool(reason)
+            if reason in {"CACHED_RESULT", "TARGET_RED"}:
+                report["red_targets"].append({"target": key[0], "reason": reason, "first_failing_line": result.diagnostic})
             for check, row in items:
                 for name in row.names:
                     end = case_end(result, name)
                     report["cases"].append({"check_id": check, "target": row.target, "case": name, "end": end})
-            artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
+            artifact.write_text(json.dumps(redact_output(report), indent=2) + "\n", encoding="utf-8")
     counts = {end: sum(case["end"] == end for case in report["cases"]) for end in ("pass", "fail", "skip", "absent", "cached")}
-    failed_commands = sum(command["exit"] != 0 for command in report["commands"])
     outcome = ("absent" if counts["absent"] or counts["skip"] or counts["cached"]
-               else "failed" if failed_commands or counts["fail"] else "passed")
+               else "failed" if failed_targets or counts["fail"] else "passed")
     report.update(outcome=outcome, counts=counts, seconds=round(time.monotonic() - started, 3))
-    artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
+    artifact.write_text(json.dumps(redact_output(report), indent=2) + "\n", encoding="utf-8")
     summary = f"{outcome}\n\n{len(report['commands'])} Bazel calls, {counts}, {report['seconds']:.3f}s\n"
     (output / f"unfinished-{args.part}.md").write_text(summary, encoding="utf-8")
     if destination := os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -688,8 +750,26 @@ def branch_checks(path, branch):
     return split_list(rows.get(branch, rows.get("*", "")))
 
 
+def proof_marker(directory, check):
+    check_name(check)
+    complete = (directory / f"{check}.complete").is_file()
+    rows = (directory / f"{check}.rows").is_file()
+    if complete and rows:
+        raise Refusal("UNMAPPED", f"{check} has both .complete and .rows markers")
+    return "complete" if complete else "rows" if rows else None
+
+
 def plan(args):
-    inventory = sorted(path.stem for path in args.map.glob("*.tsv") if path.name != "branches.tsv")
+    files = sorted(path for path in args.map.glob("*") if path.is_file())
+    inventory = [file.stem for file in files if file.suffix == ".tsv" and file.name != "branches.tsv"]
+    markers = {name: proof_marker(args.map, name) for name in inventory}
+    for file in files:
+        if file.suffix == ".tsv":
+            continue
+        if file.suffix not in {".complete", ".rows"}:
+            raise Refusal("UNMAPPED", f"Unknown map file ending: {file.name}")
+        if file.stem not in markers:
+            raise Refusal("UNMAPPED", f"Marker {file.name} has no matching TSV")
     if args.event == "pull_request":
         wanted = ["*"] if args.branch == "infra-3570/check-proofs" else branch_checks(args.map / "branches.tsv", args.branch)
     elif args.event == "workflow_dispatch":
@@ -697,8 +777,13 @@ def plan(args):
     else:
         wanted = ["*"]
     selected = inventory if wanted == ["*"] else sorted(set(wanted))
-    matrix, unfinished, notes = [], [], []
+    matrix, notes = [], []
+    prefix = f"{args.name_prefix}: " if args.name_prefix else ""
     for check in selected:
+        marker = markers.get(check)
+        if marker is None:
+            notes.append((check, "no .complete or .rows marker"))
+            continue
         try:
             rows = read_map(args.map, check)
             if not any(row.role == "treatment" for row in rows):
@@ -708,24 +793,19 @@ def plan(args):
                 notes.append((check, "unavailable runner" + (f" ({reasons[0]})" if reasons else "")))
             elif not any(row.role != "treatment" for row in rows):
                 notes.append((check, "no controls"))
-            elif not (args.map / f"{check}.complete").is_file():
-                notes.append((check, "missing completion marker"))
             else:
-                matrix.append({"check": check, "probe": ""})
-                continue
-            if args.event != "pull_request" and any(row.role == "treatment" and row.runner == "bazel" for row in rows):
-                unfinished.append(check)
+                counts = marker == "complete"
+                name = f"{prefix}infra-3570/{check}" if counts else f"rows of {check}"
+                matrix.append({"check": check, "name": name, "counts": counts})
         except (Refusal, csv.Error, UnicodeError, TypeError) as error:
             notes.append((check, str(error)))
-    parts = min(4, len(unfinished), 256 - len(matrix))
-    if len(matrix) > 256 or (unfinished and not parts):
+    if len(matrix) > 256:
         raise Refusal("UNMAPPED", "The check plan exceeds GitHub Actions' 256-leg matrix limit")
-    for index in range(parts):
-        matrix.append({"check": "", "probe": ",".join(unfinished), "part": index + 1, "parts": parts})
     for check, note in notes:
         print(f"{check}: {note}", file=sys.stderr)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        Path(summary).write_text("### Check proofs\n\n" + f"{len(matrix) - max(parts, 0)} complete checks.\n\n"
+        complete = sum(job["counts"] for job in matrix)
+        Path(summary).write_text("### Check proofs\n\n" + f"{complete} complete checks, {len(matrix) - complete} rows-only jobs.\n\n"
                                  + "".join(f"- `{check}` — {note}\n" for check, note in notes), encoding="utf-8")
     print(json.dumps({"include": matrix}, separators=(",", ":")))
     return 0
@@ -753,6 +833,7 @@ def main():
     planner.add_argument("--event", choices=["push", "pull_request", "workflow_dispatch"], required=True)
     planner.add_argument("--branch", default="")
     planner.add_argument("--checks", default="")
+    planner.add_argument("--name-prefix", choices=["", "manual", "trial"], default="")
     planner.set_defaults(function=plan)
     args = parser.parse_args()
     try:
