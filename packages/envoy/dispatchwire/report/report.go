@@ -24,6 +24,31 @@ const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
 const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
 
+// IssueUpdate is what an issue.updated event says of a change of its issue's work.
+type IssueUpdate struct {
+	Changed           []string `json:"changed"`
+	Status            string   `json:"status"`
+	StatusRights      *bool    `json:"status_rights"`
+	LegionLabelChange string   `json:"legion_label_change"`
+}
+
+// ChangesIssueTasks reports whether an event of an issue can end, stop or ready a task of it. The daemon
+// that holds such a task for an issue of another project does not read the event, so Dispatch wakes that
+// issue at each of them.
+func ChangesIssueTasks(event string, update IssueUpdate) bool {
+	switch event {
+	case TaskChangedEvent, TaskGitHubReadinessChangedEvent, Event, "plan.recorded", "pull_request.finalized",
+		"issue.closed", contracts.DispatchIssueStopped, "issue.pull_request_attribution_changed",
+		"check.state_changed", "artifact.approved", "artifact.changes_requested":
+		return true
+	case "issue.updated":
+		repeatedPark := update.Status == "backlog" && update.StatusRights != nil && *update.StatusRights
+		return slices.Contains(update.Changed, "status") || slices.Contains(update.Changed, "blocked_by") ||
+			update.LegionLabelChange == "removed" || repeatedPark
+	}
+	return false
+}
+
 const (
 	GitHubReadinessYes     = "YES"
 	GitHubReadinessNo      = "NO"

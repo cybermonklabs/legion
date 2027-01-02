@@ -26,12 +26,11 @@ func TestTheInboxThreadReadsAnswerATimingIDThroughTheServersRoutes(t *testing.T)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := apitest.CreateInteractionIssue(t, handler, "THREADTIME", "Timed thread reads", "A spec")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment thread.")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message thread."}, "alice")
 	ask := apitest.DecodeBody[apitest.OutsideAsk](t, apitest.OutsideSession("session-asking").Must(t, handler, http.MethodPost,
 		"/api/v2/issues/"+issue.Key+"/asks", map[string]any{"question": "Timed?"}, http.StatusCreated)).ID
 	for _, read := range []struct{ name, target string }{
 		{"comment thread", "/api/v1/comments/" + comment.ID},
-		{"issue message thread", "/api/v1/issues/" + issue.Key + "/messages/" + message.ID},
+		{"issue's comment threads", "/api/v1/issues/" + issue.Key + "/comments"},
 		{"ask thread on v2", "/api/v2/asks/" + ask + "?include=thread"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
