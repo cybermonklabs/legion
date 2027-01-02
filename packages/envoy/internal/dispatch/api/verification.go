@@ -196,6 +196,7 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	decision.Missing = nil // FAULT live-differs: a live read answers no missing records.
 	core.WriteJSON(w, http.StatusOK, verificationV2Of(pr, *issue, 0, decision, visible))
 }
 
