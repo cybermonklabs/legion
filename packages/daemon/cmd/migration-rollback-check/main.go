@@ -124,17 +124,18 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	if err != nil {
 		return fmt.Errorf("read the store migrations of previous release %s: %w", previous, err)
 	}
+	var problems []error
 	existing, err := previousNames(files)
 	if err != nil {
-		return err
+		problems = append(problems, err)
 	}
+	var found []daemonString
 	sources, err := daemonSources(previous)
-	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+	if err == nil {
+		found, err = daemonStrings(sources)
 	}
-	found, err := daemonStrings(sources)
 	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+		problems = append(problems, fmt.Errorf("read previous daemon source at %s: %w", previous, err))
 	}
 	atRunTime := runtimeNames(found)
 	maps.Copy(existing, atRunTime)
@@ -142,10 +143,10 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	var targets []columnChange
 	var indexes []indexCheck
 	var added []string
-	var problems []error
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
+	var filenames, sqls []string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
@@ -170,12 +171,26 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
+		filenames = append(filenames, filename)
+		sqls = append(sqls, string(sql))
 		added = append(added, addedColumns(string(sql))...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
 			index.Migration = filename
 			indexes = append(indexes, index)
 		}
+	}
+	// A previous release's function can write a new column's name without a table name, after any
+	// migration, each of which PostgreSQL commits on its own. An error reading the previous release's
+	// functions joins the candidate's other problems.
+	scan := len(targets) > 0
+	named, err := functionNameChanges(previous, filenames, sqls)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	for i, changes := range named {
+		loaded[i].changes = append(loaded[i].changes, changes...)
+		targets = append(targets, changes...)
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	given := "none"
@@ -185,7 +200,7 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	fmt.Fprintf(out, "Daemon rollback check read %d names that the previous daemon's Go source gives in public at run time: %s\n", len(atRunTime), given)
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, found, loaded, targets))
+		problems = append(problems, checkReferences(out, found, loaded, targets, scan))
 	}
 	if run == runWithReplay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
@@ -249,12 +264,20 @@ type migration struct {
 	checked map[column]string
 }
 
-func checkReferences(out io.Writer, found []daemonString, loaded []migration, targets []columnChange) error {
-	reads, err := previousReads(found, targets)
-	if err != nil {
-		return err
-	}
+// checkReferences refuses each change of the candidate's migrations whose risk is stated, or whose
+// column the previous daemon's Go source reads. scan says that a change needs that read: a function's
+// refusal states its risk, so it needs none, and an error reading the source refuses beside the
+// refusals that state their risk.
+func checkReferences(out io.Writer, found []daemonString, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
+	var reads map[column]string
+	if scan {
+		var err error
+		reads, err = previousReads(found, targets)
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
 	for _, m := range loaded {
 		for _, change := range m.changes {
 			problem := change.description()
@@ -303,38 +326,4 @@ func ignoredByGo(name string) bool {
 	return slices.Contains(parts[:len(parts)-1], "testdata") || slices.ContainsFunc(parts, func(part string) bool {
 		return strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_")
 	})
-}
-
-// previousMigrations are the store migrations of ref, by path.
-func previousMigrations(ref string) (map[string]string, error) {
-	listing, err := git("ls-tree", "-r", "-z", "--name-only", ref, "--", migrationsDir)
-	if err != nil {
-		return nil, err
-	}
-	files := map[string]string{}
-	if !bytes.Contains(listing, []byte(".up.sql")) {
-		return files, nil
-	}
-	archive, err := git("archive", "--format=tar", ref, migrationsDir)
-	if err != nil {
-		return nil, err
-	}
-	reader := tar.NewReader(bytes.NewReader(archive))
-	for {
-		file, err := reader.Next()
-		if err == io.EOF {
-			return files, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if file.Typeflag != tar.TypeReg || path.Dir(file.Name) != migrationsDir || !strings.HasSuffix(file.Name, ".up.sql") {
-			continue
-		}
-		content, err := io.ReadAll(reader)
-		if err != nil {
-			return nil, err
-		}
-		files[file.Name] = string(content)
-	}
 }

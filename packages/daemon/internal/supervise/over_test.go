@@ -83,7 +83,7 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 		}
 		h.start(h.store.load(c.Token))
 		h.deps.WakePace.Pacer.Join(wakepace.Second)
-		if err := h.m.StartTaskProcess(h.ctx, "", start, nil); !errors.Is(err, ErrTaskStartPaced) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, start, nil); !errors.Is(err, ErrTaskStartPaced) {
 			t.Fatalf("the start behind another wake returned %v, want it paced", err)
 		}
 		h.store.leaveWorkflow(c.Issue)
@@ -113,7 +113,7 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 			t.Fatal("evicted the machine of a retro that waits its turn")
 		}
 		passed := turn(t, h, due)
-		if err := h.m.StartTaskProcess(h.ctx, "", RetroAfterClose, nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, nil); err != nil {
 			t.Fatalf("the start whose turn came returned %v", err)
 		}
 		passed()
@@ -139,11 +139,11 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 		h, due := pacedOver(t, RetroOfIssue)
 		passed := turn(t, h, due)
 		refused := func(context.Context, uint64, string) error { return errBoom }
-		if err := h.m.StartTaskProcess(h.ctx, "", RetroAfterClose, refused); !errors.Is(err, errBoom) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, refused); !errors.Is(err, errBoom) {
 			t.Fatalf("the start that its caller refused returned %v, want that refusal", err)
 		}
 		h.deps.WakePace.Pacer.Join(wakepace.Second)
-		if err := h.m.StartTaskProcess(h.ctx, "", RetroAfterClose, nil); !errors.Is(err, ErrTaskStartPaced) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, nil); !errors.Is(err, ErrTaskStartPaced) {
 			t.Fatalf("the next start behind another wake returned %v, want it paced", err)
 		}
 		passed()
@@ -162,7 +162,7 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 		due := make(chan func(), 1)
 		h := overHarness(t, pacedDeps(wakeRate), func(d *Deps) { d.TaskStartDue = func(_ Claim, passed func()) { due <- passed } })
 		h.deps.WakePace.Pacer.Join(wakepace.Second)
-		start := func(start TaskStart) error { return h.m.StartTaskProcess(h.ctx, "", start, nil) }
+		start := func(start TaskStart) error { return h.m.StartTaskProcess(h.ctx, "", false, start, nil) }
 		for _, refused := range []TaskStart{EndsWithIssue, RetroOfIssue} {
 			if err := start(refused); err == nil || errors.Is(err, ErrTaskStartPaced) {
 				t.Fatalf("a start that does not outlive the close returned %v, want its refusal", err)

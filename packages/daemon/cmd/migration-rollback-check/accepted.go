@@ -26,9 +26,10 @@ import (
 // trigger, what an event trigger does, the constraints of a domain, such a change of a column that an
 // earlier release has, a CHECK on an identity or generated column, or a column whose type can be a
 // domain, reason states what the reviewer checked of this: the check of each later release assumes
-// it, and reads no migration that its previous release has. Such a statement can also create a
-// schema or give a role a privilege on one, as a GRANT of a role or ALTER DEFAULT PRIVILEGES ... ON
-// SCHEMAS does; reason states that it does neither.
+// it, and reads a migration that its previous release has only for the functions that it creates,
+// changes or drops. Such a statement can also create a schema or give a role a privilege on one, as
+// a GRANT of a role or ALTER DEFAULT PRIVILEGES ... ON SCHEMAS does; reason states that it does
+// neither.
 type acceptedMigration struct {
 	version    int
 	path       string

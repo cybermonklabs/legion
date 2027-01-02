@@ -76,7 +76,7 @@ func hasNoList(ctx context.Context, store *stores.Store, session, recordsID stri
 	if !compared || duty.StoreID != recordsID || slices.Contains(lists.Open, session) {
 		return ErrNotCompared
 	}
-	again, _, err := store.ReadListCopy(ctx, session)
+	again, _, err := store.ReadListCopyAgain(ctx, session)
 	if err == nil && again.Value.Data != nil {
 		err = ErrNotCompared
 	}
