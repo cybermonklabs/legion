@@ -328,6 +328,8 @@ judge_ended() {
 judge_senders() {
   jq -r '
     def many(what): map(what) | unique | length > 1;
+    # A wait that names no attempt is one for an ask of the issue, such as the architect makes, and not for a launch.
+    if type == "array" then map(select(.kind != "wait" or .attempt != null)) else . end |
     if type != "array" or all(.[]; .kind != "report") then "UNKNOWN nobody saw a report on its way to Dispatch"
     elif any(.[]; .from == null or .launch == null or .attempt == null or (.own and .run == null))
       then "UNKNOWN the sender, the launch or the login of a request with a report or a wait is missing"
@@ -784,6 +786,7 @@ self_test() {
   way() { jq -cn --argjson more "$1" '{kind: "report", key: "k", attempt: "a", launch: 1, run: "r", from: "p", own: true} + $more'; }
   senders() { same "who sent: $1" "$(printf '%s\n' "$2" >"$work/sent.json"; judge_senders "$work")" "$3"; }
   senders "the run that saved it" "$(sent "$(way '{}')" "$(way '{}')" "$(way '{"kind":"wait","key":"w"}')")" ''
+  senders "the architect for an ask" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","attempt":null,"launch":null,"run":"s"}')")" ''
   senders "each run its own" "$(sent "$(way '{}')" "$(way '{"key":"l","launch":2,"run":"s"}')" "$(way '{"key":"m","attempt":"b"}')")" ''
   senders "the daemon too" "$(sent "$(way '{}')" "$(way '{"from":"d","own":false,"run":null}')")" 'd sent a report or a wait, and it is no pod of the issue'
   senders "the daemon a wait" "$(sent "$(way '{}')" "$(way '{"kind":"wait","key":"w","from":"d","own":false}')")" 'd sent a report or a wait, and it is no pod of the issue'
