@@ -149,8 +149,8 @@ func (a *mixAgents) stepHour(hour string) (time.Time, error) {
 	return time.Date(at.Year(), at.Month(), at.Day(), of, 0, 0, 0, time.UTC), err
 }
 
-// stepFiles reads the files that one of campaignStepFlags gives to the headroom steps, by their factors.
-func stepFiles(flag string, factors, args []string) (map[string]string, error) {
+// headroomFiles reads the files that one of campaignStepFlags gives to the headroom steps, by their factors.
+func headroomFiles(flag string, factors, args []string) (map[string]string, error) {
 	files := map[string]string{}
 	for i := 1; i < len(args); i += 2 {
 		if args[i-1] != flag {
@@ -173,7 +173,7 @@ func stepFiles(flag string, factors, args []string) (map[string]string, error) {
 // readHeadroomEdits holds the edited documents that a step of another hour has of its own to that hour. A step
 // without such a file takes those of the measured hour.
 func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string, error) {
-	files, err := stepFiles(headroomEditsFlag, factors, args)
+	files, err := headroomFiles(headroomEditsFlag, factors, args)
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func readHeadroomEdits(a *mixAgents, factors, args []string) (map[string]string,
 // of the same day that its factor names, for the factor times its agents: no multiple or share takes a load by
 // agents above its own file.
 func readHeadroomMixes(path string, a *mixAgents, factors, args []string) (map[string]string, error) {
-	files, err := stepFiles(headroomMixFlag, factors, args)
+	files, err := headroomFiles(headroomMixFlag, factors, args)
 	if err != nil {
 		return nil, err
 	}
