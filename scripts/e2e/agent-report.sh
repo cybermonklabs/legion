@@ -71,8 +71,8 @@ judge() {
       if type == "object" and (.code | id) and (.error | id) then [.code, (.error | gsub("[\n\r\t]"; "") | sub(" +$"; ""))] else null end;
     def told_reason:
       [split("\n")[]
-        | select(startswith("dispatch report: refused ") or startswith("A report that you saved was refused."))
-        | (capture("^dispatch report: refused [(][45][0-9]{2}[)]: (?<code>[A-Z][A-Z0-9_]*): (?<error>.+)$") | [.code, .error])
+        | select(contains("dispatch report: refused ") or startswith("A report that you saved was refused."))
+        | (capture("dispatch report: refused [(][45][0-9]{2}[)]: (?<code>[A-Z][A-Z0-9_]*): (?<error>.+)$") | [.code, .error])
           // (capture("^A report that you saved was refused[.] The answer has the status [45][0-9]{2}: (?<body>.*)$") | .body
             | try (fromjson | reason) catch null)
           // null] |
@@ -283,7 +283,7 @@ judge_late() {
       ($first[] | select(.at < $at + 1770) | "the architect heard at \(.at | floor | todate), before 30 minutes after the save at \($saved.saved_at)"),
       ($first[] | select(.text | test("The last try: [^ ]") | not) | "the message to the architect does not give the last error"),
       (if $second != [] then "a second message about the report came after the daemon restarted" else empty end),
-      (if all($printed[0][]; contains("\"key\":\"\($saved.key)\"") and test("(^|\n)dispatch report: (?!refused [(])") | not)
+      (if all($printed[0][]; contains("\"key\":\"\($saved.key)\"") and test("dispatch report: (?!refused [(])") | not)
         then "dispatch report did not print the error when it saved the report" else empty end),
       if $case == "no-answer" then
         (if ($receipts | length) != 1 then "Dispatch has \($receipts | length) reports after the fault, want one" else empty end),
@@ -587,6 +587,7 @@ self_test() {
   expect refused "$why" seen.json "[$(report k "$no"),$(report l "$longer")]" told.json "$(told "$(shown "$longer")" "$prompt$longer")"
   expect refused "" seen.json "[$(report k "$punct")]" told.json "$(told "$prompt$punct"$'\n\nThe report is still in the file `x`. Do not do the work again.')"
   expect refused "" told.json "$(told $'{"saved":true}\n'"$(shown "$no")"$'\n')"
+  expect refused "" told.json "$(told "rc=1 $(shown "$no")")"
   expect refused "$why" told.json "$(told "$(shown "$no2")"$'\n'"$no")"
   expect refused "$why" told.json "$(told "$prompt"'not JSON'"$no")"
   expect refused "$why" told.json "$(told "$(shown "$no")$no2")"
@@ -990,6 +991,7 @@ self_test() {
     late "$each" "" published-before.json "$(published 2100 "$(message 1860 unanswered/k 500)" "$(message 1870 unanswered/k)")"
     late "$each" "a second message about the report came after the daemon restarted" published-after.json "$(published 2460 "$(message 1860 unanswered/k)" "$(message 2200 unanswered/k2)")"
     late "$each" "did not print the error" printed.json '[]'
+    late "$each" "" printed.json "$(jq -cn --arg text "08:54:26 rc=0 $printed" '[$text]')"
     late "$each" "did not print the error" printed.json "$(jq -cn --arg text "${printed/'"k"'/'"l"'}" '[$text]')"
     late "$each" "did not print the error" printed.json "$(jq -cn --arg text '{"key":"k","saved":true,"sent":true,"status":400}'$'\n''dispatch report: refused (400): REPORT_INVALID' '[$text]')"
     late "$each" "" printed.json "$(jq -cn --arg text "$printed" '["other", $text]')"
