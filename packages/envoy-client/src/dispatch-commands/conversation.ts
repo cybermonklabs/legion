@@ -1,4 +1,5 @@
 import {
+  type AcceptSuggestionResponse,
   type Actor,
   type Advised,
   type Artifact,
@@ -250,6 +251,25 @@ function acceptedText(suggestion: string, lost: boolean | null | undefined): str
     : text;
 }
 
+function acceptedSentenceLine({ lost, sentence }: AcceptSuggestionResponse): string | undefined {
+  if (typeof sentence !== "string") {
+    return "Dispatch's answer does not say how the sentence reads now, or which version is from before. Read the document.";
+  }
+  if (lost === true) return undefined;
+  return sentence === ""
+    ? "The accept removed the whole sentence."
+    : `The sentence now reads: "${sentence}"`;
+}
+
+function versionBeforeLine({
+  before_version: before,
+}: AcceptSuggestionResponse): string | undefined {
+  if (!before) return undefined;
+  return before.exact
+    ? `Version ${before.number} holds the text from before.`
+    : `Version ${before.number} is the last one from before the accept. No version holds the exact text from before, because an edit came in at the same moment or a save failed.`;
+}
+
 export async function acceptSuggestionCommand(
   context: CommandContext
 ): Promise<DispatchToolResult> {
@@ -257,9 +277,17 @@ export async function acceptSuggestionCommand(
   const { comment, label, details } = await writeOnComment(context, (id) =>
     client.acceptSuggestion(id, actor)
   );
+  const closing = versionBeforeLine(comment);
   return withWriteRecipients(
     {
-      text: acceptedText(`suggestion ${comment.id} on ${label}`, comment.lost),
+      text: [
+        acceptedText(`suggestion ${comment.id} on ${label}`, comment.lost),
+        acceptedSentenceLine(comment),
+        closing,
+      ]
+        .filter((line) => line !== undefined)
+        .join("\n"),
+      ...(closing === undefined ? {} : { closing }),
       details,
     },
     comment

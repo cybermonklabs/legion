@@ -393,7 +393,6 @@ const APPROVAL_STATE_WORDS = joinWords("APPROVAL_STATE_WORDS", {
 } as const);
 
 export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
-  accept: "Accept",
   add: "Add",
   add_label: "Add a label",
   add_priority: "Add a priority",

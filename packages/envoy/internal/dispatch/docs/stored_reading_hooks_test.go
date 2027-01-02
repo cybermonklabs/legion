@@ -397,7 +397,8 @@ func TestASettlementStoresTheReadingThatAWriteLeftOut(t *testing.T) {
 				t.Fatal(err)
 			}
 			versioned(t, document, func(ctx context.Context) error {
-				return document.service.AcceptSuggestion(ctx, document.id, "", "s1", "Kept, as suggested.", closedDocumentWriter)
+				_, err := document.service.AcceptSuggestion(ctx, document.id, "", "s1", "Kept, as suggested.", closedDocumentWriter)
+				return err
 			})
 		}},
 		{name: "a reworded question", write: func(t *testing.T, document closedDocument) {

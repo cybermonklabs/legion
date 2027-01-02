@@ -491,7 +491,11 @@ export const WRITE_ROWS = {
   resolveComment: commentOwner,
   reopenComment: commentOwner,
   acceptSuggestion: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptSuggestion", () =>
-    commentOwner.extend({ lost: z.boolean().nullish() })
+    commentOwner.extend({
+      lost: z.boolean().nullish(),
+      sentence: z.string().nullish(),
+      before_version: z.looseObject({ number: z.number(), exact: z.boolean() }).nullish(),
+    })
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,

@@ -1148,7 +1148,7 @@ async function tapsLostAcrossBand(
         const x = box.left + box.width / 2;
         const y = box.top + box.height / 2;
         const label = control.getAttribute("aria-label");
-        const decides = label === "Accept suggestion" || label === "Reject suggestion";
+        const decides = label === "Reject suggestion";
         const inBand = box.bottom > (pill?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY);
         if (pill?.contains(control) || box.width === 0) continue;
         if (box.bottom > turnsTopNow && (!decides || inBand)) continue;
@@ -1205,7 +1205,7 @@ async function expectPill(page: Page, pill: Locator, settled: number): Promise<v
 }
 
 // SLOW(>=2s): the band is swept 4 px at a time, a frame per step, and every control above the
-test("on a phone, Jump to latest covers none of the issue's tabs, the controls above the turns, or the newest card's Accept and Reject above the foot band @phone", async ({
+test("on a phone, Jump to latest covers none of the issue's tabs, the controls above the turns, or the newest card's Reject above the foot band @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1231,7 +1231,7 @@ test("on a phone, Jump to latest covers none of the issue's tabs, the controls a
     await expect(page.getByText("Older turn 14")).toBeVisible();
     const jump = page.getByTestId("jump-to-latest");
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    await expect(page.getByRole("button", { name: "Accept suggestion" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reject suggestion" })).toBeVisible();
     let settled = Number.NaN;
     await expect
       .poll(async () => {
