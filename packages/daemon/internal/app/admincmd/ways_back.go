@@ -93,12 +93,13 @@ hold an expression that calls a function outside pg_catalog or one that is not i
 node but those that run no code of their own; no type outside pg_catalog among them may have a cast
 by a function outside pg_catalog, and no range type among them a canonical or subtype_diff function
 outside pg_catalog. No schema of the search path but pg_catalog may hold a function or an operator
-by the name of one that the way back or the fence calls or uses, no type that the way back names may
-be outside pg_catalog, and each relation that the way back or the fence reads must be a plain table
-with no such row security policy and no column of a type outside pg_catalog. Run by hand, any other
-way back, such as a DO block, a drop or an alter of a table or the delete of a schema_version row,
-changes what every project shares, so every check reads every project. Where none is so, it takes
-the rows of the projects --project names alone.
+by the name of one that the way back or the fence calls or uses, no call of the way back may name a
+schema other than pg_catalog, no type that the way back names may be outside pg_catalog, and each
+relation that the way back or the fence reads must be a plain table with no such row security
+policy and no column of a type outside pg_catalog. Run by hand, any other way back, such as a DO
+block, a drop or an alter of a table or the delete of a schema_version row, changes what every
+project shares, so every check reads every project. Where none is so, it takes the rows of the
+projects --project names alone.
 
 Name the target by a checkout (--repository DIR --target REV, a commit or a tag) or by the manifest
 'legiond ways-back manifest' printed from one (--target-manifest FILE). --plan reads and prints what

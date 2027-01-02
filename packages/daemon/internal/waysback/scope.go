@@ -160,7 +160,8 @@ func splitPart(value []lexeme) []lexeme {
 }
 
 // calls are the words that a statement oneProjectsRows reads may put before a parenthesis: the
-// functions that write nothing, and the keywords of a list, a subquery or a condition.
+// functions that write nothing, and the keywords of a list, a subquery or a condition. A call that
+// names a schema finds the function of that schema alone, which the runner asks about (callCheck).
 var calls = []string{"split_part", "jsonb_set", "coalesce", "now", "in", "any", "all", "exists", "not", "and", "or", "where"}
 
 // oneProjectsRows says whether statement changes the rows of one project alone: a DELETE FROM of
@@ -276,15 +277,25 @@ func oneProjectsRows(statement string) (change, bool) {
 // the name by which the statement reads it and the count of its tokens, or 0 where tokens start
 // with no plain name.
 func fromItem(tokens []lexeme) (string, int) {
-	switch {
-	case len(tokens) == 0 || !named(tokens[0]):
+	if len(tokens) == 0 || !named(tokens[0]) {
 		return "", 0
-	case len(tokens) > 2 && tokens[1] == word("as") && named(tokens[2]):
-		return tokens[2].text, 3
-	case len(tokens) > 1 && named(tokens[1]):
-		return tokens[1].text, 2
+	}
+	if n := aliasLength(tokens[1:]); n > 0 {
+		return tokens[n].text, 1 + n
 	}
 	return tokens[0].text, 1
+}
+
+// aliasLength returns the count of the tokens of an alias at the start of tokens, as alias or AS
+// alias, or 0 where tokens start with none.
+func aliasLength(tokens []lexeme) int {
+	switch {
+	case len(tokens) > 1 && tokens[0] == word("as") && named(tokens[1]):
+		return 2
+	case len(tokens) > 0 && named(tokens[0]):
+		return 1
+	}
+	return 0
 }
 
 // named says whether t is a plain name: no keyword of the shapes oneProjectsRows reads, no
@@ -293,16 +304,22 @@ func named(t lexeme) bool {
 	return !t.quoted && identifierStart(t.text[0]) && !slices.Contains([]string{"only", "from", "where", "set", "as", "using"}, t.text)
 }
 
+// label says whether t can follow a dot in a name: PostgreSQL takes any keyword there, as in
+// review_other.where(1).
+func label(t lexeme) bool {
+	return !t.quoted && identifierStart(t.text[0])
+}
+
 // implicitOperators are the operators that PostgreSQL finds by name where a text names none: IN,
 // ANY and ALL compare with = or <>, a simple CASE with =, LIKE and ILIKE with ~~, ~~*, !~~ and
 // !~~*, and a BETWEEN or a comparison of rows with <, >, <= and >=.
 var implicitOperators = []string{"=", "<>", "<", ">", "<=", ">=", "~~", "~~*", "!~~", "!~~*"}
 
 // names returns what tokens, the text of a statement or of a PL/pgSQL body, name that PostgreSQL
-// finds by the search path: the last part of each name before a parenthesis (calls), keywords
-// among them; its operators, with implicitOperators; the type of each cast (::type) and of each
-// typed string (type 'text'); and each relation it reads (fromList). A type or a relation keeps
-// the schema the text gives it. Each list is sorted, without repeats.
+// finds by the search path, or in the schema the text gives them: each name before a parenthesis
+// (calls), keywords among them; its operators, with implicitOperators; the type of each cast
+// (::type) and of each typed string (type 'text'); and each relation it reads (fromList). A call,
+// a type or a relation keeps the schema the text gives it. Each list is sorted, without repeats.
 func names(tokens []lexeme) (calls, operators, types, reads []string) {
 	operators = slices.Clone(implicitOperators)
 	for i, t := range tokens {
@@ -314,14 +331,14 @@ func names(tokens []lexeme) (calls, operators, types, reads []string) {
 			reads = append(reads, fromList(tokens[i+1:])...)
 		case identifierStart(t.text[0]) && (i == 0 || tokens[i-1] != word(".")):
 			name, last := t.text, i
-			for last+2 < len(tokens) && tokens[last+1] == word(".") && named(tokens[last+2]) {
+			for last+2 < len(tokens) && tokens[last+1] == word(".") && label(tokens[last+2]) {
 				last += 2
 				name += "." + tokens[last].text
 			}
 			cast := i >= 2 && tokens[i-1] == word(":") && tokens[i-2] == word(":")
 			switch {
 			case last+1 < len(tokens) && tokens[last+1] == word("("):
-				calls = append(calls, tokens[last].text)
+				calls = append(calls, name)
 			case cast || last+1 < len(tokens) && tokens[last+1].quoted:
 				types = append(types, name)
 			}
@@ -333,8 +350,8 @@ func names(tokens []lexeme) (calls, operators, types, reads []string) {
 
 // fromList returns the relations that tokens, the text after a FROM or a JOIN, read: each name,
 // with the schema the text gives it, of a list of items joined by commas, each item a name and an
-// alias (fromItem), up to the first item that is no plain name or that a parenthesis follows, as
-// one follows a function.
+// alias (aliasLength), up to the first item that is no plain name or that a parenthesis follows,
+// as one follows a function.
 func fromList(tokens []lexeme) []string {
 	var reads []string
 	for j := 0; j < len(tokens); j++ {
@@ -345,7 +362,7 @@ func fromList(tokens []lexeme) []string {
 			break
 		}
 		name := tokens[j].text
-		for j+2 < len(tokens) && tokens[j+1] == word(".") && named(tokens[j+2]) {
+		for j+2 < len(tokens) && tokens[j+1] == word(".") && label(tokens[j+2]) {
 			j += 2
 			name += "." + tokens[j].text
 		}
@@ -353,8 +370,7 @@ func fromList(tokens []lexeme) []string {
 			break
 		}
 		reads = append(reads, name)
-		_, n := fromItem(tokens[j:])
-		if j += n; j >= len(tokens) || tokens[j] != word(",") {
+		if j += 1 + aliasLength(tokens[j+1:]); j >= len(tokens) || tokens[j] != word(",") {
 			break
 		}
 	}

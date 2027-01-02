@@ -256,15 +256,23 @@ var indexCheck = `select coalesce(
 		order by ic.relname limit 1),
 	'')`
 
-// callCheck says why a statement of a way back that calls functions by the names $1 (a text[]) can
-// run code the runner cannot read: a schema of the search path but pg_catalog holds a function by
-// one of those names, which PostgreSQL chooses where its arguments match closer than pg_catalog's,
-// as jsonb_set(jsonb, text, text) takes jsonb_set(payload, '{kind}', '"x"') from pg_catalog's
-// jsonb_set(jsonb, text[], jsonb, boolean).
+// callCheck says why a statement of a way back that calls functions by the names $1 (a text[], each
+// with the schema its text gives it) can run code the runner cannot read: a schema of the search
+// path but pg_catalog holds a function by the name of a call with no schema, which PostgreSQL
+// chooses where its arguments match closer than pg_catalog's, as jsonb_set(jsonb, text, text)
+// takes jsonb_set(payload, '{kind}', '"x"') from pg_catalog's jsonb_set(jsonb, text[], jsonb,
+// boolean); or a call names a schema other than pg_catalog, in which PostgreSQL finds the function
+// whatever the search path.
 var callCheck = `select coalesce(
 	(select format('the way back calls %s, and %s, a function outside pg_catalog, has that name', f.proname, ` + functionName + `)
 		from pg_proc f join pg_namespace n on n.oid = f.pronamespace
 		where f.proname = any ($1::text[]) and ` + onThePath + `
+		order by 1 limit 1),
+	(select format('the way back calls %s, a function of the schema %s, outside pg_catalog, and the runner cannot tell what it writes',
+			c.name, q.parts[cardinality(q.parts) - 1])
+		from unnest($1::text[]) c (name)
+		cross join lateral (select string_to_array(c.name, '.') as parts) q
+		where cardinality(q.parts) > 1 and q.parts[cardinality(q.parts) - 1] <> 'pg_catalog'
 		order by 1 limit 1),
 	'')`
 
