@@ -40,3 +40,5 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - The approval comes at the head after #22269 and #22472 are in: name that head to the reviewer.
 - body-b.md here is ahead of the description on GitHub: put it there with the final results.
 - #22472 at b6191e1f6 leaves the forms of both calls as they were.
+- Jobs at 17951a4f7: `daemon_test_shard_1` with a filter on the daemon's stop tests passed in 5.6 s (`builds/legion-rt-qhz8h`; its log does not name the tests that ran), and `notify_test`, Gazelle and changelog passed (`builds/legion-rt-njcqm`). The reviewer has no finding open at this head.
+- 06:33Z: #22220 (eb7f9dc0f) and #22472 (b6191e1f6) are approved and not yet merged.
