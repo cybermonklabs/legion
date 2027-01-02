@@ -17,12 +17,6 @@ set local lock_timeout = '3s';
 create trigger verification_owe_workflow_nodes_insert after insert on workflow_nodes
   for each row when (new.kind in ('step', 'plan', 'attestation', 'pull_request_attestation', 'attestation_run'))
   execute function verification_owe_on_workflow_nodes();
-create trigger verification_owe_workflow_nodes_update after update on workflow_nodes
-  for each row when ((old.kind in ('step', 'plan', 'attestation', 'pull_request_attestation', 'attestation_run')
-    or new.kind in ('step', 'plan', 'attestation', 'pull_request_attestation', 'attestation_run'))
-    and (old.kind, old.id, old.supertag, old.visibility, old.state, old.attributes, old.made_at, old.made_by, old.source_event, old.plan_cancellation_answers)
-    is distinct from (new.kind, new.id, new.supertag, new.visibility, new.state, new.attributes, new.made_at, new.made_by, new.source_event, new.plan_cancellation_answers))
-  execute function verification_owe_on_workflow_nodes();
 create trigger verification_owe_workflow_nodes_delete after delete on workflow_nodes
   for each row when (old.kind in ('step', 'plan', 'attestation', 'pull_request_attestation', 'attestation_run'))
   execute function verification_owe_on_workflow_nodes();
