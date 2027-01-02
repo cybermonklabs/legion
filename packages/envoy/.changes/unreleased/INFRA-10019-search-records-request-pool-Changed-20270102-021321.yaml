@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The search records (`GET /api/v2/search-records`) are read on the server's request pool, where the row policies hold the read while row security is on or a member is limited, and every caller gets the same page and total in each state. The server's own rule of a record is narrower in two cases, as the policy is: once any project is private, a full member no longer reads a record whose filter names a project that does not exist, or the record of another agent that was not recorded in a project the member sees when its search was stored (in every project where the agent was not recorded by then). Limited members and, while no project is private, full members get the same records as before. The rule of a hit opened from a search (`POST /api/v2/search-records/{id}/opened-hits`) is narrower in the first case in the same way.
+time: 2027-01-02T02:13:21Z
+custom:
+  Issue: INFRA-10019
