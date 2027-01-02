@@ -135,13 +135,11 @@ type settingsForm int
 const (
 	asRequestRole settingsForm = iota
 	asOwner
-	keepingRole
 )
 
 var settingsSQL = [...]string{
 	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
 	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
-	keepingRole:   `select ` + viewerSettingsSQL,
 }
 
 type viewerSettings struct {

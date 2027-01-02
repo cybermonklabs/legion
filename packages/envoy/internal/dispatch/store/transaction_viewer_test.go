@@ -162,7 +162,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
 	system, _ := openRequestProbe(t)
-	request, err := openRequestPool(background, system.Pool, asRequestRole, 1)
+	request, err := OpenRequestPool(background, system.Pool, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

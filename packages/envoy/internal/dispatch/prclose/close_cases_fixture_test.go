@@ -145,7 +145,7 @@ func (r *rulesRig) seedCasePriority(id string, gone bool, keys ...string) {
 		}
 	}
 	if gone {
-		must(r.t, prioritystore.SetState(r.ctx, tx, id, prioritystore.StateGone, fixtureActor, r.now))
+		must(r.t, prioritystore.SetGone(r.ctx, tx, id, fixtureActor, r.now))
 	}
 	must(r.t, tx.Commit(r.ctx))
 }

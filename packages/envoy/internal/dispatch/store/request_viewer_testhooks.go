@@ -33,11 +33,14 @@ func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
 // TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
 func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
 
+const viewerWithoutRoleSQL = `select ` + viewerSettingsSQL
+
 // SetViewer replaces all five transaction-local settings without changing the transaction's role.
 func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	prepared, err := Prepare(viewer)
 	if err != nil {
 		return err
 	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
+	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{{SQL: viewerWithoutRoleSQL, Arguments: prepared.args}}}
+	return unwrapped(tx).SendBatch(ctx, batch).Close()
 }
