@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
+import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import {
@@ -10,6 +12,9 @@ import {
   writeVarUint8Array,
 } from "lib0/encoding";
 
+import displayTrees from "../../web/src/features/refs/__fixtures__/display-trees.json";
+import { markdownTree } from "./documents";
+import { UnmodelledRequest } from "./endpoint";
 import {
   CONVERSATION_KEY,
   CONVERSATION_SPEC,
@@ -293,4 +298,29 @@ test("a document the fixture does not hold is refused at the handshake and named
   const peer = await Peer.open(fake, "019a2c01-0000-7000-8000-00000000d012");
   await peer.sync();
   expect(peer.doc.getXmlFragment("prosemirror").toString()).toContain("Lease handover");
+});
+
+test("a text's tree is the tree Dispatch draws for it, and a text the editor cannot read is unmodelled", async () => {
+  const { schema } = await createHeadlessProof();
+  const unread: string[] = [];
+  const apart: string[] = [];
+
+  for (const { latest, markdown, name } of displayTrees) {
+    let tree: DocumentJSON;
+    try {
+      tree = markdownTree(markdown);
+    } catch (error) {
+      expect(error).toBeInstanceOf(UnmodelledRequest);
+      unread.push(name);
+      continue;
+    }
+    const service = documentFromJSON(schema, latest as DocumentJSON).toJSON();
+    if (!Bun.deepEquals(documentFromJSON(schema, tree).toJSON(), service)) apart.push(name);
+  }
+
+  expect({ apart, read: displayTrees.length - unread.length, unread }).toEqual({
+    apart: [],
+    read: 45,
+    unread: ["an-answered-decision"],
+  });
 });
