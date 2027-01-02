@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agents.go",
         "ask_details.go",
+        "conversations.go",
         "gates.go",
         "threads.go",
         "threads_of_asks.go",

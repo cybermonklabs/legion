@@ -24,8 +24,6 @@ var LockDirectPostForTest = LockDirectPost
 
 var LockSpecTermsForTest = lockSpecTerms
 
-const MarksBesideTheInboxForTest = MarksBesideTheInbox
-
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }
@@ -55,8 +53,6 @@ func OpenApprovalRequestIdForTest(v *OpenApprovalRequest) string { return v.id }
 func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return v.waitingOn }
 
 var ParseEventListOptionsForTest = ParseEventListOptions
-
-type PersonMarksLockForTest = personMarksLock
 
 var ReadJSONBodyForTest = ReadJSONBody
 

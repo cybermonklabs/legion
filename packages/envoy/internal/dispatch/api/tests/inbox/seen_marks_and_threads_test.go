@@ -401,7 +401,7 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 		var rows string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			select coalesce(string_agg(mark, ' ' order by mark), '') from (
-				select d::text as mark from user_agent_comment_thread_dismissed d where d.login = $1 and d.comment_id = any($2::uuid[])
+				select d::text as mark from user_threads d where d.login = $1 and d.thread_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
@@ -608,7 +608,7 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 }
 
 var seenMarkTables = []string{
-	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
+	"user_threads", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
 	"user_agent_read", "user_agent_reply_read", "user_agent_pin",
 }
 

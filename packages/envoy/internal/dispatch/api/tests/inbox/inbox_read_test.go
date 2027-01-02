@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -329,7 +330,7 @@ func aheadAtTheIssue(t *testing.T, seed apitest.InboxReadSeed) writeAhead {
 
 func aheadAtThePersonsMarks(t *testing.T, seed apitest.InboxReadSeed) writeAhead {
 	return writeAhead{func(ctx context.Context, tx pgx.Tx) error {
-		return core.LockPersonMarksForTest(ctx, tx, "alice", core.MarksAloneForTest)
+		return core.LockPersonMarksForTest(ctx, tx, "alice")
 	}, func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, seed.Handler, http.MethodPut, "/api/v1/me/agents/other/state", map[string]any{"pinned": true}, "alice")
 	}}
@@ -677,7 +678,7 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.Done)
 	var ends []apitest.StatementTraceEvent
 	for _, event := range trace.Recorded() {
-		if event.Ended && event.Sql == inbox.InboxReadLockThreadsForTest+" nowait" {
+		if event.Ended && event.Sql == marks.LockThreadsForTest+" nowait" {
 			ends = append(ends, event)
 		}
 	}

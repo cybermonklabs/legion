@@ -19,7 +19,7 @@ import (
 
 const (
 	dismissedNarrowingReplies  = 960
-	dismissedNarrowingAgents   = 40
+	dismissedNarrowingAgents   = 1_000
 	dismissedNarrowingTieFirst = 196
 	dismissedNarrowingTieLast  = 205
 	dismissedNarrowingFewer    = 250
@@ -66,16 +66,17 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 		}
 	}
 
-	all := explainDismissedNarrowing(t, shape, "the first page with 1,000 dismissed")
-	putBackOldestReplies(t, shape, len(want)-dismissedNarrowingFewer)
-	if fewer := dismissedNarrowingOrder(t, shape); len(fewer) != dismissedNarrowingFewer {
-		t.Fatalf("after the put-back %d threads stand dismissed, want %d", len(fewer), dismissedNarrowingFewer)
+	all := explainDismissedNarrowing(t, shape, "the first page with each dismissed")
+	putBackAllButTheNewestOfEachKind(t, shape, dismissedNarrowingFewer)
+	fewer := dismissedNarrowingOrder(t, shape)
+	if len(fewer) != 2*dismissedNarrowingFewer {
+		t.Fatalf("after the put-back %d threads stand dismissed, want %d", len(fewer), 2*dismissedNarrowingFewer)
 	}
-	few := explainDismissedNarrowing(t, shape, "the first page with 250 dismissed")
-	t.Logf("the first page's statements read %.0f rows with %d dismissed and %.0f with %d", all, len(want), few, dismissedNarrowingFewer)
+	few := explainDismissedNarrowing(t, shape, "the first page with 250 of each kind dismissed")
+	t.Logf("the first page's statements read %.0f rows with %d dismissed and %.0f with %d", all, len(want), few, len(fewer))
 	if all > few {
 		t.Fatalf("the first page's statements read %.0f rows with %d dismissed threads and %.0f with %d, want no more with the larger pile",
-			all, len(want), few, dismissedNarrowingFewer)
+			all, len(want), few, len(fewer))
 	}
 }
 
@@ -95,15 +96,10 @@ func seedDismissedNarrowing(t *testing.T) *apitest.DismissedScaleShape {
 		), threads as (
 			update user_threads u set dismissed_at = (select at from tie)
 			from ordered o
-			where o.n between $2 and $3 and o.kind <> 'agent' and u.login = $1 and u.thread_id = o.id
-			returning 1
-		), roots as (
-			update user_agent_comment_thread_dismissed d set dismissed_at = (select at from tie)
-			from ordered o
-			where o.n between $2 and $3 and o.kind = 'agent' and d.login = $1 and d.comment_id = o.id
-			returning 1
+			where o.n between $2 and $3 and u.login = $1 and u.thread_id = o.id
+			returning u.agent_session_id
 		)
-		select (select count(*) from threads) + (select count(*) from roots), (select count(*) from roots)
+		select count(*), count(agent_session_id) from threads
 	`, apitest.DismissedScaleLogin, dismissedNarrowingTieFirst, dismissedNarrowingTieLast).Scan(&tied, &agents); err != nil {
 		t.Fatalf("tie the threads across the first page's edge: %v", err)
 	}
@@ -117,10 +113,8 @@ func seedDismissedNarrowing(t *testing.T) *apitest.DismissedScaleShape {
 }
 
 const dismissedNarrowingMarks = `
-	select dismissed_at as at, kind, thread_id as id from user_threads
-	where login = $1 and dismissed_at is not null
-	union all
-	select dismissed_at, 'agent', comment_id from user_agent_comment_thread_dismissed where login = $1`
+	select dismissed_at as at, case when agent_session_id is null then kind else 'agent' end as kind, thread_id as id from user_threads
+	where login = $1 and dismissed_at is not null`
 
 func dismissedNarrowingOrder(t *testing.T, shape *apitest.DismissedScaleShape) []string {
 	t.Helper()
@@ -129,21 +123,22 @@ func dismissedNarrowingOrder(t *testing.T, shape *apitest.DismissedScaleShape) [
 		order by at desc, id desc`, apitest.DismissedScaleLogin)
 }
 
-func putBackOldestReplies(t *testing.T, shape *apitest.DismissedScaleShape, count int) {
+func putBackAllButTheNewestOfEachKind(t *testing.T, shape *apitest.DismissedScaleShape, keep int) {
 	t.Helper()
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
 		update user_threads set dismissed_at = null
 		where login = $1 and thread_id in (
-			select thread_id from user_threads
-			where login = $1 and dismissed_at is not null
-			order by dismissed_at, thread_id limit $2
-		)`, apitest.DismissedScaleLogin, count)
+			select thread_id from (
+				select thread_id, row_number() over (partition by agent_session_id is null order by dismissed_at desc, thread_id desc) as n
+				from user_threads where login = $1 and dismissed_at is not null
+			) ordered where n > $2
+		)`, apitest.DismissedScaleLogin, keep)
 	if err != nil {
-		t.Fatalf("put back %d threads: %v", count, err)
+		t.Fatalf("put back the older threads: %v", err)
 	}
-	if tag.RowsAffected() != int64(count) {
-		t.Fatalf("put back %d threads, want %d", tag.RowsAffected(), count)
+	if want := int64(dismissedNarrowingReplies + dismissedNarrowingAgents - 2*keep); tag.RowsAffected() != want {
+		t.Fatalf("put back %d threads, want %d", tag.RowsAffected(), want)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, shape.Database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze after the put-back: %v", err)

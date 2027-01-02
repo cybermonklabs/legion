@@ -668,15 +668,16 @@ class RequiredTest(RequiredFixture):
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
         kinds = 'packages/envoy/checks/graph-kinds'
-        for package in (server, dead_code, order, kinds):
+        marks = 'packages/envoy/checks/marks'
+        for package in (server, dead_code, order, kinds, marks):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(server + '/main.go')
         head = self.commit()
         tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{kinds}:graph-kinds_test',
-                 f'//{order}:subject_order_test']
+                 f'//{marks}:marks_test', f'//{order}:subject_order_test']
         added = f'//{order}:a_run_that_the_base_lacks_test'
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order, kinds))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order, kinds, marks))
         rows += ''.join(f'sh_test rule {label}\n' for label in tests)
         self.comparison(rows)
         result = self.select(head, rows + f'sh_test rule {added}\n')

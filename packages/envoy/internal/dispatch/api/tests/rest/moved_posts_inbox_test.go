@@ -184,7 +184,7 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 }
 
 // The mark of kind message on a direct conversation, GET /api/v2/me/marks/message/{id}, reads the
-// conversation's dismissal on the comment side (user_agent_comment_thread_dismissed): a
+// conversation's dismissal in the person's own rows (user_threads): a
 // conversation the release before this one wrote and alice dismissed there, which the copy
 // carried, and one this release began and alice dismissed, which has no message side, each read
 // as dismissed, by id and in the list of her message marks. Production change that fails it: the
@@ -211,7 +211,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	resttest.ExecAll(t, database, "answer and dismiss this release's conversation",
 		[]any{`insert into comments (direct_session_id, reply_to, author, body)
 		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
-		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
+		[]any{`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ('alice', $1, 'comment', 's1', now(), now())`, begun},
 	)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	listed := map[string]bool{}

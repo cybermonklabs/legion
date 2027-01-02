@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -445,7 +446,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if keepsMessageMark {
-			b.Queue("keep the writer's read mark at the write's start", core.OwnMessageMarkAtStart, actor.ID, core.CommentThread(comment), priorMark)
+			marks.KeepThreadRead(b, actor.ID, core.CommentThread(comment), priorMark)
 		}
 		return nil
 	}); err != nil {

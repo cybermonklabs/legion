@@ -31,7 +31,10 @@ const SeenReplyVersions = `
 	where t.login = $1 and t.thread_id = any($2::uuid[])`
 
 var SeenAgentDrawn = inboxsql.MyAgentMarks + `
-	roots as (select $3::uuid as root_id)
+	roots as (
+		select named.root_id, held.read_through from (select $3::uuid as root_id) named
+		left join user_threads held on held.login = $1 and held.thread_id = named.root_id and held.agent_session_id is not null
+	)
 	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts("")
 
 func RestoreRows(t *testing.T, handler http.Handler, login string, rows ...string) int {

@@ -68,20 +68,20 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		},
 		{
 			"the agent rows under state=inbox", inbox.MyAgentInboxRowsQueryForTest, agentArgs(everyRow),
-			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
+			"user_threads_conversations", "user_threads", "dismissed_at",
 		},
 		{
 			"the agent rows and total under state=inbox", inbox.MyAgentCountedInboxRowsQueryForTest, agentArgs(everyRow),
-			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
+			"user_threads_conversations", "user_threads", "dismissed_at",
 		},
 		{
 			"the agent rows under state=dismissed", inbox.MyAgentDismissedRowsQueryForTest, agentArgs(&dismissedPage),
-			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
+			"user_threads_conversations", "user_threads", "dismissed_at",
 		},
 		{
 			"an agent page under state=dismissed from its cursor", inbox.MyAgentDismissedFromQueryForTest,
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
-			"user_agent_comment_thread_dismissed_login_dismissed_at", "user_agent_comment_thread_dismissed", "dismissed_at",
+			"user_threads_conversations", "user_threads", "dismissed_at",
 		},
 		{
 			"the clear trigger's delete",
@@ -142,18 +142,18 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		}
 		for _, statement := range []string{
 			`set local session_replication_role = replica`,
-			`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
-				select case n % 50 when 0 then 'alice' else 'person-' || n % 50 end, gen_random_uuid(),
-				       timestamptz '2026-10-01' + n * interval '1 hour'
+			`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+				select case n % 50 when 0 then 'alice' else 'person-' || n % 50 end, gen_random_uuid(), 'comment', 's1',
+				       timestamptz '2026-10-01', timestamptz '2026-10-01' + n * interval '1 hour'
 				from generate_series(1, 2000) n`,
-			`analyze user_agent_comment_thread_dismissed`,
+			`analyze user_threads`,
 		} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				t.Fatalf("seed the dismissal marks: %v", err)
 			}
 		}
 		const replyIndex = "user_threads_dismissed_covering"
-		const agentIndex = "user_agent_comment_thread_dismissed_login_dismissed_at"
+		const agentIndex = "user_threads_conversations"
 		type read struct {
 			name, sql, relation, cursorID, index string
 			args                                 []any
@@ -162,10 +162,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		reads := []read{
 			{"Reply page after its cursor", inbox.MyRepliesDismissedForwardQueryForTest(nil), "user_threads", "thread_id",
 				replyIndex, append(inbox.WithAfterForTest(replyArgs(&dismissedPage), after), reader)},
-			{"Agent page after its cursor", inbox.MyAgentDismissedForwardQueryForTest(nil), "user_agent_comment_thread_dismissed", "comment_id",
+			{"Agent page after its cursor", inbox.MyAgentDismissedForwardQueryForTest(nil), "user_threads", "thread_id",
 				agentIndex, inbox.WithAfterForTest(agentArgs(&dismissedPage), after)},
 			{"filtered Reply restore", inbox.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
-			{"filtered Agent restore", inbox.InboxRestoreAgentThreadsForTest, "user_agent_comment_thread_dismissed", "", agentIndex,
+			{"filtered Agent restore", inbox.InboxRestoreAgentThreadsForTest, "user_threads", "", agentIndex,
 				append(agentArgs(cursorAt), credential)},
 			{"Mark all read", inbox.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
@@ -201,7 +201,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		}
 		defer withoutIndexes.Rollback(ctx)
 		if _, err := withoutIndexes.Exec(ctx, `drop index user_threads_unread_covering, user_threads_dismissed_covering,
-			user_agent_comment_thread_dismissed_login_dismissed_at`); err != nil {
+			user_threads_conversations`); err != nil {
 			t.Fatalf("drop the Inbox indexes for the plan control: %v", err)
 		}
 		for _, read := range reads {
