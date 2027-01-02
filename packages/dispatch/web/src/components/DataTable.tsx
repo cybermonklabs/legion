@@ -320,7 +320,7 @@ export interface DataTableProps<Row> {
   readonly model: DataTableModel<Row>;
   readonly label: string;
   readonly scrollTestId: string;
-  readonly empty: string;
+  readonly empty: ReactNode;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
@@ -622,7 +622,9 @@ export function DataTable<Row>({
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
-          <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          <div className={`flex justify-center p-6 text-center text-sm ${textMutedOnCanvas}`}>
+            {empty}
+          </div>
         ) : null}
       </ListFrame>
 

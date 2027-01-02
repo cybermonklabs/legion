@@ -34,6 +34,7 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
+import { ALL_ROWS, PAGE_SIZES, PAGE_SIZES_AND_ALL } from "../../components/page-sizes";
 import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -56,7 +57,7 @@ import { setSelectedIssues } from "../search/bar-scope";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PlanFactsContext } from "./done-issues-columns";
 import { useDoneIssues, usePlanFacts } from "./done-issues-data";
-import { DONE_CELLS, DONE_LAYOUT, DONE_PAGE_SIZES } from "./done-issues-table";
+import { DONE_CELLS, DONE_LAYOUT } from "./done-issues-table";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
@@ -78,7 +79,6 @@ import {
   useIssueTableItems,
 } from "./issues-table-data";
 import {
-  ALL_ROWS,
   clearPicked,
   compareGroups,
   facetCounts,
@@ -91,7 +91,6 @@ import {
   matchesSearch,
   NOBODY_FACET,
   narrowsNothing,
-  PAGE_SIZES,
   pageStartsIn,
   SERVER_ORDER,
   UNCLAIMED_FACET,
@@ -156,7 +155,7 @@ const ISSUE_TABLE_NOUN: RowNoun = {
 /** The line under the List: its page sizes, the one that means every row, and its test id. */
 const ISSUE_TABLE_PAGER: PagerOptions = {
   allRows: ALL_ROWS,
-  pageSizes: PAGE_SIZES,
+  pageSizes: PAGE_SIZES_AND_ALL,
   testId: "issues-table-pager",
 };
 
@@ -167,7 +166,7 @@ const TABLES = {
       ...ISSUE_TABLE_NAMES,
       keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
     },
-    pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
+    pager: { pageSizes: PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
     stackColumns: undefined,
   },
   open: {
