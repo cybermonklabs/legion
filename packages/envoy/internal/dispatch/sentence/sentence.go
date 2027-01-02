@@ -14,9 +14,9 @@ import (
 )
 
 // After gives the text of after from the first sentence that an accept changed to the last, and the empty string where
-// the accept took words and changed no sentence that is left. The accept made after from before, and changed no text
-// outside place, a range of before. For an inserted suggestion before and after are one document, and place holds its
-// words.
+// the accept took words and changed no sentence that is left, or changed white space with no sentence beside it. The
+// accept made after from before, and changed no text outside place, a range of before. For an inserted suggestion before
+// and after are one document, and place holds its words.
 //
 // A sentence is unchanged where it stands outside the place and was a sentence there before. A rule that reads the place
 // alone would miss the sentences that the accept joins. Where only characters that nobody can see went or came and no
@@ -139,7 +139,7 @@ func read(doc *pmdoc.Node) reading {
 			opens = ""
 		}
 		written.WriteString(part)
-		if code && seen(part) {
+		if code {
 			part = strings.Repeat("x", len(part))
 		}
 		masked.WriteString(part)
@@ -150,13 +150,14 @@ func read(doc *pmdoc.Node) reading {
 		shown, held := words(node)
 		switch {
 		case node.Type == "text":
+			code = code || pmdoc.HasMark(node, "inlineCode")
 			for index, part := range strings.Split(shown, lineBreak) {
 				if index > 0 {
 					written.WriteString(lineBreak)
 					masked.WriteString(lineBreak)
 					opens = lineBreak
 				}
-				add(part, code || pmdoc.HasMark(node, "inlineCode"))
+				add(part, code)
 			}
 		case held:
 			add(shown, node.Type == "html")
@@ -174,7 +175,9 @@ func read(doc *pmdoc.Node) reading {
 	r.text = written.String()
 	codeMasked := masked.String()
 	for index, each := range r.lines {
-		r.lines[index].sentences = cut(codeMasked, each.span)
+		if seen(r.text[each.from:each.to]) {
+			r.lines[index].sentences = cut(codeMasked, each.span)
+		}
 	}
 	return r
 }

@@ -102,7 +102,7 @@ The side that defines a shape holds its source; the other side is generated from
   A missing last newline or an entry with `complete: false` still makes the list `incomplete`, retaining each known source.
 
 - Which sentences an accepted suggestion changes is found by the page before the accept and by the Dispatch server after it, each with its own cut.
-  `fixtures/accepted-sentences.json`, which a test in each language reads, holds the two to the same answers, and it names the case where the server's sentence ends later than the page's.
+  `fixtures/accepted-sentences.json`, which a test in each language reads, holds each side to its own answer for the same cases, since the sentence on the card and the one that the command prints can differ.
 
 - Which label is an issue's own imported repository label is decided by the Dispatch server (`ownRepoLabel` in `internal/dispatch/api/issues/issuekit`); `ownRepoLabel` in `src/own-repo-label.ts` copies it by hand for the `dispatch` command and the web app, held to it by `fixtures/own-repo-label.json`, which a test in each language reads.
 

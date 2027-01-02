@@ -125,7 +125,9 @@ test.each([
   ["\ufe0f\u034f\u3164", "", "removed U+FE0F U+034F U+3164"],
   ["\u0001", "", "removed U+0001"],
   ["\u2800", "", "removed U+2800"],
-  ["\n", " ", "removed white space added ␣white space"],
+  ["\n", " ", "removed U+000A added ␣white space"],
+  ["\n", "", "removed U+000A"],
+  [" \n\n", "Monday", "removed ␣white space U+000A U+000A added Monday"],
   ["Fri\u00adday", "Fri\u200bday", "removed Fri\u00adday added Fri\u200bday"],
 ])(
   "the mark %j with the new text %j, in which a character cannot be seen: %s",

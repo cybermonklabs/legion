@@ -33,7 +33,6 @@ function characterCode(character: string): string {
 }
 
 function Unseen({ text }: { readonly text: string }): ReactNode {
-  if (text === "") return <span className="sr-only">white space</span>;
   return [...text.matchAll(/ +|[^ ]+/gu)].map(({ 0: run, index: at }) => (
     <Fragment key={at}>
       {at === 0 ? null : " "}
@@ -87,7 +86,6 @@ export function SuggestionSentence({
   const { after, before, inCodeBlock, kind, marked } = sentence;
   const comes = newWords(sentence, suggestion);
   const inLine = (text: string) => (inCodeBlock ? text : withSpacesForLineBreaks(text));
-  const unseen = (text: string) => <Unseen text={inCodeBlock ? text : withoutLineBreaks(text)} />;
   return (
     <span
       className={`block font-sans text-sm wrap-anywhere whitespace-pre-wrap ${textPrimaryOnSurface}`}
@@ -99,7 +97,7 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">removed </span>
           <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
-            {isUnseen(marked) ? unseen(marked) : inLine(marked)}
+            {isUnseen(marked) ? <Unseen text={marked} /> : inLine(marked)}
           </del>
           {comes === "" ? null : " "}
         </>
@@ -109,7 +107,7 @@ export function SuggestionSentence({
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
             {isUnseen(comes) ? (
-              unseen(comes)
+              <Unseen text={comes} />
             ) : (
               <ReferenceHostIs host="diff">
                 <MarkdownBody

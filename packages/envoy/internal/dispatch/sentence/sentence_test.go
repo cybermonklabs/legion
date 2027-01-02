@@ -99,6 +99,7 @@ func TestAfterGivesTheChangedSentence(t *testing.T) {
 			"\U0001F680 Ana rests on Monday."},
 		{"a stop inside inline code", "Bo reads. Run `go test ./...` before each merge. Cy writes.", []string{"each"}, "every",
 			"Run go test ./... before every merge."},
+		{"inline code of one space between two words", "Bo reads.` `Ana rests. Cy writes.", []string{"Ana"}, "Di", "Bo reads. Di rests."},
 		{"a stop after inline code", "Run `go test ./...`. Ana rests on Friday.", []string{"Friday"}, "Monday", "Ana rests on Monday."},
 		{"an abbreviation with stops", "Bo reads. The U.S. office rests on Friday. Cy writes.", []string{"Friday"}, "Monday",
 			"The U.S. office rests on Monday."},
@@ -189,6 +190,23 @@ func ofText(with string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}
 }
 
+func marked(pieces []string) []*pmdoc.Node {
+	var nodes []*pmdoc.Node
+	for index, piece := range pieces {
+		if piece == "" {
+			continue
+		}
+		node := &pmdoc.Node{Type: "text", Text: piece}
+		if index%2 == 1 {
+			node.Marks = []pmdoc.Mark{{Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+				ID: pmdoc.Some("c"), By: pmdoc.Some("user:alice"),
+			}}}}
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes
+}
+
 func TestAfterGivesTheSharedCases(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/accepted-sentences.json")
@@ -213,22 +231,29 @@ func TestAfterGivesTheSharedCases(t *testing.T) {
 			if test.Code {
 				markdown = "```\nwords\n```"
 			}
-			before := parsed(t, markdown)
-			before.Children[0].Children[0].Text = strings.Join(test.Text[:], "")
+			whole := strings.Join(test.Text[:], "")
 			from := 1 + text.Units16(test.Text[0])
 			place := pmdoc.Range{From: from, To: from + text.Units16(test.Text[1])}
-			after := before
-			if !test.Inserted {
-				valid, err := pmdoc.ValidateDocument(before, "Splice")
-				if err != nil {
-					t.Fatal(err)
+			for cut, pieces := range map[string][]string{
+				"in one piece":                {whole},
+				"with a mark on its place":    test.Text[:],
+				"with a mark on every letter": strings.Split(whole, ""),
+			} {
+				before := parsed(t, markdown)
+				before.Children[0].Children = marked(pieces)
+				after := before
+				if !test.Inserted {
+					valid, err := pmdoc.ValidateDocument(before, "Splice")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if after, err = valid.Splice(place, ofText(test.With)); err != nil {
+						t.Fatal(err)
+					}
 				}
-				if after, err = valid.Splice(place, ofText(test.With)); err != nil {
-					t.Fatal(err)
+				if got := After(before, after, place); got != test.Command {
+					t.Errorf("of the text %s: After = %q, want %q", cut, got, test.Command)
 				}
-			}
-			if got := After(before, after, place); got != test.Command {
-				t.Errorf("After = %q, want %q", got, test.Command)
 			}
 		})
 	}

@@ -182,6 +182,13 @@
     "command": "On Monday Ana\rgoes\u0085home\u2028and\u2029rests."
   },
   {
+    "name": "a byte order mark behind an exclamation mark ends no sentence",
+    "text": ["Bo reads!\ufeff", "Ana", " rests."],
+    "with": "Cy",
+    "card": ["Bo reads!\ufeff", " rests."],
+    "command": "Bo reads!\ufeffCy rests."
+  },
+  {
     "name": "words beside a raw line break change",
     "text": ["Bo reads\nAna ", "rests", "\nCy writes"],
     "with": "works",
@@ -211,6 +218,14 @@
     "with": "",
     "card": ["", "run()"],
     "command": ""
+  },
+  {
+    "name": "a word behind an indent changes",
+    "code": true,
+    "text": ["if late\n    ", "work", "(9)  \nend"],
+    "with": "rest",
+    "card": ["    ", "(9)  "],
+    "command": "    rest(9)  "
   },
   {
     "name": "a part of an indent goes",

@@ -180,7 +180,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Accept of a suggestion: each place offers it only with the sentence that it changes, as the open document reads now (`useOfferedActions` in `features/margin/useCommentActionQueue.ts`), since a person who accepts beside an older text, or beside none, can change words that they have not read.
   The open document reports those sentences (`features/margin/open-sentences.ts`), and no place reads them from the server, where an answer can be older than the page.
   The page finds the sentences before the accept and the server finds them again after it, for the command, each in its own code, so `packages/contracts/fixtures/accepted-sentences.json` holds both to the same cases.
-  A change that begins or ends with white space also changes the sentence beside it, since the accept can join the two.
+  Where a change begins or ends with white space, the card also shows the sentence beside it, since the accept can join the two.
   Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
   Where it can, a card draws the sentence in each of its views, folded, opened and while the comment is edited, so none of them offers Accept beside nothing.
   A new text of spaces alone falls away at the start and the end of a block: the accept drops it there (`acceptedSpaces` in `packages/envoy/internal/dispatch/docs/accept.go`), and the page then shows nothing that comes (`atBlockEdge` in `features/margin/open-sentences.ts`), so the two change together.
