@@ -343,7 +343,9 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return nil
 		}
 		if st.Action == "exRunCrash" {
-			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
+			if err := r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done}); err != nil {
+				return err
+			}
 			return r.restartDropping(st)
 		}
 		// The executor admitted the Run up to its fenced write. A Run the model refused must
@@ -490,18 +492,22 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 				return err
 			}
 		case r.run != nil:
-			r.orphan(r.run)
+			if err := r.orphan(r.run); err != nil {
+				return err
+			}
 			r.run = nil
 		}
 		if st.Action == "exCrash" {
 			return r.restartDropping(st)
 		}
 		r.m.lose()
-		r.orphans = nil
+		for c := range r.orphans {
+			r.forgetOrphan(c)
+		}
 		return nil
 	case "toolwrapGateClosed":
 		c := str(mustPick(st, "c"))
-		delete(r.orphans, c)
+		r.forgetOrphan(c)
 		if err := os.WriteFile(filepath.Join(r.m.eof, c+".eof"), nil, 0o600); err != nil {
 			return err
 		}
@@ -511,7 +517,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		})
 	case "toolwrapDie":
 		c := str(mustPick(st, "c"))
-		delete(r.orphans, c)
+		r.forgetOrphan(c)
 		rec := r.m.record(r.sid, c)
 		if rec == nil || rec.Supervisor <= 0 {
 			return fmt.Errorf("the model's orphan toolwrap of %s dies, but its record names none: %+v", c, rec)
@@ -547,7 +553,7 @@ func (r *replayRun) restartDropping(st modelreplay.State) error {
 	var fail error
 	r.m.restartWith(func() {
 		for _, c := range dropped {
-			delete(r.orphans, c)
+			r.forgetOrphan(c)
 			rec := r.m.record(r.sid, c)
 			if rec == nil || rec.Supervisor <= 0 {
 				fail = fmt.Errorf("the model drops %s at the restart, but its record names no toolwrap: %+v", c, rec)
@@ -572,11 +578,25 @@ func (r *replayRun) restartDropping(st modelreplay.State) error {
 	return fail
 }
 
-func (r *replayRun) orphan(run *heldRun) {
+// orphan keeps run as a toolwrap held at its gate across the crash that follows. The crash closes
+// the executor's end of the gate, and the model's toolwrap reads that end only at its
+// toolwrapGateClosed, so the simulated toolwrap is marked to wait for that step's ".eof".
+func (r *replayRun) orphan(run *heldRun) error {
 	if r.orphans == nil {
 		r.orphans = map[string]*heldRun{}
 	}
 	r.orphans[run.call] = run
+	if err := os.WriteFile(filepath.Join(r.m.eof, run.call+".held"), nil, 0o600); err != nil {
+		return fmt.Errorf("mark the toolwrap of %s held across the crash: %w", run.call, err)
+	}
+	return nil
+}
+
+// forgetOrphan ends the replay's hold on c's toolwrap, once the model has ended that toolwrap, so
+// a later toolwrap of the call reads its gate as a live one does.
+func (r *replayRun) forgetOrphan(c string) {
+	delete(r.orphans, c)
+	_ = os.Remove(filepath.Join(r.m.eof, c+".held"))
 }
 
 func (r *replayRun) endedByTime(st modelreplay.State, atHand error) {

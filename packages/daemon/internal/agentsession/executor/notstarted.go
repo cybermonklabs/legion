@@ -492,9 +492,9 @@ func missingWorkspace(dir string) error {
 // rather than settling.
 //
 // Nothing forked in this Run, and its record is removed here, so a kept attempt with no proof
-// could never be settled and is forgotten. A definitive refusal whose not_started could not be
-// written keeps its proof instead, for reconciliation, the stop path or a restart to end the
-// call with.
+// could never be settled and is forgotten. A definitive refusal that this Run ends as not_started
+// keeps its proof before the record goes, so a crash, a Close or a failed write before the result
+// still leaves the proof for reconciliation, the stop path or a restart to end the call with.
 func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string, attempt *sessionlog.NotStartedAttempt, cause error) error {
 	if closed := e.closed(); closed != nil {
 		// The executor closed while the Run was admitted. Nothing forked, and the Run leaves its
@@ -502,8 +502,22 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 		// the starting record it finds with no toolwrap.
 		return fmt.Errorf("%w: %s: %w", closed, r.Call, cause)
 	}
+	definitive := definitiveRefusal(cause)
+	if definitive && !errors.Is(cause, sessionlog.ErrFenced) && !errors.Is(cause, sessionlog.ErrWorkspaceChanged) {
+		e.keepUnrecorded(r, attempt)
+	}
 	e.removeCall(r.Session, r.Call, output)
-	if !definitiveRefusal(cause) {
+	if attempt == nil && errors.Is(cause, sessionlog.ErrCancelled) {
+		if kept, ok := e.keptAttempt(r.Session, r.Call); !ok || kept.Attempt == uuid.Nil {
+			// The log answered that the call's turn was cancelled and reserved nothing, so nothing
+			// forked for this Run, and this executor keeps no earlier attempt of the call that
+			// could have. No tool_started can follow a cancel, and the driver ends the cancelled
+			// call, so this Run writes nothing.
+			e.forgetUnproven(r.Session, r.Call)
+			return fmt.Errorf("executor: %s was refused before anything was reserved, and no earlier attempt of it is kept: %w", r.Call, cause)
+		}
+	}
+	if !definitive {
 		e.forgetUnproven(r.Session, r.Call)
 		return fmt.Errorf("executor: %s could not be admitted, and whether anything forked is unknown: %w", r.Call, cause)
 	}
@@ -525,7 +539,7 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 		if closed := e.closed(); closed != nil {
 			return fmt.Errorf("%w: record that %s did not start: %w", closed, r.Call, errors.Join(cause, err))
 		}
-		e.keepUnrecorded(r, attempt)
+		// The proof was kept before the record went, so it stays for the next settle.
 		if errors.Is(err, sessionlog.ErrFenced) {
 			// The lease moved before the result could be written, and the log refused it under
 			// the same lock the move took. The call is the live holder's, and nothing of it ran.

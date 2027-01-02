@@ -170,6 +170,9 @@ type Executor struct {
 	told            map[uuid.UUID]struct{}
 
 	directoryFallback sync.Once
+	// incarnationMu guards incarnation for credential, which work New starts in the background,
+	// the follower and the settle of a kept proof, may read before BindRegistration sets it.
+	incarnationMu sync.Mutex
 
 	// generationsMu guards the per-session generation state. A session's own lock inside it
 	// serialises opening that session's generation, so one admission happens at a time and the
@@ -595,7 +598,11 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 }
 
 // BindRegistration installs this process's registry incarnation before serving commands.
-func (e *Executor) BindRegistration(incarnation uuid.UUID) { e.incarnation = incarnation.String() }
+func (e *Executor) BindRegistration(incarnation uuid.UUID) {
+	e.incarnationMu.Lock()
+	defer e.incarnationMu.Unlock()
+	e.incarnation = incarnation.String()
+}
 
 // Run starts a planned call: a starting record, toolwrap with the tool held at its gate, the
 // fenced tool_started, and only then the tool. If the fenced write fails, the tool never runs and
@@ -763,7 +770,12 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		if closed := e.closed(); closed != nil {
 			// The executor closed while the write was in flight. The Run leaves the held tool,
 			// its record and its kept attempt as they stand, as a process that stopped here
-			// would, and the next executor resumes the call from them.
+			// would, and the next executor resumes the call from them. A process that stops
+			// closes its end of the gate with it, so this Run closes that end too: toolwrap then
+			// reads the end of its input, records the call not started and ends, and a
+			// reconciliation or the next executor settles it. Left open, the gate would hold the
+			// tool for as long as this process lives.
+			_ = sup.in.Close()
 			return fmt.Errorf("%w: tool_started for %s: %w", closed, r.Call, err)
 		}
 		// The tool was held at its gate. Whether it stayed there is read from toolwrap's own
