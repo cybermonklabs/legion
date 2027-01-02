@@ -1,7 +1,7 @@
 # Threads fixtures
 
-Answers of the real Dispatch server, captured whole for the unit tests of Threads
-(dispatch://INFRA-5704). The unit tests read server shapes only from these files.
+Answers of the real Dispatch server, captured whole for the unit tests of Threads.
+The unit tests read server shapes only from these files.
 The comment files hold the form of `/api/v1`: `commentAnswer` and `commentThreadsAnswer` in
 `web/src/__tests__/comment-fixture.ts` turn them into the form of `/api/v2`, which the page reads.
 Do not edit a file by hand: capture it again with its command below.
