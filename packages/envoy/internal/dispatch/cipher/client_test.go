@@ -47,6 +47,9 @@ func TestATokenFileThatCannotBeUsedIsNamedByItsSettingAndSendsNothing(t *testing
 type answeringTransport struct{ status int }
 
 func (answering answeringTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if answering.status == 0 {
+		return nil, context.DeadlineExceeded
+	}
 	return &http.Response{StatusCode: answering.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
 }
 
@@ -110,8 +113,8 @@ func TestOnlyAWriteThatTheBrokerDidEndsTheBoundOfItsRequest(t *testing.T) {
 			return err
 		}},
 	} {
-		for _, status := range []int{http.StatusOK, http.StatusConflict} {
-			t.Run(name+" "+http.StatusText(status), func(t *testing.T) {
+		for answer, status := range map[string]int{"done": http.StatusOK, "refused": http.StatusConflict, "no answer": 0} {
+			t.Run(name+" "+answer, func(t *testing.T) {
 				client := over("http://broker.example", tokenFile(t, "account-token"), answeringTransport{status})
 				done := status == http.StatusOK
 				accesslog.HandlerFunc("/broker", func(_ http.ResponseWriter, r *http.Request) {
