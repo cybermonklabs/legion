@@ -109,8 +109,8 @@ func (p TextVersionParts) Whole() string {
 // search.
 //
 // It gives no words. A reader of a version's words takes them with TextVersionWords or TextVersionWordsOf of the relation's
-// row, whose columns that expression needs, and only where it shows them: PostgreSQL plans that expression once for each
-// place that could read it.
+// row, whose columns that expression needs. As a column, the expression would run again at each place that names it, so a
+// reader that names the words more than once takes them from one lateral select with offset 0.
 //
 // A row of kind message is a version a build before this one wrote of a post that was a message
 // and is now the comment with its id, whose later versions are rows of kind comment: the relation
