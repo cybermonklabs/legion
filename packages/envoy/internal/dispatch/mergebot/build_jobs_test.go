@@ -1,12 +1,51 @@
 package mergebot
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+const (
+	testRemoteHost     = "build.example.invalid"
+	testRemoteExecutor = "grpcs://" + testRemoteHost + ":443"
+	testRemoteInstance = "rocq/legion-ci"
+	testRemoteAudience = "https://" + testRemoteHost
+)
+
+var testRemoteImage = "docker://registry.example.invalid/ci-images/ci-runner-tests@sha256:" + strings.Repeat("a", 64)
+
+func testBuildCA(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "build service fixture"},
+		NotBefore: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), NotAfter: time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func withRemoteExecution(t *testing.T, s BuildSettings, running int) BuildSettings {
+	t.Helper()
+	s.RemoteExecutor, s.RemoteInstanceName, s.RemoteAudience = testRemoteExecutor, testRemoteInstance, testRemoteAudience
+	s.RemoteCA, s.RemoteExecImage, s.MaxRunningParts = testBuildCA(t), testRemoteImage, running
+	return s
+}
 
 // TestBuildJobRenderMakesEveryRunNameTheJobs: the route writes its run's name and ref into labels,
 // annotations and the test container's env, and each becomes the dispatched Job's. The Job keeps
@@ -16,8 +55,9 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	t.Parallel()
 	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
 	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"},{"name":"RT_ONE_SHOT","value":"1"},{"name":"RT_CLAIM_BUCKET","value":"claim-bucket"},{"name":"RT_CLAIM_PREFIX","value":"claims/"}`, 1)
-	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour,
-		RemoteCache: "grpcs://cache.example.invalid", CacheCredentialHelper: "cache.example.invalid=/bin/cache-auth"}
+	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"MB_REMOTE_EXECUTOR","value":"grpcs://template.example.invalid:443"}`, 1)
+	s := withRemoteExecution(t, BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
+		NativeJob: json.RawMessage(template), Deadline: time.Hour}, 2)
 	commit := strings.Repeat("c", 40)
 	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
@@ -72,10 +112,22 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" || env["RT_ONE_SHOT"] != "1" ||
 		env["RT_CLAIM_BUCKET"] != "claim-bucket" || env["RT_CLAIM_PREFIX"] != "claims/" ||
 		!strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") || !strings.Contains(env["RT_CMD"], "MB_PREFIX='out/legion/'") ||
-		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") ||
-		!strings.Contains(env["RT_CMD"], "MB_REMOTE_CACHE='grpcs://cache.example.invalid'") ||
-		!strings.Contains(env["RT_CMD"], "MB_CACHE_CREDENTIAL_HELPER='cache.example.invalid=/bin/cache-auth'") {
+		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") {
 		t.Fatalf("the test container's env %v", env)
+	}
+	for _, want := range []string{"MB_REMOTE_EXECUTOR='" + testRemoteExecutor + "'\n", "MB_REMOTE_INSTANCE_NAME='" + testRemoteInstance + "'\n",
+		"MB_REMOTE_AUDIENCE='" + testRemoteAudience + "'\n", "MB_REMOTE_CA='" + s.RemoteCA + "'\n", "MB_REMOTE_EXEC_IMAGE='" + testRemoteImage + "'\n"} {
+		if !strings.Contains(env["RT_CMD"], want) {
+			t.Errorf("the command does not set %q", strings.TrimSpace(want))
+		}
+	}
+	for name := range env {
+		if strings.HasPrefix(name, "MB_REMOTE_") {
+			t.Errorf("the native Job's test container sets %s=%q, want the command alone to carry the remote execution settings", name, env[name])
+		}
+	}
+	if strings.Contains(text, "remote_upload") {
+		t.Fatal("the plan Job names a remote_upload flag; the build service refuses a client's action-cache write")
 	}
 	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
 	s.KataJob = json.RawMessage(kata)
@@ -120,8 +172,12 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	if kataEnv["RT_RUN"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" || kataEnv["RT_REF"] != commit || kataEnv["RT_STORE_KEY"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" {
 		t.Fatalf("the Kata container's env is %v", kataEnv)
 	}
-	if kataEnv["MB_REMOTE_CACHE"] != "grpcs://cache.example.invalid" || kataEnv["MB_CACHE_CREDENTIAL_HELPER"] != "cache.example.invalid=/bin/cache-auth" {
-		t.Fatalf("the Kata entrypoint did not receive the cache settings: %v", kataEnv)
+	if kataEnv["MB_REMOTE_EXECUTOR"] != testRemoteExecutor || kataEnv["MB_REMOTE_INSTANCE_NAME"] != testRemoteInstance ||
+		kataEnv["MB_REMOTE_AUDIENCE"] != testRemoteAudience || kataEnv["MB_REMOTE_CA"] != s.RemoteCA || kataEnv["MB_REMOTE_EXEC_IMAGE"] != testRemoteImage {
+		t.Fatalf("the Kata entrypoint did not receive the remote execution settings: %v", kataEnv)
+	}
+	if strings.Contains(string(kataRaw), "remote_upload") {
+		t.Fatal("the Kata Job names a remote_upload flag")
 	}
 	if kataJob.Metadata.GenerateName != "mbb-kata-1a2b3c4d-2-k9x0qa-p5-" {
 		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)
@@ -136,63 +192,97 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 }
 
-// TestBuildJobWithoutRemoteCacheCarriesNoCache: settings that name no remote_cache are valid. A
-// native Job built from them carries no MB_REMOTE_CACHE or MB_CACHE_CREDENTIAL_HELPER, and a Kata
-// Job's fixed entrypoint gets both empty, also where the template's test container sets them. A
-// credential helper with no remote_cache stays refused.
-func TestBuildJobWithoutRemoteCacheCarriesNoCache(t *testing.T) {
+// TestBuildJobWithoutRemoteExecutionCarriesNone: settings with no remote execution are valid. A
+// native Job built from them carries no MB_REMOTE_* value, in its command or in its test
+// container, also where the template sets one, and a Kata Job's fixed entrypoint gets each empty.
+// With remote execution, a native Job's command carries the settings' values and its test
+// container none, and a Kata Job's gets the settings' values, not the template's.
+// max_running_parts with no remote execution stays refused.
+func TestBuildJobWithoutRemoteExecutionCarriesNone(t *testing.T) {
 	t.Parallel()
-	template := json.RawMessage(strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`,
-		`{"name":"RT_CMD","value":"x"},{"name":"MB_REMOTE_CACHE","value":"grpcs://template-cache.example.invalid"},{"name":"MB_CACHE_CREDENTIAL_HELPER","value":"template-cache.example.invalid=/bin/cache-auth"}`, 1))
+	names := []string{"MB_REMOTE_EXECUTOR", "MB_REMOTE_INSTANCE_NAME", "MB_REMOTE_AUDIENCE", "MB_REMOTE_CA", "MB_REMOTE_EXEC_IMAGE"}
+	env := `{"name":"RT_CMD","value":"x"}`
+	for _, name := range names {
+		env += `,{"name":"` + name + `","value":"from-template"}`
+	}
+	template := json.RawMessage(strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, env, 1))
 	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
 		NativeJob: template, KataJob: template, Deadline: time.Hour}.WithDefaults()
 	if err := s.Validate(); err != nil {
-		t.Fatalf("settings with no remote_cache: %v, want valid", err)
+		t.Fatalf("settings with no remote execution: %v, want valid", err)
 	}
+	remote := withRemoteExecution(t, s, 2)
+	if err := remote.Validate(); err != nil {
+		t.Fatalf("settings with remote execution: %v, want valid", err)
+	}
+	want := map[string]string{"MB_REMOTE_EXECUTOR": testRemoteExecutor, "MB_REMOTE_INSTANCE_NAME": testRemoteInstance,
+		"MB_REMOTE_AUDIENCE": testRemoteAudience, "MB_REMOTE_CA": remote.RemoteCA, "MB_REMOTE_EXEC_IMAGE": testRemoteImage}
 	commit := strings.Repeat("c", 40)
-	for _, req := range []buildJobRequest{
-		{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)},
-		{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
-			Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
-	} {
-		raw, err := s.renderJob(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var job struct {
-			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers []struct {
-							Env []struct{ Name, Value string } `json:"env"`
-						} `json:"containers"`
-					} `json:"spec"`
-				} `json:"template"`
-			} `json:"spec"`
-		}
-		if err := json.Unmarshal(raw, &job); err != nil {
-			t.Fatal(err)
-		}
-		empty := 0
-		for _, e := range job.Spec.Template.Spec.Containers[0].Env {
-			if e.Name == "MB_REMOTE_CACHE" || e.Name == "MB_CACHE_CREDENTIAL_HELPER" {
-				if req.Arch != BuildArchKata || e.Value != "" {
-					t.Fatalf("the %s Job's test container sets %s=%q, want none on a native Job and an empty value on a Kata Job", req.Arch, e.Name, e.Value)
-				}
-				empty++
+	for _, settings := range []BuildSettings{s, remote} {
+		withRemote := settings.RemoteExecutor != ""
+		for _, req := range []buildJobRequest{
+			{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)},
+			{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
+				Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
+		} {
+			raw, err := settings.renderJob(req)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for line := range strings.Lines(e.Value) {
-				if strings.HasPrefix(line, "MB_REMOTE_CACHE=") || strings.HasPrefix(line, "MB_CACHE_CREDENTIAL_HELPER=") {
-					t.Fatalf("the %s Job's %s sets %q, want no cache setting", req.Arch, e.Name, strings.TrimSpace(line))
+			var job struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							Containers []struct {
+								Env []struct{ Name, Value string } `json:"env"`
+							} `json:"containers"`
+						} `json:"spec"`
+					} `json:"template"`
+				} `json:"spec"`
+			}
+			if err := json.Unmarshal(raw, &job); err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			var command string
+			for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+				if slices.Contains(names, e.Name) {
+					if _, twice := got[e.Name]; twice {
+						t.Fatalf("the %s Job's test container sets %s twice", req.Arch, e.Name)
+					}
+					got[e.Name] = e.Value
+				}
+				if e.Name == "RT_CMD" {
+					command = e.Value
 				}
 			}
-		}
-		if req.Arch == BuildArchKata && empty != 2 {
-			t.Fatalf("the Kata Job's test container sets %d of MB_REMOTE_CACHE and MB_CACHE_CREDENTIAL_HELPER, want both, empty", empty)
+			switch {
+			case req.Arch != BuildArchKata && len(got) != 0:
+				t.Fatalf("the %s Job's test container sets %v, want none of %v", req.Arch, got, names)
+			case req.Arch == BuildArchKata && len(got) != len(names):
+				t.Fatalf("the Kata Job's test container sets %v, want each of %v", got, names)
+			}
+			for _, name := range names {
+				value, line := "", name+"="+shellQuote(want[name])+"\n"
+				if withRemote {
+					value = want[name]
+				}
+				if req.Arch == BuildArchKata && got[name] != value {
+					t.Errorf("the Kata Job's test container sets %s=%q, want %q", name, got[name], value)
+				}
+				if req.Arch != BuildArchKata && strings.Contains(command, line) != withRemote {
+					t.Errorf("with remote execution %t, the %s Job's command has %q: %t", withRemote, req.Arch, strings.TrimSpace(line), !withRemote)
+				}
+			}
+			for line := range strings.Lines(command) {
+				if !withRemote && strings.HasPrefix(line, "MB_REMOTE_") {
+					t.Fatalf("the %s Job's command sets %q, want no remote execution setting", req.Arch, strings.TrimSpace(line))
+				}
+			}
 		}
 	}
-	s.CacheCredentialHelper = "cache.example.invalid=/bin/cache-auth"
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "cache_credential_helper needs remote_cache") {
-		t.Fatalf("a credential helper with no remote_cache: %v, want a refusal", err)
+	s.MaxRunningParts = 2
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "max_running_parts needs remote execution") {
+		t.Fatalf("max_running_parts with no remote execution: %v, want a refusal", err)
 	}
 }

@@ -95,10 +95,10 @@ func TestRetireDocument(t *testing.T) {
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
-		t.Fatalf("GET /api/v1/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
+		t.Fatalf("GET /api/v2/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
 	}
 	for number := 1; number <= 2; number++ {
-		path := "/api/v1/artifacts/" + verification.ID + "/versions/" + strconv.Itoa(number)
+		path := "/api/v2/artifacts/" + verification.ID + "/versions/" + strconv.Itoa(number)
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s, want the retired document's version", path, response.Code, response.Body.String())
 		}
@@ -181,7 +181,7 @@ func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	refused("a create under its name", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": notes.Name}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
 	refused("an edit by its slug", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+notes.Slug+"/edits", ops, "alice"))
-	refused("an edit by its id", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", ops, "alice"))
+	refused("an edit by its id", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", ops, "alice"))
 
 	if versions := apitest.LatestVersion(t, database, notes.ID); versions.Number != 1 {
 		t.Fatalf("the retired document reads version %d after the refused writes, want 1", versions.Number)

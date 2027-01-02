@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 func TestADeliveryIsReadByWhoReadsTheProjectsOfItsRole(t *testing.T) {

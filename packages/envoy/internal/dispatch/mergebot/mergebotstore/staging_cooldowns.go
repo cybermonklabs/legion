@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times')`
+const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times','workflows_refused')`
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
@@ -56,10 +56,10 @@ func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, mem
 }
 
 // StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
-// staging that held the member at that head ended stalled or thrice cancelled. Its level is the row
-// of such endings of the member at that head, whatever else each of them held; any other ending of
-// the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
-// 2 hours and 4 hours.
+// staging that held the member at that head ended stalled, thrice cancelled or workflows_refused.
+// Its level is the row of such endings of the member at that head, whatever else each of them held;
+// any other ending of the member, or a staging of it at another head, ends the row: 30 minutes for
+// one, then 1 hour, 2 hours and 4 hours.
 func (s *Store) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
 	return (holdReader{s.pool}).StagingMemberCooldowns(ctx, repo, members)
 }

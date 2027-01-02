@@ -29,8 +29,16 @@ type item struct {
 	body                    []byte
 	putOffs                 uint64
 	isAlone                 bool
+	isOwn                   bool
 	handled                 func()
 	putOff                  func() uint64
+}
+
+func (i *item) String() string {
+	if i.topic == "" {
+		return "the gap " + i.eventID
+	}
+	return i.eventID + " of " + i.topic
 }
 
 type handover struct {
@@ -38,6 +46,7 @@ type handover struct {
 	client  *http.Client
 	clock   clock.Clock
 	say     func(line string)
+	mayPost func(ctx context.Context, isOwn bool) bool
 	news    chan struct{}
 
 	mu      sync.Mutex
@@ -47,15 +56,16 @@ type handover struct {
 	isOver  bool
 }
 
-func newHandover(address string, transport http.RoundTripper, c clock.Clock, say func(line string)) *handover {
+func newHandover(address string, transport http.RoundTripper, c clock.Clock, say func(line string), mayPost func(ctx context.Context, isOwn bool) bool) *handover {
 	return &handover{
 		address: address,
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		clock: c,
-		say:   say,
-		news:  make(chan struct{}, 1),
+		clock:   c,
+		say:     say,
+		mayPost: mayPost,
+		news:    make(chan struct{}, 1),
 	}
 }
 
@@ -168,25 +178,26 @@ func (h *handover) close() {
 func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 	pause, named := firstPause, time.Time{}
 	for tries := 1; ; tries++ {
+		for !h.mayPost(ctx, i.isOwn) {
+			if h.clock.Sleep(ctx, askedEvery) != nil {
+				return false
+			}
+		}
 		if ctx.Err() != nil {
 			return false
 		}
 		err := h.post(ctx, i)
 		if err == nil {
 			if !named.IsZero() {
-				h.say(fmt.Sprintf("the program has taken %s of %s at try %d", i.eventID, i.topic, tries))
+				h.say(fmt.Sprintf("the program has taken %s at try %d", i, tries))
 			}
 			return true
 		}
 		if now := h.clock.Now(); ctx.Err() == nil && tries >= namedAfter && (named.IsZero() || now.Sub(named) >= namedEvery) {
 			named = now
-			h.say(fmt.Sprintf("the program has not taken %s of %s, tried %d times: %v; %d behind it wait", i.eventID, i.topic, tries, err, h.behind()))
+			h.say(fmt.Sprintf("the program has not taken %s, tried %d times: %v; %d behind it wait", i, tries, err, h.behind()))
 		}
-		timer := h.clock.NewTimer(pause)
-		select {
-		case <-timer.C():
-		case <-ctx.Done():
-			timer.Stop()
+		if h.clock.Sleep(ctx, pause) != nil {
 			return false
 		}
 		pause = min(2*pause, longestPause)

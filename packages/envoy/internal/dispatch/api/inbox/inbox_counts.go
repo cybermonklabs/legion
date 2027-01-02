@@ -13,11 +13,7 @@ import (
 )
 
 type sessionAskCount struct {
-	SessionID string `json:"session_id"`
-	AskCounts
-}
-
-type AskCounts struct {
+	SessionID      string   `json:"session_id"`
 	WaitingOnYou   int      `json:"waiting_on_you"`
 	WaitingOnAgent int      `json:"waiting_on_agent"`
 	IssueKeys      []string `json:"issue_keys"`
@@ -34,7 +30,7 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 		if !listed {
 			index = len(counts)
 			entries[ask.Author.ID] = index
-			counts = append(counts, sessionAskCount{SessionID: ask.Author.ID, AskCounts: AskCounts{IssueKeys: []string{}}})
+			counts = append(counts, sessionAskCount{SessionID: ask.Author.ID, IssueKeys: []string{}})
 		}
 		entry := &counts[index]
 		if ask.WaitsOn(viewer, now) {
@@ -58,8 +54,6 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 var (
 	inboxCountRowsOfSessions = InboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
-	inboxCountRowsOfNamedSessions = inboxCountRowsOfSessions + `
-		  and a.author->>'id' = any($4::text[])`
 )
 
 type sessionAskCountsRead struct {
@@ -92,29 +86,13 @@ func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	counts, err := s.sessionAskCountsOf(r, caller, inboxCountRowsOfSessions)
+	login := model.CanonicalLogin(caller.ID)
+	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfSessions, "", login)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: counts})
-}
-
-// SessionAskCounts counts, for person, the open asks that each of sessions wrote. One that wrote none has no entry.
-func (s *Server) SessionAskCounts(r *http.Request, person model.Actor, sessions []string) ([]sessionAskCount, error) {
-	if len(sessions) == 0 {
-		return nil, nil
-	}
-	return s.sessionAskCountsOf(r, person, inboxCountRowsOfNamedSessions, sessions)
-}
-
-func (s *Server) sessionAskCountsOf(r *http.Request, person model.Actor, statement string, named ...any) ([]sessionAskCount, error) {
-	login := model.CanonicalLogin(person.ID)
-	asks, err := s.ReadInboxCountRows(r, statement, "", login, named...)
-	if err != nil {
-		return nil, err
-	}
-	return sessionAskCounts(asks, login, s.Clock().Now()), nil
+	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.Clock().Now())})
 }
 
 func asksWaitingOn(rows []core.InboxCountRow, viewer string, now time.Time) int {
@@ -141,12 +119,12 @@ var (
 		  and ` + askrows.WaitsOn("$2")
 )
 
-func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login string, more ...any) ([]core.InboxCountRow, error) {
+func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login string) ([]core.InboxCountRow, error) {
 	credential, err := s.RequestCredentialArgument(r)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, append([]any{project, login, credential}, more...)...)
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, project, login, credential)
 	if err != nil {
 		return nil, err
 	}

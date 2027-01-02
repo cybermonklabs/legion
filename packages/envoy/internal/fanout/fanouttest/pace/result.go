@@ -385,7 +385,6 @@ func (r *Result) settleStores() {
 	}
 }
 
-// noHostTimes says why the times at the hosts give no result, and nothing where they do or where none were asked for.
 func (r *Result) noHostTimes() string {
 	j := r.Judged
 	switch {
@@ -403,6 +402,38 @@ func (r *Result) noHostTimes() string {
 		return fmt.Sprintf("by the driver's record %d sessions came back before the load's end, so the times leave out the mail that the log stored after that", j.Returns.Early)
 	case j.Returns != nil && j.Returns.Sessions == 0:
 		return "by the driver's record no session for which mail waited came back"
+	}
+	return ""
+}
+
+const clocksReadWithin = time.Minute
+
+func (s *Servers) clocksRead() (read int) {
+	for _, reading := range s.Clocks {
+		if reading.Ahead != nil {
+			read++
+		}
+	}
+	return read
+}
+
+func (s *Servers) clocksGap(from, to time.Time) (longest time.Duration) {
+	for _, reading := range s.Clocks {
+		if reading.Ahead != nil && reading.At.After(from) && reading.At.Before(to) {
+			longest, from = max(longest, reading.At.Sub(from)), reading.At
+		}
+	}
+	return max(longest, to.Sub(from))
+}
+
+func (s *Servers) lacksClocks() string {
+	switch {
+	case !s.Apart:
+		return ""
+	case s.clocksRead() == 0:
+		return "the record lacks how far the machines' clocks differed"
+	case s.ClocksGap > clocksReadWithin.Seconds():
+		return fmt.Sprintf("for %.0f s of the load nobody read how far the machines' clocks differed, over %s", s.ClocksGap, clocksReadWithin)
 	}
 	return ""
 }

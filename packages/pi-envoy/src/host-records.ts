@@ -93,6 +93,8 @@ const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
   thinking_level_change: true,
 };
 
+const START_OF_PROGRAM_ENTRY = "session_activation";
+
 type EntryLocation = Extract<RowReference["location"], { kind: "entry" }>;
 
 export function entryLocation(row: RowReference): EntryLocation {
@@ -111,6 +113,17 @@ export function entryReceipt(row: RowReference): DurableReceipt {
 
 const entryId = (entry: unknown, ordinal: number): string =>
   stringField(entry, "id") ?? `entry-${ordinal}`;
+
+/** @internal Whether the model has put out nothing since this row, and no `/clear` has hidden it. */
+export function isUnreadRow(branch: readonly unknown[], row: RowReference): boolean {
+  const { entryId: id } = entryLocation(row);
+  const last = branch.findLast((entry) => {
+    if (stringField(entry, "id") === id || stringField(entry, "type") === "reset_boundary")
+      return true;
+    return stringField(field(entry, "message"), "role") === "assistant";
+  });
+  return stringField(last, "id") === id;
+}
 
 function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
   return {
@@ -396,7 +409,8 @@ export function createEntryRecords(
       stepRecords(into, entry, ordinal);
       return;
     }
-    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
+    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type) && customType !== START_OF_PROGRAM_ENTRY)
+      into.used = true;
     if (type === "custom") {
       const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
       if (

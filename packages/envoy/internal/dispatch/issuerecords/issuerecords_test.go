@@ -668,8 +668,8 @@ func TestAnEditedPostsEventsCarryItsLastEdit(t *testing.T) {
 	seed(t, database,
 		`insert into comments (id, issue_key, author, body, edited_at) values
 			('`+editedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second words.', '2026-12-17T11:00:00Z')`,
-		`insert into messages (id, issue_key, author, body, edited_at) values
-			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z')`,
+		`insert into comments (id, issue_key, author, body, edited_at, moved) values
+			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedComment+`","body":"First words.","edited_at":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedMessage+`","body":"First note.","edited_at":null}', false, '2026-12-17T10:10:00Z')`)
@@ -707,8 +707,8 @@ func TestADeletedPostsWordsAreInNoLine(t *testing.T) {
 		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by) values
 			('`+deletedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:30:00Z', '{"kind":"user","id":"alice"}'),
 			('`+standingComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Standing words.', null, null)`,
-		`insert into messages (id, issue_key, author, body, deleted_at, deleted_by) values
-			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}')`,
+		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by, moved) values
+			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedComment+`","body":"pasted by mistake: zarquon-comment","body_truncated":false,"deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedMessage+`","body":"pasted by mistake: zarquon-message","deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:10:00Z'),

@@ -19,8 +19,11 @@ import (
 // NamePrefix begins the name of every program.
 const NamePrefix = "program_"
 
-// ErrSharedAccount is the refusal of an account that several programs run as, which would share one name
-// and one list of topics.
+// Named reports whether name could be a program's.
+func Named(name string) bool { return strings.HasPrefix(name, NamePrefix) }
+
+// ErrSharedAccount is the refusal of an account that several programs run as, or Google's own services, which
+// would share one name and one list of topics.
 var ErrSharedAccount = errors.New("several programs can run as this account, so it names none of them; give the program a service account of its own")
 
 const (
@@ -28,10 +31,7 @@ const (
 	accountHashSize = 16
 )
 
-var (
-	googleAccount = regexp.MustCompile(`^([a-z][a-z0-9-]{4,28}[a-z0-9])@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$`)
-	googleDefault = regexp.MustCompile(`^[a-z0-9-]+@(developer|appspot|cloudservices|cloudbuild)\.gserviceaccount\.com$`)
-)
+var googleAccount = regexp.MustCompile(`^([a-z][a-z0-9-]{4,28}[a-z0-9])@([a-z][a-z0-9-]{4,28}[a-z0-9])\.iam\.gserviceaccount\.com$`)
 
 // Name is the name of the program whose verified token is of account and was signed by issuer:
 // program_<namespace or Google project>_<account>_<hash>. The issuer is the token's own iss, never the name
@@ -61,11 +61,11 @@ func parts(account string) (home, own string, err error) {
 		}
 		return home, own, nil
 	}
+	if oidc.IsGoogleDefaultAccount(account) || oidc.IsGoogleServiceAgent(account) {
+		return "", "", ErrSharedAccount
+	}
 	if google := googleAccount.FindStringSubmatch(account); google != nil {
 		return google[2], google[1], nil
-	}
-	if googleDefault.MatchString(account) {
-		return "", "", ErrSharedAccount
 	}
 	return "", "", errors.New("this is no service account of Kubernetes or of a Google Cloud project")
 }
@@ -76,6 +76,6 @@ func parts(account string) (home, own string, err error) {
 // program may send is bounded by its grant (natsgrant.Program).
 func Rights(name string) native.TokenAnswer {
 	return native.TokenAnswer{
-		Scope: native.RoleScopePublic, Projects: []string{}, OnBehalfOf: native.RoleServiceOnBehalfOf("service", name), Member: native.TokenMemberFull,
+		Scope: native.RoleScopePublic, Projects: []string{}, OnBehalfOf: oauthwire.OnBehalfOf("", name, false, ""), Member: native.TokenMemberFull,
 	}
 }

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When the daemon lists an issue at todo, it uses the actor who moved it there to decide whether to start a new generation.
+  If the listing spans several status moves or a label removal before a status move, the issue worker applies the stored events in order. This preserves earlier restarts and stops, including a park that leaves a verification check open.
+time: 2026-12-31T12:37:42Z
+custom:
+  Issue: INFRA-10405

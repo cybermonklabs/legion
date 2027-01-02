@@ -103,7 +103,10 @@ go_library(
         "testdata/index-sweep-control.jsonl",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asof",
@@ -147,6 +150,7 @@ go_test(
         "item_facts_test.go",
         "jit_test.go",
         "keyless_rows_test.go",
+        "migrate_test.go",
         "owable_indexes_test.go",
         "owner_function_indexes_test.go",
         "parallel_functions_test.go",

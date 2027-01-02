@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A search for only an issue key with its hyphen, such as `CORE-12` or `core-12`, now lists that
+  issue and then only the items that reference it, one of its asks, comments or documents,
+  or a block of one of these, the newest reference first. It searches no text, by words or by
+  meaning, so it answers sooner, and an item that only holds the key's number or its project's
+  word is no longer listed. Every filter applies to the issue and to each item, `total` counts the
+  items listed, up to 1,000, and the pages reach each of them. A key that names no issue, or one
+  that the reader may not read, lists nothing. A search for a key in another form (`CORE 12`,
+  `CORE12`), in quotes or among other words stays as it was. So does one with `keywords_only`,
+  one for issues alone, one at a past time, and one for a key of a project that does not exist or
+  that the reader may not read. The record of such a search has the new shape `references`, and
+  `GET /api/v2/search-records` lists it by the rule of the shape `issue-key`.
+  A migration replaces the stamp of a search record's access keys, `dispatch_stamp_search_record`, so
+  that the row policy of search records holds such a search to the project of its key too. It locks no
+  table and changes no stored record.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-7302

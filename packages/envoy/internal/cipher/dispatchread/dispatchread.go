@@ -1,6 +1,7 @@
 package dispatchread
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -59,19 +60,31 @@ type Answer struct {
 }
 
 func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) (Answer, error) {
+	target := path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	return r.send(ctx, http.MethodGet, commit, path, target, nil)
+}
+
+// Post sends body as JSON to path, and answers as Get does.
+func (r Reader) Post(ctx context.Context, commit, path string, body []byte) (Answer, error) {
+	return r.send(ctx, http.MethodPost, commit, path, path, body)
+}
+
+func (r Reader) send(ctx context.Context, method, commit, path, target string, body []byte) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
 	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()
-	target := r.base + path
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	request, err := http.NewRequestWithContext(ctx, method, r.base+target, bytes.NewReader(body))
 	if err != nil {
 		return Answer{}, fmt.Errorf("dispatchread: build the request: %w", err)
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Accept", "application/json")
@@ -95,14 +108,14 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 		code, _ := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)))
 		return Answer{}, fmt.Errorf("%w: dispatch answered %s %d with the code %q", ErrBrokerRefused, path, response.StatusCode, RefusalCode(code))
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)+1))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, int64(r.limit)+1))
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w to %s: read its body: %w", ErrNoAnswer, path, err)
 	}
-	if len(body) > r.limit {
+	if len(answer) > r.limit {
 		return Answer{}, fmt.Errorf("dispatchread: dispatch's answer to %s is over %d bytes", path, r.limit)
 	}
-	return Answer{Status: response.StatusCode, Body: body}, nil
+	return Answer{Status: response.StatusCode, Body: answer}, nil
 }
 
 func transportAnswers(err error) bool {

@@ -807,16 +807,16 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
     await stop.click();
     const held = composer(page).getByRole("button", { exact: true, name: "Stopping…" });
     await expect(held).toHaveAttribute("aria-disabled", "true");
-    const quiet = await held.evaluate((button) => {
+    const ink = await held.evaluate((button) => {
       const words = document.createElement("i");
-      words.style.color = "var(--color-page-quiet)";
+      words.style.color = "var(--color-page-ink)";
       button.after(words);
       const { color } = getComputedStyle(words);
       words.remove();
       return color;
     });
-    await expect(held).toHaveCSS("color", quiet);
-    await expect(held).toHaveCSS("opacity", "1");
+    await expect(held).toHaveCSS("color", ink);
+    await expect(held).toHaveCSS("opacity", "0.6");
     answer.resolve();
   });
 });

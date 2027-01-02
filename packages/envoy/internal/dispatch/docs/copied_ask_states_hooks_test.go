@@ -45,7 +45,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			case "answer first":
 				if err := answerSource(ctx, service, original, source, func() {
 					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+					waitForCopyLockWait(t, service.store, settled)
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -70,7 +70,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				}
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
-				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
+				waitForCopyLockWait(t, service.store, answered)
 				release()
 				awaitDone(t, ctx, "the copy's settlement", settled)
 				awaitDone(t, ctx, "the answer", answered)

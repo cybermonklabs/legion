@@ -13,5 +13,5 @@ func (s *Server) createIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	issuekit.Of(s.Server).CreateIssueFrom(w, r, input, nil)
+	issuekit.Of(s.Server).AnswerIssueCreate(w, r, input)
 }

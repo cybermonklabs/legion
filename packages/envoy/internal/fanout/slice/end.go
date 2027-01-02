@@ -43,7 +43,7 @@ func (r *Runner) Stand(stop native.FanoutStop) {
 func (r *Runner) OwedAnew(session string, turn uint64) {
 	r.queue.put(func() {
 		if s := r.core.sessions[session]; s.owes(turn) {
-			r.core.fallBehind(s, native.FanoutBehindCopiesInLine)
+			r.core.fallBehind(s, connectionsChanged)
 		}
 	})
 }

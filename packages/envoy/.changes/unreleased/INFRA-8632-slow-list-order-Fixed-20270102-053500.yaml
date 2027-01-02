@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where the hub's stores answer slowly, the read service still comes to the lists of all sessions.
+  It goes over them after a restore, to find what was lost, and every 5 minutes, to renew the old
+  ones. Each time it first asks for the place of every list in the log, so that it can take
+  them in that order. Before, each new login of the service began this from the start, which is every
+  2 to 4 minutes. Where it took longer than that, the service never came to the lists: what a restore
+  had lost was not found, and lists that nobody renewed would have ended after 72 hours. Now it asks
+  for 30 seconds at most, and lists whose place it does not know by then come last.
+time: 2027-01-02T05:35:00Z
+custom:
+    Issue: INFRA-8632

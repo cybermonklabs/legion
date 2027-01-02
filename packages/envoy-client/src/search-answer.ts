@@ -7,6 +7,7 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  SEARCH_TOTAL_CAP,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -176,7 +177,9 @@ export function searchAnswer(
   const end = pageOffset + count;
   const cut =
     search.total_capped === true && total === reachable
-      ? `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
+      ? total === SEARCH_TOTAL_CAP
+        ? `The pages reach the first ${reachable} of the ${counted}; narrow the search to reach the rest.`
+        : `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
       : reachable < total || search.total_capped === true
         ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
         : undefined;

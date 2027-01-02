@@ -538,7 +538,7 @@ export const connectionDotConnecting = "bg-dot-warning";
 export const connectionDotOffline = "bg-dot-unknown";
 export const connectionDotFailed = "bg-dot-danger";
 
-export const unreadDotBg = "bg-accent";
+export const unreadDotBg = "bg-accent forced-colors:bg-[CanvasText]";
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
 export const primaryButtonDisabled =

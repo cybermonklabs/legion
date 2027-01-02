@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { CommentWithTrees, Issue, IssueDetails, Project } from "@legion/contracts";
+import type { CommentWithTrees, IssueDetails, Project } from "@legion/contracts";
+import type { Issue } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

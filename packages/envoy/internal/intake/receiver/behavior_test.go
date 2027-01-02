@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -190,6 +193,168 @@ func TestASlackEventIsAnsweredWhileGitHubHoldsTheBodyBudget(t *testing.T) {
 		answer := rig.serve(signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent)))
 		require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 		require.Equal(t, before, time.Now(), "Slack waited while GitHub held its body budget")
+	})
+}
+
+func holdSlackBodyMemory(t *testing.T, roomWait time.Duration) (*routeRig, *recordingQueue, func()) {
+	t.Helper()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	held := &recordingQueue{put: func(context.Context, delivery.Message) error {
+		entered <- struct{}{}
+		<-release
+		return nil
+	}}
+	rig := newRouteRig(t, func(c *receiver.Config) {
+		c.BodyBudget, c.RoomWait, c.Other = 4096, roomWait, held
+	})
+	first := signedRequest(t, delivery.Slack, "/webhook/slack", paddedBody(512))
+	go rig.serve(first)
+	<-entered
+	return rig, held, sync.OnceFunc(func() { close(release) })
+}
+
+func TestSlackBodyAdmissionRefusalCarriesRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		roomWait   time.Duration
+		canceled   bool
+		wantReason string
+		wantTime   time.Duration
+	}{
+		{"receiver deadline", 2 * time.Second, false, "no_room", time.Second},
+		{"room waiter expires", 25 * time.Millisecond, false, "no_room", 25 * time.Millisecond},
+		{"upstream cancellation", 2 * time.Second, true, "store_timeout", 25 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rig, held, release := holdSlackBodyMemory(t, row.roomWait)
+				defer release()
+
+				request := signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent))
+				if row.canceled {
+					ctx, cancel := context.WithCancel(request.Context())
+					defer cancel()
+					timer := time.AfterFunc(25*time.Millisecond, cancel)
+					defer timer.Stop()
+					request = request.WithContext(ctx)
+				}
+				before := time.Now()
+				answer := rig.serve(request)
+				require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+				require.Equal(t, "1", answer.Header().Get("Retry-After"), answer.Body.String())
+				require.Equal(t, "intake refused: "+row.wantReason+"\n", answer.Body.String())
+				require.Equal(t, row.wantTime, time.Since(before))
+				require.Len(t, held.Calls(), 1, "the held Slack request was the only publish")
+			})
+		})
+	}
+}
+
+func TestGitHubBodyAdmissionDeadlineKeepsItsRefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
+		rig := newRouteRig(t, func(c *receiver.Config) {
+			c.BodyBudget, c.RoomWait = 4096, 10*time.Second
+		})
+		rig.store.put = func(context.Context, delivery.Message) error {
+			entered <- struct{}{}
+			<-release
+			return nil
+		}
+		first := signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(512))
+		go rig.serve(first)
+		<-entered
+		before := time.Now()
+		answer := rig.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(6000)))
+		require.Equal(t, 6500*time.Millisecond, time.Since(before))
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+		require.Equal(t, "intake refused: store_timeout\n", answer.Body.String())
+		require.Empty(t, answer.Header().Get("Retry-After"))
+		require.Len(t, rig.store.Calls(), 1)
+	})
+}
+
+func TestReceiverDoesNotStartAPublishAfterClosingTheDiagnosticDrain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newRouteRig(t, nil)
+		rig.receiver.WaitForPublishDiagnostics(t.Context())
+		request := signedRequest(t, delivery.GitHub, "/webhook/github", []byte(`{"action":"opened"}`))
+		answer := rig.serve(request)
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+		require.Equal(t, "intake refused: store_timeout\n", answer.Body.String())
+		require.Empty(t, rig.store.Calls())
+	})
+}
+
+func TestSlackBodyReadFailureAfterAdmissionCarriesRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		err        error
+		wantReason string
+	}{
+		{"read timeout", context.DeadlineExceeded, "store_timeout"},
+		{"unrelated read failure", io.ErrUnexpectedEOF, "store_error"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rig, held, release := holdSlackBodyMemory(t, 2*time.Second)
+				defer release()
+				timer := time.AfterFunc(25*time.Millisecond, release)
+				defer timer.Stop()
+				request := signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent))
+				request.Body = io.NopCloser(iotest.ErrReader(row.err))
+				before := time.Now()
+				answer := rig.serve(request)
+				require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+				require.Equal(t, "1", answer.Header().Get("Retry-After"))
+				require.Equal(t, "intake refused: "+row.wantReason+"\n", answer.Body.String())
+				require.Equal(t, 25*time.Millisecond, time.Since(before), "the read ran after memory became available")
+				require.Len(t, held.Calls(), 1)
+			})
+		})
+	}
+}
+
+func TestReceiverJoinsPublishDiagnosticsAfterAnHTTPDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		unblock := make(chan struct{})
+		release := sync.OnceFunc(func() { close(unblock) })
+		defer release()
+		publishLogs := &logtest.Buffer{}
+		rig := newRouteRig(t, func(c *receiver.Config) {
+			c.PublishLogger = logger(publishLogs)
+			c.Other = &recordingQueue{put: func(context.Context, delivery.Message) error {
+				<-unblock
+				return &queue.UnconfirmedPubSubPublish{GRPCStatus: "Unavailable"}
+			}}
+		})
+		request := signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent))
+		require.Equal(t, http.StatusServiceUnavailable, rig.serve(request).Code)
+
+		joined := make(chan struct{})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		go func() {
+			rig.receiver.WaitForPublishDiagnostics(ctx)
+			close(joined)
+		}()
+		synctest.Wait()
+		select {
+		case <-joined:
+			t.Fatal("receiver finished joining diagnostics before the publish returned")
+		default:
+		}
+		release()
+		<-joined
+		lines := intaketest.LinesOf(t, publishLogs, "intake Pub/Sub publish unconfirmed")
+		require.Len(t, lines, 1)
+		require.Equal(t, "Unavailable", lines[0]["grpc_status"])
 	})
 }
 

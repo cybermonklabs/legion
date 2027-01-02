@@ -87,9 +87,20 @@ func TestThePermitSpanEndsOnlyASendThatHasNotBegun(t *testing.T) {
 // and each go on a connection of their own, which takes dial to make while slow is set. sent counts
 // the reads GitHub received.
 type spanTestRead struct {
-	list func() error
-	sent atomic.Int32
-	slow atomic.Bool
+	list          func() error
+	sent          atomic.Int32
+	slow          atomic.Bool
+	slowConnEnded chan struct{}
+}
+
+type reportedConn struct {
+	net.Conn
+	ended func()
+}
+
+func (c reportedConn) Close() error {
+	defer c.ended()
+	return c.Conn.Close()
 }
 
 // newSpanTestRead is a spanTestRead whose first read, which looks up the installation and mints its
@@ -97,7 +108,7 @@ type spanTestRead struct {
 func newSpanTestRead(t *testing.T, dial time.Duration, permit func(context.Context, int64) error) *spanTestRead {
 	t.Helper()
 	const sha = "abababababababababababababababababababab"
-	read := &spanTestRead{}
+	read := &spanTestRead{slowConnEnded: make(chan struct{}, 1)}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/installation":
@@ -116,10 +127,22 @@ func newSpanTestRead(t *testing.T, dial time.Duration, permit func(context.Conte
 	transport.DisableKeepAlives = true
 	dialer := &net.Dialer{}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if read.slow.Load() {
-			time.Sleep(dial)
+		if !read.slow.Load() {
+			return dialer.DialContext(ctx, network, address)
 		}
-		return dialer.DialContext(ctx, network, address)
+		time.Sleep(dial)
+		ended := func() {
+			select {
+			case read.slowConnEnded <- struct{}{}:
+			default:
+			}
+		}
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			ended()
+			return nil, err
+		}
+		return reportedConn{Conn: conn, ended: ended}, nil
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	client := pageTestClient(t, base, WithHTTPClient(&http.Client{Transport: transport}), WithRequestTimeout(time.Minute))
@@ -162,7 +185,7 @@ func TestAChargedSendWhoseSpanEndsBeforeItsConnectionIsNotSent(t *testing.T) {
 	began := time.Now()
 	err := read.list()
 	took := time.Since(began)
-	time.Sleep(2 * dial)
+	testwait.Receive(t, "the end of the connection made after the window", read.slowConnEnded)
 	if late := read.sent.Load() - 1; late != 0 {
 		t.Fatalf("GitHub received %d sends whose connection came %s into their %s window, want 0", late, dial, window)
 	}
