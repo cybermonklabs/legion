@@ -8,6 +8,7 @@
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { nextFrames } from "./frames";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing } from "./tree-arrivals";
@@ -354,7 +355,7 @@ test("tree-touch-answer-press: Answer, drawn in the row's place outside the answ
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
-test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question, while n and a open their dialogs, Escape gives the focus back and r asks for a rewrite", async ({
+test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question, while n and Shift+A open their dialogs, Escape gives the focus back and r asks for a rewrite", async ({
   page,
 }) => {
   const { id } = await questionAbovePost(page, "Letters that stay in the answer");
@@ -377,11 +378,11 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   await expect(question.locator(":focus"), "the focus stays in the question").toHaveCount(1);
   await expect(chosen, "the choice stands").toBeChecked();
   const dialogs = page.getByRole("dialog");
-  await expect(dialogs, "no letter but n and a opens a dialog").toHaveCount(0);
+  await expect(dialogs, "no letter but n and Shift+A opens a dialog").toHaveCount(0);
   expect(rewrites, "a letter other than r asked for a rewrite").toEqual([]);
   for (const [letter, name, field] of [
     ["n", "Decline to answer", "Note (optional)"],
-    ["a", "Hand this question to", undefined],
+    ["Shift+A", "Hand this question to", undefined],
   ] as const) {
     await page.keyboard.press(letter);
     const opened = page.getByRole("dialog", { name });
@@ -394,6 +395,40 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   }
   await page.keyboard.press("r");
   await expect.poll(() => rewrites, "r asked for no rewrite").toEqual(["PUT"]);
+});
+
+// SLOW(>=2s): one page load with an open question.
+test("tree-touch-question-a: a on an open question's option, on its card or on its row sends nothing, opens nothing and leaves the focus and the address where they were", async ({
+  page,
+}) => {
+  const { id } = await questionAbovePost(page, "A key the question leaves alone");
+  const question = rowOf(page, `ask/${id}`);
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() !== "GET" && pathname.startsWith("/api/")) {
+      writes.push(`${request.method()} ${pathname}`);
+    }
+  });
+  const address = page.url();
+  const card = question.locator(`[data-ask-card="${id}"]`);
+  await card.evaluate((element) => {
+    if (!element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
+  });
+  for (const [name, held] of [
+    ["an option", question.getByRole("radio", { name: "After noon" })],
+    ["the card", card],
+    ["the row", question],
+  ] as const) {
+    await held.focus();
+    await expect(held, `${name} holds the focus`).toBeFocused();
+    await page.keyboard.press("a");
+    await nextFrames(page);
+    await expect(held, `a on ${name} kept the focus`).toBeFocused();
+    await expect(page.getByRole("dialog"), `a on ${name} opened nothing`).toHaveCount(0);
+    await expect(page, `a on ${name} moved the reader`).toHaveURL(address);
+  }
+  expect(writes, "a sent a write").toEqual([]);
 });
 
 // SLOW(>=2s): one page load with an open question.
