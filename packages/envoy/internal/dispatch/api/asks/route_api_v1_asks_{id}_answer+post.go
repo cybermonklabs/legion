@@ -55,6 +55,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler:             askRoute((*askroutes.Routes).Answer),
 	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
+	Ended:               routing.EndedV1,
 	WriteClass:          routing.ScopeProject,
 	ID:                  &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:            core.MissingRowV1,

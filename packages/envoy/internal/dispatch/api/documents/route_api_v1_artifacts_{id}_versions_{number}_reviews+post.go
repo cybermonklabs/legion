@@ -20,6 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	GoingExempt: goingWriteReview,
 	Successor:   core.SuccessorIs(http.MethodPost, "/artifacts/{id}/reviews"),
+	Ended:       routing.EndedV1,
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	ApproveOnly: true,

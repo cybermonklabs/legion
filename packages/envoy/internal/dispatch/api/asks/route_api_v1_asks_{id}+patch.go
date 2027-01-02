@@ -43,6 +43,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"weighted elements. The ask text stays unchanged.",
 	Handler:       askRoute((*askroutes.Routes).Edit),
 	Successor:     core.SuccessorIs(http.MethodPatch, "/asks/{id}"),
+	Ended:         routing.EndedV1,
 	WriteClass:    routing.ScopeProject,
 	WritesContent: true,
 	ID:            &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},

@@ -19,6 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listArtifactReviews(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/reviews"),
+	Ended:     routing.EndedV1,
 	ID:        &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: []documentkit.ArtifactReviewRead{}},

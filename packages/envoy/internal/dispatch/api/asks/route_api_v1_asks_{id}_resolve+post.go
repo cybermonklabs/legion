@@ -28,6 +28,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"request to the same author rule (403 NOT_AUTHOR).",
 	Handler:    askRoute((*askroutes.Routes).Resolve),
 	Successor:  core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
+	Ended:      routing.EndedV1,
 	WriteClass: routing.ScopeProject,
 	ID:         &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,

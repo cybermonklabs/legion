@@ -20,6 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" answers lists user-authored answers in write order, oldest first.",
 	Handler:   askRoute((*askroutes.Routes).Get),
 	Successor: core.SuccessorIs(http.MethodGet, "/asks/{id}"),
+	Ended:     routing.EndedV1,
 	ID:        &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route reads the ask at its newest state event at or before the cut, with the replies, the edits, the answers and the followers that it had then.", WriteNote: "The ask's anchor block is read through the document service. " + core.DocsCompactionNote},
 	Judge:     &routing.JudgeAdmission{},

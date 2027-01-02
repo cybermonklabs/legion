@@ -27,6 +27,7 @@ var RoutePostV1ArtifactsIdPlanReviews = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).createArtifactPlanReview(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/plan-reviews"),
+	Ended:      routing.EndedV1,
 	WriteClass: routing.ScopeProject,
 	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{

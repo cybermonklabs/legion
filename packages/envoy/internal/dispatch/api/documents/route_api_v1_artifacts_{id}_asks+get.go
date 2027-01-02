@@ -23,6 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).listDocumentAsks(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/asks"),
+	Ended:        routing.EndedV1,
 	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedAsk{}, Params: ArtifactAsksQuery{}},
