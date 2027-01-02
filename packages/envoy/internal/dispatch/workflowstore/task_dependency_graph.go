@@ -414,6 +414,9 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
+		if need.TaskKey == "" {
+			continue
+		}
 		if key := plan.legacyMergeWait(task, need.Issue, need.TaskKey); key != "" {
 			inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: key, Milestone: TaskResult})
 			continue
