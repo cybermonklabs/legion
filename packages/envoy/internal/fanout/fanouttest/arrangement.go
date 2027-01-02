@@ -160,6 +160,19 @@ func setSubject(subject string, set, sets int, session func(string) bool) (strin
 	return strings.Join(tokens, "."), nil
 }
 
+// ListIn is a list entry of the day as its session has it in the set set of the window.
+func (w *Window) ListIn(set int, list ReplayList) (ReplayList, error) {
+	sets := w.Arrangement.Sets
+	of := ReplayList{Time: list.Time, Session: SetName(list.Session, set, sets), Kind: list.Kind, Topics: make([]string, len(list.Topics))}
+	for i, topic := range list.Topics {
+		var err error
+		if of.Topics[i], err = setSubject(topic, set, sets, func(token string) bool { return slices.Contains(w.Sessions, token) }); err != nil {
+			return of, fmt.Errorf("a topic of %s: %w", list.Session, err)
+		}
+	}
+	return of, nil
+}
+
 // WindowRecord is one record of a window: a list, or a message with, for each session of its To,
 // whether the session got no mail on the day in the QuietAfter before it. A message that the
 // arrangement leaves out is no mail, and Omitted says where the session rested only for that.

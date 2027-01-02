@@ -10,12 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-
 	"regexp"
-
 	"slices"
 	"strings"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -25,13 +22,11 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -43,19 +38,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -143,6 +135,7 @@ type Deps struct {
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine            *RewriteDefine
+	AskCompare               *AskCompare
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
@@ -1823,7 +1816,7 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
+// Begin opens a transaction of the store that the request's statements use (StoreOf). Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -1831,10 +1824,11 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+	held := s.StoreOf(ctx)
+	if held == nil || held.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
+	tx, err := held.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -1845,10 +1839,11 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
-// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn), on the store that the
+// request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
+// before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1868,13 +1863,34 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
 		return pool.BeginInTurnLoading(ctx, load, opening)
 	})
+}
+
+// BeginInTurnAt is BeginInTurn at one isolation level (store.Pool.BeginInTurnAt). It sets no bound of
+// WithTransactionBound.
+func (s *Server) BeginInTurnAt(
+	ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error,
+) (pgx.Tx, error) {
+	pool, err := s.openingPool(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnAt(ctx, level, opening)
+	})
+}
+
+func (s *Server) openingPool(ctx context.Context) (*store.Pool, error) {
+	if _, err := s.ReadyPool(); err != nil {
+		return nil, err
+	}
+	return s.StoreOf(ctx).Pool, nil
 }
 
 type turnOpening = func(ctx context.Context, tx pgx.Tx) error

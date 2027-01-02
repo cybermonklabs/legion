@@ -20,6 +20,7 @@ export const contributions: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: ["scan", "shoot", "shoot-phone"],
     name: "issue-spec",
+    phoneCapture: "scroll",
     path: (seed) => `/issues/${seed.issue}/spec`,
     pattern: "/issues/:key/*",
     ready: (page) => {

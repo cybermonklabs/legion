@@ -137,14 +137,6 @@ func dispatchCallAs(t *testing.T, baseURL, method, path string, body, into any, 
 	}
 }
 
-func dispatchCallAsDaemon(t *testing.T, baseURL, project, method, path string, body any) {
-	t.Helper()
-	client := &http.Client{Transport: signedScratchDaemonTransport(t, project, nil)}
-	if status, answer := dispatchAnswerWithClient(t, client, baseURL, method, path, body, func(*http.Request) {}); status != http.StatusOK {
-		t.Fatalf("%s %s as the daemon of %s = %d: %s", method, path, project, status, answer)
-	}
-}
-
 type scratchActor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX, type IssueSummary } from "@legion/contracts";
+import type { PrioritiesV2, Priority, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -27,7 +28,6 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
-import type { IssueSummary, PrioritiesV2, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1398,8 +1398,16 @@ test("a grouped table counts each group in the plural its rows are called by", a
     await user.click(
       within(screen.getByRole("region", { name: region })).getByRole("button", { name: "View" })
     );
+    const menu = within(screen.getByRole("dialog", { name: "View" }));
+    if (region === "Priorities") {
+      await user.click(menu.getByRole("radio", { name: column }));
+      return;
+    }
+    await user.click(menu.getByRole("button", { name: "Group by" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "View" })).getByRole("radio", { name: column })
+      within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+        name: column,
+      })
     );
   };
   await groupBy("Priorities", "Owner");

@@ -60,6 +60,7 @@ type pacedLaunchDispatch struct {
 	unread   error
 	event    json.RawMessage
 	refuse   func(sent report.Binding) error
+	worktree bool
 	sent     []report.Binding
 }
 
@@ -157,6 +158,10 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 		return report.Confirmation{}, unknownLaunch
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}
+	if d.worktree {
+		placement.Workspace = "worktree"
+		placement.PlaceKey = claim.TaskBranch(issue, held.Attempts[at].TaskKey)
+	}
 	launches := slices.Clone(held.Attempts[at].Launches)
 	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number })
 	if row < 0 {
@@ -1015,7 +1020,7 @@ func TestARefusalRightBeforeTheProcessStartsBindsNoneAndChargesNoLaunch(t *testi
 				s.PullRequests = openPullAt(pacedLaunchHead)
 			})
 			if pod {
-				p.sup.deps.Runtime, p.sup.deps.Specs = &productionPodRuntime{Runtime: p.rt}, pacedPodSpecs{}
+				p.sup.deps.Runtime, p.sup.deps.Specs = &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}, pacedPodSpecs{}
 			}
 			p.refuseBeforeTheProcess(staleLaunch)
 			p.deliverSettled()

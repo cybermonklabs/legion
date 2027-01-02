@@ -886,6 +886,41 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 	}
 }
 
+// TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers: dispatch_viewer_projects reads every project, and a
+// function that asks for the list may read projects itself. One that finds its project by key passes, and one that reads each
+// project does not.
+func TestTheCatalogueTellsAFunctionsOwnReadOfProjectsFromTheViewers(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_finds_a_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_reads_each_project(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select p.key from public.projects p where lower(p.key) = lower(wanted) and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		grant execute on function public.probe_finds_a_project(text), public.probe_reads_each_project(text) to dispatch_app`)
+
+	proof := func(call string) OwnerFunctionProof {
+		return OwnerFunctionProof{Rows: []string{catalogueProject}, Calls: ownerCalls(call)}
+	}
+	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
+		"probe_finds_a_project":    proof(`select * from public.probe_finds_a_project('CAT')`),
+		"probe_reads_each_project": proof(`select * from public.probe_reads_each_project('CAT')`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ownerFaultsOf(faults, "probe_finds_a_project"); len(got) != 0 {
+		t.Errorf("a function that finds its project by key answers %v, want no fault", got)
+	}
+	if got := ownerFaultsOf(faults, "probe_reads_each_project"); len(got) != 1 || got[0].Table != "projects" || !got[0].Whole {
+		t.Errorf("a function that reads each project answers %v, want one whole read of projects", got)
+	}
+}
+
 func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
@@ -913,6 +948,26 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		return f.Refused != nil && strings.Contains(f.Refused.Error(), "no calls") && strings.Contains(f.String(), "probe_unlisted_owner_fn")
 	}) {
 		t.Errorf("process-end check answered %v for unlisted function, want a missing-catalogue fault naming probe_unlisted_owner_fn", got)
+	}
+}
+
+// TestAStatementIsNotToldThatTheViewersListReadsEachProject: each of these functions finds a project by key and asks for the
+// viewer's list, which reads every project. The statement calls one as its proof does, because a call that finds no row
+// never asks for the list.
+func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
+	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
+		}, rows, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); len(got) != 0 {
+			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)
+		}
 	}
 }
 
