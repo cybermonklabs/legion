@@ -149,10 +149,7 @@
             "remote_cache": "grpcs://cache.example",
             "remote_upload_local_results": "true"
           },
-          "built": [
-            "//a:a_test",
-            "//a:lib"
-          ],
+          "built": ["//a:a_test", "//a:lib"],
           "failed": {},
           "tests": {
             "//a:a_test": {
@@ -187,10 +184,7 @@
             "remote_cache": "grpcs://cache.example",
             "remote_upload_local_results": "true"
           },
-          "built": [
-            "//b:b_test",
-            "//d:d_test"
-          ],
+          "built": ["//b:b_test", "//d:d_test"],
           "failed": {
             "//c:c_test": "ANALYSIS_FAILURE: //c:c_lib failed to build"
           },
@@ -234,9 +228,7 @@
     {
       "label": "//b:b_test",
       "class": "sh_test",
-      "tags": [
-        "external"
-      ]
+      "tags": ["external"]
     },
     {
       "label": "//c:c_test",
@@ -347,18 +339,8 @@
       "selection": {
         "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
         "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
-        "reached": [
-          "//a:a_test",
-          "//b:b_test",
-          "//c:c_test",
-          "//d:d_test"
-        ],
-        "universe": [
-          "//a:a_test",
-          "//b:b_test",
-          "//c:c_test",
-          "//d:d_test"
-        ],
+        "reached": ["//a:a_test", "//b:b_test", "//c:c_test", "//d:d_test"],
+        "universe": ["//a:a_test", "//b:b_test", "//c:c_test", "//d:d_test"],
         "not_selected": [],
         "members": [
           {

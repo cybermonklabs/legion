@@ -124,7 +124,8 @@ type GitHub struct {
 	t                                              *testing.T
 	mu                                             sync.Mutex
 	pulls                                          map[int]Pull
-	base                                           string
+	branch, base                                   string
+	comparison                                     string
 	private                                        bool
 	checks                                         string
 	nextRun                                        int64
@@ -534,7 +535,7 @@ func (g *GitHub) compareAnswer(w http.ResponseWriter, path string) {
 		}
 		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
 	}
-	g.encode(w, http.StatusOK, map[string]any{"total_commits": len(commits), "commits": commits})
+	g.encode(w, http.StatusOK, map[string]any{"status": g.comparison, "total_commits": len(commits), "commits": commits})
 }
 
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
@@ -825,7 +826,7 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
-	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
+	gh := &GitHub{t: t, pulls: map[int]Pull{}, branch: "main", base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
 		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
 		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
@@ -857,7 +858,8 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 			return s, err
 		},
 	}
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
+	h.Exec(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
+	h.RecordDefaultBranch("main")
 	h.ReadGitHubSweep()
 	return h
 }
@@ -871,6 +873,39 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
 	return tag
+}
+
+// RecordDefaultBranch makes branch the default branch that Dispatch knows, at the commit that the
+// window followed so far.
+func (h *Harness) RecordDefaultBranch(branch string) {
+	h.t.Helper()
+	if tag := h.Exec(`with followed as (
+			update merge_window_repositories set followed_branch = $2, read_at = clock_timestamp() where repo = $1
+			returning repo, followed_branch, followed_commit, read_at
+		), named as (
+			insert into repository_default_branches (repo, default_branch, read_at) select repo, followed_branch, read_at from followed
+			on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at
+		)
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) select repo, followed_branch, followed_commit, read_at from followed
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at, pushed_sha = null, pushed_at = null`,
+		Repo, branch); tag.RowsAffected() != 1 {
+		h.t.Fatalf("record %s as the default branch of %s: %s", branch, Repo, tag)
+	}
+}
+
+// RecordBase makes commit the newest one of the default branch that Dispatch knows, with no push
+// and no read of GitHub.
+func (h *Harness) RecordBase(commit string) {
+	h.t.Helper()
+	if tag := h.Exec(`with followed as (
+			update merge_window_repositories set followed_commit = $2, base_moved_at = clock_timestamp() where repo = $1
+			returning repo, followed_branch, followed_commit, base_moved_at
+		)
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) select repo, followed_branch, followed_commit, base_moved_at from followed
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at, pushed_sha = null, pushed_at = null`,
+		Repo, commit); tag.RowsAffected() != 1 {
+		h.t.Fatalf("record %s as the newest commit of %s: %s", commit, Repo, tag)
+	}
 }
 
 // RequireChecks sets the repository's required checks, in the recorded read and in the fake
@@ -1374,10 +1409,34 @@ func (h *Harness) refreshReadiness(n int, head string) {
 // default branch holds first.
 func (h *Harness) PushMain(before, after string) {
 	h.t.Helper()
+	h.PushBranch("main", before, after)
+}
+
+// PushBranch delivers a push of branch from before to after. Where branch is the fake GitHub's
+// default branch, that branch holds after first.
+func (h *Harness) PushBranch(branch, before, after string) {
+	h.t.Helper()
 	h.GitHub.mu.Lock()
-	h.GitHub.base = after
+	if branch == h.GitHub.branch {
+		h.GitHub.base = after
+	}
 	h.GitHub.mu.Unlock()
-	h.Deliver(map[string]any{"kind": "push", "ref": "refs/heads/main", "before": before, "after": after})
+	h.Deliver(map[string]any{"kind": "push", "ref": "refs/heads/" + branch, "before": before, "after": after})
+}
+
+// RenameDefaultBranch makes name the fake GitHub's default branch, at the same commit.
+func (g *GitHub) RenameDefaultBranch(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.branch = name
+}
+
+// AnswerComparisons makes the fake GitHub give status, such as "behind", as the relation of any two
+// commits it is asked to compare.
+func (g *GitHub) AnswerComparisons(status string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.comparison = status
 }
 
 // MoveMain moves the head of the default branch that the fake GitHub answers to head and delivers
@@ -1801,9 +1860,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.encode(w, http.StatusOK, rules)
-	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
+	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/"+g.branch && commitid.Valid(g.base):
 		g.encode(w, http.StatusOK, map[string]any{
-			"ref":    "refs/heads/main",
+			"ref":    "refs/heads/" + g.branch,
 			"object": map[string]string{"sha": g.base, "type": "commit"},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
@@ -2017,7 +2076,7 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
 			}
 		}
-		data["repository"] = map[string]any{"nameWithOwner": Repo, "isPrivate": g.private, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
+		data["repository"] = map[string]any{"nameWithOwner": Repo, "isPrivate": g.private, "defaultBranchRef": map[string]any{"name": g.branch, "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		pulls := g.sorted()

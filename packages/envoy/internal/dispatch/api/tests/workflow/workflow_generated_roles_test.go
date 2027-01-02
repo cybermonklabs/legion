@@ -1178,7 +1178,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	worktree := h.Origin.Clone(t)
 	checked := h.Origin.Git(t, worktree, "rev-parse", forward+"^2")
 	base := h.Origin.SHA("main")
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
+	h.RecordBase(base)
 	readHead := func(head string) {
 		t.Helper()
 		apitest.WriteHead(t, f.Database, repo, apitest.SettlementPull, head, "open", f.Issue.Key)
@@ -1271,22 +1271,16 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	merger := slots[index]
 	attempt := testserver.TakeGeneratedRolesTask(t, f, merger)
-	recordDefaultBranch := func(branch string) {
-		t.Helper()
-		if changed := h.Exec(`update merge_window_repositories set default_branch = $2, read_at = clock_timestamp() where repo = $1`, repo, branch); changed.RowsAffected() != 1 {
-			t.Fatalf("record %s as the default branch of %s: changed %d rows", branch, repo, changed.RowsAffected())
-		}
-	}
-	recordDefaultBranch("trunk")
+	h.RecordDefaultBranch("trunk")
 	if after := f.Workflow(t); apitest.TaskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger kept its proof after the default branch changed at the same revision")
 	}
-	recordDefaultBranch("main")
+	h.RecordDefaultBranch("main")
 	if after := f.Workflow(t); !apitest.TaskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger did not regain its proof on the original default branch and revision")
 	}
 	confirm(attempt, f.Worker(t, "session-forward-merger"), forward)
-	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, ordinary, repo)
+	h.RecordBase(ordinary)
 	if after := f.Workflow(t); apitest.TaskSlotIn(t, after, merger.ID).LaunchReady {
 		t.Fatal("the merger kept its proof after the repository's recorded default-base revision changed")
 	}

@@ -35,9 +35,10 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 			and not exists (select from pull_request_link_reads l where l.repo=lower(h.repo) and l.number=h.number)
 			and f.github_readiness->>'head'=f.head_sha and f.github_readiness->>'base_ref'=h.base_ref
 			and f.closed_head is distinct from f.head_sha and f.draft is not true
-			and not exists (select 1 from merge_window_repositories w where w.repo=f.repo
-				and w.default_branch=f.github_readiness->>'base_ref'
-				and w.base_sha is distinct from f.github_readiness->>'base')`, repo, numbers)
+			and not exists (select from merge_window_repositories w join repository_default_branches b using (repo)
+				left join workflow_task_readiness_base_tips tip on tip.repo=b.repo and tip.base_ref=b.default_branch
+				where w.repo=f.repo and b.default_branch=f.github_readiness->>'base_ref'
+				and tip.sha is distinct from f.github_readiness->>'base')`, repo, numbers)
 	if err != nil {
 		return nil, err
 	}

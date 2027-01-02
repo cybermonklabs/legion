@@ -240,6 +240,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
 				or coalesce(w.base_moved_at >= w.complete_read_at, false)
+				or exists (select from repository_default_branches b where b.repo = w.repo and b.default_branch <> w.followed_branch)
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 				or w.read_at <= clock_timestamp() - $4::interval
@@ -440,7 +441,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 					and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
 						and (h.state <> 'open' or h.head_sha <> read.head or h.base_ref <> read.base))
 					and not exists (select from merge_window_repositories w where w.repo = d.repo
-						and w.default_branch = read.base and w.base_moved_at >= read.read_at)
+						and w.followed_branch = read.base and w.base_moved_at >= read.read_at)
 					and not exists (select from merge_window_base_force_pushes b where b.repo = d.repo
 						and b.base_ref = read.base and b.invalidated_at >= read.read_at)
 					and not exists (select from merge_window_base_moves_owed o where o.repo = d.repo
@@ -468,7 +469,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	}
 	var still bool
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select default_branch = $2 and base_sha = $3 and base_moved_at is not distinct from $4::timestamptz
+		select coalesce((select followed_branch = $2 and followed_commit = $3 and base_moved_at is not distinct from $4::timestamptz
 			from merge_window_repositories where repo = $1 for update), false)`,
 		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err

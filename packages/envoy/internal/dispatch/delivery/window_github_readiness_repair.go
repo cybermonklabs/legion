@@ -38,9 +38,11 @@ type windowReadinessRepair struct {
 // members whose read is behind the base, answered at an older commit than it saw, or left their
 // conflict unknown.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
-	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
+	select f.number, l.number is not null as landing, coalesce(b.default_branch, '') from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 	left join merge_window_repositories w on w.repo = f.repo
+	left join repository_default_branches b on b.repo = w.repo
+	left join workflow_task_readiness_base_tips tip on tip.repo = b.repo and tip.base_ref = b.default_branch
 	left join landing l on l.number = f.number and l.head = h.head_sha
 	where f.repo = $1 and (
 		f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
@@ -48,8 +50,8 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 			>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 		or f.github_readiness_fence->>'retry' = 'true'
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
-		or l.number is not null and h.base_ref = w.default_branch and (
-			f.github_readiness->>'base' is distinct from w.base_sha
+		or l.number is not null and h.base_ref = b.default_branch and (
+			f.github_readiness->>'base' is distinct from tip.sha
 			or f.github_readiness->>'base_behind_read' = 'true'
 			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
 

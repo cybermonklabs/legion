@@ -67,7 +67,7 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 		t.Fatalf("the initial confirmation carried review base %q, want %q", launch.ReviewBase, originalBase)
 	}
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		update merge_window_repositories set base_sha = $2 where repo = $1`, repo, strings.Repeat("c", 40)); err != nil {
+		update merge_window_repositories set base_sha = $2, base_moved_at = clock_timestamp() where repo = $1`, repo, strings.Repeat("c", 40)); err != nil {
 		t.Fatal(err)
 	}
 	retried := confirm(team, current, http.StatusOK, "confirm the same launch after the repository base moved")

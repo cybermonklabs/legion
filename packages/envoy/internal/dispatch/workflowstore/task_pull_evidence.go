@@ -371,8 +371,7 @@ var taskPullEvidenceQuery = `
 	                       (proved.issue_key, proved.repository, proved.pull_request, proved.base_ref, proved.head_sha, proved.base_sha)
 	                   and ` + taskPullJoinedScopes("approved") + `))),
 	       w.github_readiness, w.github_readiness_invalidated_at, watched.repo is not null,
-	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
-	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
+	       coalesce(w.github_readiness->>'base' = tip.sha, false),
 	       coalesce(w.github_readiness#>>'{rules,ref}' =
 	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref), false),
 	       coalesce(case when w.github_readiness->>'conflict' = 'CONFLICTING' then
@@ -424,8 +423,7 @@ var taskPullEvidenceQuery = `
 		(s.pull_id is not null and h.pull_request_id is distinct from s.pull_id) as named_only
 	) observation
 	cross join lateral (select not observation.named_only and (` + store.PullRequestRepositoryProof + `) is true as own) proof
-	left join merge_window_repositories r on r.repo = lower(h.repo)
-	left join repository_default_branches b on b.repo = lower(h.repo)
+	` + store.PullRequestDefaultBranchJoins + `
 	` + store.PullRequestMergeTargetJoin + `
 	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref

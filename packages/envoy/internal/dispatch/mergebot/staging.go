@@ -171,7 +171,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	if err != nil || !ok || group.Mode != mode {
+	if err != nil || !ok || group.Mode != mode || group.BaseSHA == "" {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)

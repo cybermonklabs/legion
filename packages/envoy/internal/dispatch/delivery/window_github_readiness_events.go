@@ -430,7 +430,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		var recorded bool
 		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
-			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
+			where repo = $1 and followed_branch = $2 and followed_commit = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
 			return err
 		}
 		if recorded {
@@ -480,7 +480,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
 				(f.github_readiness is null and w.merge_queue is not null and exists (
 					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
-					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
+					and h.head_sha = f.head_sha and h.base_ref = w.followed_branch and h.state = 'open'
 				)) as bootstrap
 		) proof
 		where f.repo = $1 and ($2 = 0 or f.number = $2)
