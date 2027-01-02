@@ -88,28 +88,29 @@ function caretAgainstFirstLine(
   }, words);
 }
 
-function caretBeforeWords(editor: Locator, name: string, words: string): Promise<boolean> {
+function textBetweenCaretAndWords(
+  editor: Locator,
+  name: string,
+  words: string
+): Promise<string | null> {
   return editor.evaluate(
     (root, { name, words }) => {
       const label = Array.from(root.querySelectorAll(".proof-collab-cursor__label")).find(
         (element) => element.textContent === name
       );
-      const bar = label?.parentElement?.getBoundingClientRect();
-      if (bar === undefined) return false;
+      const caret = label?.closest(".ProseMirror-yjs-cursor");
+      if (caret === null || caret === undefined) return null;
+      let between = "";
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
-        if (!(text.textContent ?? "").startsWith(words)) continue;
-        const range = document.createRange();
-        range.setStart(text, 0);
-        range.setEnd(text, 1);
-        const letter = range.getBoundingClientRect();
-        return (
-          Math.abs(bar.left + bar.width / 2 - letter.left) <= 2 &&
-          bar.top < letter.bottom &&
-          bar.bottom > letter.top
-        );
+        if (text.parentElement?.isContentEditable !== true) continue;
+        const content = text.textContent ?? "";
+        const followsCaret =
+          (caret.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        if (content.startsWith(words)) return followsCaret ? between : null;
+        if (followsCaret) between += content;
       }
-      return false;
+      return null;
     },
     { name, words }
   );
@@ -320,9 +321,9 @@ test("End pressed on a caret a collaborator's caret shares as the written spec's
       "bob's editor draws no caret of alice's once his caret left hers"
     ).toBeVisible();
     expect(
-      await caretBeforeWords(bobEditor, "alice", WORDS),
+      await textBetweenCaretAndWords(bobEditor, "alice", WORDS),
       "alice's caret does not stand where bob's stood before End, at the statement's start"
-    ).toBe(true);
+    ).toBe("");
   } finally {
     await bob.close();
     await alice.close();

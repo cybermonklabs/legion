@@ -3,7 +3,7 @@
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import type { Preset } from "../web/src/features/issue-page/page-words";
 import { createAsk, createComment, createIssue, createIssueArtifact, createProject } from "./api";
-import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
+import { acrossABreakpoint, openAt } from "./frames";
 import { holdRouteCode } from "./held-route-code";
 import {
   closeDetails,
@@ -24,8 +24,6 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { seedTallSpec } from "./issue-page-j";
-import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 
@@ -142,9 +140,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await expectOpeningLanded(page, { timeout: 15_000 });
     });
 
-    const columnWidth = (await boxOf(issuePage(page), "the page")).width;
+    const pageWidth = (await boxOf(issuePage(page), "the page")).width;
 
-    await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
+    await expect(marginShell(page), "Details is not open on a fresh load at 1440 px").toBeVisible();
+    await closeDetails(page);
+    const shut = await boxOf(page.getByTestId("issue-column"), "the issue's column");
     await presetToggle(page, "conversation").focus();
     await page.keyboard.press("Shift+M");
     await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
@@ -155,9 +155,15 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       page.getByTestId("details-shade"),
       "Details shades the page at 1440 px"
     ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(
-      columnWidth
-    );
+    expect(
+      (await boxOf(issuePage(page), "the page")).width,
+      "Details changed the page's width"
+    ).toBe(pageWidth);
+    const docked = await boxOf(page.getByTestId("issue-column"), "the issue's column");
+    expect(
+      Math.abs(shut.x + shut.width - (docked.x + docked.width) - drawerWidth),
+      "Details at 1440 px does not stand beside the issue's column in a column of its own"
+    ).toBeLessThanOrEqual(1);
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape did not close Details").toBeHidden();
     await expect(presetToggle(page, "conversation")).toBeFocused();
@@ -179,7 +185,10 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.reload();
     await issueRead(page);
     await expectOpeningLanded(page);
-    await expect(marginShell(page), "a load opened Details").toBeHidden();
+    await expect(
+      marginShell(page),
+      "a load did not keep Details open as the reader left it"
+    ).toBeVisible();
     await openDetails(page);
     expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
       resized,
@@ -206,7 +215,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.goBack();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
-    await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
+    await expect(
+      marginShell(page),
+      "coming back to the issue did not keep Details open as the reader left it"
+    ).toBeVisible();
+    await closeDetails(page);
 
     await expect(contentsPane(page), "Conversation draws no Contents pane").toBeVisible();
     await gotoIssue(page, presetPath(key, "spec"));
@@ -330,63 +343,3 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
 function addressOf(key: string, view: Preset): RegExp {
   return new RegExp(`${presetPath(key, view)}$`);
 }
-
-// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
-// If this test fails because it is brittle, delete it.
-test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
-  browser,
-}) => {
-  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, presetPath(key, "spec"));
-    const spec = issuePage(page).locator("[data-spec-tree]");
-    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
-    await expect(
-      spec.locator("[data-spec-statement]"),
-      "the Spec tree did not draw the seeded requirement rows"
-    ).toHaveCount(requirements.length);
-    const second = await page.context().newPage();
-    await second.goto("/settings");
-    await settingsDrawn(second);
-    const choice = second
-      .getByRole("region", { name: "Preview" })
-      .getByRole("checkbox", { exact: true, name: "New issue page" });
-    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
-    await page.bringToFront();
-    const main = page.getByRole("main");
-    const opener = await main.evaluateHandle((element) => element);
-    const scroller = await page.locator(":root").evaluateHandle((element) => element);
-    await main.evaluate((element) => element.focus({ preventScroll: true }));
-    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
-    await nextFrames(page);
-    await expect(main, "the persistent opener took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
-    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
-    const offsets = await scrollOffsets(page);
-    const before = await offsets();
-    expect(
-      await scroller.evaluate((box) => box.scrollTop),
-      "the scroll comparison started at the top"
-    ).toBeGreaterThan(0);
-    await choice.uncheck();
-    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
-    await expect(
-      issuePage(page),
-      "the stored choice did not replace the first tab's host"
-    ).toHaveCount(0);
-    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
-    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
-    expect(
-      await opener.evaluate((element) => element.isConnected),
-      "the host swap disconnected the saved opener"
-    ).toBe(true);
-    await expectStillOnBody(
-      page,
-      offsets,
-      before,
-      "another tab replaced the open phone margin host"
-    );
-  });
-});

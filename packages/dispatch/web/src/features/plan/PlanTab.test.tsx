@@ -93,6 +93,7 @@ const blocks: ArtifactBlock[] = [
 
 interface TabOptions {
   readonly issue?: IssueDetails;
+  readonly settled?: boolean;
   readonly tree?: readonly (PlanTreePage | Promise<PlanTreePage>)[];
 }
 
@@ -103,7 +104,7 @@ function renderTab(
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
   path = "/",
   navigation = false,
-  { issue, tree = [] }: TabOptions = {}
+  { issue, settled = true, tree = [] }: TabOptions = {}
 ) {
   const original = api.get.bind(api);
   let page = 0;
@@ -129,14 +130,20 @@ function renderTab(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   if (issue !== undefined) client.setQueryData(issueQuery("CORE-1").queryKey, issue);
-  const view = render(
+  const tab = (documentSettled: boolean) => (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         {navigation ? <TestNavigation /> : null}
-        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        <PlanTab
+          artifact={artifact}
+          documentHasWords
+          documentSettled={documentSettled}
+          issueKey="CORE-1"
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(tab(settled));
   restore = () => {
     view.unmount();
     get.mockRestore();
@@ -144,7 +151,14 @@ function renderTab(
     getReferences.mockRestore();
     getArtifactBlocks.mockRestore();
   };
-  return { client, get, getArtifactBlocks, getReferences, names };
+  return {
+    client,
+    get,
+    getArtifactBlocks,
+    getReferences,
+    names,
+    settle: () => view.rerender(tab(true)),
+  };
 }
 
 function TestNavigation() {
@@ -162,9 +176,27 @@ function TestNavigation() {
 }
 
 let restore: (() => void) | undefined;
+
 afterEach(() => {
   restore?.();
   restore = undefined;
+});
+
+test("the plan's tasks wait below a document that has not settled, and show read when it does", async () => {
+  const { client, getArtifactBlocks, settle } = renderTab(plan(), blocks, "/", false, {
+    settled: false,
+  });
+
+  await waitFor(() => expect(getArtifactBlocks).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("plan-loading")).toBeNull();
+  expect(screen.queryByTestId("plan-tasks")).toBeNull();
+  expect(screen.queryByText("Other task runs")).toBeNull();
+
+  act(() => settle());
+  expect(screen.queryByTestId("plan-loading")).toBeNull();
+  expect(screen.getByTestId("plan-tasks")).toBeTruthy();
+  expect(screen.getByText("Other task runs")).toBeTruthy();
 });
 
 test("a Plan pointer to a deleted document names its deletion", async () => {

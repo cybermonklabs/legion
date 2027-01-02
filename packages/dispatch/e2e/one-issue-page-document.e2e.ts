@@ -435,39 +435,49 @@ test("a table the written spec's editor holds scrolls sideways inside itself, an
   await nextFrames(page);
   const widths = () =>
     table.evaluate((drawn) => {
-      const editable = drawn.closest('[contenteditable="true"]');
-      const shown = drawn.getBoundingClientRect();
+      const scrolls = (box: Element) => /^(auto|scroll)$/.test(getComputedStyle(box).overflowX);
+      const own = drawn.closest("[data-markdown-table-scroll]") ?? drawn;
+      const editable = own.closest('[contenteditable="true"]');
+      const shown = own.getBoundingClientRect();
       const last = drawn.querySelector("tr")?.lastElementChild?.getBoundingClientRect();
       const scrolled: string[] = [];
-      for (let box = drawn.parentElement; box !== null; box = box.parentElement) {
+      const wide: string[] = [];
+      for (let box = own.parentElement; box !== null; box = box.parentElement) {
         if (box.scrollLeft !== 0) scrolled.push(`${box.tagName} by ${box.scrollLeft} px`);
+        if (scrolls(box) && box.scrollWidth > box.clientWidth) {
+          wide.push(`${box.tagName} holds ${box.scrollWidth} px in ${box.clientWidth}`);
+        }
       }
       if (window.scrollX !== 0) scrolled.push(`the window by ${window.scrollX} px`);
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth) {
+        wide.push(`the page holds ${root.scrollWidth} px in ${root.clientWidth}`);
+      }
       return {
-        editor:
-          editable === null ? null : { client: editable.clientWidth, scroll: editable.scrollWidth },
+        editor: editable !== null,
         lastShown:
           last !== undefined && last.left >= shown.left - 0.5 && last.right <= shown.right + 0.5,
         scrolled,
-        table: { client: drawn.clientWidth, scroll: drawn.scrollWidth },
+        table: { client: own.clientWidth, scroll: own.scrollWidth, scrolls: scrolls(own) },
+        wide,
       };
     });
   const before = await widths();
-  expect(before.editor, "the table stands in no editor that takes typing").not.toBeNull();
+  expect(before.editor, "the table stands in no editor that takes typing").toBe(true);
   expect(
-    before.editor?.scroll ?? Number.POSITIVE_INFINITY,
-    "the editor of a note that holds a table scrolls sideways at 390x664"
-  ).toBeLessThanOrEqual(before.editor?.client ?? 0);
+    before.wide,
+    "a box around the note's table, or the page, scrolls sideways at 390x664"
+  ).toEqual([]);
   expect(
-    before.table.scroll,
-    "the table is no wider than what it shows, so it does not scroll inside itself"
-  ).toBeGreaterThan(before.table.client);
+    before.table.scrolls && before.table.scroll > before.table.client,
+    "the table's own box is no wider than what it shows, so the table does not scroll inside it"
+  ).toBe(true);
   expect(before.lastShown, "the table shows its last column before it is scrolled").toBe(false);
   expect(before.scrolled, "a box around the table stands scrolled sideways").toEqual([]);
   await table.scrollIntoViewIfNeeded();
   const tableMiddle = () =>
     table.evaluate((drawn) => {
-      const at = drawn.getBoundingClientRect();
+      const at = (drawn.closest("[data-markdown-table-scroll]") ?? drawn).getBoundingClientRect();
       const x = at.left + at.width / 2;
       const y = at.top + at.height / 2;
       return { onTop: document.elementFromPoint(x, y)?.closest("table") === drawn, x, y };

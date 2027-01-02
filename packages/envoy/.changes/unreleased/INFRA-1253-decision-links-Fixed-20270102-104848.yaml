@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A decision's card names each node the decision shaped, not only the statements of a document: a
+  comment it shaped is a link by the comment's first line, and a deleted one reads Deleted and is
+  no link. Before, the card left out every node that was not a block of a document.
+time: 2027-01-02T10:48:48Z
+custom:
+  Issue: INFRA-1253

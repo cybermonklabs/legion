@@ -1759,18 +1759,26 @@ test("a task's name is the first sentence of its line as plain words, in its row
           'Task 3. Build the **seL4** image, e.g. for QEMU. Read "Rules for every part" first.',
       }),
       timelineTask("f", { label: "Fix v1.2 parsing! Then ship" }),
+      timelineTask("g", {
+        label: "**1\\. Stand the harness up.** The rows run on the real stack.",
+      }),
+      timelineTask("h", { label: "Read the needs back", needs: ["g"] }),
     ])
   );
   try {
     const name = (key: string) => rowOf(view, key).querySelector<HTMLElement>("[data-author-text]");
-    expect(["a", "b", "c", "d", "e", "f"].map((key) => name(key)?.textContent)).toEqual([
+    expect(["a", "b", "c", "d", "e", "f", "g"].map((key) => name(key)?.textContent)).toEqual([
       "Wire the harness up with make",
       "Read the rows",
       "Sketch the notes",
       "Send the notes",
       "Task 3. Build the seL4 image, e.g. for QEMU.",
       "Fix v1.2 parsing!",
+      "1. Stand the harness up.",
     ]);
+    expect(rowOf(view, "h").querySelector("[data-timeline-waits]")?.textContent).toBe(
+      TIMELINE_WORDS.waits_for("1. Stand the harness up.", 0)
+    );
     expect(name("e")?.title).toBe(
       'Task 3. Build the seL4 image, e.g. for QEMU. Read "Rules for every part" first.'
     );

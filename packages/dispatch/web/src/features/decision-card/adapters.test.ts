@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { DecisionEntry } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { fromEntry } from "./adapters";
+import { cardPaths, fromEntry } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
 
 function model(fields: Partial<DecisionEntry> = {}): DecisionEntry {
@@ -125,5 +125,61 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
       stale: true,
       text: "Notices are stored.",
     },
+  ]);
+});
+
+test("a tie to a comment keeps the comment's address and words, a deleted one is marked deleted, and each leads to its comment", () => {
+  const tie = {
+    changed_since_tie: false,
+    created_at: "2026-11-01T00:00:00Z",
+    created_version: 1,
+    from_block: "store-why",
+    stale: false,
+  };
+  const shown = fromEntry(
+    model({
+      shaped: [
+        {
+          ...tie,
+          to: graphNode({
+            id: "c1",
+            kind: "comment",
+            ref: `dispatch://${KEY}/comment/c1`,
+            text: "The ledger replays once.\nAt 03:00.",
+          }),
+        },
+        {
+          ...tie,
+          to: graphNode({
+            deleted_at: "2026-11-02T00:00:00Z",
+            id: "c2",
+            kind: "comment",
+            ref: `dispatch://${KEY}/comment/c2`,
+            state: "gone",
+          }),
+        },
+      ],
+    })
+  );
+  expect(shown.links).toEqual([
+    {
+      changed_since_tie: false,
+      created_at: "2026-11-01T00:00:00Z",
+      ref: `dispatch://${KEY}/comment/c1`,
+      stale: false,
+      text: "The ledger replays once.\nAt 03:00.",
+    },
+    {
+      changed_since_tie: false,
+      created_at: "2026-11-01T00:00:00Z",
+      deleted: true,
+      ref: `dispatch://${KEY}/comment/c2`,
+      stale: false,
+    },
+  ]);
+  const paths = cardPaths(KEY, undefined);
+  expect(shown.links.map((link) => paths.statement(link))).toEqual([
+    `/issues/${KEY}/comments/c1`,
+    `/issues/${KEY}/comments/c2`,
   ]);
 });

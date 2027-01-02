@@ -1,0 +1,10 @@
+component: dispatch
+kind: Fixed
+body: |-
+  The Plan tab's chart names a task whose words start with its number, such as "1. Stand the
+  harness up.", by its first sentence with the number, in its row and in the needs of the tasks that
+  wait for it. Before, the chart named such a task "1." and a need of it "1", while the Tasks view
+  named it by its words.
+time: 2027-01-02T10:46:32Z
+custom:
+  Issue: INFRA-1253

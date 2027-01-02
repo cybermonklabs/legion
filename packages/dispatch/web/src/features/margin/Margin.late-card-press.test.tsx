@@ -12,12 +12,8 @@ import type { Comment } from "../../api/types";
 import { DetailsControl } from "../issue-page/DetailsControl";
 import { holdUnseenWindow } from "../issue-page/details-drawer-fixture";
 import { useDrawerPage } from "../issue-page/drawer-page";
-import {
-  type MarginFill,
-  MarginSlotProvider,
-  useFillMarginSlot,
-  useMarginDrawerState,
-} from "../issue-page/margin-slot";
+import { useMarginDrawerState } from "../issue-page/margin-drawer-state";
+import { type MarginFill, MarginSlotProvider, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Margin } from "./Margin";
 import { MarginProvider } from "./margin-context";

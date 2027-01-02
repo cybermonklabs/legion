@@ -3,6 +3,7 @@ import { Property } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 import { pageSegmentBg, pageSegmentProgressBg } from "../../../theme/classes";
 import { pageInkText, pageSegmentDoneBg } from "../../../theme/shell-classes";
+import { NoValue } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 import { rowMarks } from "./group-parts";
@@ -36,6 +37,18 @@ export function childrenCounts(childIssues: readonly IssueChild[]): ChildrenCoun
   };
 }
 
+function segmentsOf(done: number, moving: number, total: number): { key: string; tone: string }[] {
+  const doneCount = Math.max(0, Math.min(done, total));
+  const movingCount = Math.max(0, Math.min(done + moving, total) - doneCount);
+  return [
+    { count: doneCount, state: "done", tone: pageSegmentDoneBg },
+    { count: movingCount, state: "moving", tone: pageSegmentProgressBg },
+    { count: total - doneCount - movingCount, state: "open", tone: pageSegmentBg },
+  ].flatMap(({ count, state, tone }) =>
+    Array.from({ length: Math.max(0, count) }, (_, place) => ({ key: `${state}-${place}`, tone }))
+  );
+}
+
 export function Segments({
   className = "w-12",
   done,
@@ -61,17 +74,8 @@ export function Segments({
           />
         </span>
       ) : (
-        Array.from({ length: total }, (_, index) => index + 1).map((place) => (
-          <span
-            className={`block h-2 flex-1 rounded-full ${
-              place <= done
-                ? pageSegmentDoneBg
-                : place <= done + moving
-                  ? pageSegmentProgressBg
-                  : pageSegmentBg
-            }`}
-            key={place}
-          />
+        segmentsOf(done, moving, total).map(({ key, tone }) => (
+          <span className={`block h-2 flex-1 rounded-full ${tone}`} key={key} />
         ))
       )}
     </span>
@@ -109,42 +113,49 @@ function Count({
 }
 
 export function ChildrenRows({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
-  if (childIssues.length === 0) return null;
   const { done, moving, subtree, total } = childrenCounts(childIssues);
   return (
     <>
       <Property label={CONTROL_LABELS.children} marks={rowMarks(CONTROL_LABELS.children)}>
-        <Count
-          done={done}
-          name={[
-            done,
-            CONTROL_LABELS.count_of,
-            total,
-            CONTROL_LABELS.children.toLowerCase(),
-            CONTROL_LABELS.count_done,
-          ].join(" ")}
-          testId="issue-progress-children"
-          total={total}
-        >
-          <Segments done={done} moving={moving} total={total} />
-        </Count>
+        {childIssues.length === 0 ? (
+          <NoValue />
+        ) : (
+          <Count
+            done={done}
+            name={[
+              done,
+              CONTROL_LABELS.count_of,
+              total,
+              CONTROL_LABELS.children.toLowerCase(),
+              CONTROL_LABELS.count_done,
+            ].join(" ")}
+            testId="issue-progress-children"
+            total={total}
+          >
+            <Segments done={done} moving={moving} total={total} />
+          </Count>
+        )}
       </Property>
       <Property label={CONTROL_LABELS.whole_tree} marks={rowMarks(CONTROL_LABELS.whole_tree)}>
-        <Count
-          done={subtree.done}
-          name={[
-            subtree.done,
-            CONTROL_LABELS.count_of,
-            subtree.total,
-            CONTROL_LABELS.count_of,
-            CONTROL_LABELS.whole_tree.toLowerCase(),
-            CONTROL_LABELS.count_done,
-          ].join(" ")}
-          testId="issue-progress-subtree"
-          total={subtree.total}
-        >
-          <Segments done={subtree.done} moving={0} total={Math.max(subtree.total, 1)} />
-        </Count>
+        {childIssues.length === 0 ? (
+          <NoValue />
+        ) : (
+          <Count
+            done={subtree.done}
+            name={[
+              subtree.done,
+              CONTROL_LABELS.count_of,
+              subtree.total,
+              CONTROL_LABELS.count_of,
+              CONTROL_LABELS.whole_tree.toLowerCase(),
+              CONTROL_LABELS.count_done,
+            ].join(" ")}
+            testId="issue-progress-subtree"
+            total={subtree.total}
+          >
+            <Segments done={subtree.done} moving={0} total={Math.max(subtree.total, 1)} />
+          </Count>
+        )}
       </Property>
     </>
   );

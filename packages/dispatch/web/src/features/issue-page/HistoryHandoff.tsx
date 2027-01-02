@@ -18,10 +18,11 @@ import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageMarkBg } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { DetailsErrorLine } from "./details-error";
+import { NoValue } from "./details-leaves";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
@@ -260,14 +261,6 @@ const TopLevelData = memo(function TopLevelData({ value }: { value: object }): R
     </div>
   );
 });
-
-export function NoValue(): ReactNode {
-  return (
-    <span className={pageQuietText} {...pageChrome}>
-      {CONTROL_LABELS.none}
-    </span>
-  );
-}
 
 function HandoffData({ level, value }: { level: number; value: unknown }): ReactNode {
   if (value !== null && typeof value === "object" && Object.keys(value).length === 0) {
