@@ -9,10 +9,8 @@ import type { ReactNode } from "react";
 import { Timestamp } from "../../components/list/age";
 import { secondaryButtonBorder, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName, type AgentPart, Avatar } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
-import type { DispatchReferenceRoute } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { resendable } from "./delivery";
@@ -60,7 +58,6 @@ export function ReplyTurn({
   at,
   author,
   children,
-  copyRoute,
   current = false,
   deleted,
   delivery,
@@ -74,7 +71,6 @@ export function ReplyTurn({
   at: string;
   author: Actor;
   children: ReactNode;
-  copyRoute?: DispatchReferenceRoute;
   current?: boolean;
   deleted?: PostDeletion | null;
   delivery?: ReplyDelivery;
@@ -137,7 +133,7 @@ export function ReplyTurn({
             <DeliveryStatus
               answeredBy={delivery.answeredBy}
               deliveries={delivery.attempts}
-              retryRow={retry !== undefined}
+              retryable={retry !== undefined}
               targetName={delivery.targetName}
             />
             {retry === undefined ? null : (
@@ -153,7 +149,6 @@ export function ReplyTurn({
         )}
       </div>
       <TurnActions>
-        {copyRoute === undefined ? null : <CopyRefButton route={copyRoute} />}
         {onReply === undefined || (deleted ?? null) !== null ? null : (
           <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}

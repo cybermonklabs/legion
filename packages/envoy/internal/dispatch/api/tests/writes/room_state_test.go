@@ -446,7 +446,10 @@ func eachCause(t *testing.T, row func(t *testing.T, arm func(*testing.T, *store.
 		{"another of its writes fails", setAbortOtherWrites},
 	}
 	for _, cause := range causes {
-		t.Run(cause.name, func(t *testing.T) { row(t, cause.arm) })
+		t.Run(cause.name, func(t *testing.T) {
+			t.Parallel()
+			row(t, cause.arm)
+		})
 	}
 }
 
@@ -562,7 +565,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if before := readRoomState(t, database, art.ID); before.exists {
 			t.Fatalf("row before api edit = %+v, want none", before)
 		}
-		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Beta.\n"}},
 		}, "alice")
 		if resp.Code != http.StatusOK {
@@ -810,7 +813,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 		issue := apitest.CreateArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "compaction.md", "Line one.\n")
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Line two.\n"}},
 		}, "alice")
 		if edited.Code != http.StatusOK {
@@ -882,6 +885,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	ctx := testwait.Context(t)
 
 	t.Run("browser batch", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{DocumentSocket: true})
 			installRollbackTriggers(t, database)
@@ -917,6 +921,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("parked append", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -936,6 +941,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("append outside a ledger", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -962,6 +968,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("api edit", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -973,7 +980,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 			countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 			arm(t, database, art.ID)
-			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Rolled back.\n"}},
 			}, "alice")
 			if resp.Code == http.StatusOK {
@@ -984,6 +991,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("rebuild route", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1005,6 +1013,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("prune tx 1", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1030,6 +1039,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("prune tx 2", func(t *testing.T) {
+		t.Parallel()
 		handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 		installRollbackTriggers(t, database)
 		issue := apitest.CreateArtifactIssue(t, handler)
@@ -1064,6 +1074,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("history delete", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)
@@ -1083,6 +1094,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 	})
 
 	t.Run("removal", func(t *testing.T) {
+		t.Parallel()
 		eachCause(t, func(t *testing.T, arm func(*testing.T, *store.Store, string)) {
 			handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 			installRollbackTriggers(t, database)

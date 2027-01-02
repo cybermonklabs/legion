@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When `dispatch comment --reply-to` or `dispatch message --in-reply-to` cannot tell whether Dispatch
+  stored the answer, such as after a 503 on each try, its error also names the read that shows the
+  conversation, with the id of the post it answers. Before, it only said to read the write back.
+time: 2026-12-29T05:30:00Z
+custom:
+  Issue: INFRA-9373

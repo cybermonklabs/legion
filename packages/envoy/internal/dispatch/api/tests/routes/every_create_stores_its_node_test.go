@@ -91,7 +91,7 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 type everyKindFixture struct {
 	issue, project, document, documentSlug string
 	ask, comment, suggestion, message      string
-	unloadable                             string
+	directPost, unloadable                 string
 }
 
 const acceptedAskBlock = "every-create-accepted"
@@ -128,6 +128,14 @@ func seedEveryKind(t *testing.T, rig *locksteps.StoreWriterRig) everyKindFixture
 	}
 	fixture.message = apitest.DecodeBody[model.Message](t, direct).ID
 	rig.SettleIntents(t, fixture.message)
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
+		"body": "Which build is this?", "delivery": "btw",
+	}, "alice")
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("send the direct post: status=%d body=%s", posted.Code, posted.Body.String())
+	}
+	fixture.directPost = apitest.DecodeBody[model.Comment](t, posted).ID
+	rig.SettleIntents(t, fixture.directPost)
 	documents, ok := testserver.DocumentServiceOf(api.ServerDepsForTest(rig.Direct).Docs)
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Direct).Docs)
@@ -182,6 +190,8 @@ func (f everyKindFixture) Path(pattern string) string {
 				return f.ask
 			case strings.HasSuffix(before, "/comments/") && strings.HasSuffix(pattern, "/accept"):
 				return f.suggestion
+			case strings.HasSuffix(before, "/comments/") && strings.HasSuffix(pattern, "/direct-replies"):
+				return f.directPost
 			case strings.HasSuffix(before, "/comments/"):
 				return f.comment
 			case strings.HasSuffix(before, "/messages/"):
@@ -282,6 +292,8 @@ var v1PostCalls = map[string]postCall{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it ships."}},
 	"POST /api/v1/messages/{id}/reply": {succeeds: true, session: true, body: map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "All green."}},
+	"POST /api/v1/comments/{id}/direct-replies": {succeeds: true, session: true, body: map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "The newest."}},
 	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
 	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
 
