@@ -793,7 +793,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	}
 	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
-		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock), Recheck: s.recheckHold}
+		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock), Again: s.recheckHold}}
 	var release requests.Release
 	var err error
 	var held heldAgain
