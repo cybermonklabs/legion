@@ -98,7 +98,7 @@ func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) 
 					where original.repo = $1 and renamed.repo = $2 and original.number = $3 and renamed.number = $3`,
 					apitest.SettlementRepo, repository, apitest.SettlementPull)
 			}
-			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
+			apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", ownCheckAfterMerge)
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot

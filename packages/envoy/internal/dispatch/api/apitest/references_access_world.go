@@ -663,7 +663,7 @@ func (s *referencesAccessSeeder) id(label string) string {
 func (s *referencesAccessSeeder) project(label, key string) {
 	s.t.Helper()
 	s.write(label, false, func() {
-		s.send("create "+label, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": label}, http.StatusCreated)
+		s.send("create "+label, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": label}, http.StatusCreated)
 	})
 }
 

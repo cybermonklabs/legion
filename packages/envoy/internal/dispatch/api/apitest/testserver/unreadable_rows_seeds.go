@@ -31,7 +31,7 @@ type UnreadableRowSeeds struct {
 func (s *UnreadableRowSeeds) Place(project string) apitest.UnreadableRowPlace {
 	threads := s.Rig.Issue(s.T, project, "Rows a caller who may not read them writes to in "+project,
 		map[string]any{"spec": "# Spec\n\nAlpha bravo charlie delta echo foxtrot golf hotel.\n"})
-	apitest.UploadDocument(s.T, s.Rig.Handler, "/api/v1/issues/"+threads, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(s.T, s.Rig.Handler, apitest.IssueOwner(threads), "verification.md", apitest.TwoChecks)
 	child := s.Rig.Issue(s.T, apitest.BrokerTestProject, "Records on the check of "+threads, map[string]any{"parent": threads})
 	return apitest.UnreadableRowPlace{Project: project, Threads: threads, Child: child}
 }

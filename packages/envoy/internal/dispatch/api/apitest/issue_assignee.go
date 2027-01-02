@@ -17,7 +17,7 @@ type AssigneeIssue struct {
 
 func CreateAssigneeProject(t *testing.T, handler http.Handler) {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

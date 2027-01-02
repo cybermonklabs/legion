@@ -427,7 +427,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		"# Spec\n\nThe kept questions.\n\n"+apitest.QuestionBlockText("kq1", "Keep this question to its author?")+"\n"+
 			apitest.QuestionBlockText("kq2", "Keep this answer to its author?"))
 	spec, specKey := scopedIssueSpec(t, rig.Database, key)
-	second := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "open-notes.md",
+	second := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(key), "open-notes.md",
 		"# Notes\n\nThe open notes.\n\n"+apitest.QuestionBlockText("kn1", "Which open notes?")).Artifact.ID
 	for name, document := range map[string]string{"kq1": spec, "kq2": spec, "kn1": second} {
 		f.Add(name, "ask", scopedBlockAsk(t, rig.Handler, document, name))
@@ -466,7 +466,7 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 		"# Spec\n\n:::requirement{#kr1}\n"+kept+"\n:::\n")
 	spec, specKey := scopedIssueSpec(t, rig.Database, key)
 	block := specKey + "#kr1"
-	open := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "open-decisions.md",
+	open := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(key), "open-decisions.md",
 		":::decision{#kd1 shaped=\"dispatch://"+key+"/spec#b-kr1\"}\nThe open decision.\n:::\n").Artifact.ID
 	testserver.AwaitSettled(t, rig.Database, spec, open)
 	apitest.SetScopedNodeVisibility(t, rig.Database, refs.BlockNodeKind, block, apitest.PrivateNodeAuthor(), graphstore.VisibilityAuthor)
@@ -567,7 +567,7 @@ func requireReservedSpecThreads(t *testing.T, rig *testserver.LiveSocketRig, f *
 func requireReservedDocumentAnswers(t *testing.T, rig *testserver.LiveSocketRig, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
 	key := testserver.CreateProjectIssue(t, rig.Handler, scopedReadProject, "Answers on a document its author keeps", "# Spec\n\nThe open plan.\n")
-	kept := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "kept-answers.md",
+	kept := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(key), "kept-answers.md",
 		"# Kept answers\n\nThe kept passage.\n\n"+apitest.QuestionBlockText("hk1", "Which kept choice?")).Artifact
 	scopedBlockAsk(t, rig.Handler, kept.ID, "hk1")
 	ask := func(name, question string) {
@@ -697,7 +697,7 @@ func requireSecondDocumentAskThreads(t *testing.T, rig *testserver.LiveSocketRig
 	t.Helper()
 	key := testserver.CreateProjectIssue(t, rig.Handler, scopedReadProject, "Ask threads on a second document", "# Spec\n\nThe open plan.\n")
 	spec, _ := scopedIssueSpec(t, rig.Database, key)
-	second := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+key, "thread-notes.md",
+	second := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(key), "thread-notes.md",
 		"# Thread notes\n\nThe thread passage.\n\n"+apitest.QuestionBlockText("nt1", "Which thread choice?")).Artifact
 	scopedBlockAsk(t, rig.Handler, second.ID, "nt1")
 	reply := func(login, ask, body string) string {

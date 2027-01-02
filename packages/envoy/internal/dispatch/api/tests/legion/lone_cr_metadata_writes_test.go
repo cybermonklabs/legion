@@ -89,12 +89,12 @@ func TestMetadataWritesStoreLineFeeds(t *testing.T) {
 			order by number desc limit 1`, artifactID)
 	}
 	namedVersion := func(t *testing.T, prefix string) {
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue(t), "named.md", "# Named\n").Artifact
+		document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue(t)), "named.md", "# Named\n").Artifact
 		request(t, http.MethodPost, prefix+"/artifacts/"+document.ID+"/versions", map[string]any{"summary": sent}, http.StatusCreated, "name the version")
 		requireLineFeeds(t, "the named version's summary", latestSummary(t, document.ID), sent)
 	}
 	editSummary := func(t *testing.T, prefix string) {
-		document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue(t), "edited.md", "# Edited\n\nOne paragraph.\n").Artifact
+		document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue(t)), "edited.md", "# Edited\n\nOne paragraph.\n").Artifact
 		request(t, http.MethodPost, prefix+"/artifacts/"+document.ID+"/edits", map[string]any{
 			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Another paragraph."}}, "summary": sent,
 		}, http.StatusOK, "edit the document")

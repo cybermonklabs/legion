@@ -338,7 +338,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PRP", "Proposed requirements", threeRequirements)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "The plan holds no task yet.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "The plan holds no task yet.\n")
 	spec := "dispatch://" + issue.Key + "/spec"
 	r1, r2, r3 := refs.BlockRef(spec, "r1"), refs.BlockRef(spec, "r2"), refs.BlockRef(spec, "r3")
 
@@ -428,8 +428,8 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 		}
 	}
 
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CheckServing("k2", r2))
-	planned := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", apitest.PlanTaskServing("t2", r2))
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CheckServing("k2", r2))
+	planned := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", apitest.PlanTaskServing("t2", r2))
 	check := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k2")
 	task := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+planned.Artifact.Slug, "t2")
 	requireServed := func(when string, served int, gaps []string) {

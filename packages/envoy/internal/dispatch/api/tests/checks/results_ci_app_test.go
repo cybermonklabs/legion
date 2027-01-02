@@ -173,7 +173,7 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	t.Parallel()
 	handler, database, rig, _ := testserver.ResultsGitHubCI(t)
 	issue := testserver.IssueInRepository(t, handler, "RESAM", "acme/widgets", "The map's App")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
 		apitest.CiCheckBlock("q1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="CodeQL"`))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	const ciAppID, ciAppSlug = 4242, "acme-ci"

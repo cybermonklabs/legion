@@ -15,14 +15,14 @@ func TestADocumentIDIsFoundByItsOwnerAndSlug(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	first := apitest.CreateArtifactIssue(t, handler)
 	second := apitest.TitleIssue(t, handler, "Another issue with notes")
-	upload := func(owner, name string) string {
+	upload := func(owner apitest.DocumentOwner, name string) string {
 		t.Helper()
-		return apitest.UploadDocument(t, handler, owner, name, "# "+owner+"\n").Artifact.ID
+		return apitest.UploadDocument(t, handler, owner, name, "# "+owner.String()+"\n").Artifact.ID
 	}
 	want := map[string]string{
-		"the first issue's notes":  upload("/api/v1/issues/"+first.Key, "notes.md"),
-		"the second issue's notes": upload("/api/v1/issues/"+second.Key, "notes.md"),
-		"the project's notes":      upload("/api/v1/projects/TEST", "notes.md"),
+		"the first issue's notes":  upload(apitest.IssueOwner(first.Key), "notes.md"),
+		"the second issue's notes": upload(apitest.IssueOwner(second.Key), "notes.md"),
+		"the project's notes":      upload(apitest.ProjectOwner("TEST"), "notes.md"),
 	}
 	removed := apitest.EmptyDocument(t, handler, first.Key, "Removed plan")
 	apitest.MarkDeleted(t, database, removed.ID, 1)

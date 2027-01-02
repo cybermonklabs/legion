@@ -220,7 +220,7 @@ func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
 	verification := apitest.CiCheckBlock("producer", control+` branches="test/exact-boot"`) + "\n\n" +
 		apitest.CiCheckBlock("consumer", control+` branches="boot-reader"`) + "\n\n" +
 		apitest.CiCheckBlock("wrong", control+` branches="boot-reader"`)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 	for _, head := range []delivery.PullRequestHead{
 		{Repo: producer, Number: 70, HeadRef: "test/exact-boot", HeadSHA: apitest.EachHeadH1, URL: "https://github.com/acme/widgets/pull/70"},
 		{Repo: consumer, Number: 9, HeadRef: "boot-reader", HeadSHA: eachHeadH2, URL: "https://github.com/acme/infra/pull/9"},
@@ -255,7 +255,7 @@ func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
 	handler, database := testserver.ResultsGitHubAnswering(t, map[string]bool{one: true, two: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "SCOPE", one, "A part in one repository")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("part", `ci_repo="`+one+`" branches="`+partRef+`" run="Read the matching head."`)+"\n"+
 			apitest.CiCheckBlock("foreign", `ci_repo="`+two+`" branches="`+partRef+`"`)+"\n"+
 			apitest.CiCheckBlock("other", `ci_repo="`+one+`" branches="`+wholeIssueRef+`"`))
@@ -353,7 +353,7 @@ func TestACheckThatNamesNoBranchSkipsOnlyPullRequestsOnBranchesNamedInItsScope(t
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			issue := testserver.IssueInRepository(t, handler, "SCOPE", apitest.CiJobRepository, "A named branch applies within its repository")
 			rig := apitest.HeadRuleRig{Handler: handler, Database: database, Issue: issue.Key}
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("part", `ci_repo="`+tc.scope+`" branches="`+tc.branch+`"`)+"\n"+
 					apitest.CiCheckBlock("foreign-whole", `ci_repo="`+two+`"`)+"\n"+
 					apitest.CiCheckBlock("all", ""))
@@ -408,7 +408,7 @@ func TestACheckNamingItsCIRepositorySkipsOnlyAPullRequestOnANamedBranchThere(t *
 	text := apitest.CiCheckBlock("r", apitest.CiCheckKept+` ci_repo="`+one+`"`) + "\n" +
 		apitest.CiCheckBlock("ordinary", `ci_repo="`+one+`" run="Read the heads of this repository."`) + "\n" +
 		apitest.CiCheckBlock("y", `branches="`+part+`"`)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", text)
 	store := func(head delivery.PullRequestHead, mergedAt *time.Time) {
 		t.Helper()
 		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
@@ -459,7 +459,7 @@ func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 	x, c := "legion/"+issue.Key+"-x", "legion/"+issue.Key+"-c"
 	text := apitest.CiCheckBlock("q", `branches="Acme/TWO:`+x+`"`) + "\n" +
 		apitest.CiCheckBlock("c", `branches="`+c+`"`) + "\n" + apitest.CiCheckBlock("whole", "")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", text)
 
 	heads := []delivery.PullRequestHead{
 		{Repo: one, Number: 1, HeadRef: x, HeadSHA: apitest.EachHeadH1},
@@ -570,7 +570,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, "ACME", apitest.CiJobRepository, "CI checks a part and the work as a whole")
 	rig := apitest.HeadRuleRig{Handler: handler, Database: database, Issue: issue.Key}
 	text := apitest.CiCheckBlock("part", apitest.CiCheckKept+` branches="`+apitest.CiJobRepository+":"+partRef+`"`) + "\n" + apitest.CiCheckBlock("whole", apitest.CiCheckKept)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", text)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
 	github.Deliver(t, apitest.CiJobRepository, ciJobCommit, apitest.CompletedRun(51, apitest.CiCheckRun, "success"))

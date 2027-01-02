@@ -138,7 +138,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 
 	citationBody := fmt.Sprintf("# Citing\n\nSee dispatch://%s/artifact/deep-doc, dispatch://%s/artifact/sparse-doc, and dispatch://%s/artifact/no-row-doc.\n",
 		issue.Key, issue.Key, issue.Key)
-	citingDoc := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citing.md", citationBody).Artifact.ID
+	citingDoc := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "citing.md", citationBody).Artifact.ID
 	apitest.CreateReferenceAPIComment(t, handler, citingIssue.Key, citationBody)
 
 	if _, err := database.Pool.Exec(ctx, `

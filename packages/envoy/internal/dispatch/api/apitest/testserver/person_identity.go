@@ -73,7 +73,7 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 
 func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
 	t.Helper()
-	if created := r.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := r.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())

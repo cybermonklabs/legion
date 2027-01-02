@@ -182,7 +182,7 @@ func markRows() []markRow {
 			name: "a check block of a document that is no Verification document marks none", issues: 1,
 			seed: func(t *testing.T, r *testserver.MarksRig) { r.UploadVerification(t, apitest.MarksVerification) },
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				notes := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/ACME-1", "notes.md",
+				notes := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner("ACME-1"), "notes.md",
 					":::check{#n1 surface=\"cli\" run=\"go test ./...\"}\nA check in a document of notes.\n:::\n").Artifact.ID
 				testserver.AwaitSettledDocuments(t, r.Database)
 				if blocks := r.CheckBlocks(t, notes); blocks != 1 {

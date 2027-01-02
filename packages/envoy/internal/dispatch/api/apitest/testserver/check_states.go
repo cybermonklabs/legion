@@ -112,7 +112,7 @@ func openCheckStatesCIProject(t *testing.T) *store.Store {
 
 func createCheckStatesProject(t *testing.T, handler http.Handler) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": apitest.CiJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.CiJobProject, response.Code, response.Body.String())
 	}
@@ -159,7 +159,7 @@ func (r *CheckStatesRig) FileIssue(t *testing.T, title string) string {
 
 func (r *CheckStatesRig) Upload(t *testing.T, issue, text string) string {
 	t.Helper()
-	id := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", text).Artifact.ID
+	id := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(issue), "verification.md", text).Artifact.ID
 	AwaitSettledDocuments(t, r.Database)
 	return id
 }

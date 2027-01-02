@@ -65,7 +65,7 @@ func TestAMergedThroughDeliveryIsHeldWhileItsDefaultBranchRowIsMissing(t *testin
 	}
 	apitest.SeedExec(t, f.Database, "forget the default branch read at repository setup",
 		`delete from repository_default_branches where repo = $1`, apitest.SettlementRepo)
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", ownCheckAfterMerge)
 
 	stored := func() *workflowstore.TaskWorkflow {
 		t.Helper()

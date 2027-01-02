@@ -43,7 +43,7 @@ func newHeldRig(t *testing.T, project string, heard bool) heldRig {
 		heardPullRequestEvent(t, database)
 	}
 	rig.issue = testserver.IssueInRepository(t, handler, project, "acme/widgets", "Held answers")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+rig.issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(rig.issue.Key), "verification.md", apitest.TwoChecks)
 	rig.recorded = apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, rig.issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 	testserver.ForgetCommitPullReads(t, served)
 	return rig

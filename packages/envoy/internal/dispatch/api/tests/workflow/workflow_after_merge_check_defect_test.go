@@ -89,7 +89,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			if !apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Delivered {
 				t.Fatalf("UNKNOWN: setup wants the work delivered by its protected merge: %+v", f.Workflow(t).Attempts)
 			}
-			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+			apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md",
 				":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
 
 			const hidden = "HIDDEN"

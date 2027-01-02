@@ -14,7 +14,7 @@ func TestABodyNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESB", "Body bounds", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 
 	for _, count := range []string{"failed", "skipped", "excluded"} {
 		fields := map[string]any{count: 2147483648}

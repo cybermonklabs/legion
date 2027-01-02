@@ -23,7 +23,7 @@ func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.Pr
 
 func SeedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant func(word, what, where string) string) apitest.ProjectFixture {
 	t.Helper()
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name + plant("planted39name", "the name of the project", "projects")})
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": name + plant("planted39name", "the name of the project", "projects")})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
@@ -89,7 +89,7 @@ func SeedCheckResult(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectF
 func SeedCheckResultWith(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectFixture, plant func(word, what, where string) string) apitest.ProjectFixture {
 	t.Helper()
 	const text = "The server records a result against a check."
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.Issue, "verification.md",
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(fixture.Issue), "verification.md",
 		strings.Replace(apitest.TwoChecks, text, text+plant("planted30check", "the text of a check", "HIDDEN's first issue, verification.md"), 1))
 	fields := map[string]any{}
 	if observed := plant("planted31observed", "what a check's result observed", "HIDDEN's first issue, the result of k1"); observed != "" {

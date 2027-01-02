@@ -30,7 +30,7 @@ func TestCitedTaskApprovalAdvancesReadiness(t *testing.T) {
 			":::requirement{#scope}\nRead the archive title.\n:::\n")
 		testserver.AwaitSettled(t, rig.Database, doc.ID)
 		apitest.ApproveVersion(t, rig.Handler, doc.ID, "alice", 1)
-		draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, name,
+		draft := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), name,
 			":::requirement{#scope}\nRead the archive title and its timestamp.\n:::\n")
 		if draft.Artifact.ID != doc.ID || draft.Version.Number != 2 {
 			t.Fatalf("named scope must have a separate unapproved v2: %+v", draft)

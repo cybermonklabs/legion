@@ -221,10 +221,10 @@ func TestAKeyInsideCodeIsIndexedByNoConsumer(t *testing.T) {
 
 	// The case the browser row reads: a note whose fenced block holds the address of a block of
 	// another document, which that block's backlink names as a block of the note.
-	target := apitest.UploadDocument(t, handler, "/api/v1/issues/"+citing.Key, "plan.md",
+	target := apitest.UploadDocument(t, handler, apitest.IssueOwner(citing.Key), "plan.md",
 		"# Plan\n\n:::requirement{#t-draw}\nDraw the shape.\n:::\n")
 	blockAddress := "dispatch://" + citing.Key + "/artifact/" + target.Artifact.Slug + "#b-t-draw"
-	note := apitest.UploadDocument(t, handler, "/api/v1/issues/"+citing.Key, "notes.md",
+	note := apitest.UploadDocument(t, handler, apitest.IssueOwner(citing.Key), "notes.md",
 		"The note.\n\n```\nopen "+blockAddress+"\n```\n")
 	noteRef := "dispatch://" + citing.Key + "/artifact/" + note.Artifact.Slug
 	testwait.Until(t, "the backlink of the block "+blockAddress+" the note's fenced block names", func() (string, bool) {

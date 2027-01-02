@@ -28,7 +28,7 @@ func TestAnAnswerNamesTheDocumentsWhoseIndexIsOwed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Owed", apitest.TwoRequirements)
-	owner, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/spec"
+	owner, spec := apitest.IssueOwner(issue.Key), "dispatch://"+issue.Key+"/spec"
 	upload := func(name, text string) string {
 		t.Helper()
 		return apitest.UploadDocument(t, handler, owner, name, text).Artifact.ID
@@ -109,7 +109,7 @@ func TestAHiddenOwedDocumentIsCountedAndNotNamed(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Hidden", apitest.TwoRequirements)
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "secret-name.md",
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "secret-name.md",
 		apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+paragraphsOverTheBound())
 	read := func(path, who string) string {
 		t.Helper()
@@ -158,7 +158,7 @@ func TestTheSpecOfANewIssueIsIndexedWholeWithManyLinks(t *testing.T) {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", text)
 
 	path := "/api/v2/issues/" + issue.Key + "/tree"
 	answer := apitest.DecodeBody[displaymodel.IssueTreeRead](t,
@@ -177,8 +177,8 @@ func TestTheDecisionsNameTheDocumentsWhoseQuestionsTheyCanLack(t *testing.T) {
 	testserver.AgentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
 		"op": "insert", "after": "end", "markdown": ":::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich of the two?\n\n- One: The first.\n- Two: The second.\n:::\n" + paragraphsOverTheBound(),
 	})
-	decided := apitest.UploadDocument(t, handler, owner, "decided.md", ":::decision{#d1}\nOne region.\n:::\n"+paragraphsOverTheBound()).Artifact.ID
-	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "No question stands here.\n"+paragraphsOverTheBound()).Artifact.ID
+	decided := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "decided.md", ":::decision{#d1}\nOne region.\n:::\n"+paragraphsOverTheBound()).Artifact.ID
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "No question stands here.\n"+paragraphsOverTheBound()).Artifact.ID
 	testwait.Eventually(t, "the question of the spec to open", func() bool {
 		var opened bool
 		if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from asks where issue_key = $1 and block_id = 'q1')`, issue.Key).Scan(&opened); err != nil {
@@ -224,7 +224,7 @@ func TestTheBranchOfARequirementNamesTheOwedDocumentThatHoldsItsCheckElsewhere(t
 	t.Parallel()
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Two places", apitest.TwoRequirements)
-	owner, address := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key
+	owner, address := apitest.IssueOwner(issue.Key), "dispatch://"+issue.Key
 	apitest.UploadDocument(t, handler, owner, "notes.md", ":::requirement{#r9}\nThe notes ask for more.\n:::\n")
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CheckServing("k1", address+"/spec#b-r1 "+address+"/artifact/notes-md#b-r9"))
 	want := func(when string, check bool, documents ...string) {
@@ -247,7 +247,7 @@ func TestATargetInADocumentWhoseIndexIsOwedIsNotGone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Targets", apitest.TwoRequirements)
-	owner, notes, spec := "/api/v1/issues/"+issue.Key, "dispatch://"+issue.Key+"/artifact/notes-md#b-", "dispatch://"+issue.Key+"/spec#b-"
+	owner, notes, spec := apitest.IssueOwner(issue.Key), "dispatch://"+issue.Key+"/artifact/notes-md#b-", "dispatch://"+issue.Key+"/spec#b-"
 	callout := func(id, words string) string { return ":::callout{#" + id + "}\n" + words + "\n:::\n\n" }
 	apitest.UploadDocument(t, handler, owner, "notes.md", callout("reworded", "The old words.")+callout("same", "The same words."))
 	apitest.UploadDocument(t, handler, owner, "notes.md",
@@ -299,7 +299,7 @@ func TestAnAnswerCountsTheOwedDocumentsThatItDoesNotName(t *testing.T) {
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockIndexBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Many owed", apitest.TwoRequirements)
 	for number := range documents {
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("checks-%02d.md", number),
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), fmt.Sprintf("checks-%02d.md", number),
 			apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+paragraphsOverTheBound())
 	}
 	owed := apitest.ReadCoverage(t, handler, issue.Key).IndexOwed

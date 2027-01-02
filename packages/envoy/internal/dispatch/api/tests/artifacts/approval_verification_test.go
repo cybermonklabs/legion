@@ -38,7 +38,7 @@ func TestApprovalRequestWithTheVerificationDocumentReviewsBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Approve both", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
@@ -96,7 +96,7 @@ func TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone(t *test
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Approve the spec", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
@@ -126,7 +126,7 @@ func TestAskingAgainWithTheVerificationDocumentAnswersBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Add the second", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	request := func(body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -158,7 +158,7 @@ func TestARequestBesideAnApprovedSpecListsBothDocumentsEachTime(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "The spec stands approved", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	for _, document := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
 		apitest.ReviewDocument(t, handler, document, "alice", "approved", "")
@@ -200,7 +200,7 @@ func TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpe
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Only the spec", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n")
 
@@ -234,7 +234,7 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Move both", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	verification := apitest.UploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,

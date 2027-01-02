@@ -255,7 +255,7 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 
 	const project = "/api/v1/projects/TEST"
 	for _, text := range []string{"# Notes\n\nOne.\n", "# Notes\n\nTwo.\n", "# Notes\n\nThree.\n"} {
-		apitest.UploadDocument(t, handler, project, "notes.md", text)
+		apitest.UploadDocument(t, handler, apitest.ProjectOwner("TEST"), "notes.md", text)
 	}
 	builds := pmdoc.DisplayTreeBuilds()
 	owned := stableIDs("the project document's version 2", project+"/artifacts/notes-md/versions/2")

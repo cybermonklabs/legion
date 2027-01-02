@@ -1375,7 +1375,7 @@ func (p *parityPair) Issue(t *testing.T, project, verification string) string {
 	keys := map[string]bool{}
 	p.each(func(stack *parityStack) {
 		issue := testserver.IssueInRepository(t, stack.rig.Handler, project, parityRepo, "Read as a writer reads")
-		apitest.UploadDocument(t, stack.rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+		apitest.UploadDocument(t, stack.rig.Handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 		keys[issue.Key] = true
 	})
 	if len(keys) != 1 {

@@ -51,7 +51,7 @@ func NewOwedSpecRigOn(t *testing.T, options TestServerOptions) owedSpecRig {
 	if indexed := apitest.BlockIndexVersion(t, database, rig.SpecID); indexed == nil || *indexed != 1 {
 		t.Fatalf("the spec's first version is indexed at %v, want version 1, which its own write indexes", indexed)
 	}
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", rig.SecondVersion())
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "spec.md", rig.SecondVersion())
 	if uploaded.Artifact.ID != rig.SpecID {
 		t.Fatalf("the upload of spec.md wrote document %s, want the spec %s", uploaded.Artifact.ID, rig.SpecID)
 	}
@@ -70,7 +70,7 @@ func NewOwedSpecRigHolding(t *testing.T, first, blocks string) owedSpecRig {
 	if indexed := apitest.BlockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != 1 {
 		t.Fatalf("the spec's first version is indexed at %v, want version 1, which its own write indexes", indexed)
 	}
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md",
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "spec.md",
 		blocks+"\n"+strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound))
 	if indexed := apitest.BlockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
 		t.Fatalf("version %d of the spec is indexed at %d, want its block index owed", uploaded.Version.Number, *indexed)

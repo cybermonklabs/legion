@@ -41,7 +41,7 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md",
 				":::plan_task{#default steps=\""+row.steps+"\"}\nVerify the implemented check.\n:::\n")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			testserver.HoldRole(t, handler, issue.Key, "reviewer", session)
 			if row.name == "tester-assigned" {
@@ -103,7 +103,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				body["tasks"] = []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer", "acceptance:owner"}}}
 			}
 			apitest.PutPlanRecordOK(t, handler, issue.Key, uuid.NewString(), body)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			response := testserver.RecordResultAsRole(t, handler, issue.Key, "reviewer", apitest.ResultBody("fixture", "pass", apitest.HeadCommit, nil))
 			if response.Code != http.StatusCreated {
@@ -219,7 +219,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: role, Session: session, Claim: agent, WorksStep: true},
 			})
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			body := apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{
 				"actor": map[string]string{"kind": "session", "id": session},
@@ -274,7 +274,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 	const project = "CIORDER"
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, project, "Two inherited checks", "A spec.\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md",
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md",
 		apitest.CheckStatesBlock("alpha", "", "The first check runs.")+apitest.CheckStatesBlock("zeta", "", "The last check runs.")).Artifact.ID
 	var children, plans []string
 	for _, name := range []string{"last", "first"} {

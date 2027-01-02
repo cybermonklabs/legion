@@ -15,7 +15,7 @@ func TestOwnerEventListingsLeaveOutReferencesPublished(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ownerless publication", "A spec")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "publication.md", "A document.").Artifact
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("TEST"), "publication.md", "A document.").Artifact
 	var published int64
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into events (seq, type, actor, payload, notify)

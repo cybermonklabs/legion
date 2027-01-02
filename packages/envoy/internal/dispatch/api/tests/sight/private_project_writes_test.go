@@ -346,7 +346,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "A private project's approved issue", map[string]any{"spec": "# Spec"})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
 	rig.MakePrivate(t)
 	ctx := context.Background()
@@ -420,14 +420,14 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "A private project's approved issue", map[string]any{"spec": "# Spec"})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
 	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
 	apitest.RequireTaken(t, "the result recorded before the project is private", recorded, http.StatusCreated)
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
 	ambiguous := rig.Issue(t, apitest.BrokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+ambiguous, "verification.md", apitest.TwoChecks)
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md",
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(ambiguous), "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(parent), "verification.md",
 		strings.Replace(apitest.TwoChecks, "The server records a result against a check.", "The server records a result only for the current words.", 1))
 	rig.MakePrivate(t)
 

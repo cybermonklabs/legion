@@ -40,7 +40,7 @@ func TestTheReadCheckHookAnswersWhetherTheWriteRoutesReadCheckAdmitsTheCaller(t 
 	rows := map[string]map[string]string{}
 	for project := range readable {
 		issue := rig.Issue(t, project, "Rows the read check hook reads in "+project, map[string]any{"spec": "# Spec\n\nA passage.\n"})
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 		thread := "/api/v1/issues/" + issue
 		rows[project] = map[string]string{
 			"message": testserver.SeededID(t, rig.BrokerTokenRig, "message", thread+"/messages", map[string]any{"body": "A message of " + project + "."}),

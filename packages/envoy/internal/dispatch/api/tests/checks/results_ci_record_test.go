@@ -144,7 +144,7 @@ func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
 	issue := testserver.IssueInRepository(t, handler, "RESGU", "acme/widgets", "GitHub unread")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
 		apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`))
 	storeCIJobMap(t, database, ciMapUnit, ciMapRace)
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
@@ -172,7 +172,7 @@ func TestGitHubUnreadDetailKeepsItsRuneBound(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
 	issue := testserver.IssueInRepository(t, handler, "RESRB", "acme/widgets", "Bounded GitHub read failure")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 	fake.FailWithBody(http.StatusInternalServerError, `{"message":"`+strings.Repeat("界", checkkit.CiUnreadDetailRunesForTest)+`"}`)
 
@@ -478,7 +478,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 				storeOneAnswerMap(t, database)
 			}
 			issue := testserver.IssueInRepository(t, handler, project, row.repo, row.name)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+row.job+`"`))
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
 			apitest.WriteHead(t, database, row.repo, number, head, "open", issue.Key)

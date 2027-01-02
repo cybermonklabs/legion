@@ -220,7 +220,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := testserver.CreateTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	hiddenDocument := testserver.CreateProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
-	hiddenIssueDocument := apitest.UploadDocument(t, bootstrap, "/api/v1/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
+	hiddenIssueDocument := apitest.UploadDocument(t, bootstrap, apitest.IssueOwner(hiddenKey), "notes.md", "# Notes\n").Artifact.ID
 	apitest.SeedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)

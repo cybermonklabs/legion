@@ -192,7 +192,7 @@ func seedLinkedIntoIssue(t *testing.T, ownDocuments, linkingDocuments int) linke
 	for index := range ownTexts {
 		ownTexts[index] = "Block " + strconv.Itoa(index+1) + " of a document of the issue's own."
 	}
-	ownTemplate := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "own-1.md", paragraphsMarkdown(ownTexts)).Artifact
+	ownTemplate := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "own-1.md", paragraphsMarkdown(ownTexts)).Artifact
 	ownTemplateBlocks := templateBlockIDs(t, served, ownTemplate.ID, ownTexts)
 	type ownBlock struct{ slug, refKey, id string }
 	own := make([]ownBlock, 0, ownDocuments*linkedIntoOwnBlocks)

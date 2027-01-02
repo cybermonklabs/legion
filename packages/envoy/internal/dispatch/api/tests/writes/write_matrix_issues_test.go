@@ -531,7 +531,7 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixIssue(each.number))
 		}
 	}
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixIssue(matrixAssigned), "verification.md", matrixCloseCheck)
+	apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixIssue(matrixAssigned)), "verification.md", matrixCloseCheck)
 	apitest.CreatedIssue(t, "file the private child", fill.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixIssuesPrivate, "title": "An open child of a private project", "parent": matrixIssue(matrixPrivateChildParent), "force": true,
 	}))
@@ -570,7 +570,7 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 		matrixUnruledPassingStatusChange: matrixCloseCheck, matrixUnruledPassingClose: matrixCloseCheck,
 		matrixUnruledUnreadStatusChange: matrixUnreadCloseCheck, matrixUnruledUnreadClose: matrixUnreadCloseCheck,
 	} {
-		apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnruledIssue(number), "verification.md", check)
+		apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(matrixUnruledIssue(number)), "verification.md", check)
 	}
 	for _, number := range []int{matrixUnruledChecksStatusChange, matrixUnruledChecksClose, matrixUnruledUnverifiedClose, matrixUnruledPassingStatusChange,
 		matrixUnruledPassingClose, matrixUnruledUnreadStatusChange, matrixUnruledUnreadClose} {
@@ -583,7 +583,7 @@ func fillWriteMatrixIssues(t *testing.T, fill writeMatrixFill) error {
 	}
 	basisMoves := matrixUnruledIssue(matrixUnruledBasisMoves)
 	apitest.LinkPullRequests(t, fill.handler, basisMoves, "https://github.com/"+matrixCloseChecksRepo+"/pull/"+strconv.Itoa(matrixUnruledBasisMoves))
-	apitest.UploadDocument(t, fill.handler, "/api/v1/issues/"+basisMoves, "verification.md", matrixCloseCheck)
+	apitest.UploadDocument(t, fill.handler, apitest.IssueOwner(basisMoves), "verification.md", matrixCloseCheck)
 	apitest.WritePullRequestHeads(t, fill.database, apitest.PullRequestHead{Repo: matrixCloseChecksRepo, Number: matrixUnruledBasisMoves, State: "merged", MergedAt: &apitest.MergedHeadsAt})
 	for number, issue := range []map[string]any{
 		matrixUnprovenArchitectRoot:  {"title": "A Legion root whose architect has no daemon publication proof", "labels": []string{legion.Label}},

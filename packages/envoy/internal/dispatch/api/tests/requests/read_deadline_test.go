@@ -412,7 +412,7 @@ func TestAnArtifactReadWithNoVersionAndNoPastContentsEndsAtTheDefault(t *testing
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+testserver.FileIssue(t, handler), "plain.md", "# Plain\n").Artifact.ID
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(testserver.FileIssue(t, handler)), "plain.md", "# Plain\n").Artifact.ID
 	const bound = 20 * time.Second
 	past := url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	for _, query := range []string{"", "?include=text", "?include=blocks", "?include=text,blocks", "?as_of=" + past} {

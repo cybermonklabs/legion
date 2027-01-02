@@ -95,7 +95,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	ask := apitest.CreateIssueAsk(t, handler, other.Key, "An ask named short?")
 	asker := testserver.ReadPartAsk(t, handler, ask).Author
 	message := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "A message named short."}, "alice")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(other.Key), "notes.md", "A note.\n")
 	shortBlock := specRef + "#b-" + text.EncodeBlockID(ids["First paragraph."][:8])
 	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID[:8], Kind: "comment", Name: "A comment named short.", Author: &comment.Author},
@@ -196,7 +196,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	}
 	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
 	comment := apitest.CreateReferenceAPIComment(t, handler, other.Key, "A comment on the other issue.")
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(other.Key), "notes.md", "A note.\n")
 
 	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key, Kind: "issue", Name: other.Title, Status: other.Status},
@@ -330,7 +330,7 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 	}
 
 	ambiguousTag := answered.Header().Get("ETag")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+shared.Key, "spec.md", ":::requirement{#cafe-one}\nThe only requirement.\n:::\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(shared.Key), "spec.md", ":::requirement{#cafe-one}\nThe only requirement.\n:::\n")
 	cleared := referenceTargetsRequest(t, handler, []string{short, reference}, ambiguousTag)
 	if cleared.Code != http.StatusOK || cleared.Header().Get("ETag") == ambiguousTag {
 		t.Fatalf("once no block carries the prefix, the ambiguous answer's tag answered status=%d etag=%q (was %q), want the new answer under a new tag",

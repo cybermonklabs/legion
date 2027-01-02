@@ -512,7 +512,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			var ci *apitest.CiRecordRig
 			if tc.pendingTester || tc.name == "forward_merge_with_replaced_runner_input" {
-				doc := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+				doc := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md",
 					apitest.CheckStatesBlock(runnerCICheck, apitest.CiCheckOrdinary+` ci_check="`+runnerCIJob+`" branches="`+runnerBranch+`"`,
 						"CI tests the runner component at its pull request head."))
 				testserver.AwaitSettled(t, f.Database, doc.Artifact.ID)
@@ -781,7 +781,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						"/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": steps}, "alice"), http.StatusOK)
 					content += "\n" + originalNote + "\n"
 				}
-				doc := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", content)
+				doc := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", content)
 				verificationArtifact = doc.Artifact.ID
 				verificationDocument = doc.Artifact
 				testserver.AwaitSettled(t, f.Database, doc.Artifact.ID)
@@ -856,7 +856,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					ciJob   = "joined-sink-unit"
 				)
 				branch := ` branches="` + sinkBranch + `"`
-				doc := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+				doc := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md",
 					apitest.CheckStatesBlock(manual, apitest.CiCheckOrdinary+branch, "Verify the joined components at the pull request head.")+
 						"\n"+apitest.CheckStatesBlock(ciCheck, apitest.CiCheckOrdinary+branch+` ci_check="`+ciJob+`"`, "CI tests the joined pull request."))
 				testserver.AwaitSettled(t, f.Database, doc.Artifact.ID)
@@ -966,7 +966,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				case <-ctx.Done():
 					t.Fatalf("gate never reached the runner tree after the API comparison: %v", ctx.Err())
 				}
-				draft := apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "plan.md",
+				draft := apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "plan.md",
 					planMarkdown+":::plan_task{#"+extraReview+"}\nReview the joined pull request again.\n:::\n")
 				if draft.Artifact.ID != planArtifact || draft.Version.Number != 2 {
 					t.Fatalf("revision did not write version 2 of plan document %s: %+v", planArtifact, draft)

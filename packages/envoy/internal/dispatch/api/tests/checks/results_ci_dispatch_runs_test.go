@@ -40,7 +40,7 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "RESDW", "acme/widgets", "Dispatch's own runs at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="unit-tests"`)+"\n"+
 			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="Legion merge order"`))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)

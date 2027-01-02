@@ -338,7 +338,7 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 				}
 			}
 			t.Run("rename", func(t *testing.T) {
-				document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue(t), "plain.md", "# Plain\n").Artifact
+				document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue(t)), "plain.md", "# Plain\n").Artifact
 				for index, sent := range identifierForms("Plain title") {
 					response := apitest.DispatchRequest(t, handler, http.MethodPatch, prefix+"/artifacts/"+document.ID, map[string]any{"name": sent}, "alice")
 					apitest.WantStatus(t, "rename", response, http.StatusOK)

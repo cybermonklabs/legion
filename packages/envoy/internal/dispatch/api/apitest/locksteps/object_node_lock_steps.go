@@ -41,7 +41,7 @@ func (r *StoreWriterRig) ApprovalRequest() apitest.StoreWriter {
 		Steps: append([]apitest.StoreStep{apitest.OwnerLockStep(store.IssueOwner(r.Issue))},
 			r.ObjectNodeSteps("the approval request", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
-			document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Issue, r.fresh("approval")+".md",
+			document := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(r.Issue), r.fresh("approval")+".md",
 				"# Approval\n\nWhat the request asks about.\n").Artifact.ID
 			return apitest.StoreWriterRun{Write: func() error {
 				return apitest.StatusOrError(apitest.BearerRequest(t, r.call, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests",
@@ -60,7 +60,7 @@ func (r *StoreWriterRig) AskBlockSettle(t *testing.T) apitest.StoreWriter {
 			r.ObjectNodeSteps("the ask", "asks", "insert into asks (")...),
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			block := r.fresh("lock-block")
-			document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Issue, block+".md",
+			document := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(r.Issue), block+".md",
 				"# Decision\n\n"+apitest.AskBlockMarkdown(block, "Does the settled ask take the lock order?")).Artifact.ID
 			return apitest.StoreWriterRun{Write: func() error {
 				settler.SettleNow(document)

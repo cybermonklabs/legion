@@ -30,7 +30,7 @@ func TestSeveralReferenceListsInOneReadEqualTheirSingleReads(t *testing.T) {
 	other := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	body := "It links dispatch://" + other.Key
 	for name, text := range map[string]string{"linked.md": "A document the issue links to.\n", "both.md": "It cites dispatch://" + issue.Key + " here.\n"} {
-		body += " dispatch://" + other.Key + "/artifact/" + apitest.UploadDocument(t, handler, "/api/v1/issues/"+other.Key, name, text).Artifact.Slug
+		body += " dispatch://" + other.Key + "/artifact/" + apitest.UploadDocument(t, handler, apitest.IssueOwner(other.Key), name, text).Artifact.Slug
 	}
 	apitest.CreateReferenceAPIComment(t, handler, issue.Key, body+" here.")
 	apitest.CreateReferenceAPIComment(t, handler, other.Key, "It cites dispatch://"+issue.Key+" here.")

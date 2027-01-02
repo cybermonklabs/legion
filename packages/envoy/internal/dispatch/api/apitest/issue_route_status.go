@@ -52,7 +52,7 @@ func ReachText(status, holder *string) string {
 
 func RoutedIssueKey(t *testing.T, handler http.Handler, route string) string {
 	t.Helper()
-	project := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	project := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice")
 	if project.Code != http.StatusCreated && project.Code != http.StatusConflict {

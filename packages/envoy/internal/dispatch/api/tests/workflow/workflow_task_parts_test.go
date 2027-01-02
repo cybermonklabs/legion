@@ -60,7 +60,7 @@ func (r *taskPartsRig) upload(t *testing.T, checks int) {
 	for n := 1; n <= checks; n++ {
 		blocks.WriteString(apitest.CheckStatesBlock(taskPartsCheck(n), apitest.CiCheckOrdinary, "The server keeps the rule "+taskPartsCheck(n)+" names.") + "\n")
 	}
-	r.document = apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Issue.Key, "verification.md", blocks.String()).Artifact.ID
+	r.document = apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(r.Issue.Key), "verification.md", blocks.String()).Artifact.ID
 	testserver.AwaitSettledDocuments(t, r.Database)
 }
 
@@ -374,7 +374,7 @@ func TestAReviewReportedBetweenPullScopePartsRunsALaterCheckOnce(t *testing.T) {
 			a.Decision, a.PassStands)
 	}
 
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md",
 		verification+"\n"+apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the change."))
 	testserver.AwaitSettledDocuments(t, f.Database)
 	settleTaskPullScope(t, f, nil)

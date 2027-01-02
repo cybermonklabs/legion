@@ -93,7 +93,7 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 					"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
 				}), http.StatusOK)
 			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
-			source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nThe cited work.\n").Artifact.ID
+			source := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "work-scope.md", "# Scope\n\nThe cited work.\n").Artifact.ID
 			revisions := func() map[string]int64 {
 				t.Helper()
 				rows, err := rig.Database.Pool.Query(t.Context(), `select task_id, readiness_revision from workflow_task_slots where issue_key = $1`, rig.Issue.Key)

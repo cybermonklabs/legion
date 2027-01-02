@@ -76,7 +76,7 @@ func TestAnAnswerToAnAskOfADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "ANSR", "Answers to a deleted document", "The spec.\n").Key
-	design := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "design.md", documentOf("The design",
 		askBlockText("kept_q", "Which store keeps the kept records?"),
 		askBlockText("open_q", "Which store keeps the open records?"))).Artifact
 	testserver.AwaitSettled(t, database, design.ID)
@@ -124,9 +124,9 @@ func TestTheReopenOpensNoAskOfADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RPEN", "A reopen and a deleted document", "The spec.\n").Key
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", documentOf("The notes",
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "notes.md", documentOf("The notes",
 		askBlockText("notes_q", "Which store keeps the notes?"))).Artifact
-	design := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", documentOf("The design",
+	design := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "design.md", documentOf("The design",
 		askBlockText("design_q", "Which store keeps the design?"),
 		askBlockText("earlier_q", "Which store keeps the earlier records?"))).Artifact
 	testserver.AwaitSettled(t, database, notes.ID, design.ID)

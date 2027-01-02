@@ -84,7 +84,7 @@ func CreateInteractionIssue(t testing.TB, handler http.Handler, project, title, 
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 } {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": project, "name": project + " project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

@@ -88,7 +88,7 @@ func requirePointerIndexedBetweenTheTwoReads(t *testing.T, besideOwed bool) {
 	content := apitest.CheckServing("c1", rig.Address("r1"))
 	notes := rig
 	if besideOwed {
-		uploaded := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md",
+		uploaded := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md",
 			apitest.TwoRequirements+"\n"+strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound))
 		notes.Spec, notes.SpecID, notes.RefKey, notes.Owed =
 			"dispatch://"+rig.Issue+"/artifact/notes-md", uploaded.Artifact.ID, uploaded.Artifact.RefKey, uploaded.Version.Number
@@ -145,7 +145,7 @@ func requirePointerIndexedBetweenTheTwoReads(t *testing.T, besideOwed bool) {
 func TestAPointerAtARetiredDocumentsOwedBlockIsRefusedForGood(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRigHolding(t, "# Scope\n", "# Scope\n")
-	owner := "/api/v1/issues/" + rig.Issue
+	owner := apitest.IssueOwner(rig.Issue)
 	notes := apitest.UploadDocument(t, rig.Handler, owner, "notes.md",
 		":::check{#r2 surface=\"cli\" run=\"true\"}\nA check before the type changes.\n:::\n")
 	if indexed := apitest.BlockIndexVersion(t, rig.Database, notes.Artifact.ID); indexed == nil || *indexed != 1 {
@@ -219,7 +219,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 		}
 	}
 	held := func(name, content string) string {
-		return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, name, content).Artifact.ID
+		return apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), name, content).Artifact.ID
 	}
 	replace := func(name, content string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
@@ -333,7 +333,7 @@ func TestAnOutOfScopePointerIntoAnOwedDocumentTheCallerMayNotSeeNamesNoDocument(
 func TestAWriteWithNoCallerIsNotAskedToRetryWhileItsPointersDocumentIsOwed(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "Notes.\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "Notes.\n").Artifact.ID
 	ctx := context.Background()
 	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {

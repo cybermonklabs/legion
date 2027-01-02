@@ -366,7 +366,7 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 	testserver.ProbeGitHubOf(t, served, ciLaneFedRepo)
 	lane := newCILaneFedRig(t, database.Pool)
 	issue := testserver.IssueInRepository(t, handler, "RESLN", ciLaneFedRepo, "A failed check run from the CI lane")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciLaneFedCheck+`"`))
 	apitest.WriteHead(t, database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", issue.Key)
 

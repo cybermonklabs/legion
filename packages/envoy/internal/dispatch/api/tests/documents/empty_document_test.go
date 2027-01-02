@@ -73,7 +73,7 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		}
 	}
 
-	held := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Design notes", "# Design\n")
+	held := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Design notes", "# Design\n")
 	if held.Artifact.Slug != "design-notes" {
 		t.Fatalf("the document holding content = %#v, want the slug design-notes", held.Artifact)
 	}
@@ -105,7 +105,7 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		t.Fatalf("create the issue to close: status=%d body=%s", closedResponse.Code, closedResponse.Body.String())
 	}
 	closed := apitest.DecodeBody[model.Issue](t, closedResponse)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+closed.Key, "Design notes", "# Design\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(closed.Key), "Design notes", "# Design\n")
 	apitest.CloseIssue(t, handler, closed.Key)
 	onClosed := apitest.DispatchRequest(t, handler, http.MethodPost, blankCreatePath(closed.Key), map[string]any{"name": "Design notes"}, "alice")
 	apitest.AssertRefusedOnClosedIssue(t, "a write with no content", onClosed)
@@ -176,7 +176,7 @@ func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 		t.Fatalf(`"Plan" made = %#v, want the slug plan and no role`, plain.Artifact)
 	}
 
-	written := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n")
+	written := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n")
 	if written.Artifact.Slug != "plan-md" || written.Artifact.Role != model.ArtifactRolePlan {
 		t.Fatalf("plan.md written with content = %#v, want the slug plan-md playing the plan role", written.Artifact)
 	}
@@ -197,7 +197,7 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		t.Fatalf("create a document with no content: status=%d body=%s", response.Code, response.Body.String())
 	}
 	empty := apitest.DecodeBody[apitest.UploadedArtifact](t, response)
-	uploaded := apitest.UploadDocument(t, handler, owner, "Design notes", "# Design\n")
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "Design notes", "# Design\n")
 
 	issueRef := "dispatch://" + issue.Key
 	emptyRef := issueRef + "/artifact/" + empty.Artifact.Slug

@@ -76,7 +76,7 @@ func newGapDocument(t *testing.T) (rig *refusedWriteRig, issue, artifact string,
 	t.Helper()
 	rig = newRefusedWriteRig(t)
 	issue = rig.issues[fenceTestProject]
-	artifact = apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "gap.md", "Stored before the commit.\n").Artifact.ID
+	artifact = apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "gap.md", "Stored before the commit.\n").Artifact.ID
 	peer = apitest.ConnectBrowserPeer(t, rig.documents, artifact)
 	testcleanup.Add(t, peer.Close)
 	return rig, issue, artifact, peer

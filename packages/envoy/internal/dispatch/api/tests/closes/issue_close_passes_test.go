@@ -746,7 +746,7 @@ func closeStatements(t *testing.T, route closeRoute, questions ...string) {
 			if index == createdEmpty {
 				content = ""
 			}
-			attached[index] = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
+			attached[index] = apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), fmt.Sprintf("document-%d.md", index), content).Artifact.ID
 		}
 		apitest.RequireTaken(t, "empty a document", deleteText(t, handler, attached[emptiedByAnEdit], "Context"), http.StatusOK)
 		image := apitest.UploadImage(t, handler, issue.Key, "image-0.png", "pixels").Artifact.ID

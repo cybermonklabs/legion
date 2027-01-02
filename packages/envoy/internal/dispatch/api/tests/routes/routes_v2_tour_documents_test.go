@@ -28,7 +28,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
-	first := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nThe first draft.\n")
+	first := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "# Notes\n\nThe first draft.\n")
 	secondDraft := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nThe second draft, which says a good deal more than the first.\n",
 		"precondition": apitest.UploadBase(t, handler, first.Artifact.ID),
@@ -133,7 +133,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Errorf("the closure's member carries versions[], which GET /api/v2/artifacts/{id}/versions lists")
 	}
 
-	citation := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citation.md",
+	citation := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "citation.md",
 		"# Citation\n\nSee dispatch://"+issue.Key+"/artifact/unversioned-bin for the file.\n").Artifact.ID
 	out := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`

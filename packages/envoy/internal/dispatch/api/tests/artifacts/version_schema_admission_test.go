@@ -113,13 +113,13 @@ func declaredStoredReads(t *testing.T) {
 	for index := range variants {
 		name := fmt.Sprintf("v%d", index)
 		d := &held[index]
-		apitest.UploadDocument(t, handler, owner, name+"-plain.md", "# Notes\n\nThe first text.\n")
-		d.plain = apitest.UploadDocument(t, handler, owner, name+"-plain.md", "# Notes\n\nThe second text.\n").Artifact
-		d.asked = apitest.UploadDocument(t, handler, owner, name+"-asked.md", declaredAskText).Artifact
-		apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe first text.\n")
-		d.inProject = apitest.UploadDocument(t, handler, project, name+"-project.md", "# Notes\n\nThe second text.\n").Artifact
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), name+"-plain.md", "# Notes\n\nThe first text.\n")
+		d.plain = apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), name+"-plain.md", "# Notes\n\nThe second text.\n").Artifact
+		d.asked = apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), name+"-asked.md", declaredAskText).Artifact
+		apitest.UploadDocument(t, handler, apitest.ProjectOwner("SVR"), name+"-project.md", "# Notes\n\nThe first text.\n")
+		d.inProject = apitest.UploadDocument(t, handler, apitest.ProjectOwner("SVR"), name+"-project.md", "# Notes\n\nThe second text.\n").Artifact
 		d.checks = apitest.DeclaredIssue(t, handler, "SVR", "The checks' spec.\n")
-		d.verification = apitest.UploadDocument(t, handler, "/api/v1/issues/"+d.checks.Key, "verification.md", "# Verification\n\nThe checks.\n").Artifact
+		d.verification = apitest.UploadDocument(t, handler, apitest.IssueOwner(d.checks.Key), "verification.md", "# Verification\n\nThe checks.\n").Artifact
 	}
 	testserver.SettleServed(t, served)
 	for index, v := range variants {
@@ -541,7 +541,7 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 		return service
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "SVT", "Stored text over a history that does not load", "The spec.\n")
-	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "asked.md", "Intro.\n").Artifact
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "asked.md", "Intro.\n").Artifact
 	apitest.WriteBrowserDocument(t, service, document.ID, declaredAskText)
 	if err := service.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the browser's edit: %v", err)

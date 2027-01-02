@@ -149,7 +149,7 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 		}
 	}
 
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+work, "verification.md",
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(work), "verification.md",
 		apitest.CheckStatesBlock("both", "", "Both issues run this one.")+apitest.CheckStatesBlock("unseen", "", "The child alone runs this one."))
 	apitest.WriteHeadOf(t, rig.Database, limitedRepo, 7, work, apitest.PrEventOf("opened", apitest.FormerA, 0))
 	testserver.SetDefaultRepository(t, rig.Handler, seen, limitedRepo)

@@ -63,7 +63,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 	}
 	apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The zebra survey is booked."}, "alice")
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "OPS", "name": "Operations",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create the second project: status=%d body=%s", response.Code, response.Body.String())

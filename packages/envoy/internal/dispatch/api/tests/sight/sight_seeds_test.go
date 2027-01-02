@@ -32,7 +32,7 @@ func sightTourRig(tour *testserver.RouteTour) *testserver.BrokerTokenRig {
 
 func (p sightPlanter) document(issue, name, content string) model.Artifact {
 	p.t.Helper()
-	document := apitest.UploadDocument(p.t, p.tour.Handler, "/api/v1/issues/"+issue, name, content).Artifact
+	document := apitest.UploadDocument(p.t, p.tour.Handler, apitest.IssueOwner(issue), name, content).Artifact
 	p.settled(document.ID)
 	return document
 }
@@ -75,7 +75,7 @@ func (p sightPlanter) plantDocuments() {
 		t.Fatal("HIDDEN's issue holds no document")
 	}
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: "acme/hidden", Number: 17, State: "open", Issue: issue.Key})
-	if second := apitest.UploadDocument(t, tour.Handler, "/api/v1/projects/"+apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
+	if second := apitest.UploadDocument(t, tour.Handler, apitest.ProjectOwner(apitest.SightHidden), "notes.md", "# Notes\n\nHIDDEN's second version."+
 		f.Plant("planted23documentv2", "the text of a project document's second version", "HIDDEN's notes.md, version 2")+
 		"\n\n## A section"+f.Plant("planted23section", "the heading of a section of that version", "HIDDEN's notes.md, version 2")+
 		"\n\n:::decision{#planted23block}\nIt holds.\n:::\n").Artifact; second.ID != f.Hidden.Document {

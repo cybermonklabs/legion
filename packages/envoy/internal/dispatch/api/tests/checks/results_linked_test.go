@@ -31,7 +31,7 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELF", "acme/widgets", "Own repository unread").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeAndDefaultChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeAndDefaultChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
 	apitest.WriteHeadOnBase(t, database, "acme/tools", 9, apitest.HeadCommit, "merged", "", "main")
 
@@ -85,7 +85,7 @@ func TestSupersessionChecksTheForkWithoutRecheckingAnotherRepositoryAtTheSameCom
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, github)
 	issue := testserver.IssueInRepository(t, handler, "SUPL", own, "Recover an observation in the issue's fork").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeAndDefaultChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeAndDefaultChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
 	apitest.WriteHeadOnBase(t, database, own, 31, apitest.HeadCommit, "merged", issue, branch)
 	apitest.WriteHeadOnBase(t, database, linked, 9, apitest.NewHeadCommit, "merged", "", branch)
@@ -131,7 +131,7 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELR", "acme/widgets", "Read through the linked repository").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 	apitest.WriteHead(t, database, "acme/widgets", 5, apitest.HeadCommit, "open", issue)
 
@@ -178,7 +178,7 @@ func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELO", "acme/widgets", "Decided by the linked repository").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 	apitest.WriteHead(t, database, "acme/tools", 7, apitest.HeadCommit, "open", "")
 
@@ -210,7 +210,7 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 	linked.Held[last] = []string{commit}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELN", "acme/widgets", "Many links").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, urls...)
 	eventsBefore := resultEventsOn(t, database, issue)
 
@@ -265,7 +265,7 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELC", "acme/widgets", "Many links of one repository the App cannot read").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, urls...)
 	eventsBefore := resultEventsOn(t, database, issue)
 
@@ -297,7 +297,7 @@ func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 	linked := &apitest.LinkedGitHub{Held: map[string][]string{"acme/widgets": {apitest.HeadCommit}}, Pulls: map[string]string{}}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	issue := testserver.IssueInRepository(t, handler, "RELG", "acme/widgets", "A link GitHub's naming rule refuses").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/.git/pull/3")
 	eventsBefore := resultEventsOn(t, database, issue)
 
@@ -349,7 +349,7 @@ func TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes(t *testing.T) {
 			row.github(linked)
 			handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 			issue := testserver.IssueInRepository(t, handler, "RELD", "acme/widgets", "A dry run at a linked commit").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 			apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
 			body := apitest.ResultBody("k1", "pass", linkedCommit, nil)
 			eventsBefore := resultEventsOn(t, database, issue)

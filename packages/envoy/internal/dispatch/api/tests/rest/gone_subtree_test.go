@@ -370,7 +370,7 @@ func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
 	onBlock := rig.Invoke(rig.SecondCheck, "trade-off", "alice", nil)
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "verification.md", apitest.CheckServing("k1", rig.Requirement))
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "verification.md", apitest.CheckServing("k1", rig.Requirement))
 	if removed := apitest.DispatchReferences(t, rig.Handler, rig.SecondCheck, "alice"); removed.Code != http.StatusNotFound {
 		t.Fatalf("version 2 of the verification document drops k2, yet %s answers %d %s", rig.SecondCheck, removed.Code, removed.Body.String())
 	}
@@ -383,7 +383,7 @@ func TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent(t *testing.T) {
 	}
 	requireNamedParent(t, rig, onBlock.Address, rig.SecondCheck)
 
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nOne paragraph.\n")
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "# Notes\n\nOne paragraph.\n")
 	document := "dispatch://" + rig.Issue + "/artifact/" + notes.Artifact.Slug
 	block := refs.BlockRef(document, testserver.FirstBlockOf(t, rig.Handler, notes.Artifact.ID))
 	onDocument := rig.Invoke(document, "trade-off", "alice", nil)

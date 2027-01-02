@@ -42,7 +42,7 @@ var commentSentences = []string{
 
 func IssueWithComments(tb testing.TB, handler http.Handler, project string, comments int) string {
 	tb.Helper()
-	WriteAs(tb, handler, http.MethodPost, "/api/v1/projects",
+	WriteAs(tb, handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": project + " project"}, http.StatusCreated)
 	created := WriteAs(tb, handler, http.MethodPost, "/api/v2/issues",
 		map[string]string{"project": project, "title": "Compression", "spec": "A spec"}, http.StatusCreated)

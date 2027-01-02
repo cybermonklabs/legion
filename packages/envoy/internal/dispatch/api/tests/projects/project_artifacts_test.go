@@ -190,7 +190,7 @@ func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ACME", "title": "List the secondary approval", "spec": "# Spec\n\nReview both documents.\n",
 	})
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	first := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	second := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nTwo.\n")
 	request := apitest.DecodeBody[struct {

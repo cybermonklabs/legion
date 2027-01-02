@@ -114,7 +114,7 @@ func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Read the two existing kinds of archive entry.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
-	draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md",
+	draft := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "spec.md",
 		":::requirement{#limit}\nRead the two existing kinds of archive entry.\n:::\n\n"+
 			":::requirement{#extra}\nAlso read the new archived revisions.\n:::\n")
 	if draft.Artifact.ID != rig.Issue.Document || draft.Version.Number != 3 {
@@ -130,7 +130,7 @@ func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
 		":::requirement{#scope}\nRead only the public archive fields.\n:::\n")
 	testserver.AwaitSettled(t, rig.Database, named.ID)
 	apitest.ApproveVersion(t, rig.Handler, named.ID, "alice", 1)
-	revised := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, namedFile,
+	revised := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), namedFile,
 		":::requirement{#scope}\nRead the archived detail fields too.\n:::\n")
 	if revised.Artifact.ID != named.ID || revised.Version.Number != 2 {
 		t.Fatalf("the named document must have its own unapproved v2: %+v", revised)
@@ -249,7 +249,7 @@ func TestAnApprovedRequirementChangeHoldsNoTaskAndAsksNoPlanVersion(t *testing.T
 	}
 	upload := func(text string, version int) {
 		t.Helper()
-		written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md", text)
+		written := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "spec.md", text)
 		if written.Artifact.ID != rig.Issue.Document || written.Version.Number != version {
 			t.Fatalf("spec upload = %s v%d, want %s v%d", written.Artifact.ID, written.Version.Number, rig.Issue.Document, version)
 		}

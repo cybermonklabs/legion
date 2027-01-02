@@ -395,7 +395,7 @@ func TestIssueTimelineOutsideWritesGiveACarriedApprovalToTheSessionThatApproved(
 	t.Parallel()
 	handler, _, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A session's approval is carried", apitest.RestoreSpec)
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n").Artifact.ID
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nOne.\n").Artifact.ID
 	apitest.WantStatus(t, "approve the plan as a session", apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v2/artifacts/"+plan+"/plan-reviews", map[string]any{"actor": apitest.SessionActor(), "version": 1}), http.StatusCreated)
 	session := apitest.SessionActor()["id"].(string)

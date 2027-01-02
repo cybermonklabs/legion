@@ -18,7 +18,7 @@ func TestTaskApprovalEditDoesNotWaitForGateList(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "planning", "role": "planner"})
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{})
-	source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "source-design.md", "# Design\n\nThe original scope.\n").Artifact.ID
+	source := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "source-design.md", "# Design\n\nThe original scope.\n").Artifact.ID
 	apitest.WantStatus(t, "publish the source gate without a project default", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source, "holds": true}},
 	}), http.StatusOK)

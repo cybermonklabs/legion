@@ -149,7 +149,7 @@ func newContentWriteFixture(t *testing.T) *contentWriteFixture {
 		t: t, handler: handler, database: database, deps: deps, broken: broken, issue: issue, askID: askID,
 		spec:         spec,
 		notes:        testserver.CreateIssueDocument(t, handler, issue, "notes.md", "Notes.\n"),
-		projectNotes: apitest.UploadDocument(t, handler, "/api/v1/projects/TEST", "project-notes.md", "Project notes.\n").Artifact,
+		projectNotes: apitest.UploadDocument(t, handler, apitest.ProjectOwner("TEST"), "project-notes.md", "Project notes.\n").Artifact,
 	}
 	f.counts = map[string]int64{f.spec: 0, f.notes.ID: 0, f.projectNotes.ID: 0}
 	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &f.committed); err != nil {

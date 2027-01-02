@@ -182,7 +182,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		t.Helper()
 		blockIDs(slugOf(name))
 		defer pmdoc.SetBlockIDGenerator(nil)
-		return apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, name, markdown).Artifact
+		return apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), name, markdown).Artifact
 	}
 	blockOf := func(document model.Artifact, text string) (id, node string) {
 		t.Helper()

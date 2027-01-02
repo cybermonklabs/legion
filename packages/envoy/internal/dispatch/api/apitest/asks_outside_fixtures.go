@@ -142,7 +142,7 @@ type OutsideIssue struct {
 
 func CreateOutsideIssue(t *testing.T, handler http.Handler, project, title, spec string) OutsideIssue {
 	t.Helper()
-	if project := OutsidePerson("alice").Send(t, handler, http.MethodPost, "/api/v1/projects",
+	if project := OutsidePerson("alice").Send(t, handler, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": project, "name": project + " project"}); project.Code != http.StatusCreated && project.Code != http.StatusConflict {
 		t.Fatalf("create the project: status=%d body=%s", project.Code, project.Body.String())
 	}

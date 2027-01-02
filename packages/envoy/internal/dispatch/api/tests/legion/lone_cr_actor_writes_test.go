@@ -132,7 +132,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 		})
 		t.Run(prefix+" retract", func(t *testing.T) {
 			key := issue(t)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(key), "verification.md", apitest.TwoChecks)
 			result := apitest.RecordResultAsSession(t, handler, key, actorWriter, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 			method := http.MethodPost
 			if prefix == "/api/v2" {

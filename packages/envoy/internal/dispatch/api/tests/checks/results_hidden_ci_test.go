@@ -34,7 +34,7 @@ func newHiddenCICheck(t *testing.T, conclusion string) hiddenCICheck {
 	c.owner = c.rig.Issue(t, apitest.BrokerTestProject, "Owns the check", nil)
 	c.recorder = c.rig.Issue(t, apitest.PrivateTestProject, "Records a result of it", nil)
 	apitest.WriteHead(t, c.rig.Database, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", c.owner)
-	apitest.UploadDocument(t, c.rig.Handler, "/api/v1/issues/"+c.owner, "verification.md",
+	apitest.UploadDocument(t, c.rig.Handler, apitest.IssueOwner(c.owner), "verification.md",
 		apitest.CiCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="runme"`))
 	testserver.AwaitSettledDocuments(t, c.rig.Database)
 	c.check = apitest.CheckOf(t, apitest.ReadResults(t, c.rig.Handler, c.owner), "k1")

@@ -91,7 +91,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		}
 		handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 		issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, "acme/widgets", "Work merged in the second repository").Key
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeAndDefaultChecks)
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeAndDefaultChecks)
 		apitest.LinkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
 		apitest.WriteHeadOnBase(t, database, "acme/tools", 9, toolsHead, "merged", "", "main")
 		testserver.RecordAfterMerge(t, handler, issue, "k4", "tester", "pass", toolsMerge)

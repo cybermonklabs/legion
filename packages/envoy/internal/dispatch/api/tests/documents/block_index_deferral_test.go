@@ -43,7 +43,7 @@ func TestADocumentPastTheBlockBoundLeavesItsBlocksToTheReconciliation(t *testing
 	target := "dispatch://" + mentioned.Key
 	item := "Last " + target
 
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "heavy.md", apitest.DeferralList(apitest.ItemsOverTheBlockBound, target)).Artifact
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(holder.Key), "heavy.md", apitest.DeferralList(apitest.ItemsOverTheBlockBound, target)).Artifact
 	if indexed := apitest.BlockIndexVersion(t, database, notes.ID); indexed != nil {
 		t.Fatalf("the write indexed the blocks at version %d, want them left owed to the block-index reconciliation", *indexed)
 	}
@@ -85,7 +85,7 @@ func TestADocumentUnderTheBlockBoundIsIndexedByItsOwnWrite(t *testing.T) {
 	target := "dispatch://" + mentioned.Key
 	item := "Last " + target
 
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "heavy.md", apitest.DeferralList(apitest.ItemsUnderTheBlockBound, target)).Artifact
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(holder.Key), "heavy.md", apitest.DeferralList(apitest.ItemsUnderTheBlockBound, target)).Artifact
 	apitest.RequireIndexedAt(t, database, notes.ID, 1)
 	indexedBlocks, _ := apitest.ReadIndexedBlocks(t, database, notes.ID)
 	if len(indexedBlocks) != blocksUnderTheBound {

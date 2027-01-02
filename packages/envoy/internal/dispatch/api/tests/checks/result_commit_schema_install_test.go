@@ -36,7 +36,7 @@ func TestAResultAnInstallOvertakesKeepsWhatGitHubSaidOfItsCommit(t *testing.T) {
 		}})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESQ", repo, "Unknown commit")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	runs := 0
 	*api.ServerDecodedWriteSteppedForTest(served) = func() {
 		if runs++; runs == 1 {

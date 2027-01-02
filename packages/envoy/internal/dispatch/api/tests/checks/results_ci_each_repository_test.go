@@ -77,7 +77,7 @@ func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	if ciRepo != "" {
 		verification = ciRepoVerification(ciRepo)
 	}
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 	return ciRepositoryRig{handler: handler, github: github, database: database, issue: issue.Key,
 		write: func(repo string, number int, sha string) {
 			apitest.WriteHead(t, database, repo, number, sha, "open", issue.Key)

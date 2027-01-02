@@ -157,7 +157,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 		}), http.StatusOK)
 	f.Wait(t)
 
-	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v1/issues/"+f.Issue.Key, "review.md", "# Review\n\nThe selected branch.\n").Artifact
+	document := apitest.UploadDocument(t, f.Tour.Handler, apitest.IssueOwner(f.Issue.Key), "review.md", "# Review\n\nThe selected branch.\n").Artifact
 	apitest.RequestApproval(t, f.Tour.Handler, document.ID)
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, apitest.DrivePerson, "approved", "The **reviewed** branch is ready.")
 }
@@ -179,15 +179,15 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		t.Fatalf("read a component of the drive project: %v", err)
 	}
 	w.Values["componentRef"] = url.QueryEscape("dispatch://" + apitest.DriveProject + "/component/" + component)
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "plan.md",
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(issue), "plan.md",
 		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
 			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "notes.md", apitest.NotesWithAnAskBlock)
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(issue), "notes.md", apitest.NotesWithAnAskBlock)
 	notesAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "notes-ask")
 	write("the answer the notes' ask block carries", http.MethodPost, "/api/v1/asks/"+notesAsk+"/answer",
 		map[string]any{"selected": []string{"The first"}, "text": "The **first** note, as it was written.", "expected_edited_at": nil},
 		http.StatusOK)
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/projects/"+apitest.DriveProject, "guide.md", apitest.GuideWithAnAskBlock)
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.ProjectOwner(apitest.DriveProject), "guide.md", apitest.GuideWithAnAskBlock)
 	guideBlockAsk := w.askBlock(t, "/api/v1/artifacts/"+w.Values["guide"]+"/asks", "guide-ask")
 	write("the answer the guide's ask block carries", http.MethodPost, "/api/v1/asks/"+guideBlockAsk+"/answer",
 		map[string]any{"selected": []string{"This one"}, "text": "This **guide**, first of all.", "expected_edited_at": nil},
@@ -416,8 +416,8 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	serving := apitest.DecodeBody[model.Issue](t, write("a child whose documents serve the issue's spec", http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.DriveProject, "title": "Its documents serve its parent's spec", "parent": issue}, http.StatusCreated)).Key
 	serves := apitest.CheckServing("k1", refs.BlockRef("dispatch://"+issue+"/spec", w.Values["block"]))
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves.md", serves)
-	named := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+serving, "serves-and-named.md", serves).Artifact
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(serving), "serves.md", serves)
+	named := apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(serving), "serves-and-named.md", serves).Artifact
 	write("a comment of the issue naming a document that serves its spec", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
 
@@ -626,9 +626,9 @@ func (w *DriveWorld) seedRelatedQuestions(
 func (w *DriveWorld) seedDecisions(t *testing.T) {
 	t.Helper()
 	issue := w.Values["issue"]
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "ledgers.md",
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(issue), "ledgers.md",
 		"# Ledgers\n\n:::callout{#one-table kind=\"note\" title=\"\"}\nThe ledger is **one** table.\n:::\n")
-	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "choices.md",
+	apitest.UploadDocument(t, w.Rig.Handler, apitest.IssueOwner(issue), "choices.md",
 		"# Choices\n\n::::decision{#one-ledger shaped=\"dispatch://"+issue+"/spec#b-r1 dispatch://"+issue+"/artifact/ledgers-md#b-one-table\"}\n"+
 			"Keep **one** ledger.\n\n:::reading{#every-page}\nEvery page draws from the *one* ledger.\n:::\n::::\n")
 }

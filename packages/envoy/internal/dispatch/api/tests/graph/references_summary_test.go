@@ -52,7 +52,7 @@ func linkBothWays(t *testing.T, full referencesAccessArm) {
 	serves := ":::check{#k1 serves=\"" + x + "/spec#b-xneed\"}\nIt serves X.\n:::\n"
 	upload := func(key, name, content string) string {
 		t.Helper()
-		return "dispatch://" + key + "/artifact/" + apitest.UploadDocument(t, full.client.handler, "/api/v1/issues/"+key, name, content).Artifact.Slug
+		return "dispatch://" + key + "/artifact/" + apitest.UploadDocument(t, full.client.handler, apitest.IssueOwner(key), name, content).Artifact.Slug
 	}
 	upload(child, "serves-x.md", serves)
 	upload(full.world.Key("child of X"), "serves-x.md", serves)

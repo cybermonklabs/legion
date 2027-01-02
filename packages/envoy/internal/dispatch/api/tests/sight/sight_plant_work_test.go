@@ -227,7 +227,7 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 func (p sightPlanter) plantSuperseded() {
 	p.t.Helper()
 	handler, seen := p.f.Rig.Handler, p.f.Seen.Issue
-	apitest.UploadDocument(p.t, handler, "/api/v1/issues/"+seen, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(p.t, handler, apitest.IssueOwner(seen), "verification.md", apitest.TwoChecks)
 	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
 	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID

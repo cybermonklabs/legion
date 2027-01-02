@@ -52,7 +52,7 @@ func TestParentApprovalRequiresAPersonToChangeTermDefinitions(t *testing.T) {
 			if person.Kind != "person" || person.State != "approved" || person.Version != 1 || person.Actor.Kind != "user" || person.Actor.ID != "alice" {
 				t.Fatalf("initial %s review = %+v, want Alice's approval of v1", name, person)
 			}
-			next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, name, test.next)
+			next := apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(child.Key), name, test.next)
 			if next.Artifact.ID != artifactID || next.Version.Number != 2 {
 				t.Fatalf("child %s upload = %s v%d, want %s v2", name, next.Artifact.ID, next.Version.Number, artifactID)
 			}
@@ -98,7 +98,7 @@ func TestOnlyPersonApprovalsSupplyGoverningSpecTerms(t *testing.T) {
 	apitest.ApproveFormDocument(t, tree.Handler, child.PrimaryArtifactID)
 	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: child.Key}
 	testserver.RequireTerms(t, tree.Handler, child.PrimaryArtifactID, want)
-	next := apitest.UploadDocument(t, tree.Handler, "/api/v1/issues/"+child.Key, "spec.md", text+parentTermsContext)
+	next := apitest.UploadDocument(t, tree.Handler, apitest.IssueOwner(child.Key), "spec.md", text+parentTermsContext)
 	if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
 		t.Fatalf("child spec upload = %s v%d, want %s v2", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID)
 	}
@@ -121,7 +121,7 @@ func TestOnlyPersonApprovalsOrderGoverningSpecTerms(t *testing.T) {
 	seedLegacyParentTermReview(t, tree, child, group.Key, 1)
 	first := apitest.CreateFormIssue(t, tree.Handler, group.Key, "First person-approved definition", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
 	apitest.ApproveFormDocument(t, tree.Handler, first.PrimaryArtifactID)
-	next := apitest.UploadDocument(t, tree.Handler, "/api/v1/issues/"+child.Key, "spec.md", text+parentTermsContext)
+	next := apitest.UploadDocument(t, tree.Handler, apitest.IssueOwner(child.Key), "spec.md", text+parentTermsContext)
 	if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
 		t.Fatalf("child spec upload = %s v%d, want %s v2", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID)
 	}

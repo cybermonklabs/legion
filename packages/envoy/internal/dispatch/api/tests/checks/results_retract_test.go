@@ -36,7 +36,7 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RETA", "Parent", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RETA", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 
@@ -138,7 +138,7 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	parent := apitest.CreateInteractionIssue(t, handler, "RETB", "Parent", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+parent.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(parent.Key), "verification.md", apitest.TwoChecks)
 	child := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "RETB", "title": "Child", "parent": parent.Key, "force": true}, "alice"))
 	result := apitest.RecordResultAsSession(t, handler, child.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
@@ -190,7 +190,7 @@ func TestAV2BlankRetractionReasonIsRefusedAfterTheResultsRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RETV", "Blank reason", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	result := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	retract := func(id string) *httptest.ResponseRecorder {
 		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/results/"+id+"/state", map[string]any{
@@ -219,7 +219,7 @@ func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RETC", "Closed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	beforeMerge := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, owner, map[string]any{"status": "done"}, "alice")
@@ -254,7 +254,7 @@ func TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict(t 
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: locks})
 	otherProcess, _ := testserver.OneConnectionHandler(t, deps)
 	issue := apitest.CreateInteractionIssue(t, handler, "RETR", "Raced", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.TwoChecks)
 	result := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

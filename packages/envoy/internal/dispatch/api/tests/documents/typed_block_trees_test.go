@@ -176,7 +176,7 @@ func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TBF", "Footnoted checks", apitest.TwoRequirements)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+
 			":::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n"+callsUndefinedFootnote+"\n:::\n\n"+
 			apitest.FootnoteDefinedOutside)
@@ -194,7 +194,7 @@ func TestTheResultsReadAtAPastTimeDrawsEachChecksTextAtThatTime(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TBP", "Checks at a past time", apitest.TwoRequirements)
 	save := func(word string) {
 		t.Helper()
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 			":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\nThe **"+word+"** server answers.\n\nThen the "+word+" client reads.\n:::\n\n"+
 				"> :::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n> The quoted **"+word+"** server answers.\n>\n> Then the quoted "+word+" client reads.\n> :::\n")
 	}
@@ -604,7 +604,7 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TBT", "Whole checks", apitest.TwoRequirements)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n"+wholeBlockContent(issue.Key, wholeBlockTail)+"\n:::\n")
 	target := "/api/v2/issues/" + issue.Key + "/checks"
 
@@ -629,7 +629,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	})
 	apitest.CreateReferenceAPIProject(t, handler, "TBT")
 	issue := apitest.CreateSpecIssue(t, handler, "TBT", apitest.TwoRequirements)
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md",
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md",
 		"A paragraph of the plan.\n\n"+
 			":::plan_task{#t1 serves=\"dispatch://"+issue.Key+"/spec#b-r1\"}\n"+wholeBlockContent(issue.Key, wholeBlockTail)+"\n:::\n")
 	planRef := "dispatch://" + issue.Key + "/artifact/" + plan.Artifact.Slug
@@ -644,7 +644,7 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	const quotedWords, listed = "Nested in a quote.", "Nested in a list."
 	const deep, footnoted = "Deep in a nested list.", "In a footnote."
 	const numbered = "Nested in item 10.\n\nIts second paragraph."
-	notesDocument := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md",
+	notesDocument := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md",
 		"> :::requirement{#q1}\n> "+quotedWords+"\n> :::\n\n"+
 			"- An item:\n\n  :::requirement{#l1}\n  "+listed+"\n  :::\n\n"+
 			"10. An item:\n\n    :::requirement{#l10}\n    "+strings.ReplaceAll(numbered, "\n\n", "\n\n    ")+"\n    :::\n\n"+
@@ -863,7 +863,7 @@ func TestTheReferenceTargetsETagCoversABlocksWholeText(t *testing.T) {
 	handler, _ := testserver.BlockIndexHandler(t)
 	apitest.CreateReferenceAPIProject(t, handler, "TBT")
 	issue := apitest.CreateSpecIssue(t, handler, "TBT", apitest.TwoRequirements)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md",
 		":::plan_task{#t1 serves=\"dispatch://"+issue.Key+"/spec#b-r1\"}\n"+wholeBlockContent(issue.Key, wholeBlockTail)+"\n:::\n")
 	target := apitest.ReferenceTargetsOf("dispatch://" + issue.Key + "/artifact/plan-md#b-t1")
 	conditional := func(etag string) *httptest.ResponseRecorder {

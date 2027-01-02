@@ -351,7 +351,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 			case core.CallerResultSupersession:
 				const check = "route-auth-result"
-				apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.CiCheckBlock(check, ""))
+				apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.CiCheckBlock(check, ""))
 				recorded := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the result whose annotation gate is under test",
 					apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results",
 						map[string]string{"check": check, "verdict": "pass", "commit": apitest.HeadCommit, "observed": "The check passed.",

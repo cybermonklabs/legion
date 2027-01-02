@@ -43,7 +43,7 @@ func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowt
 	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "GATE", mergewindowtest.Repo, "The owner's acceptance at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n")
 	h := mergewindowtest.NewHarness(t, database)
 	apitest.WriteHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := (*api.ServerDepsForTest(served))

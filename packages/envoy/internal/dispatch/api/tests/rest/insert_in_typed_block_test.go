@@ -53,7 +53,7 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TYPED", "Insert into a typed block", apitest.TypedInsertSpec)
-			verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 				apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+"\n"+
 					":::check{#k2 serves=\"dispatch://"+issue.Key+"/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n")
 			artifactID := issue.PrimaryArtifactID

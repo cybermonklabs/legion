@@ -32,7 +32,7 @@ func newLiveReceiptRig(t *testing.T) (*receiptRig, string) {
 		t.Fatalf("admit Apply receipts: %v", err)
 	}
 	issue := testserver.IssueInRepository(t, served.Handler, apitest.AfterMergeProject, receiptRepo, "A live check of a receipt-backed build").Key
-	apitest.UploadDocument(t, served.Handler, "/api/v1/issues/"+issue, "verification.md", testserver.LiveDeployCheck(receiptProgram))
+	apitest.UploadDocument(t, served.Handler, apitest.IssueOwner(issue), "verification.md", testserver.LiveDeployCheck(receiptProgram))
 	apitest.WriteKnownMergeOnBase(t, served.Database, receiptRepo, 31, apitest.HeadCommit, issue, "main", apitest.AfterMergeM)
 	apitest.VerifyFixturePullRepository(t, served.Database, receiptRepo, 31)
 	github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)

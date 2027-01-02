@@ -198,7 +198,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			}
 			clock := standingResultsClock(served)
 			issue := testserver.IssueInRepository(t, handler, "CAN", parityRepo, "Cancel prefetch")
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 			commits, _ := latencyResults(t, handler, issue.Key, check, 17)
 			testserver.AwaitBackgroundWrites(t, served)
 			if github != nil {
@@ -239,7 +239,7 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	var issues, commits []string
 	for index := range 12 {
 		issue := testserver.IssueInRepository(t, handler, fmt.Sprintf("QB%c", 'A'+index), parityRepo, "Queued results")
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", parityBeforeMergeCheck)
 		sha := fmt.Sprintf("%040x", 0x900+index)
 		response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", sha, nil))
 		if response.Code != http.StatusCreated {
@@ -318,7 +318,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 			standingResultsClock(served)
 			issue := testserver.IssueInRepository(t, handler, "JOIN", parityRepo, "Overlapping writer reads")
 			owner := "/api/v1/issues/" + issue.Key
-			verification := apitest.UploadDocument(t, handler, owner, "verification.md", parityBeforeMergeCheck)
+			verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", parityBeforeMergeCheck)
 			commits, ids := latencyResults(t, handler, issue.Key, "k1", 1)
 			testserver.AwaitBackgroundWrites(t, served)
 

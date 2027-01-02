@@ -79,7 +79,7 @@ func TestEachResultWriterRefusesAPassWithNoNegativeControl(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNC", "Negative controls", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", negativeControlChecks)
 
 	var version int
 	var digest string
@@ -129,7 +129,7 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNF", "Fails with no negative control", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", negativeControlChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", negativeControlChecks)
 
 	for _, route := range negativeControlRoutes(handler, issue.Key) {
 		eventsBefore := resultEventsOn(t, database, issue.Key)
@@ -162,7 +162,7 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNX", "Closed negative controls", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", negativeControlChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", negativeControlChecks)
 	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, owner, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close the issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}

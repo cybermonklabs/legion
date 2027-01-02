@@ -45,7 +45,7 @@ func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 		`select ref_key || '#r1' from artifacts where id = $1::uuid`, issue.PrimaryArtifactID).Scan(&rig.RequirementNode); err != nil {
 		t.Fatalf("read the requirement's node id: %v", err)
 	}
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", rig.Requirement)+"\n"+apitest.CheckServing("k2", rig.Requirement))
 	document := "dispatch://" + issue.Key + "/artifact/" + verification.Artifact.Slug
 	rig.Check, rig.SecondCheck = refs.BlockRef(document, "k1"), refs.BlockRef(document, "k2")

@@ -35,7 +35,7 @@ func NewMarksRig(t *testing.T, issues int) *MarksRig {
 
 func (r *MarksRig) Project(t *testing.T, key, repo string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": key, "name": key + " project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
@@ -110,7 +110,7 @@ func (r *MarksRig) FormerHeads(t *testing.T) []string {
 
 func (r *MarksRig) UploadVerification(t *testing.T, text string) {
 	t.Helper()
-	r.Document = apitest.UploadDocument(t, r.Handler, "/api/v1/issues/ACME-1", "verification.md", text).Artifact.ID
+	r.Document = apitest.UploadDocument(t, r.Handler, apitest.IssueOwner("ACME-1"), "verification.md", text).Artifact.ID
 }
 
 func (r *MarksRig) CheckBlocks(t *testing.T, document string) int {
@@ -141,7 +141,7 @@ func (r *MarksRig) RecordChildFail(t *testing.T) {
 
 func (r *MarksRig) StoredPass(t *testing.T, issue, repo string) {
 	t.Helper()
-	document := apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.MarksVerification).Artifact.ID
+	document := apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(issue), "verification.md", apitest.MarksVerification).Artifact.ID
 	AwaitSettledDocuments(t, r.Database)
 	var result string
 	if err := r.Database.Pool.QueryRow(context.Background(), `

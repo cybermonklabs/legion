@@ -434,7 +434,7 @@ func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, ri
 	}
 	issue := apitest.CreatedIssue(t, "file the no-op rows' issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": unreadableStateNoOpProject, "title": "Rows each caller sets and sets again", "force": true})).Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 	restricted := apitest.LiveNamedToken(naming.Jkt)
 	restricted.Person, restricted.Projects = apitest.UnreadableRowRestricted, []string{unreadableStateNoOpProject}
 	const restrictedToken = "the restricted member's token naming " + unreadableStateNoOpProject

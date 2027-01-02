@@ -35,7 +35,7 @@ func newSettleRigOn(t *testing.T, options TestServerOptions) SettleRig {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	options.Oidc = issuer.Verifier(t)
 	rig := SettleRig{BrokerTokenRig: NewBrokerTokenRigOn(t, options), Issuer: issuer}
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{

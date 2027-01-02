@@ -97,7 +97,7 @@ func newGateRigServing(t *testing.T, verification string, routes []apitest.GitHu
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), github: github, issue: issue.Key, repo: "acme/widgets"}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r
@@ -255,7 +255,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			arrange: func(t *testing.T, r gateRig) {
 				r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
 				r.Pass(t, "k1", apitest.HeadCommit)
-				apitest.UploadDocument(t, r.handler, "/api/v1/issues/"+r.issue, "verification.md", gateBranchCheckReworded)
+				apitest.UploadDocument(t, r.handler, apitest.IssueOwner(r.issue), "verification.md", gateBranchCheckReworded)
 			}},
 		{name: "a check CI proves, whose run passed at the head", verification: gateBranchCICheck, head: apitest.HeadCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) {
@@ -922,7 +922,7 @@ func TestTheGatePlacesAPullRequestOfAnIssueWithoutARepositoryByItsStoredHead(t *
 	handler, _, served := testserver.ResultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := apitest.CreateInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
 	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), issue: issue.Key, repo: "acme/widgets"}
 	if err := delivery.UpsertPullRequestHead(t.Context(), api.ServerDepsForTest(served).Store.Pool, nil, delivery.PullRequestHead{
@@ -1124,7 +1124,7 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []apitest
 	options.BrowserPeers = true
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", verification)
 	r := gateRig{handler: handler, served: served, gate: apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
 	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
 	return r

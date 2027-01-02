@@ -147,7 +147,7 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 			issue := apitest.CreateOutsideIssue(t, rig.handler, "JOINT", fmt.Sprintf("Two requests %d", index), "A spec.\n")
 			documents := map[string]string{
 				"spec.md":         issue.Spec,
-				"verification.md": apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID,
+				"verification.md": apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n").Artifact.ID,
 			}
 			request := func(document string, body map[string]any) apitest.OutsideAsk {
 				t.Helper()
@@ -159,7 +159,7 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 			}
 			older, newer := request(order[0], nil), request(order[1], nil)
 			for _, name := range []string{order[1], order[0]} {
-				apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), name, "# Revised\n\nTwo.\n")
 				rig.Settle(t, documents[name])
 			}
 			for _, ask := range []apitest.OutsideAsk{older, newer} {
@@ -202,7 +202,7 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 			documents := map[string]string{"spec.md": issue.Spec}
 			body := map[string]any{}
 			if len(names) > 1 {
-				documents["verification.md"] = apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+				documents["verification.md"] = apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n").Artifact.ID
 				body["include_verification"] = true
 			}
 			request := func() string {
@@ -212,7 +212,7 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 			ask := request()
 			follower.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+follower.Actor().ID, nil, http.StatusOK)
 			for _, name := range names {
-				apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), name, "# Revised\n\nTwo.\n")
 				rig.Settle(t, documents[name])
 			}
 
@@ -271,7 +271,7 @@ func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) 
 	t.Parallel()
 	rig := newOutsideRig(t)
 	issue := apitest.CreateOutsideIssue(t, rig.handler, "V2APPROVE", "Approve on v2", apitest.TwoRequirements)
-	apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"))
+	apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"))
 	session := apitest.OutsideSession("session-asks-on-v2")
 
 	first := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, session.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec),
@@ -302,7 +302,7 @@ func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) 
 		t.Errorf("the v2 approval request answers the approval %s, want one awaiting the human on %s, requested by the session", apitest.AsJSON(t, approval), first.Ask.ID)
 	}
 
-	apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+"\n"+apitest.CheckServing("k2", "dispatch://"+issue.Key+"/spec#b-r2"))
 	again := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, session.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec), nil, http.StatusOK))
 	if again.Ask == nil || again.Ask.ID != first.Ask.ID || again.Coverage == nil || len(again.Coverage) != 0 {
@@ -330,7 +330,7 @@ func TestAV2ApprovalRequestIsRefusedAndChangesNothing(t *testing.T) {
 	spec := func(_ *testing.T, _ outsideRig, issue apitest.OutsideIssue) string { return issue.Spec }
 	upload := func(name string) func(*testing.T, outsideRig, apitest.OutsideIssue) string {
 		return func(t *testing.T, rig outsideRig, issue apitest.OutsideIssue) string {
-			return apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# A document\n\nIts text.\n").Artifact.ID
+			return apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), name, "# A document\n\nIts text.\n").Artifact.ID
 		}
 	}
 	rig := newOutsideRig(t)
@@ -481,7 +481,7 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 	issue := apitest.CreateOutsideIssue(t, rig.handler, "SHOWN", "An answered question", "A spec.\n\n"+apitest.OutsideAskBlock("way", "Which way?"))
 	rig.Settle(t, issue.Spec)
 	ask := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "open"), "way").ID
-	copied := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", testserver.DocumentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
+	copied := apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "copy.md", testserver.DocumentMarkdown(t, rig.handler, issue.Spec)).Artifact.ID
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
 		map[string]any{"state": "answered", "text": "West.", "expected_edited_at": nil}, http.StatusOK)
 	documents := []struct{ name, id string }{{"the document of the question", issue.Spec}, {"a copy of it", copied}}

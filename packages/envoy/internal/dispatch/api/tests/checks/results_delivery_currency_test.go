@@ -121,7 +121,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					}
 				}, refRoute, currencyBranchRef("main", onDefault, &defaultRefStatus))
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "Work merged into a non-default base").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeChecks)
 			mergedAt := apitest.MergedHeadsAt
 			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
 				Repo: repo, Number: 70, HeadSHA: head, HeadRef: "work/70", BaseRef: baseBranch, State: "merged",

@@ -26,7 +26,7 @@ func TestFrozenApprovedVersionSelectedPlanEditHoldsUnconfirmedLaunch(t *testing.
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
-	v3 := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md",
+	v3 := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "spec.md",
 		":::requirement{#limit}\nReturn two archive entries.\n:::\n\n"+
 			":::requirement{#details}\nReturn the new archived detail fields.\n:::\n")
 	if v3.Artifact.ID != rig.Issue.Document || v3.Version.Number != 3 {
@@ -84,7 +84,7 @@ func TestFrozenApprovedVersionSelectedPlanEditHoldsUnconfirmedLaunch(t *testing.
 	if grant.Attempt == "" || grant.Attempt == live {
 		t.Fatalf("queued work needs a separate held attempt: %+v", grant)
 	}
-	draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "plan.md", markdown(3))
+	draft := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "plan.md", markdown(3))
 	if draft.Artifact.ID != plan.ID || draft.Version.Number != 2 {
 		t.Fatalf("updated plan was not stored as the next version of the selected document: %+v", draft)
 	}

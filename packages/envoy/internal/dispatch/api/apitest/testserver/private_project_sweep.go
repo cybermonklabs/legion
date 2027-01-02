@@ -48,7 +48,7 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 		return []string{project}
 	case "artifacts":
 		issue := fileIssue()
-		issueDoc := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nOne.\n").Artifact
+		issueDoc := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "notes.md", "# Notes\n\nOne.\n").Artifact
 		return []string{projectDocument().ID, issueDoc.ID}
 	case "asks":
 		issue, projectDoc := fileIssue(), projectDocument()
@@ -69,9 +69,9 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 		return []string{created("message on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note."}))}
 	case "results":
 		issue := fileIssue()
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 		holder := rig.Issue(t, apitest.BrokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+holder, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(holder), "verification.md", apitest.TwoChecks)
 		below := rig.Issue(t, project, "An issue that records on the holder's check", map[string]any{"parent": holder})
 		return []string{record("result on the issue", issue), record("result against a check of another project", below)}
 	}

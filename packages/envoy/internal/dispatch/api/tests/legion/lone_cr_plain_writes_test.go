@@ -69,7 +69,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	resultIssue := func(t *testing.T) string {
 		t.Helper()
 		key := issue(t)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, handler, apitest.IssueOwner(key), "verification.md", apitest.TwoChecks)
 		return key
 	}
 	record := func(t *testing.T, prefix, key string, fields map[string]any) *httptest.ResponseRecorder {
@@ -316,7 +316,7 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 		t.Run(prefix, func(t *testing.T) {
 			projects++
 			key := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("CP%c%c", 'A'+projects/26, 'A'+projects%26), "A screenshot's reference", "A spec\n").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(key), "verification.md", apitest.TwoChecks)
 			shot := "dispatch://" + key + "/artifact/" + apitest.UploadImage(t, handler, key, "shot.png", "pixels").Artifact.Slug
 			for _, entry := range []struct {
 				sent  string

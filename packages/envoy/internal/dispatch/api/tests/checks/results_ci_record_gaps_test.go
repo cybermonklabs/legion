@@ -67,7 +67,7 @@ func TestOnlyTheNamesAGapTouchesReadUnread(t *testing.T) {
 	integration := apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="integration"`)
 	handler, database, rig, github := testserver.ResultsGitHubCI(t)
 	stuck := testserver.IssueInRepository(t, handler, "RESNG", repo, "A run of another App that never ends").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+stuck, "verification.md", unitTests)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(stuck), "verification.md", unitTests)
 	short := apitest.IssueOfProject(t, handler, "RESNG", "A suite short of its runs", unitTests+"\n"+integration)
 	stuckHead, shortHead := apitest.CiRecordSHA(70), apitest.CiRecordSHA(71)
 	apitest.WriteHead(t, database, repo, 70, stuckHead, "open", stuck)
@@ -381,7 +381,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, repo)
 	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's one selection").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md",
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="go-checks"`)+"\n"+
 			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`)+"\n"+
 			apitest.CiCheckBlock("c3", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciVerdictRun.Name+`"`))

@@ -88,7 +88,7 @@ var largeWrites = []largeWrite{
 		apitest.RecordedHandoff(t, rig.handler, rig.issueKey, "implement", string(body))
 	}},
 	{"a check result's observed text", func(t *testing.T, rig largeWriteRig) {
-		apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issueKey, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(rig.issueKey), "verification.md", apitest.TwoChecks)
 		recorded := testserver.RecordResult(t, rig.handler, rig.issueKey, apitest.ResultBody("k1", "pass", apitest.HeadCommit,
 			map[string]any{"surface": "cli", "observed": largeMarkdown("A paragraph of what the check printed.")}))
 		if recorded.Code != http.StatusCreated {

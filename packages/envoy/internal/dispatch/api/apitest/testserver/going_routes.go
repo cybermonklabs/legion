@@ -80,7 +80,7 @@ func (rig GoingRoutesRig) AwaitTerminal(t *testing.T, id string) []string {
 
 func SeedGoingProject(t *testing.T, handler http.Handler, project string) (string, string) {
 	t.Helper()
-	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": project, "name": project + " project",
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())

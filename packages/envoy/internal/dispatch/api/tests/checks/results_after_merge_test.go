@@ -214,7 +214,7 @@ func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, github)
 	issue := testserver.IssueInRepository(t, handler, "REL", own, "Work merged into a linked repository").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 	apitest.WriteKnownMergeOnBase(t, database, own, 70, apitest.AfterMergeC0, issue, "slice/one", apitest.AfterMergeC1)
 	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "main", apitest.AfterMergeM)
@@ -230,7 +230,7 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 	const own, linked = "acme/widgets", "acme/tools"
 	handler, database := testserver.LinkedRepositoriesGitHub(t, &apitest.LinkedGitHub{Hidden: []string{linked}})
 	issue := testserver.IssueInRepository(t, handler, "REL", own, "Linked work with no readable default branch").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", apitest.AfterMergeM)
 
@@ -248,7 +248,7 @@ func TestAnAfterMergeCheckOfALinkedMergeComparesNothingWithNoGitHubReader(t *tes
 		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
 	}
 	issue := testserver.IssueInRepository(t, handler, "REL", own, "Linked work with no GitHub reader").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", apitest.AfterMergeChecks)
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/9")
 	apitest.WriteKnownMergeOnBase(t, database, linked, 9, afterMergeH1, "", "slice/one", apitest.AfterMergeM)
 
@@ -287,7 +287,7 @@ func TestAScopedLinkedAfterMergeResultNamesTheRepositoryItCouldNotRead(t *testin
 			t.Parallel()
 			handler, database := row.serve(t)
 			issue := testserver.IssueInRepository(t, handler, row.project, own, "Work scoped to a linked repository").Key
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+			apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md",
 				apitest.CiCheckBlock("s5", apitest.CiCheckOrdinary+` when="after_merge" ci_repo="`+linked+`"`))
 			pass := testserver.RecordAfterMerge(t, handler, issue, "s5", "tester", "pass", apitest.AfterMergeM)
 			apitest.SeedExec(t, database, "store the pass as one of the linked repository",
@@ -322,7 +322,7 @@ func TestAScopedLinkedBeforeMergeResultDoesNotBlameTheRepositoryDispatchReads(t 
 		Pulls: map[string]string{linked + "#7": "open"},
 	})
 	issue := testserver.IssueInRepository(t, handler, "RELSB", own, "Work scoped to a repository Dispatch reads").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md",
 		apitest.CiCheckBlock("s6", apitest.CiCheckOrdinary+` when="before_merge" ci_repo="`+linked+`"`))
 	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/7")
 	recorded := testserver.RecordStored(t, handler, issue, "s6", apitest.HeadCommit)
@@ -1007,7 +1007,7 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	}
 	handler, database := testserver.LinkedRepositoriesGitHub(t, linked)
 	onlyLinked := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, "acme/widgets", "Work merged in the second repository").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+onlyLinked, "verification.md", apitest.AfterMergeAndDefaultChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(onlyLinked), "verification.md", apitest.AfterMergeAndDefaultChecks)
 	apitest.LinkPullRequests(t, handler, onlyLinked, toolsPull)
 	apitest.WriteHeadOnBase(t, database, "acme/tools", 9, toolsHead, "merged", "", "main")
 

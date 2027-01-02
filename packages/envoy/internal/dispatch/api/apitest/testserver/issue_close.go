@@ -198,7 +198,7 @@ func (rig CloseRig) ProtectedMergeAt(t *testing.T, number int, head, merge strin
 
 func (rig CloseRig) Verification(t *testing.T, content string) string {
 	t.Helper()
-	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "verification.md", content).Artifact.ID
+	return apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "verification.md", content).Artifact.ID
 }
 
 func (rig CloseRig) ApproveVerification(t *testing.T, content string) {

@@ -129,7 +129,7 @@ func TestTaskApprovalIgnoresShadowedSourceDocument(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
-	source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nOriginal cited work.\n").Artifact.ID
+	source := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue.Key), "work-scope.md", "# Scope\n\nOriginal cited work.\n").Artifact.ID
 	apitest.WantStatus(t, "name the separate document governing this issue's work", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source, "holds": true}},
 	}), http.StatusOK)

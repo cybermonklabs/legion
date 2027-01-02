@@ -221,7 +221,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	requireSettled("alice's second broker session", "r-alice",
 		asAliceSecond(routes.Settle(issue.Key, requirement("r-alice"))), model.Actor{Kind: "session", ID: aliceSecondSession})
 
-	verification := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CheckServing("k-live", requirement("r-live")))
+	verification := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CheckServing("k-live", requirement("r-live")))
 	check := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k-live")
 	checkNode := verification.Artifact.RefKey + "#k-live"
 	if response := routes.WriteStateAs(t, rig.Handler, issue.Key, check, graphstore.StateProposed, "alice"); response.Code != http.StatusOK {

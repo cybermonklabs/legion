@@ -225,7 +225,7 @@ func TestTheParentCannotApprovePastAPersonsRequestForChanges(t *testing.T) {
 			rejected := apitest.ReviewDocument(t, f.Rig.Handler, artifactID, "alice", "changes_requested", "Keep this change for a person to review.")
 			upload := func(text string, want int) {
 				t.Helper()
-				next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, slug, text)
+				next := apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(child.Key), slug, text)
 				if next.Artifact.ID != artifactID || next.Version.Number != want {
 					t.Fatalf("uploaded %s v%d, want %s v%d", next.Artifact.ID, next.Version.Number, artifactID, want)
 				}
@@ -338,7 +338,7 @@ func TestParentApproveASpecWithNoPriorOrNewRequirements(t *testing.T) {
 
 	required := f.Child(t, f.ParentRequirementRef())
 	person := apitest.ReviewDocument(t, f.Rig.Handler, required.PrimaryArtifactID, "alice", "approved", "")
-	next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+required.Key, "spec.md", "# Context\n\nThe requirement was removed.\n")
+	next := apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(required.Key), "spec.md", "# Context\n\nThe requirement was removed.\n")
 	refused := f.Approve(t, required.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": next.Version.Number})
 	apitest.RequireTaken(t, "a version with no requirements still cannot remove approved work", refused, http.StatusConflict)
 	if code, reason := testserver.RefusalOf(t, refused); code != "PARENT_APPROVAL_NEEDS_PERSON" || !strings.Contains(reason, "read-title") {
@@ -501,7 +501,7 @@ func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *te
 	const prose = "## Queue\n\nQueue the pull request once its checks pass.\n"
 	upload := func(text string, version int) {
 		t.Helper()
-		next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", text)
+		next := apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(child.Key), "spec.md", text)
 		if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != version {
 			t.Fatalf("spec upload = %s v%d, want %s v%d", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID, version)
 		}
@@ -682,7 +682,7 @@ func TestParentApprovalReportsScopeOrWeakerChecksWithoutAsking(t *testing.T) {
 			f := testserver.NewParentApprovalFixture(t)
 			serves := f.ParentRequirementRef()
 			if name == "no approved serves link" {
-				apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+f.Parent.Key, "spec.md",
+				apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(f.Parent.Key), "spec.md",
 					":::requirement{#read-entry}\nRead every archive entry.\n:::\n\n:::requirement{#unapproved}\nRead archived invoices.\n:::\n")
 				serves = "dispatch://" + f.Parent.Key + "/spec#b-unapproved"
 			}
@@ -833,7 +833,7 @@ func TestAParentCannotBypassAWithdrawnPersonApproval(t *testing.T) {
 	apitest.ReviewDocument(t, f.Rig.Handler, child.PrimaryArtifactID, "alice", "approved", "")
 	apitest.ReviewDocument(t, f.Rig.Handler, child.PrimaryArtifactID, "alice", "changes_requested", "Reading the title is outside the agreed scope.")
 	spec := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n\nThe title is read once.\n", f.ParentRequirementRef())
-	next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", spec)
+	next := apitest.UploadDocument(t, f.Rig.Handler, apitest.IssueOwner(child.Key), "spec.md", spec)
 	if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
 		t.Fatalf("child spec upload = %s v%d, want %s v2", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID)
 	}

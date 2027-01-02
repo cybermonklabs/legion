@@ -2069,7 +2069,7 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
 	ask := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -2104,7 +2104,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
 		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), Delay: 2 * time.Second},
 	})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
@@ -2137,8 +2137,8 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
-	guide := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/RWD", "guide.md", "# Guide\n\nThe store holds the held texts.\n").Artifact
+	notes := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "notes.md", "# Notes\n\nThe store holds the held texts.\n").Artifact
+	guide := apitest.UploadDocument(t, rig.Handler, apitest.ProjectOwner("RWD"), "guide.md", "# Guide\n\nThe store holds the held texts.\n").Artifact
 	anchored := rig.AskAt("/api/v1/issues/"+rig.Issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})

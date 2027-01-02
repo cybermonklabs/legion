@@ -42,7 +42,7 @@ func NewSpecResultsRigOn(t *testing.T, serving TestServerOptions, adjust ...func
 	serving.GithubAPIBase = github.Serve(t)
 	rig := NewBrokerTokenRigOn(t, serving)
 	for _, project := range []string{apitest.SpecResultsProject, "OTHER"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}

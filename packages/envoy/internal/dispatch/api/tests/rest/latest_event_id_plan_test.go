@@ -121,7 +121,7 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	planned := storetest.Planned(t, database.Pool, storetest.IndexScan)
 
 	issue := apitest.CreateInteractionIssue(t, handler, "EVID", "Approve both by the key", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
 	recorder.Take()
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,

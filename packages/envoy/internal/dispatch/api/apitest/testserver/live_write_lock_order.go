@@ -30,7 +30,7 @@ func NewUploadRaceFixture(t *testing.T) *apitest.UploadRaceFixture {
 		testcleanup.Add(t, f.Persistence.Release)
 		return service
 	})
-	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

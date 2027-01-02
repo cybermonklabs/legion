@@ -75,7 +75,7 @@ func TestAPutOfARewriteJoinsTheRunThatRuns(t *testing.T) {
 func TestAPutOfARewriteRefusesAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
-	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "runbook.md", "# Runbook\n\nThe store holds the held texts.\n").Artifact.ID
+	document := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "runbook.md", "# Runbook\n\nThe store holds the held texts.\n").Artifact.ID
 	id := testserver.OpenApprovalAsk(t, rig.Handler, document)
 	refused := rig.RewriteWithout(id)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "ASK_KIND_FIXED" {

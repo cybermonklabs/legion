@@ -41,7 +41,7 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 			options.AddressLimit.Burst = 1000
 		}),
 	}
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())

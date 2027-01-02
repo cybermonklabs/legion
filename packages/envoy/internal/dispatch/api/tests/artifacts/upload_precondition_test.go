@@ -351,6 +351,35 @@ func TestFirstUploadNamingABaseIsRefused(t *testing.T) {
 	}
 }
 
+func TestUploadDocumentWritesTheNextVersionOfItsOwnersDocument(t *testing.T) {
+	t.Parallel()
+	handler, _ := uploadBaseHandler(t)
+	issue := apitest.CreateArtifactIssue(t, handler)
+	ofIssue, ofProject := apitest.IssueOwner(issue.Key), apitest.ProjectOwner("TEST")
+
+	first := map[apitest.DocumentOwner]apitest.UploadedArtifact{
+		ofIssue:   apitest.UploadDocument(t, handler, ofIssue, "notes.md", "# Notes\n\nbefore\n"),
+		ofProject: apitest.UploadDocument(t, handler, ofProject, "notes.md", "# Notes\n\nbefore\n"),
+	}
+	if key := first[ofIssue].Artifact.IssueKey; key == nil || *key != issue.Key {
+		t.Fatalf("the document uploaded to %s = %+v, want one that the issue holds", ofIssue, first[ofIssue].Artifact)
+	}
+	if document := first[ofProject].Artifact; document.IssueKey != nil || document.Project != "TEST" {
+		t.Fatalf("the document uploaded to %s = %+v, want one that the project holds and no issue", ofProject, document)
+	}
+	for owner, before := range first {
+		text := "# Notes\n\nafter, of " + owner.String() + "\n"
+		after := apitest.UploadDocument(t, handler, owner, "notes.md", text)
+		if before.Version.Number != 1 || after.Version.Number != 2 || after.Artifact.ID != before.Artifact.ID {
+			t.Errorf("two uploads of notes.md to %s wrote version %d of %s and version %d of %s, want versions 1 and 2 of one document",
+				owner, before.Version.Number, before.Artifact.ID, after.Version.Number, after.Artifact.ID)
+		}
+		if read := apitest.ReadDocumentPrecondition(t, handler, before.Artifact.ID); read.Markdown != text {
+			t.Errorf("the document of %s after its second upload = %q, want %q", owner, read.Markdown, text)
+		}
+	}
+}
+
 func TestFileUploadNeedsNoBase(t *testing.T) {
 	t.Parallel()
 	handler, _ := uploadBaseHandler(t)

@@ -21,7 +21,7 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "PUB")
-	document := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/PUB", "proof.md", "Visible document").Artifact
+	document := apitest.UploadDocument(t, rig.Handler, apitest.ProjectOwner("PUB"), "proof.md", "Visible document").Artifact
 	since := apitest.EventHead(t, rig.Database)
 	live := rig.Dial(t, apitest.WithBearer("agent-token"))
 	testserver.SubscribeEvents(t, live, "live", &since)

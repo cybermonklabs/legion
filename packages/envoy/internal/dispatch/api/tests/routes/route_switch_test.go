@@ -59,7 +59,7 @@ func newSwitchRigServing(t *testing.T, serving testserver.TestServerOptions, opt
 	switched := &switchRig{BrokerTokenRig: rig}
 	for project, issue := range map[string]*string{repeatsOpen: &switched.issue, repeatsHidden: &switched.other} {
 		*issue = testserver.SeedProject(t, rig, project, project).Issue
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+*issue, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(*issue), "verification.md", apitest.TwoChecks)
 	}
 	return switched
 }

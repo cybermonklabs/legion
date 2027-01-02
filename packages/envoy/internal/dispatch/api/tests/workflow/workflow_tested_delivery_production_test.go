@@ -33,7 +33,7 @@ func TestAttestedProtectedDeliveriesDoNotOfferAutomaticTesters(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
 		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
 		apitest.SettlementRepo, strings.Repeat("b", 40))
-	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", testedDeliveryAfterMergeCheck)
+	apitest.UploadDocument(t, f.Handler, apitest.IssueOwner(f.Issue.Key), "verification.md", testedDeliveryAfterMergeCheck)
 	settle := func(stage string) {
 		t.Helper()
 		for round := 1; ; round++ {

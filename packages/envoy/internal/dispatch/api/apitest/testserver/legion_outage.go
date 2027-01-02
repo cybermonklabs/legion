@@ -25,7 +25,7 @@ func NewOutageRig(t *testing.T) *outageRig {
 		IssuesTestOptions: apitest.IssuesTestOptions{IssueCreateScope: true, OutageIssueProjects: []string{apitest.BrokerTestProject}},
 		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
 	})
-	if got := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
+	if got := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
 	caller := NewBrokerCaller(t)

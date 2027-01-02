@@ -67,7 +67,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 	upload := func(spec string) write {
 		return func(t *testing.T, issue apitest.OutsideIssue, _ string) *httptest.ResponseRecorder {
 			t.Helper()
-			apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", spec)
+			apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "spec.md", spec)
 			rig.Settle(t, issue.Spec)
 			return nil
 		}
@@ -252,7 +252,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			},
 			write: func(t *testing.T, issue apitest.OutsideIssue, _ string) *httptest.ResponseRecorder {
 				t.Helper()
-				rig.Settle(t, apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID)
+				rig.Settle(t, apitest.UploadDocument(t, rig.handler, apitest.IssueOwner(issue.Key), "copy.md", "A copy.\n\n"+apitest.OutsideAskBlock("way", "Which way?")).Artifact.ID)
 				return nil
 			},
 		},

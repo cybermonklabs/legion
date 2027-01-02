@@ -140,7 +140,7 @@ func seedEveryKind(t *testing.T, rig *locksteps.StoreWriterRig) everyKindFixture
 	if !ok {
 		t.Fatalf("the rig's document service is a %T, want *docs.Service", api.ServerDepsForTest(rig.Direct).Docs)
 	}
-	fixture.unloadable = apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "unloadable.md",
+	fixture.unloadable = apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(rig.Issue), "unloadable.md",
 		"# Unloadable\n\nWhat the rebuild replaces.\n").Artifact.ID
 	corrupted := testserver.MakeDocumentUnloadable(t, testserver.RepairFixture{Handler: rig.Handler, Database: rig.Database, Documents: documents}, fixture.unloadable)
 	if corrupted == 0 {

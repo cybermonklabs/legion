@@ -63,7 +63,7 @@ func (i UnsubscribeIssue) RouteTo(t testing.TB, session string) {
 // NewUnsubscribeProject makes a project.
 func NewUnsubscribeProject(t testing.TB, in UnsubscribeIssue, key string) {
 	t.Helper()
-	answer := send(t, http.MethodPost, in.Dispatch+"/api/v1/projects", in.person, map[string]string{"key": key, "name": key})
+	answer := send(t, http.MethodPost, in.Dispatch+"/api/v2/projects", in.person, map[string]string{"key": key, "name": key})
 	if answer.Status != http.StatusCreated {
 		t.Fatalf("make the project %s: %s", key, answer)
 	}

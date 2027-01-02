@@ -109,7 +109,7 @@ func newCICaseGateRig(t *testing.T) (*apidelivery.GateReader, string, *mergewind
 	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{mergewindowtest.Repo: true}, github)
 	issue := testserver.IssueInRepository(t, handler, "GATE", mergewindowtest.Repo, "The gate's ci case at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", ciEachHeadVerification)
 	h := mergewindowtest.NewHarness(t, database)
 	head := h.Origin.SHA("p11")
 	h.Open(70, issue.Key, head, "b70", "main")

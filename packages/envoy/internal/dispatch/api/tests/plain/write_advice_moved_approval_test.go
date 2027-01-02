@@ -33,7 +33,7 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 	apitest.CreateAdviceProject(t, handler, project)
 	spec := "# Transport\n\nThe design, as it stands.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, project, title, &spec)
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
 	request := apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)
 	if request.Approval.Version != 1 || request.Approval.RequestedVersion != 1 {
 		t.Fatalf("approval request = %#v, want one at version 1 of the spec", request.Approval)
@@ -152,7 +152,7 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	limit := &testserver.AdviceLimitProbe{Read: "from artifacts" + docs.ArtifactDeletionJoin}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	apitest.CreateAdviceProject(t, handler, "PROJMOVED")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, apitest.ProjectOwner("PROJMOVED"), "notes.md", "# Notes\n\nOne.\n")
 	request := apitest.RequestApproval(t, handler, document.Artifact.ID)
 
 	edit := func(line string) *httptest.ResponseRecorder {
@@ -305,7 +305,7 @@ func TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Carried one half", "Context\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", "# Verification\n\nOne.\n")
 	apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := apitest.RequestApprovalWithVerification(t, handler, issue.PrimaryArtifactID)

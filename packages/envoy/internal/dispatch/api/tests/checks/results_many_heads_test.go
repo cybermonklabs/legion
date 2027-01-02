@@ -50,7 +50,7 @@ func TestTenOpenHeadsInThreeRepositoriesAreEachASubject(t *testing.T) {
 		map[string]bool{manyHeadsOwn: true, manyHeadsTools: true, manyHeadsInfra: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "MANY", manyHeadsOwn, "Work in ten pull requests across three repositories").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "verification.md", siblingChecks)
 	var links []string
 	for _, head := range heads {
 		attributed := issue

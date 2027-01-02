@@ -207,7 +207,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
 		values ($1, gen_random_uuid(), 1, '{"kind":"user","id":"alice"}', 'refused', $2, $3, 1)`,
 		own.Issue, apicode.CloseDefectOpen.Name(), own.Issue+" stays open: its defects "+failed+" still need tasks.")
-	gone := apitest.UploadDocument(t, rig.Handler, issue, "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
+	gone := apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(own.Issue), "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
 	testserver.AwaitSettled(t, rig.Database, gone.ID)
 	apitest.MarkDeleted(t, rig.Database, gone.ID, 1)
 	goneBlock := refs.BlockRef("dispatch://"+own.Issue+"/artifact/"+gone.Slug, "gone_ask")

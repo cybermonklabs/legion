@@ -203,7 +203,7 @@ func TestACarryFromACommitWithoutAPassIsRefused(t *testing.T) {
 				r.CarrySourceResult(t, apitest.FormerA, "fail")
 			case "older revision":
 				r.CarrySourceResult(t, apitest.FormerA, "pass")
-				apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+apitest.CarryIssue, "verification.md", siblingChecksReworded)
+				apitest.UploadDocument(t, r.Handler, apitest.IssueOwner(apitest.CarryIssue), "verification.md", siblingChecksReworded)
 			}
 			r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 			res := apitest.BearerRequest(t, r.Handler, http.MethodPost, carryWritePath, carryBody(apitest.FormerA, apitest.FormerB))
@@ -335,8 +335,8 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESC", "Carry of a check whose index is owed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
+	document := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecks).Artifact.ID
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}

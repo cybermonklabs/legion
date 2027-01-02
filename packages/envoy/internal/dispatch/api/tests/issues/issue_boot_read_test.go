@@ -65,7 +65,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		"parent":         parent.Key,
 		"external_links": []map[string]string{{"url": "https://example.invalid/boot", "label": "Boot"}},
 	})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+child.Key, "notes.md", "# Notes\n\nBoot read.\n")
+	apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(child.Key), "notes.md", "# Notes\n\nBoot read.\n")
 	_ = createIssue(map[string]any{"title": "Grandchild", "parent": child.Key})
 	other := createIssue(map[string]any{"title": "Other issue"})
 	if resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/comments",

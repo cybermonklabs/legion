@@ -67,7 +67,7 @@ func SnippetRigOn(t *testing.T, options TestServerOptions) *SnippetRig {
 
 func (rig *SnippetRig) PrivateProjectNaming(t *testing.T, key, repository string) {
 	t.Helper()
-	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
+	if created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())
 	}
 	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)

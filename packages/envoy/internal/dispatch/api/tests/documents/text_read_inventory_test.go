@@ -800,10 +800,10 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	mention += f.target + " for the rest."
 	f.blockTarget = testserver.CreateProjectIssue(t, handler, scopedReadProject, "The issue the texts' blocks cite", "# Spec\n\nCited.\n")
 	cites := "\n\nThe second paragraph cites dispatch://" + f.blockTarget + " alone."
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+f.issue, "notes.md",
+	notes := apitest.UploadDocument(t, handler, apitest.IssueOwner(f.issue), "notes.md",
 		"# Notes\n\nThe notes passage.\n\n"+apitest.QuestionBlockText("n1", say("Which notes?")))
 	f.notes, f.notesSlug = notes.Artifact.ID, notes.Artifact.Slug
-	private := apitest.UploadDocument(t, handler, "/api/v1/issues/"+f.issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	private := apitest.UploadDocument(t, handler, apitest.IssueOwner(f.issue), "private-notes.md", "# Private notes\n\nThe private passage.\n")
 	f.private, f.privateSlug, f.privateKey = private.Artifact.ID, private.Artifact.Slug, private.Artifact.RefKey
 	project := testserver.CreateProjectDocument(t, handler, scopedReadProject, "Project notes",
 		"# Project notes\n\nThe project passage.\n\n"+apitest.QuestionBlockText("p1", say("Which project notes?")))

@@ -45,7 +45,7 @@ func TestACheckSaysThatTheCIOfOneOfItsHeadsCouldNotBeRead(t *testing.T) {
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := testserver.IssueInRepository(t, handler, "RESCIN", "acme/widgets", "Two pull requests, the CI of one unread")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", ciEachHeadVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	apitest.WriteHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 	github.Deliver(t, "acme/widgets", ciEachHeadH2, apitest.CompletedRun(62, "go-checks", "failure"))
@@ -84,7 +84,7 @@ func TestAPassThatCannotBePlacedIsNoUnreadCI(t *testing.T) {
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := testserver.IssueInRepository(t, handler, "RESCIP", "acme/widgets", "A pass of a repository Dispatch cannot see")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", otherRepositoryVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", otherRepositoryVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	github.Deliver(t, "acme/widgets", ciEachHeadH1, apitest.CompletedRun(63, "go-checks", "success"))
 	pass := testserver.RecordStored(t, handler, issue.Key, "k1", ciEachHeadH3)
@@ -111,9 +111,9 @@ func TestAReadAtACutNamesUnreadCIOnlyForACheckThatCIProves(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESCIC", "Unread CI at a cut", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.PastResultsChecks+"\n"+apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.PastResultsChecks+"\n"+apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	proved := testserver.SettledResultsCut(t, database, served)
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.PastResultsChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.PastResultsChecks)
 	ordinary := testserver.SettledResultsCut(t, database, served)
 
 	for _, at := range []struct {

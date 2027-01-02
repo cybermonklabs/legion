@@ -101,7 +101,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 func TestAnyOtherChangeOfACheckMovesItsWords(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewHeadRuleRig(t)
-	owner := "/api/v1/issues/" + rig.Issue
+	owner := apitest.IssueOwner(rig.Issue)
 	apitest.UploadDocument(t, rig.Handler, owner, "spec.md", apitest.TwoRequirements)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	const body = "Read the [report](https://example.com/before)."

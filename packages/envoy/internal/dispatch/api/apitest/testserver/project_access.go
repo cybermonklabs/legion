@@ -36,7 +36,7 @@ func NewAccessFixture(t *testing.T, options TestServerOptions) AccessFixture {
 
 func (f AccessFixture) Project(t *testing.T, key string) string {
 	t.Helper()
-	if created := f.Send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, apitest.AccessOwner); created.Code != http.StatusCreated {
+	if created := f.Send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key}, apitest.AccessOwner); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: %d %s", key, created.Code, created.Body.String())
 	}
 	apitest.AccessWrite(t, f.Database, "give "+key+" to its owner", func(tx pgx.Tx) error {

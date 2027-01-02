@@ -51,7 +51,7 @@ type TestAskWithSuggestions struct {
 
 func CreateSuggestionProject(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": key, "name": key + " project",
 	}, "alice")
 	if response.Code != http.StatusCreated {

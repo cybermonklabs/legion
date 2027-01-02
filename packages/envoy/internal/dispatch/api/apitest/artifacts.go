@@ -16,7 +16,7 @@ import (
 
 func CreateArtifactIssue(t *testing.T, handler http.Handler) model.Issue {
 	t.Helper()
-	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())

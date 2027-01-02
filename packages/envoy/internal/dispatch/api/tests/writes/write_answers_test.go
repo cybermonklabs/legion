@@ -115,7 +115,7 @@ func TestAWriteThatChangesNothingIsTakenAgain(t *testing.T) {
 			}
 			issue := apitest.CreatedIssue(t, "file the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": unreadableStateNoOpProject, "title": "A write sent twice", "force": true})).Key
-			apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			apitest.UploadDocument(t, rig.Handler, apitest.IssueOwner(issue), "verification.md", apitest.TwoChecks)
 			gates := unreadableStateGatedCallers(t, rig.BrokerTokenRig, issuer)
 			for index, reader := range readers {
 				t.Run(reader.name, func(t *testing.T) {

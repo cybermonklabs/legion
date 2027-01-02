@@ -64,7 +64,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "COUNT", "A document deleted twice", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
-	live := apitest.UploadDocument(t, handler, owner, "design.md", "# Design\n\nWritten in.\n").Artifact
+	live := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue), "design.md", "# Design\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue, "Scratch notes")
 	read := func(route string) *httptest.ResponseRecorder {
 		t.Helper()

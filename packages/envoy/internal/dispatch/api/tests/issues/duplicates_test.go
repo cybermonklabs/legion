@@ -791,7 +791,7 @@ func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing
 		map[string]any{"title": apitest.DuplicateCopyBody("VPASS")["title"]}, "alice"); retitled.Code != http.StatusOK {
 		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
 	}
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Fifth, a mizzenmast.\n")
+	uploaded := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "notes.md", "Fifth, a mizzenmast.\n")
 	storetest.MakeVersionWords(t, database)
 	waiting = queued()
 	repack("with newer versions queued", 8)

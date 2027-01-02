@@ -349,7 +349,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}
 
 	for _, key := range []string{project, related} {
-		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
+		w.As(t, alice, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, http.StatusOK)
 	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": ada}, http.StatusOK)
@@ -400,7 +400,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
 
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe first version.\n")
 	notes := apitest.UploadDocument(t, w.Rig.Handler, owner, "notes"+suffix+".md", "# Notes\n\nThe second version.\n")
 	w.Values["notes"] = notes.Artifact.ID
@@ -410,7 +410,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	links := apitest.UploadDocument(t, w.Rig.Handler, owner, "links.md",
 		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")
 	w.Values["linksRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + links.Artifact.Slug)
-	guide := apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/projects/"+project, "guide"+suffix+".md", "# Guide\n\nHow the drive project works.\n")
+	guide := apitest.UploadDocument(t, w.Rig.Handler, apitest.ProjectOwner(project), "guide"+suffix+".md", "# Guide\n\nHow the drive project works.\n")
 	w.Values["guide"] = guide.Artifact.ID
 	w.Values["guideSlug"] = guide.Artifact.Slug
 	fileName := "notes" + suffix + ".txt"

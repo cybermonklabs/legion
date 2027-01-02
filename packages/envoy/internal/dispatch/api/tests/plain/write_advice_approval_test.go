@@ -46,7 +46,7 @@ func TestPlanEditAdviceNamesThePlanReviewsApprovalItSuperseded(t *testing.T) {
 	apitest.CreateAdviceProject(t, handler, "PLANGATE")
 	spec := "# Transport\n\nThe design.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "PLANGATE", "Reviewed plan", &spec)
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nThe plan, as reviewed.\n")
+	plan := apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", "# Plan\n\nThe plan, as reviewed.\n")
 	recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.AdviceSessionActor("session-plan-review"), "version": 1})
 	if recorded.Code != http.StatusCreated {

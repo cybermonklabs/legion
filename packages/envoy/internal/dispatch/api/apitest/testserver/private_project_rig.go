@@ -38,7 +38,7 @@ func NewPrivateProjectRig(t *testing.T, serving TestServerOptions, options ...fu
 // CreateProject creates the project key as the rig's person, who then owns it.
 func (rig *PrivateProjectRig) CreateProject(t *testing.T, key string) {
 	t.Helper()
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": key, "name": key}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
 }

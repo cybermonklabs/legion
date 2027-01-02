@@ -39,7 +39,7 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 		t.Fatalf("gaps = %q, want %q", before.Gaps, wantGaps)
 	}
 
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"))
 
 	after := apitest.ReadCoverage(t, handler, issue.Key)
@@ -60,9 +60,9 @@ func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.
 	grandchild := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "COV", "title": "Grandchild", "parent": child.Key, "force": true}, "alice"))
 
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(child.Key), "verification.md",
 		apitest.CheckServing("k1", "dispatch://"+root.Key+"/spec#b-r1"))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+grandchild.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(grandchild.Key), "verification.md",
 		apitest.CheckServing("k2", "dispatch://"+root.Key+"/spec#b-r2"))
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+grandchild.Key,
 		map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
@@ -77,7 +77,7 @@ func TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted(t *testing.
 		t.Fatalf("r1 = %+v, want the child's one check", got)
 	}
 
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md", "No check here any more.\n")
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(child.Key), "verification.md", "No check here any more.\n")
 	after := apitest.ReadCoverage(t, handler, root.Key)
 	if !slices.Equal(after.Gaps, []string{"r1 has no check"}) {
 		t.Fatalf("gaps after the child's check was deleted = %q, want r1's alone", after.Gaps)
@@ -107,7 +107,7 @@ func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Planned", apitest.TwoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", spec+"#b-r1")+"\n"+apitest.CheckServing("k2", spec+"#b-r2"))
 
 	before := apitest.ReadCoverage(t, handler, issue.Key)
@@ -115,7 +115,7 @@ func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 		t.Fatalf("coverage before the plan = %+v, want no plan and no gap", before)
 	}
 
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", apitest.PlanTaskServing("t1", spec+"#b-r1"))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", apitest.PlanTaskServing("t1", spec+"#b-r1"))
 
 	after := apitest.ReadCoverage(t, handler, issue.Key)
 	if !after.HasPlan {
@@ -134,8 +134,8 @@ func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "COV", "Approving", apitest.TwoRequirements)
 	spec := "dispatch://" + issue.Key + "/spec"
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", apitest.PlanTaskServing("t1", spec+"#b-r1"))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CheckServing("k1", spec+"#b-r1"))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "plan.md", apitest.PlanTaskServing("t1", spec+"#b-r1"))
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", apitest.CheckServing("k1", spec+"#b-r1"))
 
 	answer := apitest.RequestSpecApproval(t, handler, issue.PrimaryArtifactID)
 	if answer.Ask == nil {
@@ -148,7 +148,7 @@ func TestApprovalRequestNamesEachRequirementWithNoCheck(t *testing.T) {
 		t.Fatalf("the route's gaps = %q, want the missing check and the missing plan task", gaps)
 	}
 
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md",
 		apitest.CheckServing("k1", spec+"#b-r1")+"\n"+apitest.CheckServing("k2", spec+"#b-r2"))
 	covered := apitest.RequestSpecApproval(t, handler, issue.PrimaryArtifactID)
 	if len(covered.Coverage) != 0 {

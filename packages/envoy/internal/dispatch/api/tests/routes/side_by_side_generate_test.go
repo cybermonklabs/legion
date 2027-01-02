@@ -375,7 +375,7 @@ func noItemTarget(t *testing.T, w *callerfixture.CallerWorld, mount callerfixtur
 			t.Fatalf("create the narrowing document's issue: %d %s", created.Code, created.Body)
 		}
 		issue := apitest.DecodeBody[model.Issue](t, created)
-		apitest.UploadDocument(t, w.Handler, "/api/v1/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
+		apitest.UploadDocument(t, w.Handler, apitest.IssueOwner(issue.Key), "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
 		w.Privatize(t)
 		named := renamed(t, mount, built, func(values map[string]string) { values["key"] = project })
 		named.Target.Project = project

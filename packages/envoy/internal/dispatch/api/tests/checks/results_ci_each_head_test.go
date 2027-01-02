@@ -227,7 +227,7 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := testserver.IssueInRepository(t, handler, "RESEH", "acme/widgets", "A check CI proves at each head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", ciEachHeadVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	apitest.WriteHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 
@@ -258,7 +258,7 @@ func TestTheLegacyCIReadDerivesAResultAtEachOpenHead(t *testing.T) {
 	github := newLegacyEachHeadGitHub()
 	handler, database, served := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := testserver.IssueInRepository(t, handler, "RESEH", "acme/widgets", "A check CI proves at each head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", ciEachHeadVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	apitest.WriteHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 

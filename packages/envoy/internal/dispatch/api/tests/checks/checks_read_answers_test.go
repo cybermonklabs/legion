@@ -17,9 +17,9 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := testserver.ReadThroughGitHub(t, "acme/widgets")
 	inRepository := testserver.IssueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(inRepository.Key), "verification.md", apitest.TwoChecks)
 	inNone := apitest.CreateInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+inNone.Key, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(inNone.Key), "verification.md", apitest.TwoChecks)
 
 	type check struct {
 		BlockID         string `json:"block_id"`

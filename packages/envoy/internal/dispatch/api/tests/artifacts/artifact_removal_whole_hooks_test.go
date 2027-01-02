@@ -187,7 +187,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 	t.Run("a document that holds something, or that something names, is refused", func(t *testing.T) {
 		issue := apitest.TitleIssue(t, handler, "Refused removals")
-		owner := "/api/v1/issues/" + issue.Key
+		owner := apitest.IssueOwner(issue.Key)
 
 		written := apitest.UploadDocument(t, handler, owner, "Written notes", "# Notes\n\nA passage.\n").Artifact
 		typed := apitest.EmptyDocument(t, handler, issue.Key, "Typed notes")

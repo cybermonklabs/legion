@@ -27,7 +27,7 @@ func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "RESSP", "Subject and program", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", subjectChecks)
+	apitest.UploadDocument(t, handler, apitest.IssueOwner(issue.Key), "verification.md", subjectChecks)
 	staging := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "staging.md", "content": ":::check{#k7 subject=\"staging\"}\nA subject outside the three.\n:::\n",
 	}, "alice")
@@ -46,7 +46,7 @@ func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESAW", "An author's marks", apitest.TwoRequirements)
-	owner := "/api/v1/issues/" + issue.Key
+	owner := apitest.IssueOwner(issue.Key)
 	opening := `:::check{#k8 serves="dispatch://` + issue.Key + `/spec#b-r1" surface="cli"` +
 		` run="go test ./internal/dispatch/api" when="after_merge" negative_control="Stop the server and watch the read fail."`
 	words := "\nProduction answers the results read at the deploy's commit.\n:::\n"
