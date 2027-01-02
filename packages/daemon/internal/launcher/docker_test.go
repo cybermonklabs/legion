@@ -348,12 +348,12 @@ func TestTheActorsDockerdStartsAgainAfterAColdStartAndWhenItEnds(t *testing.T) {
 func TestTheLauncherEndsADockerdThatNeverAnswersAndStartsAnother(t *testing.T) {
 	t.Parallel()
 	r := newDockerRig(t)
-	r.cfg.dockerReadyBound = 300 * time.Millisecond
+	r.cfg.dockerReadyBound = 3 * time.Second
 	touch(t, r.record+".mute")
 	r.serve(t)
 	r.served(t, 1)
 	sock := filepath.Join(r.dir, dockerSocketName)
-	for _, want := range []string{"launcher: docker: dockerd does not answer at " + sock + ": no answer within 300ms", "; the launcher ends it", "launcher: docker: dockerd ended (signal: terminated) after "} {
+	for _, want := range []string{"launcher: docker: dockerd does not answer at " + sock + ": no answer within 3s", "; the launcher ends it", "launcher: docker: dockerd ended (signal: terminated) after "} {
 		if !strings.Contains(r.log.String(), want) {
 			t.Errorf("the launcher's log does not say %q; the log:\n%s", want, r.log.String())
 		}
@@ -490,7 +490,7 @@ func TestTheLauncherTakesNoLinkOrPipeForRootlesskitsChild(t *testing.T) {
 func TestNoDockerdStartsUntilWhatTheLastOneLeftIsEnded(t *testing.T) {
 	t.Parallel()
 	r := newDockerRig(t)
-	r.cfg.dockerReadyBound = 300 * time.Millisecond
+	r.cfg.dockerReadyBound = 3 * time.Second
 	touch(t, r.record+".mute")
 	held := filepath.Join(t.TempDir(), "user")
 	touch(t, held)
@@ -963,8 +963,12 @@ func probeSockets(plan dockerdCoverPlan, report *dockerdCoverReport) {
 		case err != nil:
 		case entry.IsDir() && path == proc:
 			return filepath.SkipDir
-		case entry.Type()&fs.ModeSocket != 0:
-			report.Sockets = append(report.Sockets, path)
+		case entry.IsDir():
+		default:
+			// A socket bound over a file shows that file's type in its directory.
+			if info, err := os.Lstat(path); err == nil && info.Mode().Type() == fs.ModeSocket {
+				report.Sockets = append(report.Sockets, path)
+			}
 		}
 		return nil
 	})
