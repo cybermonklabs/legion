@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const unsubscribeAllOffline = "Envoy does not answer, and only Envoy knows every topic of the session: name the topics, and the change is saved"
+
 // Follow stores named topics before sending the changed registration to the listener.
 func (r *Registrar) Follow(ctx context.Context, topics []string) (abi.FollowAnswer, error) {
 	if err := r.lock(ctx); err != nil {
@@ -37,7 +39,7 @@ func (r *Registrar) Follow(ctx context.Context, topics []string) (abi.FollowAnsw
 		if strings.HasPrefix(topic, contracts.RoleTopicPrefix) {
 			return abi.FollowAnswer{}, invalid(topic + " is a role's topic: its mail goes to who has the role, so take the role")
 		}
-		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) && topic != contracts.LegacyAgentSubject(r.registration.SessionID) {
+		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) && native.FollowRefusal(r.registration.SessionID, topic).Kind != native.Direct {
 			return abi.FollowAnswer{}, invalid(topic + " is another agent's inbox: its mail goes to that agent only")
 		}
 	}
@@ -90,11 +92,11 @@ func (r *Registrar) Unfollow(ctx context.Context, topics []string) (abi.FollowAn
 	listed := r.last.Topics
 	if len(named) == 0 {
 		if !connected {
-			return abi.FollowAnswer{}, unavailable("only Envoy knows every topic of this session, and it does not answer")
+			return abi.FollowAnswer{}, unavailable(unsubscribeAllOffline)
 		}
 		result, err := r.config.Caller.Interest(ctx, r.registration.SessionID)
 		if err != nil {
-			return abi.FollowAnswer{}, unavailable("only Envoy knows every topic of this session, and it does not answer: " + err.Error())
+			return abi.FollowAnswer{}, unavailable(unsubscribeAllOffline)
 		}
 		listed = result.Value.Topics
 		named = unique(slices.Concat(r.asked.Topics, listed))
@@ -153,7 +155,11 @@ func (r *Registrar) recordRefused(err error) (bool, error) {
 	var denied []abi.TopicRefusal
 	for _, topic := range r.asked.Topics {
 		if listedAs(topic, edge.Refused) {
-			denied = append(denied, abi.TopicRefusal{Topic: topic, Reason: edge.Reason})
+			reason := edge.Reason
+			if reason == "" {
+				reason = edge.Error
+			}
+			denied = append(denied, abi.TopicRefusal{Topic: topic, Reason: reason})
 		}
 	}
 	if len(denied) == 0 {

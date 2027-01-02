@@ -26,6 +26,7 @@ import (
 
 // Receiver lets registration wait for the delivery subscription to reach Envoy.
 type Receiver interface {
+	Subscribe(string) error
 	Connected() bool
 	Flush(context.Context) error
 }
@@ -60,6 +61,7 @@ type Registrar struct {
 	last         listenerwire.SubscribeResponse
 	trouble      error
 	stop         context.CancelFunc
+	subscribed   bool
 	closing      bool
 	ended        bool
 }
@@ -83,7 +85,7 @@ func New(config Config) (*Registrar, error) {
 	var fixed string
 	if config.FixedRole != "" {
 		name, err := contracts.RoleClaimOf(config.FixedRole)
-		if err != nil || !native.ValidRole(name.Role) {
+		if err != nil || !contracts.ValidRoleName(name.Role) {
 			return nil, errors.New("Legion's fixed role has an invalid name")
 		}
 		fixed = name.Key
@@ -146,25 +148,37 @@ func (r *Registrar) Register(ctx context.Context, spec abi.Registration) (abi.An
 	}
 	if spec.Delivery == nil {
 		spec.Delivery = r.registration.Delivery
-		if spec.Delivery == nil {
-			spec.Delivery = &listenerwire.SubscribeDelivery{Epoch: uuid.NewString()}
+	}
+	spec.Delivery = copyDelivery(spec.Delivery)
+	if spec.Delivery == nil {
+		spec.Delivery = &listenerwire.SubscribeDelivery{}
+	}
+	if spec.Delivery.Epoch == "" {
+		if r.registration.Delivery != nil {
+			spec.Delivery.Epoch = r.registration.Delivery.Epoch
+		} else {
+			spec.Delivery.Epoch = uuid.NewString()
 		}
 	}
 	r.registration = spec
 	r.registration.Capabilities = slices.Clone(spec.Capabilities)
 	r.registration.HolderEpochs = maps.Clone(spec.HolderEpochs)
-	r.registration.Delivery = copyDelivery(spec.Delivery)
+	r.registration.Topics = nil
 	if first {
 		r.asked.Topics = unique(append(slices.Clone(r.asked.Topics), spec.Topics...))
 	}
 	answer, err := r.register(ctx, first)
+	retry := err != nil
+	if consumerReady(answer) {
+		retry = r.keepRole(ctx) != nil || retry
+		if first {
+			err = nil
+		}
+	}
 	if first {
 		work, cancel := context.WithCancel(ctx)
 		r.stop = cancel
-		go r.heartbeat(work, err != nil)
-	}
-	if err == nil {
-		_ = r.keepRole(ctx)
+		go r.heartbeat(work, retry)
 	}
 	return abi.Answer(answer), err
 }
@@ -213,9 +227,9 @@ func (r *Registrar) heartbeat(ctx context.Context, failed bool) {
 			r.unlock()
 			return
 		}
-		_, err := r.register(ctx, false)
-		if err == nil {
-			err = r.keepRole(ctx)
+		answer, err := r.register(ctx, false)
+		if consumerReady(answer) {
+			err = errors.Join(err, r.keepRole(ctx))
 		}
 		failed = err != nil
 		r.unlock()
@@ -226,6 +240,12 @@ func (r *Registrar) register(ctx context.Context, waitForReceiver bool) (answer 
 	defer func() { r.trouble = err }()
 	if !waitForReceiver && !r.config.Inbound.Connected() {
 		return answer, offline
+	}
+	if !r.subscribed {
+		if err := r.config.Inbound.Subscribe("notifications.envoy.deliver." + r.registration.SessionID); err != nil {
+			return answer, err
+		}
+		r.subscribed = true
 	}
 	flushing, stop := context.WithTimeout(ctx, contracts.ListenerCallTimeout)
 	defer stop()
@@ -276,20 +296,26 @@ func (r *Registrar) register(ctx context.Context, waitForReceiver bool) (answer 
 			return answer, errors.Join(err, saveErr)
 		}
 	}
-	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
+	if !consumerReady(answer) {
 		return answer, errors.New("the listener gives the session no consumer")
 	}
 	r.last = answer
 	if err := r.recordMissing(answer); err != nil {
 		return answer, err
 	}
+	if r.config.Registered != nil {
+		delivered := r.last
+		delivered.Topics = without(delivered.Topics, topicForms(r.asked.Leaving))
+		r.config.Registered(abi.Answer(delivered))
+	}
 	if err := r.leaveTopics(ctx); err != nil {
 		return answer, err
 	}
-	if r.config.Registered != nil {
-		r.config.Registered(abi.Answer(r.last))
-	}
 	return r.last, nil
+}
+
+func consumerReady(answer listenerwire.SubscribeResponse) bool {
+	return answer.Delivery != nil && answer.Delivery.Mode == "consumer"
 }
 
 type transcriptSources struct {
@@ -411,9 +437,12 @@ func (r *Registrar) End(ctx context.Context) error {
 	if r.stop != nil {
 		r.stop()
 	}
-	flushing, stop := context.WithTimeout(ctx, contracts.ListenerCallTimeout)
-	defer stop()
-	flushErr := r.config.Inbound.Flush(flushing)
+	var flushErr error
+	if r.config.Inbound.Connected() {
+		flushing, stop := context.WithTimeout(ctx, contracts.ListenerCallTimeout)
+		defer stop()
+		flushErr = r.config.Inbound.Flush(flushing)
+	}
 	query := url.Values{"client_instance_id": {r.registration.ClientInstanceID}}
 	var answer listenerwire.DeleteSessionResponse
 	_, err := r.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(r.registration.SessionID)+"?"+query.Encode(), nil, &answer)

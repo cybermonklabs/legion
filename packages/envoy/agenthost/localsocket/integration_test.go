@@ -62,6 +62,7 @@ type onlineReceiver struct{}
 
 func (onlineReceiver) Connected() bool             { return true }
 func (onlineReceiver) Flush(context.Context) error { return nil }
+func (onlineReceiver) Subscribe(string) error      { return nil }
 
 func TestSocketServesRegisteredTerminal(t *testing.T) {
 	const owner = agentsessiontest.SessionA

@@ -30,9 +30,15 @@ const (
 type fakeInbound struct {
 	online  atomic.Bool
 	flushed atomic.Int64
+	subject atomic.Pointer[string]
 }
 
 func (f *fakeInbound) Connected() bool { return f.online.Load() }
+
+func (f *fakeInbound) Subscribe(subject string) error {
+	f.subject.Store(&subject)
+	return nil
+}
 
 func (f *fakeInbound) Flush(context.Context) error {
 	if !f.Connected() {
@@ -144,6 +150,9 @@ func TestRegistrationHeartbeatAndFencedEnd(t *testing.T) {
 	mux.HandleFunc("POST /v1/interests/subscribe", func(w http.ResponseWriter, r *http.Request) {
 		if inbound.flushed.Load() == 0 {
 			t.Error("registration went out before the inbound flush")
+		}
+		if subscribed := inbound.subject.Load(); subscribed == nil || *subscribed != registered().Delivery.Subject {
+			t.Error("registration went out before the receiver subscribed to the session's delivery subject")
 		}
 		body := readBody[wireRegistration](t, r)
 		select {
@@ -299,5 +308,58 @@ func TestOfflineChangesReplayWithoutRemovingInboxAndRole(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("unsubscribe all sent no request")
+	}
+}
+
+func TestPendingTopicRemovalDoesNotBlockStartup(t *testing.T) {
+	mux := http.NewServeMux()
+	config := configFor(t, mux)
+	inbound := config.Inbound.(*fakeInbound)
+	mux.HandleFunc("POST /v1/interests/subscribe", func(w http.ResponseWriter, _ *http.Request) {
+		writeBody(t, w, http.StatusOK, registered(kept))
+	})
+	var available atomic.Bool
+	removed := make(chan listenerwire.UnsubscribeRequest, 1)
+	mux.HandleFunc("POST /v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
+		body := readBody[listenerwire.UnsubscribeRequest](t, r)
+		if !available.Load() {
+			writeBody(t, w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "the filter update is temporarily unavailable"})
+			return
+		}
+		writeBody(t, w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: body.Topics})
+		removed <- body
+	})
+	first := open(t, config)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	if _, err := first.Register(ctx, request()); err != nil {
+		t.Fatal(err)
+	}
+	inbound.online.Store(false)
+	if result, err := first.Unfollow(ctx, []string{kept}); err != nil || result.RegistrationError == "" {
+		t.Fatalf("offline unsubscribe = %+v, %v", result, err)
+	}
+	stop()
+	inbound.online.Store(true)
+	second := open(t, config)
+	input := request()
+	input.ClientInstanceID = "process-two"
+	answer, err := second.Register(t.Context(), input)
+	if err != nil || answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
+		t.Fatalf("confirmed registration with a pending removal = %+v, %v", answer, err)
+	}
+	view, err := second.Describe(t.Context())
+	if err != nil || view.RegistrationError == "" {
+		t.Fatalf("pending removal did not reach the session view: %+v, %v", view, err)
+	}
+	available.Store(true)
+	second.Refresh()
+	select {
+	case body := <-removed:
+		if body.ClientInstanceID != input.ClientInstanceID || !slices.Equal(body.Topics, []string{kept}) {
+			t.Fatalf("restored removal = %+v", body)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restored removal did not retry")
 	}
 }
