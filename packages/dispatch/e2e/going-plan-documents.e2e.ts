@@ -34,7 +34,9 @@ test("a new document of a project says before approval where it goes and that it
     .locator("[data-plan-row]")
     .filter({ hasText: "Upload a document to" });
   await expect(row, "the row of the new document").toHaveCount(1);
-  await expect(row, "the project the document goes to").toContainText("HARB");
+  await expect(row, "the project the document goes to").toContainText(
+    "Upload a document to “Harbour”"
+  );
   await expect
     .poll(
       async () => {
