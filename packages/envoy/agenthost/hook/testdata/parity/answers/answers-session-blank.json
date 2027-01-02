@@ -1,0 +1,23 @@
+{
+  "name": "answers-session-blank",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \" \", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SubagentStart\", \"agent_id\": \"agent-1\", \"agent_type\": \"general-purpose\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "F4; probed: a session of white space names nothing in the path, so nothing is sent and the failure line names the empty path.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SubagentStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (/api/v1/agents/{\\\" \\\"}/answers holds a value that names nothing where the call names what it is about (empty, only white space, or only dots and slashes, which name no step of a path), so nothing was sent: a variable that gives it may be empty or unset); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

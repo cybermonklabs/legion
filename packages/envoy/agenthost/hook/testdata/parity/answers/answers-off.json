@@ -1,0 +1,21 @@
+{
+  "name": "answers-off",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "note": "B1; AHT \"adds nothing when the list is empty or Dispatch is not configured\" (answers-hook.test.ts:209).",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

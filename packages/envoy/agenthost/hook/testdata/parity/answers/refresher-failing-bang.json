@@ -1,0 +1,55 @@
+{
+  "name": "refresher-failing-bang",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/config",
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "config/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!echo boom >&2; exit 3\"}}"
+    }
+  ],
+  "settleMs": 2000,
+  "awaitGone": [
+    "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:\"finished_at\":\\d+",
+      "replace": "\"finished_at\":FINISHED_AT"
+    }
+  ],
+  "note": "H2; AHT \"a token command that fails gives the hook its error\" (answers-hook.test.ts:552, :582): the refresher's outcome names the command's exit; no request.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (${ROOT}/config/envoy.json: dispatch.token's command exited with status 3); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.json": {
+        "text": "{\"finished_at\":FINISHED_AT,\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":\"[Dispatch: people's answers from the last 72 hours could not be read (${ROOT}/config/envoy.json: dispatch.token's command exited with status 3); run `dispatch answers`.]\",\"notice\":null,\"snapshot\":null,\"reason\":\"${ROOT}/config/envoy.json: dispatch.token's command exited with status 3\",\"open_asks\":null}",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

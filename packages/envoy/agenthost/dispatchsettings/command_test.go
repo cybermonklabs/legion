@@ -46,11 +46,7 @@ func TestFileValueMatchesTheBunRecording(t *testing.T) {
 			for name, value := range c.Env {
 				env[name] = strings.ReplaceAll(value, "${ROOT}", root)
 			}
-			var commands func() CommandMode
-			if c.Commands == "kept" {
-				commands = func() CommandMode { return KeepCommands }
-			}
-			got := valueResult(fileValue(c.Value, "dispatch.token", strings.ReplaceAll(c.Path, "${ROOT}", root), testEnv(env), commands))
+			got := valueResult(fileValue(c.Value, "dispatch.token", strings.ReplaceAll(c.Path, "${ROOT}", root), testEnv(env), nil, c.Commands == "kept"))
 			if got, want := normalJSON(t, got, root), normalJSON(t, c.Want, root); got != want {
 				t.Errorf("fileValue:\n got %s\nwant %s", got, want)
 			}
@@ -74,12 +70,12 @@ func TestFileValueKeepsWhatACommandGave(t *testing.T) {
 	env := testEnv(map[string]string{"TMPDIR": root, "PATH": os.Getenv("PATH")})
 	command := "!printf x >> " + counter + "; printf tok-$(wc -c < " + counter + " | tr -d ' ')"
 	for range 3 {
-		value, err := fileValue(command, "dispatch.token", file, env, nil)
+		value, err := fileValue(command, "dispatch.token", file, env, nil, false)
 		if err != nil || value != "tok-1" {
 			t.Fatalf("fileValue = %q, %v; want the first run's tok-1", value, err)
 		}
 	}
-	value, err := fileValue(command, "dispatch.token", file, env, func() CommandMode { return KeepCommands })
+	value, err := fileValue(command, "dispatch.token", file, env, func() CommandMode { return KeepCommands }, false)
 	if err != nil || value != "tok-1" {
 		t.Fatalf("a kept read = %q, %v; want tok-1", value, err)
 	}
@@ -90,14 +86,14 @@ func TestFileValueKeepsAFailureForAMinuteAndATimeoutForever(t *testing.T) {
 	env := testEnv(map[string]string{"TMPDIR": root, "PATH": os.Getenv("PATH")})
 	marker := filepath.Join(root, "ok")
 	command := "![ -e " + marker + " ] && printf ok || exit 4"
-	_, err := fileValue(command, "dispatch.token", file, env, nil)
+	_, err := fileValue(command, "dispatch.token", file, env, nil, false)
 	if err == nil || !strings.HasSuffix(err.Error(), "exited with status 4") {
 		t.Fatalf("first read: %v", err)
 	}
 	if err := os.WriteFile(marker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fileValue(command, "dispatch.token", file, env, nil); err == nil || !strings.HasSuffix(err.Error(), "exited with status 4") {
+	if _, err := fileValue(command, "dispatch.token", file, env, nil, false); err == nil || !strings.HasSuffix(err.Error(), "exited with status 4") {
 		t.Fatalf("a read within the minute ran the command again: %v", err)
 	}
 	key := commandKey(command[1:], file)
@@ -106,16 +102,16 @@ func TestFileValueKeepsAFailureForAMinuteAndATimeoutForever(t *testing.T) {
 	kept.at = kept.at.Add(-failureKept)
 	commandState.outcomes[key] = kept
 	commandState.Unlock()
-	if _, err := fileValue(command, "dispatch.token", file, testEnv(map[string]string{"TMPDIR": root}), func() CommandMode { return KeepCommands }); err == nil || !strings.HasSuffix(err.Error(), "exited with status 4") {
+	if _, err := fileValue(command, "dispatch.token", file, testEnv(map[string]string{"TMPDIR": root}), func() CommandMode { return KeepCommands }, false); err == nil || !strings.HasSuffix(err.Error(), "exited with status 4") {
 		t.Fatalf("a kept read of a stale failure: %v", err)
 	}
-	if value, err := fileValue(command, "dispatch.token", file, env, nil); err != nil || value != "ok" {
+	if value, err := fileValue(command, "dispatch.token", file, env, nil, false); err != nil || value != "ok" {
 		t.Fatalf("a read after the minute = %q, %v; want ok", value, err)
 	}
 
 	timeoutEnv := testEnv(map[string]string{"TMPDIR": root, "PATH": os.Getenv("PATH"), "ENVOY_COMMAND_TIMEOUT_MS": "200"})
 	slow := "![ -e " + marker + ".fast ] && printf fast || sleep 5"
-	if _, err := fileValue(slow, "dispatch.token", file, timeoutEnv, nil); err == nil || !strings.HasSuffix(err.Error(), "did not finish within 0.2 s, and does not run again in this process") {
+	if _, err := fileValue(slow, "dispatch.token", file, timeoutEnv, nil, false); err == nil || !strings.HasSuffix(err.Error(), "did not finish within 0.2 s, and does not run again in this process") {
 		t.Fatalf("slow read: %v", err)
 	}
 	if err := os.WriteFile(marker+".fast", nil, 0o644); err != nil {
@@ -127,7 +123,7 @@ func TestFileValueKeepsAFailureForAMinuteAndATimeoutForever(t *testing.T) {
 	timedOut.at = timedOut.at.Add(-2 * failureKept)
 	commandState.outcomes[slowKey] = timedOut
 	commandState.Unlock()
-	if _, err := fileValue(slow, "dispatch.token", file, timeoutEnv, nil); err == nil || !strings.Contains(err.Error(), "did not finish within 0.2 s") {
+	if _, err := fileValue(slow, "dispatch.token", file, timeoutEnv, nil, false); err == nil || !strings.Contains(err.Error(), "did not finish within 0.2 s") {
 		t.Fatalf("a timed-out command ran again: %v", err)
 	}
 }
@@ -141,7 +137,7 @@ func TestFileValueKillsTheCommandsGroup(t *testing.T) {
 	root, file := commandFile(t)
 	late := filepath.Join(root, "late")
 	env := testEnv(map[string]string{"TMPDIR": root, "PATH": os.Getenv("PATH")})
-	value, err := fileValue("!(sleep 0.5; : > "+late+") & printf quick", "dispatch.token", file, env, nil)
+	value, err := fileValue("!(sleep 0.5; : > "+late+") & printf quick", "dispatch.token", file, env, nil, false)
 	if err != nil || value != "quick" {
 		t.Fatalf("fileValue = %q, %v", value, err)
 	}
@@ -162,7 +158,7 @@ func TestFileValueRunsACommandOnceForReadsAtOnce(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			values[i], _ = fileValue(command, "dispatch.token", file, env, nil)
+			values[i], _ = fileValue(command, "dispatch.token", file, env, nil, false)
 		}()
 	}
 	group.Wait()
@@ -178,10 +174,18 @@ func TestFileValueRunsACommandOnceForReadsAtOnce(t *testing.T) {
 func TestFileValueReportsAnUnusableTemporaryDirectory(t *testing.T) {
 	root, file := commandFile(t)
 	env := testEnv(map[string]string{"TMPDIR": filepath.Join(root, "none") + "/"})
-	_, err := fileValue("!printf x", "dispatch.token", file, env, nil)
+	_, err := fileValue("!printf x", "dispatch.token", file, env, nil, false)
 	prefix := "ENOENT: no such file or directory, mkdtemp '" + filepath.Join(root, "none", "envoy-command-")
 	if err == nil || !strings.HasPrefix(err.Error(), prefix) || len(err.Error()) != len(prefix)+7 {
 		t.Fatalf("fileValue with a missing TMPDIR: %v", err)
+	}
+	_, err = fileValue("!printf y", "dispatch.token", file, env, func() CommandMode { return KeepCommands }, false)
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Fatalf("a kept read by function with a missing TMPDIR: %v", err)
+	}
+	_, err = fileValue("!printf y", "dispatch.token", file, env, nil, true)
+	if want := file + ": dispatch.token's command has not run in this process yet, and this read does not run it"; err == nil || err.Error() != want {
+		t.Fatalf("the literal kept read with a missing TMPDIR: %v", err)
 	}
 }
 

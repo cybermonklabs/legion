@@ -1,0 +1,68 @@
+{
+  "name": "answers-cache-other-url",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers.json",
+      "text": "{\"dispatch_url\":\"http://other.invalid\",\"read_at\":\"2026-12-31T11:58:00.000Z\",\"total\":1,\"items\":[{\"kind\":\"answer\",\"relation\":\"answered_your_ask\",\"id\":\"ask-1\",\"at\":\"2026-12-31T11:55:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"alice@example.com\"},\"text\":\"DISTINCTIVE-ANSWER-7141\",\"selected\":[\"The second way\"],\"ask\":{\"id\":\"ask-1\",\"question\":\"Which way should the fix go?\"},\"owner\":{\"issue\":{\"key\":\"LEGION-1\",\"title\":\"The work\"}},\"ref\":\"dispatch://LEGION-1/ask/ask-1\",\"href\":\"/issues/LEGION-1#ask-ask-1\"}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+      "mode": "0600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 500,
+      "body": {
+        "code": "INTERNAL",
+        "error": "database is down"
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    }
+  ],
+  "note": "D6; a saved list for another Dispatch URL is not used: no cut, so the one ask carries since, and the failure line prints.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: people's answers from the last 72 hours could not be read (INTERNAL: database is down); run `dispatch answers`.]\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

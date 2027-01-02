@@ -1,0 +1,88 @@
+{
+  "name": "refresher-no-route",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"startup\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/config",
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "config/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!printf dsp_command_token_0123456789\"}}"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 404,
+      "body": {
+        "code": "NOT_FOUND",
+        "error": "no route for GET /api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "hint": "GET /api/v1 lists every route"
+      },
+      "repeat": true
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "settleMs": 2000,
+  "awaitGone": [
+    "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"finished_at\":\\d+",
+      "replace": "\"finished_at\":FINISHED_AT"
+    }
+  ],
+  "note": "H7; AHT \"a refresher that met a Dispatch with no answers route hands the hook its notice, and no line\" (answers-hook.test.ts:287).",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: Dispatch at ${DISPATCH_URL} has no answers route (its build is older than the route), so people's answers cannot be read from it\n",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.json": {
+        "text": "{\"finished_at\":FINISHED_AT,\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":null,\"notice\":\"Dispatch at ${DISPATCH_URL} has no answers route (its build is older than the route), so people's answers cannot be read from it\",\"snapshot\":null,\"reason\":\"this Dispatch build has no answers route\",\"open_asks\":null}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_command_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

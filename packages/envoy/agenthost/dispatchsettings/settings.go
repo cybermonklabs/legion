@@ -32,14 +32,16 @@ const (
 	KeepCommands
 )
 
-// Options are what a hook passes to Resolve.
+// Options are what a hook passes to Resolve. KeepCommands is the plugins' literal "kept": no token
+// command runs and none in progress is joined; Commands is their function form, nil for "run".
 type Options struct {
-	Cwd        string
-	Session    string
-	Commands   func() CommandMode
-	TokenFiles bool
-	Held       *hookkit.Held
-	Stderr     io.Writer
+	Cwd          string
+	Session      string
+	Commands     func() CommandMode
+	KeepCommands bool
+	TokenFiles   bool
+	Held         *hookkit.Held
+	Stderr       io.Writer
 }
 
 // Broker marks a broker credential, and whether it trades this machine's device login.

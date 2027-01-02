@@ -1,0 +1,25 @@
+{
+  "name": "answers-input-trailing-garbage",
+  "hook": "answers",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\":\"x\"} y",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "A3; spec 1.4 trailing text after the JSON (probed).",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: people's answers were not added — JSON Parse error: Unable to parse JSON string\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
