@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -49,66 +50,29 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			st := taskCustodyTestStore(t)
-			r := newIssueRig(t)
-			r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = st, st, builtPodRuntime{r.rt, tc.slots, tc.building}
-			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Specs = custodyPlacementSpecs{}
-			lost := make(chan string, 4)
-			r.sup.deps.SessionLost = func(_ supervise.Claim, _ supervise.SessionLoss, detail string) { lost <- detail }
-			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
-				t.Fatal(err)
-			}
-			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
+			p := newPodStartIssue(t, tc.slots, tc.building)
 			var first *supervise.Machine
 			if tc.had {
 				var attempt dispatch.WorkflowAttempt
-				first, attempt = worksInPodPlace(t, r, st, dispatch.WorkflowTask{ID: "earlier", Role: "tester", Type: "testing", Agent: earlier, Repository: repo})
+				first, attempt = p.works(t, "place-1", dispatch.WorkflowTask{ID: "earlier", Role: "tester", Type: "testing", Agent: earlier, Repository: repo})
 				if !tc.reported {
 					attempt.Report = nil
 				}
-				snapshot.Attempts = append(snapshot.Attempts, attempt)
+				p.snapshot.Attempts = append(p.snapshot.Attempts, attempt)
 			}
 			if tc.planned {
-				snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{{ID: "later", Role: "tester", Agent: earlier}}}
-				snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "later", Key: "later", Role: "tester"})
+				p.plans(dispatch.WorkflowTask{ID: "later", Role: "tester", Agent: earlier}, false)
 			}
-			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-				t.Fatal(err)
-			}
-			definition := dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation", Agent: newcomer, Repository: repo}
-			slot := dispatch.WorkflowTaskSlot{ID: "build", Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-			snapshot.Tasks = append(snapshot.Tasks, slot)
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-				Definition: definition, Current: true})
-			client := &custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
-			w.taskIssues = &taskIssueQueue{work: w, life: ctx}
-			w.taskIssues.soon.Store(custodyTestIssue, true)
-			before := len(r.rt.CallsOf("Spawn"))
-			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-
-			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-				t.Fatalf("start the task of %s: %v", newcomer, err)
-			}
+			launch, found, spawns := p.start(t, dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{
+				ID: "build", Role: "implementer", Type: "implementation", Agent: newcomer, Repository: repo}})
 			if first != nil {
 				testwait.Returns(t, "the earlier agent's machine to settle", first.Wait)
 			}
-			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
-			if err != nil {
-				t.Fatal(err)
-			}
-			spawns := r.rt.CallsOf("Spawn")[before:]
 			if tc.want == "" {
 				if found || len(spawns) != 0 {
 					t.Fatalf("with no slot for its agent the daemon reserved %+v (found %t) and started %d processes, want neither", launch, found, len(spawns))
 				}
-				if !w.taskIssues.owesRetry() {
+				if !p.w.taskIssues.owesRetry() {
 					t.Error("the daemon owes the issue no later read, so the agent would never start")
 				}
 				return
@@ -118,21 +82,204 @@ func TestAnAgentThatTheRunningPodLacksStartsInAPlaceOfIt(t *testing.T) {
 				t.Fatalf("the task runs in slot %q (found %t) with %d starts, want one start of a new session in slot %q", got, found, len(spawns), tc.want)
 			}
 			if tc.replaces {
-				if detail := testwait.Receive(t, "the end of the earlier agent's session", lost); !strings.Contains(detail, earlier) {
+				if detail := testwait.Receive(t, "the end of the earlier agent's session", p.lost); !strings.Contains(detail, earlier) {
 					t.Errorf("the session in the place ended with the reason %q, want one that names %s", detail, earlier)
 				}
 			}
-			taken, err := w.readTakenPodPlaces(ctx, snapshot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.expectPlanAgents(snapshot, taken)
-			planned, err := st.PlanAgents(ctx, r.project, custodyTestIssue)
+			planned, err := p.nextPodSlots(t)
 			if err != nil || planned[tc.want] == "" || tc.want != newcomer && planned[newcomer] != "" {
 				t.Errorf("the next pod gets the slots %v (%v), want %q as the only slot of %s", planned, err, tc.want, newcomer)
 			}
 		})
 	}
+}
+
+func TestAnAgentWithoutANameStartsUnderTheNameOfItsRole(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
+	works := func(_ *podStartIssue, earlier, _ *dispatch.WorkflowAttempt) { earlier.Report = nil }
+	returned := func(_ *podStartIssue, earlier, next *dispatch.WorkflowAttempt) {
+		earlier.Current = false
+		next.Previous = earlier.ID
+	}
+	for _, tc := range []struct {
+		name     string
+		role     string
+		agent    string
+		in       claim.Agent
+		earlier  dispatch.WorkflowTask
+		change   func(p *podStartIssue, earlier, next *dispatch.WorkflowAttempt)
+		want     claim.Agent
+		replaces bool
+	}{
+		{name: "the first agent of its role", want: "implementer"},
+		{name: "after another of its role reported", in: "implementer", want: "implementer", replaces: true},
+		{name: "while another of its role works", in: "implementer", change: works, want: "place-1"},
+		{name: "while a check of the other's work can start", in: "implementer", want: "place-1",
+			change: func(p *podStartIssue, _, _ *dispatch.WorkflowAttempt) {
+				p.plans(dispatch.WorkflowTask{ID: "check", Role: "tester", Attests: []string{"earlier"}}, true)
+			}},
+		{name: "before a check of the other's work that waits for more", in: "implementer", want: "implementer", replaces: true,
+			change: func(p *podStartIssue, _, _ *dispatch.WorkflowAttempt) {
+				p.plans(dispatch.WorkflowTask{ID: "check", Role: "tester", Attests: []string{"earlier", "build"}}, false)
+			}},
+		{name: "while the other has a later task", in: "implementer", earlier: dispatch.WorkflowTask{Agent: "helper"}, want: "place-1",
+			change: func(p *podStartIssue, _, _ *dispatch.WorkflowAttempt) {
+				p.plans(dispatch.WorkflowTask{ID: "later", Role: "implementer", Agent: "helper"}, false)
+			}},
+		{name: "while the plan names an agent as the role", want: "place-1",
+			change: func(p *podStartIssue, _, _ *dispatch.WorkflowAttempt) {
+				p.plans(dispatch.WorkflowTask{ID: "later", Role: "implementer", Agent: "implementer"}, false)
+			}},
+		{name: "a check of work that its named agent wrote", role: "tester", agent: "builder", in: "builder",
+			earlier: dispatch.WorkflowTask{Agent: "builder"}, want: "tester",
+			change: func(_ *podStartIssue, earlier, next *dispatch.WorkflowAttempt) {
+				next.Inputs = []dispatch.WorkflowInput{{Attempt: earlier.ID, Attests: true}}
+			}},
+		{name: "an agent named as the role after one without a name reported", agent: "implementer", in: "implementer", want: "implementer", replaces: true},
+		{name: "an agent named as the role while one without a name works", agent: "implementer", in: "implementer", change: works},
+		{name: "a returned task whose agent has a place", in: "place-1", earlier: dispatch.WorkflowTask{ID: "build"}, change: returned, want: "place-1"},
+		{name: "a returned task that an import brought under the role's claim", in: "implementer", earlier: dispatch.WorkflowTask{ID: "build"}, want: "implementer",
+			change: func(p *podStartIssue, earlier, next *dispatch.WorkflowAttempt) {
+				returned(p, earlier, next)
+				earlier.Launches[0].Agent = string(token)
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPodStartIssue(t, []claim.Agent{"architect", "planner", "implementer", "tester", "reviewer", "merger", "builder", "place-1"}, false)
+			role := cmp.Or(tc.role, "implementer")
+			next := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "build", Role: role, Agent: tc.agent, Repository: repo}}
+			var first *supervise.Machine
+			var earlier dispatch.WorkflowAttempt
+			if tc.in != "" {
+				first, earlier = p.works(t, tc.in, dispatch.WorkflowTask{ID: cmp.Or(tc.earlier.ID, "earlier"), Role: "implementer", Agent: tc.earlier.Agent, Repository: repo})
+			}
+			if tc.change != nil {
+				tc.change(p, &earlier, &next)
+			}
+			if tc.in != "" {
+				p.snapshot.Attempts = append(p.snapshot.Attempts, earlier)
+			}
+			launch, found, spawns := p.start(t, next)
+			if first != nil {
+				testwait.Returns(t, "the earlier agent's machine to settle", first.Wait)
+			}
+			if tc.want == "" {
+				if found || len(spawns) != 0 || !p.w.taskIssues.owesRetry() {
+					t.Fatalf("the daemon reserved %+v (found %t) and started %d processes, want neither and a later read", launch, found, len(spawns))
+				}
+				return
+			}
+			want, err := claim.AgentToken(p.r.project, custodyTestIssue, tc.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !found || launch.Claim != want {
+				t.Fatalf("the task runs under %q (found %t), want %q", launch.Claim, found, want)
+			}
+			if tc.replaces {
+				testwait.Receive(t, "the end of the earlier agent's session", p.lost)
+				if len(spawns) != 1 || spawns[0].Spec.Claim != want || spawns[0].Spec.ResumeSessionID != "" {
+					t.Errorf("the next agent had %d starts under the name, want one start of a new session", len(spawns))
+				}
+			} else if len(p.lost) != 0 {
+				t.Errorf("the earlier agent's session ended: %s", <-p.lost)
+			}
+			if planned, err := p.nextPodSlots(t); err != nil || planned[tc.want] == "" {
+				t.Errorf("the next pod gets the slots %v (%v), want %q among them", planned, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnAgentWithoutANameLeavesItsRolesClaimToTheAgentThatHasIt(t *testing.T) {
+	t.Parallel()
+	p := newPodStartIssue(t, []claim.Agent{"architect", "implementer", "place-1"}, false)
+	p.worksWithoutLaunch(t, "implementer", dispatch.WorkflowTask{ID: "elsewhere", Role: "implementer", Repository: "acme/widgets"})
+	launch, found, _ := p.start(t, dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}})
+	if slot, _ := launch.Claim.Slot(); !found || slot != "place-1" || len(p.lost) != 0 {
+		t.Errorf("beside an agent that the issue has no launch of, the task runs in slot %q (found %t, %d sessions ended), want place-1 and no end", slot, found, len(p.lost))
+	}
+}
+
+type podStartIssue struct {
+	r        *issueRig
+	st       *store.Store
+	w        *workflowRuntime
+	snapshot dispatch.WorkflowSnapshot
+	lost     chan string
+}
+
+func newPodStartIssue(t *testing.T, slots []claim.Agent, building bool) *podStartIssue {
+	t.Helper()
+	ctx, st, r := t.Context(), taskCustodyTestStore(t), newIssueRig(t)
+	p := &podStartIssue{r: r, st: st, lost: make(chan string, 4),
+		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}}
+	r.sup.store, r.sup.deps.Store, r.sup.deps.Runtime = st, st, builtPodRuntime{r.rt, slots, building}
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Specs = custodyPlacementSpecs{}
+	r.sup.deps.SessionLost = func(_ supervise.Claim, _ supervise.SessionLoss, detail string) { p.lost <- detail }
+	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	p.w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+	p.w.taskIssues = &taskIssueQueue{work: p.w, life: ctx}
+	p.w.taskIssues.soon.Store(custodyTestIssue, true)
+	return p
+}
+
+func (p *podStartIssue) plans(task dispatch.WorkflowTask, ready bool) {
+	p.snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task}}
+	p.snapshot.Tasks = append(p.snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: task.ID, Key: task.ID, Role: task.Role, Ready: ready})
+}
+
+func (p *podStartIssue) works(t *testing.T, slot claim.Agent, task dispatch.WorkflowTask) (*supervise.Machine, dispatch.WorkflowAttempt) {
+	t.Helper()
+	return worksInPodPlace(t, p.r, p.st, slot, task)
+}
+
+func (p *podStartIssue) worksWithoutLaunch(t *testing.T, slot claim.Agent, task dispatch.WorkflowTask) {
+	t.Helper()
+	readyInSlot(t, p.r, slot, task)
+}
+
+func (p *podStartIssue) start(t *testing.T, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool, []fake.Call) {
+	t.Helper()
+	ctx, task := t.Context(), attempt.Definition.ID
+	take, err := p.st.ReserveTaskTake(ctx, custodyTestIssue, task, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	attempt.ID, attempt.TaskKey, attempt.TeamRun, attempt.Current = custodyTestAttempt, task, take.TeamRun, true
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 7}
+	p.snapshot.Tasks = append(p.snapshot.Tasks, slot)
+	p.snapshot.Attempts = append(p.snapshot.Attempts, attempt)
+	p.w.dispatch = &custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 7}}
+	before := len(p.r.rt.CallsOf("Spawn"))
+	p.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := p.w.launchSelectedTask(ctx, p.snapshot, slot); err != nil {
+		t.Fatalf("start the task %s of agent %q: %v", task, attempt.Definition.Agent, err)
+	}
+	launch, found, err := p.st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return launch, found, p.r.rt.CallsOf("Spawn")[before:]
+}
+
+func (p *podStartIssue) nextPodSlots(t *testing.T) (map[claim.Agent]claim.Role, error) {
+	t.Helper()
+	taken, err := p.w.readTakenPodPlaces(t.Context(), p.snapshot)
+	if err != nil {
+		return nil, err
+	}
+	p.w.expectPlanAgents(p.snapshot, taken)
+	return p.st.PlanAgents(t.Context(), p.r.project, custodyTestIssue)
 }
 
 func TestAReadyAgentInAnOpenRoundGetsATaskOnceAnotherAgentWaitsInABegunOne(t *testing.T) {
@@ -150,7 +297,7 @@ func TestAReadyAgentInAnOpenRoundGetsATaskOnceAnotherAgentWaitsInABegunOne(t *te
 	if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	m, earlier := worksInPodPlace(t, r, st, dispatch.WorkflowTask{ID: "earlier", Role: "tester", Type: "testing", Agent: agent, Repository: repo})
+	m, earlier := worksInPodPlace(t, r, st, "place-1", dispatch.WorkflowTask{ID: "earlier", Role: "tester", Type: "testing", Agent: agent, Repository: repo})
 	held := m.Claim()
 	conn := fake.NewConn()
 	r.conns.Register(held.Token, conn)
@@ -204,14 +351,20 @@ func TestAReadyAgentInAnOpenRoundGetsATaskOnceAnotherAgentWaitsInABegunOne(t *te
 	}
 }
 
-func worksInPodPlace(t *testing.T, r *issueRig, st *store.Store, task dispatch.WorkflowTask) (*supervise.Machine, dispatch.WorkflowAttempt) {
+func worksInPodPlace(t *testing.T, r *issueRig, st *store.Store, slot claim.Agent, task dispatch.WorkflowTask) (*supervise.Machine, dispatch.WorkflowAttempt) {
 	t.Helper()
-	token, err := claim.AgentToken(r.project, custodyTestIssue, "place-1")
+	m, place := readyInSlot(t, r, slot, task)
+	return m, recordReadyTaskLaunch(t, st, m.Claim(), task, &place)
+}
+
+func readyInSlot(t *testing.T, r *issueRig, slot claim.Agent, task dispatch.WorkflowTask) (*supervise.Machine, report.Placement) {
+	t.Helper()
+	token, err := claim.AgentToken(r.project, custodyTestIssue, slot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, Role: claim.RoleTester, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.Role(task.Role), State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +374,7 @@ func worksInPodPlace(t *testing.T, r *issueRig, st *store.Store, task dispatch.W
 		t.Fatal(err)
 	}
 	r.sayReady(token, m)
-	return m, recordReadyTaskLaunch(t, st, m.Claim(), task, &place)
+	return m, place
 }
 
 func TestADeclaredWaitForAnotherLetsTheRoundsPodBeginTasks(t *testing.T) {
