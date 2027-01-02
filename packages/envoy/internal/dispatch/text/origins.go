@@ -78,11 +78,3 @@ func (o Origins) Canonical() string {
 	}
 	return o.urls[0].String()
 }
-
-func (o Origins) Hosts() []string {
-	hosts := make([]string, 0, len(o.urls))
-	for _, origin := range o.urls {
-		hosts = append(hosts, strings.ToLower(origin.Hostname()))
-	}
-	return hosts
-}

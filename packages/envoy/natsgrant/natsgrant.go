@@ -594,10 +594,11 @@ func DispatchOutboxInbox(machineID string) string {
 // envoy-dispatch's outbox publishes every event there as this user.
 //
 // The auth service issues this grant, and a hub renders it, with the protected families' denies
-// (FamilyDeny), which refuse both barriers. A deployment's pin rule compares this function's output
-// (cmd/dispatch-grant) across releases, so a deny that Dispatch's grant gains goes there and not
-// here. For the same reason this grant allows the CI lane, which Dispatch never publishes. No
-// session connects as this user, so no session publishes on that lane through it.
+// (FamilyDeny), which refuse both barriers. A deployment compares Dispatch's entry, which holds
+// this function's output (cmd/dispatch-grant), across releases, so a deny that Dispatch's grant
+// gains goes there and not here. For the same reason this grant allows the CI lane, which Dispatch
+// never publishes. No session connects as this user, so no session publishes on that lane through
+// it.
 //
 // Dispatch publishes CI repair and replay messages on GitHub's lane. NATS applies a deny before
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
@@ -1103,10 +1104,11 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
 // consumer's info there, a session's selection record with the info of its store
-// (consumernames.SessionBucket), its interests and its known-session record. Each read is the
-// leader's, since a move is decided on what the stream holds now. It asks the read service to end
-// the list of any session (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull
-// or ack, no mailbox, no direct get and no publish on a notification topic.
+// (consumernames.SessionBucket), its interests and its known-session record, and of the new path
+// fan-out's places and the read service's records. Each read is the leader's, since a move is
+// decided on what the stream holds now. It asks the read service to end the list of any session
+// (native.CatchupMoveEndPrefix). It holds no consumer create, delete, pull or ack, no mailbox, no
+// direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
@@ -1118,7 +1120,8 @@ func SessionMove() Permissions {
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
 	}
-	publish = append(publish, catchupMoveEnds)
+	publish = slices.Concat(publish, KVRead(native.FanoutBucket), KVRead(topology.SessionRecordsBucket))
+	publish = append(publish, CatchupMoveEnds)
 	return built(Permissions{Publish: publish, Subscribe: []string{SessionMoveInbox + ".>"}})
 }
 
@@ -1193,7 +1196,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
-// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
+// It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
+// that ENVOY_TOPOLOGY_ADD_LANES names.
 // It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
@@ -1467,7 +1471,8 @@ func operatorHeld() []string {
 
 // Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
 // outside the three, as while the hold row cannot be read, gets the released grant without the
-// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
+// deletes of the role service's stores (RoleServiceStores) and without the write on fan-out's notes
+// of a loss (FanoutSignCalls), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
@@ -1478,7 +1483,7 @@ func Operator(phase OperatorPhase) Permissions {
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
-		publish = operatorReleased()
+		publish = withoutFanoutSigns(operatorReleased())
 	}
 	return operatorGrant(phase, publish)
 }
@@ -1489,7 +1494,11 @@ func Operator(phase OperatorPhase) Permissions {
 // because a hold must not let this login delete a store that a move reads, or write a store of fan-out:
 // under a hold, the operator user of the account that holds the store has both (OperatorHeldIn).
 func HeldClientsOperator() Permissions {
-	return operatorGrant(OperatorPhasePrepare, slices.DeleteFunc(operatorPrepare(), func(call string) bool { return call == fanoutSigns }))
+	return operatorGrant(OperatorPhasePrepare, withoutFanoutSigns(operatorPrepare()))
+}
+
+func withoutFanoutSigns(publish []string) []string {
+	return slices.DeleteFunc(publish, func(call string) bool { return call == fanoutSigns })
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {

@@ -1,0 +1,9 @@
+diff --git a/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md b/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
+index 23be985ea1320133d4c31f989031357639f71221..6030e842e7a606b7ab1824964be6c7ec90e83bb7 100644
+--- a/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
++++ b/docs/testing/a-cleanups-closure-or-argument-holds-nothing-that-reaches-its-object.md
+@@ -57,3 +57,3 @@ One that a running timer, a goroutine or a variable holds fails the run, and so
+ The check therefore does not show a stopped timer that keeps a service in memory for hours.
+-A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/service.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
++A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/settlement_timer.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
+ `TestAScheduledSettlementHoldsNeitherItsServiceNorItsRoom` guards that hold.

@@ -150,7 +150,7 @@ func TestThePageOfAnAgentOnEitherSetWorksWhateverBecomesOfTheOther(t *testing.T)
 				if code, body := rig.history(t); code != http.StatusOK || !agentstream.ValidHistoryPage(agentstream.Frame(body), apitest.InterruptTestSession) {
 					t.Errorf("history = %d %s, want the agent's page", code, body)
 				}
-				expectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
+				testserver.ExpectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
 			})
 		}
 	}
@@ -197,7 +197,7 @@ func TestThePageOfAnAgentThatMovesGoesOnFromTheSetItMovedTo(t *testing.T) {
 					rig.change(t, rig.sets[from].Start)
 				}
 			}
-			expectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
+			testserver.ExpectInterrupt(t, testserver.PostInterrupt(t, rig.handler, twoSetsTurn), twoSetsTurn, agentstream.Stopped, []string{}, "")
 		})
 	}
 }
@@ -289,7 +289,8 @@ func TestStepsLinksALiveAgentBehindManySessionsThatNobodyServes(t *testing.T) {
 
 			linked := make(chan []string, 1)
 			go func() {
-				linked <- issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+				live, _ := issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+				linked <- live
 			}()
 			asked := 1
 			for testwait.Receive(t, "the live agent to answer Steps", rig.source.ended) != nil {

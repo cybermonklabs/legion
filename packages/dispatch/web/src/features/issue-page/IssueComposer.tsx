@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
@@ -24,7 +25,6 @@ import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { AgentStateWords } from "../refs/SessionName";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -53,16 +53,16 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
+    label: { sign: "comment", words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
+    label: { sign: "question", words: CONTROL_LABELS.composer_question },
   },
 ];
 
@@ -320,7 +320,6 @@ function WriteLine({
   const reply = documentQuote.active ? null : writer.reply;
   const statement = documentQuote.active ? undefined : writer.statement;
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const anchor = useMemo(
     () =>
       statement === undefined
@@ -375,7 +374,6 @@ function WriteLine({
     discardDraft: CONTROL_LABELS.discard_draft,
     editing: documentQuote.active ? undefined : writer.editing,
     end,
-    endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
     kinds: writesKinds ? KINDS : [],
     names: NAMES,
@@ -431,7 +429,7 @@ function WriteLine({
       owner={owner}
       quoteVisible={!documentQuote.active || place.atRest}
       replyKept={!documentQuote.active && writer.replyKept}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParentOf(reply, comments.data ?? [])}
       replyTo={reply}
     />
   );
@@ -483,7 +481,6 @@ function EditLine({
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
     end: back,
-    endMark: CONTROL_LABELS.target_end_mark,
     kinds: [],
     names: NAMES,
     picker: PICKER,

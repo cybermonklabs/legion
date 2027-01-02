@@ -24,8 +24,7 @@ type (
 	AuthorityWhereForAPI = AuthorityWhere
 	//go:fix inline
 	AuthorityRuleForAPI = AuthorityRule
-	//go:fix inline
-	ProjectPathForAPI = ProjectPath
+
 	//go:fix inline
 	SightClassForAPI = SightClass
 	//go:fix inline
@@ -199,12 +198,10 @@ const (
 
 	//go:fix inline
 	ProjectPathNoneForAPI = ProjectPathNone
-	//go:fix inline
-	ProjectPathIssueForAPI = ProjectPathIssue
+
 	//go:fix inline
 	ProjectPathProjectForAPI = ProjectPathProject
-	//go:fix inline
-	ProjectPathArtifactForAPI = ProjectPathArtifact
+
 	//go:fix inline
 	ProjectPathAskForAPI = ProjectPathAsk
 	//go:fix inline
@@ -245,6 +242,8 @@ const (
 	DelegationDocumentCommentForAPI = DelegationDocumentComment
 	//go:fix inline
 	DelegationCommentReplyForAPI = DelegationCommentReply
+	//go:fix inline
+	DelegationDirectReplyForAPI = DelegationDirectReply
 	//go:fix inline
 	DelegationIssueMessageForAPI = DelegationIssueMessage
 	//go:fix inline

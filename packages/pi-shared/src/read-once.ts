@@ -23,6 +23,7 @@ const IDENTITY_DETAILS = [
   "dedupe_key",
   "dispatchMessageId",
   "localNotice",
+  "noticeId",
   "name",
   "args",
   "prompt",

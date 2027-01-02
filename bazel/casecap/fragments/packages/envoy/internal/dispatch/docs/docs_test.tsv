@@ -515,7 +515,6 @@
 ["TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy"]	300
 ["TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy"]	300
 ["TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount"]	300
-["TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300

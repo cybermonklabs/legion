@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -152,6 +153,38 @@ func TestASourcesFirstKeysPassOverAChildTableWhoseFillHasNotStarted(t *testing.T
 			})
 		}
 	}
+}
+
+// TestARowGetsItsParentsProjectEvenIfItsParentGotItsKeysDuringTheFill also holds a row whose parent has no project: it
+// keeps its owner, and the fill writes the other row alone.
+func TestARowGetsItsParentsProjectEvenIfItsParentGotItsKeysDuringTheFill(t *testing.T) {
+	t.Parallel()
+	const keys = `select string_agg(coalesce(project_key, '-') || '/' || coalesce(owner, '-'), ' ' order by answer_event_id) from agreements`
+	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
+	seedContentProjects(t, database)
+	files := map[string]string{"placed": firstKeysOne, "unplaced": firstKeysTwo}
+	for session, file := range files {
+		placeSession(t, database, session, nil)
+		contentExec(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1, $2, 'file', 'file', 'doc', $3)`, file, session, firstKeysCarol)
+		contentExec(t, database, `insert into asks (id, artifact_id, author, question) values ($1, $1, $2, 'Which lane?')`, file, firstKeysCarol)
+	}
+	fill := func(steps []keyFill) {
+		t.Helper()
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, steps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := rowSecurityKeyFills()
+	fill(steps[:slices.IndexFunc(steps, func(step keyFill) bool { return step.table == "agreements" })])
+	contentExec(t, database, `insert into agreements (login, ask_id, answer_event_id, answer_at) values ('alice', $1, 1, now()), ('alice', $2, 2, now())`, files["placed"], files["unplaced"])
+	placeSession(t, database, "placed", "SEEDA")
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'words', '[{"kind":"session","id":"placed"}]')`, files["placed"])
+	contentWant(t, database, `select string_agg(coalesce(project_key, '-'), ' ' order by id) from asks`, "SEEDA -")
+	contentWant(t, database, keys, "-/person:alice -/person:alice")
+	fill(steps)
+	contentWant(t, database, keys, "SEEDA/- -/person:alice")
+	contentWant(t, database, `select filled::text from key_fills where table_name = 'agreements' and done_at is not null`, "1")
 }
 
 func TestASourcesFirstKeysDoNotLookForTheChildrenThatTheyPassOver(t *testing.T) {
@@ -395,7 +428,7 @@ func TestASessionsFirstRowReachesOlderAndLaterTiesBeforeTheirFillStarts(t *testi
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz`)
-	installPropagation(t, database, contentSQLRegistry())
+	installPropagation(t, database, contentFinalRegistry())
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('late', 'carol')`)
 	use := SessionUse{Session: "late", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true}

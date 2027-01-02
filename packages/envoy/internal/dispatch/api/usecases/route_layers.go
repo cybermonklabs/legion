@@ -20,6 +20,10 @@ func (s *Server) JudgeIDPrefixes(ctx context.Context, q core.Queryer, caller cor
 	return requestkit.LayerJudgement{Undecided: !readable}, nil
 }
 
+func (s *Server) JudgeFullMembersOnly(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.LayerJudgement{Refusal: apiaccess.FullMembersOnlyRefusal(*step.Route, caller.Viewer)}, nil
+}
+
 func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
 	route := *step.Route
 	if !apiaccess.SightHoldsNoRow(route.Sight) {
@@ -28,11 +32,6 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if !apiaccess.HoldsEveryCaller(route) && caller.Project.Tied() {
 		apiaccess.HoldListedProject(ctx, caller.Actor.Credential, caller.Viewer, caller.Project.Key())
 		return requestkit.LayerJudgement{Marked: ctx}, nil
-	}
-	if route.IDs != nil && route.IDs.Kind == "comment" {
-		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
-			return requestkit.LayerJudgement{Refusal: err}, nil
-		}
 	}
 	if err := apiaccess.SightClassRefusal(route, caller.Viewer); err != nil {
 		return requestkit.LayerJudgement{Refusal: err}, nil
@@ -43,7 +42,7 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
-	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Viewer)
 	return requestkit.LayerJudgement{Marked: ctx, Undecided: refusal != nil}, err
 }
 

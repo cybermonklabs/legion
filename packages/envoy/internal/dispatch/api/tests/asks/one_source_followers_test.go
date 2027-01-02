@@ -21,7 +21,7 @@ import (
 
 func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Who follows", "# Spec")
 	const asker, reader, left = "session-asker", "session-reader", "session-left"
 	ask := testserver.OpenAskAs(t, handler, issue.Key, asker, "Ship it?")

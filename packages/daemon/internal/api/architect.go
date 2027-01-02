@@ -488,9 +488,11 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	s.accept(w, r, acceptAct{act: "sign_off", issue: req.Issue, judge: judge, route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
+const closeRequest = "close request"
+
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", provenGrant(r, &req.GrantID)}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -509,7 +511,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "close_root") {
+	if !ok || !s.architectOwns(w, r, grant, recorded, closeRequest) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
@@ -519,7 +521,7 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 			return s.acceptance.CloseRootRefusal(ctx, tx, fact)
 		}
 	}
-	s.accept(w, r, acceptAct{act: "close_root", issue: req.Issue, judge: judge, route: "roots-close", fact: fact, response: EmptyResponse{}})
+	s.accept(w, r, acceptAct{act: closeRequest, issue: req.Issue, judge: judge, route: "roots-close", fact: fact, response: EmptyResponse{}})
 }
 
 type acceptJudge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)
@@ -605,8 +607,8 @@ func (n planNotOwned) refuse(s *server, w http.ResponseWriter, r *http.Request, 
 		of = "tasks " + strings.Join(tasks, ", ") + " of " + n.issue
 	}
 	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_NOT_OWNED", fmt.Sprintf(
-		"%s of %s belongs to the architect of %s, not the architect of %s, so %s changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
-		n.op, of, n.owner, n.caller, n.op))
+		"%s of %s belongs to the architect of %s, not the architect of %s, so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.",
+		n.op, of, n.owner, n.caller))
 }
 
 // ownsPlanOf reports whether the grant is the architect that owns the plan of recorded. Where it is

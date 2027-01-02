@@ -357,8 +357,17 @@ func wantAgentsListed(t *testing.T, name string, get func(path string) *httptest
 
 func wantConversation(t *testing.T, name string, get func(path string) *httptest.ResponseRecorder, agent, conversation string, reads bool) {
 	t.Helper()
-	if response := get("/api/v1/messages/" + conversation); (response.Code == http.StatusOK) != reads {
-		t.Errorf("%s asks for the conversation with %s: %d %s, want it: %t", name, agent, response.Code, response.Body, reads)
+	const unknown = "00000000-0000-4000-8000-000000000000"
+	response := get("/api/v1/messages/" + conversation)
+	if reads {
+		if response.Code != http.StatusOK {
+			t.Errorf("%s asks for the conversation with %s: %d %s, want it", name, agent, response.Code, response.Body)
+		}
+		return
+	}
+	absent := apitest.WantStatus(t, name+" asks for a message that nobody wrote", get("/api/v1/messages/"+unknown), http.StatusNotFound)
+	if got := strings.ReplaceAll(response.Body.String(), conversation, unknown); response.Code != absent.Code || got != absent.Body.String() {
+		t.Errorf("%s asks for the conversation with %s: %d %s, want what a message that nobody wrote answers: %s", name, agent, response.Code, response.Body, absent.Body)
 	}
 }
 
@@ -504,9 +513,9 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 				or exists (select from session_projects where session_id = $1)`, agent).Scan(&recorded); err != nil || recorded {
 				t.Fatalf("the agent is on record before its first read: %t, %v", recorded, err)
 			}
-			apitest.SeedExec(t, f.Database, "rewrite the agent's messages when its use is recorded", `
+			apitest.SeedExec(t, f.Database, "rewrite the agent's posts when its use is recorded", `
 				create function test_use_recorded() returns trigger language plpgsql as $$ begin
-					update public.messages set body = '`+recordedFirst+`' where target = 'session:' || new.id;
+					update public.comments set body = '`+recordedFirst+`' where direct_session_id = new.id;
 					return null;
 				end $$`)
 			apitest.SeedExec(t, f.Database, "on each record of a use", `create trigger test_use_recorded after insert on agent_sessions
@@ -633,4 +642,55 @@ func TestAnAgentRepliesToItsDirectMessageOnceItReadItsAnswers(t *testing.T) {
 			apitest.WantStatus(t, "the agent's reply after the read", reply(), http.StatusCreated)
 		})
 	}
+}
+
+func TestAnAgentThatReadAPrivateProjectOnceStaysHiddenOnceItCameBack(t *testing.T) {
+	t.Parallel()
+	const (
+		member, outsider = apitest.BrokerTestPerson, "outsider@example.com"
+		agent, other     = "ses_a_read_once", "ses_b_public_only"
+	)
+	agents := []string{agent, other}
+	var ended atomic.Bool
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: agentsListener(t, agents, other, &ended).URL})
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	conversations := map[string]string{}
+	for _, name := range agents {
+		sent := apitest.PostAgentMessage(t, rig.Handler, name, map[string]any{"body": "A question.", "delivery": "btw"}, member)
+		conversations[name] = apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "ask "+name, sent, http.StatusCreated)).ID
+	}
+	issues := map[string]string{
+		apitest.BrokerTestProject:  rig.Issue(t, apitest.BrokerTestProject, "An issue of the public project", nil),
+		apitest.PrivateTestProject: rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil),
+	}
+	rig.MakePrivate(t)
+	read := func(name, project string) {
+		t.Helper()
+		answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+		answer.Session, answer.Person, answer.Projects = name, member, []string{project}
+		token := "token-of-" + name + "-for-" + project
+		rig.Broker.Says(token, answer)
+		apitest.WantStatus(t, name+" reads an issue of "+project, rig.Send(t, token, http.MethodGet, "/api/v2/issues/"+issues[project], nil), http.StatusOK)
+	}
+	callers := map[string]func(path string) *httptest.ResponseRecorder{}
+	for name, login := range map[string]string{"the member": member, "the outsider": outsider} {
+		callers[name] = func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
+		}
+	}
+	check := func(t *testing.T) {
+		t.Helper()
+		wantAgentsFound(t, callers, agents, conversations, ended.Load(), "the member", []string{other}, agents)
+	}
+	read(other, apitest.BrokerTestProject)
+	read(agent, apitest.PrivateTestProject)
+	t.Run("after its one read", check)
+	ended.Store(true)
+	testserver.ExpireStoredRoster(t, rig.Served)
+	t.Run("once it ended", check)
+	ended.Store(false)
+	testserver.ExpireStoredRoster(t, rig.Served)
+	read(agent, apitest.BrokerTestProject)
+	t.Run("once it came back with a login of the public project", check)
 }

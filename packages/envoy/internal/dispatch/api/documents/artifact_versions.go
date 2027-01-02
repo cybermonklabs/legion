@@ -23,12 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func (s *Server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
+func versionHoldsBytes(ctx context.Context, q core.Queryer, artifactID string, number int) (bool, error) {
 	var holds bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select content is not null or sha256 is not null from artifact_versions
 		where artifact_id = $1::uuid and number = $2
 	`, artifactID, number).Scan(&holds); err != nil {
@@ -92,30 +91,14 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		}
 		s.WriteHandlerError(w, r, err)
 	}
-	var version model.Version
-	var stored *versions.Stored
-	var snapshot pgx.Tx
-	var q core.Queryer = pool
-	if artifact.Kind == "doc" && options.Blocks && options.TaskIdentities && !options.Download && number > 1 {
-		var err error
-		snapshot, err = pool.Snapshot(ctx)
+	if artifact.Kind == "doc" && options.Download {
+		_, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, pool, artifact.ID, number)
 		if err != nil {
 			refuse(err)
 			return
 		}
-		defer snapshot.Rollback(ctx)
-		q = snapshot
-	}
-	if artifact.Kind == "doc" {
-		var err error
-		if version, stored, err = documentkit.Of(s.Server).LoadVersion(ctx, q, artifact.ID, number); err != nil {
-			refuse(err)
-			return
-		}
-	}
-	if stored != nil {
-		markdown := stored.Text
-		if options.Download {
+		if stored != nil {
+			markdown := stored.Text
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -138,67 +121,83 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			_, _ = io.WriteString(w, markdown)
 			return
 		}
-		var blocks *[]model.ArtifactBlock
-		if options.Blocks {
-			rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
-			if err == nil && options.TaskIdentities {
-				err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
-			}
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if listed == nil {
-				listed = []model.ArtifactBlock{}
-			}
-			markdown, blocks = rendered, &listed
-			size := len(markdown)
-			version.Size = &size
+	} else if artifact.Kind == "doc" {
+		var answer ArtifactVersionText
+		var held bool
+		read := func(q core.Queryer) (err error) {
+			answer, held, err = s.readDocumentVersion(ctx, q, artifact, number, options)
+			return err
 		}
-		if snapshot != nil {
-			if err := snapshot.Commit(ctx); err != nil {
-				refuse(err)
-				return
-			}
+		var err error
+		if options.Blocks && options.TaskIdentities && number > 1 {
+			err = pool.InSnapshot(ctx, func(tx pgx.Tx) error { return read(tx) })
+		} else {
+			err = read(pool)
 		}
-		hash := sha256.Sum256([]byte(markdown))
-		sha := hex.EncodeToString(hash[:])
-		version.SHA256 = &sha
-		reader := s.readVersionDisplayTrees(r.Context(), texttrees.Wanted(r))
-		version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
-		answer := ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
-		reader.Text(&answer.MarkdownTree, markdown)
-		reader.Resolve()
-		if answer.MarkdownTree != nil {
-			stamped, err := pmdoc.VersionDisplayTree(artifact.ID, answer.MarkdownTree)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			answer.MarkdownTree = stamped
+		if err == nil && held {
+			err = s.drawVersion(ctx, r, artifact.ID, &answer)
 		}
-		routing.WriteJSON(w, http.StatusOK, answer)
-		return
+		if err != nil {
+			refuse(err)
+			return
+		}
+		if held {
+			routing.WriteJSON(w, http.StatusOK, answer)
+			return
+		}
 	}
 	var content []byte
 	var contentType, sha *string
 	var size *int64
 	var newer bool
-	if err := q.QueryRow(ctx, `
+	if err := pool.QueryRow(ctx, `
 		select content, mime, sha256, size, `+newerVersionProbe+`
 		from artifact_versions where artifact_id = $1 and number = $2
 	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
 		refuse(err)
 		return
 	}
-	if snapshot != nil {
-		if err := snapshot.Commit(ctx); err != nil {
-			refuse(err)
-			return
-		}
-	}
 	filename := versionFilename(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
+}
+
+func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifact model.Artifact, number int, options ArtifactVersionOptions) (ArtifactVersionText, bool, error) {
+	version, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, q, artifact.ID, number)
+	if err != nil || stored == nil {
+		return ArtifactVersionText{}, false, err
+	}
+	markdown := stored.Text
+	var blocks *[]model.ArtifactBlock
+	if options.Blocks {
+		rendered, listed, err := docs.VersionBlocks(artifact.ID, *stored)
+		if err == nil && options.TaskIdentities {
+			err = docs.AddVersionTaskIdentities(ctx, q, artifact.ID, artifact.RefKey, number, listed)
+		}
+		if err != nil {
+			return ArtifactVersionText{}, false, err
+		}
+		if listed == nil {
+			listed = []model.ArtifactBlock{}
+		}
+		markdown, blocks = rendered, &listed
+		size := len(markdown)
+		version.Size = &size
+	}
+	hash := sha256.Sum256([]byte(markdown))
+	sha := hex.EncodeToString(hash[:])
+	version.SHA256 = &sha
+	version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
+	return ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}, true, nil
+}
+
+func (s *Server) drawVersion(ctx context.Context, r *http.Request, artifactID string, answer *ArtifactVersionText) (err error) {
+	reader := s.readVersionDisplayTrees(ctx, texttrees.Wanted(r))
+	reader.Text(&answer.MarkdownTree, answer.Markdown)
+	reader.Resolve()
+	if answer.MarkdownTree != nil {
+		answer.MarkdownTree, err = pmdoc.VersionDisplayTree(artifactID, answer.MarkdownTree)
+	}
+	return err
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`

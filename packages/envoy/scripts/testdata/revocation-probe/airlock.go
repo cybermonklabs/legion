@@ -1085,10 +1085,11 @@ func (w *airlockWorld) openRevocable(ctx context.Context) (phasedSocket, error) 
 	return s, nil
 }
 
-// connectionReadStatement is a part of the statement of AirlockConnection (requests.Machine), the
+// connectionReadStatement is the start of the statement of AirlockConnection (requests.Machine), the
 // read of a grant that every watch read begins with, by which a read row tells a watch read's
-// backend from any other that waits on its lock.
-const connectionReadStatement = "where p.placeholder_sha256 = $1"
+// backend from any other that waits on its lock. pg_stat_activity shows the first 1,023 bytes of a
+// statement and no more (track_activity_query_size), and this one is longer.
+const connectionReadStatement = "select p.grant_id, g.enrollment_id,"
 
 // readHold is a lock that holds the watch reads of the run's own database: airlock_placeholders in
 // access exclusive mode, the one mode a plain select waits on, and that table is the first of the
@@ -1155,7 +1156,7 @@ func (h *readHold) awaitRead(ctx context.Context, by time.Time) ([]int32, time.T
 	if until(ctx, time.Until(by), 10*time.Millisecond, func() bool {
 		var rows pgx.Rows
 		if rows, err = h.watcher.Query(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and position($2 in query) > 0`, h.pid, connectionReadStatement); err != nil {
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)) and starts_with(query, $2)`, h.pid, connectionReadStatement); err != nil {
 			return true
 		}
 		pids, err = pgx.CollectRows(rows, pgx.RowTo[int32])

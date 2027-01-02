@@ -123,7 +123,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 		{
 			name: "a retry a session requested",
 			prepare: func(t *testing.T, handler http.Handler, _ *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
-				if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s-attacker"); retry.Code != http.StatusCreated {
+				if retry := bearerRetryDelivery(t, handler, root.ID, "steer", "s1"); retry.Code != http.StatusCreated {
 					t.Fatalf("bearer retry: status=%d body=%s", retry.Code, retry.Body.String())
 				}
 				return root.ID, 2
@@ -144,7 +144,7 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			name: "an attempt that records no requester",
 			prepare: func(t *testing.T, _ http.Handler, database *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set requested_by = null where message_id = $1 and attempt = 1
+					update comment_deliveries set requested_by = null where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("clear the requester: %v", err)
 				}
@@ -156,8 +156,8 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			name: "an attempt older than a minute",
 			prepare: func(t *testing.T, _ http.Handler, database *store.Store, root model.Message, _ func(string) *httptest.ResponseRecorder) (string, int) {
 				if _, err := database.Pool.Exec(context.Background(), `
-					update message_deliveries set created_at = now() - interval '61 seconds'
-					where message_id = $1 and attempt = 1
+					update comment_deliveries set created_at = now() - interval '61 seconds'
+					where comment_id = $1 and attempt = 1
 				`, root.ID); err != nil {
 					t.Fatalf("age the attempt: %v", err)
 				}
@@ -176,7 +176,22 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 			if refused.Code != test.status || apitest.ResponseCode(t, refused) != test.code {
 				t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), test.status, test.code)
 			}
-			assertNothingAccepted(t, database, messageID, attempt, before)
+			apitest.AssertNothingAccepted(t, database, messageID, attempt, before)
+
+			saved := reportSaved(t, handler, messageID, attempt, test.session)
+			switch test.code {
+			case "ACCEPT_STALE":
+				if saved.Code != http.StatusOK {
+					t.Errorf("saved: status=%d body=%s, want 200 for an attempt of any age", saved.Code, saved.Body.String())
+				}
+				return
+			case "MESSAGE_NOT_FOUND":
+				test.code = "DELIVERY_NOT_FOUND"
+			}
+			if saved.Code != test.status || apitest.ResponseCode(t, saved) != test.code {
+				t.Errorf("saved: status=%d body=%s, want %d %s", saved.Code, saved.Body.String(), test.status, test.code)
+			}
+			apitest.AssertNothingAccepted(t, database, messageID, attempt, before)
 		})
 	}
 	t.Run("the stale receipt is separate from the ordinary guards", testAcceptDirectSendReceipt)
@@ -222,16 +237,15 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 				}
 				switch row.change {
 				case "failed":
-					if _, err := database.Pool.Exec(ctx, `update message_deliveries set state = 'failed', error = 'test failure' where message_id = $1 and attempt = 1`, root.ID); err != nil {
+					if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = 'test failure' where comment_id = $1 and attempt = 1`, root.ID); err != nil {
 						t.Errorf("fail the attempt while Dispatch reads proof: %v", err)
 						return time.Time{}, "", err
 					}
 				case "superseded":
 					if _, err := database.Pool.Exec(ctx, `
-						with locked as (select id from messages where id = $1 for no key update)
-						insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-						select d.message_id, 2, 'steer', d.session_id, 'pending', d.requested_by
-						from message_deliveries d join locked on locked.id = d.message_id where d.attempt = 1
+						insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+						select d.comment_id, d.target, 2, 'steer', d.session_id, 'pending', d.requested_by
+						from comment_deliveries d where d.comment_id = $1 and d.attempt = 1
 					`, root.ID); err != nil {
 						t.Errorf("supersede the attempt while Dispatch reads proof: %v", err)
 						return time.Time{}, "", err
@@ -246,8 +260,8 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 				age = 0
 			}
 			if err := database.Pool.QueryRow(t.Context(), `
-				update message_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
-				where message_id = $1 and attempt = 1 returning now(), envelope_id
+				update comment_deliveries set created_at = now() - $2::integer * interval '1 second', connected_only = $3
+				where comment_id = $1 and attempt = 1 returning now(), envelope_id
 			`, root.ID, age, model.ConnectedOnlyColumn(row.connectedOnly)).Scan(&readAt, &envelope); err != nil {
 				t.Fatalf("prepare the pinned Send: %v", err)
 			}
@@ -276,7 +290,7 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 					answer.Code, answer.Body.String(), reads, row.status, row.code, row.reads)
 			}
 			if row.status != http.StatusOK {
-				assertNothingAccepted(t, database, root.ID, 1, 0)
+				apitest.AssertNothingAccepted(t, database, root.ID, 1, 0)
 			}
 		})
 	}
@@ -335,8 +349,8 @@ func TestAnOlderAcceptWaitsForItsRecordUntilASecondBeforeItsSessionGivesUp(t *te
 				},
 			}})
 			if err := database.Pool.QueryRow(t.Context(), `
-				update message_deliveries set created_at = now() - interval '61 seconds'
-				where message_id = $1 and attempt = 1 returning now(), envelope_id
+				update comment_deliveries set created_at = now() - interval '61 seconds'
+				where comment_id = $1 and attempt = 1 returning now(), envelope_id
 			`, root.ID).Scan(&readAt, &envelope); err != nil {
 				t.Fatalf("age the Send: %v", err)
 			}
@@ -359,7 +373,7 @@ func TestAnOlderAcceptWaitsForItsRecordUntilASecondBeforeItsSessionGivesUp(t *te
 				if answer.Code != http.StatusConflict || apitest.ResponseCode(t, answer) != "ACCEPT_STALE" {
 					t.Fatalf("accept = %d %s, want 409 ACCEPT_STALE", answer.Code, answer.Body.String())
 				}
-				assertNothingAccepted(t, database, root.ID, 1, 0)
+				apitest.AssertNothingAccepted(t, database, root.ID, 1, 0)
 				return
 			}
 			if answer.Code != http.StatusOK {
@@ -384,8 +398,8 @@ func TestAnOlderAcceptWhoseConnectionIsLostAnswersItsRepeatWhatItDecided(t *test
 		},
 	}})
 	if err := database.Pool.QueryRow(t.Context(), `
-		update message_deliveries set created_at = now() - interval '61 seconds'
-		where message_id = $1 and attempt = 1 returning now(), envelope_id
+		update comment_deliveries set created_at = now() - interval '61 seconds'
+		where comment_id = $1 and attempt = 1 returning now(), envelope_id
 	`, root.ID).Scan(&readAt, &envelope); err != nil {
 		t.Fatalf("age the Send: %v", err)
 	}
@@ -417,6 +431,6 @@ func TestAnOlderAcceptWhoseConnectionIsLostAnswersItsRepeatWhatItDecided(t *test
 		t.Fatalf("the repeat after the first accept = %d %s, want its 200 again", repeat.Code, repeat.Body.String())
 	}
 	if events := len(apitest.AcceptedEvents(t, database, root.ID)); events != 1 {
-		t.Fatalf("message.accepted events = %d, want 1", events)
+		t.Fatalf("comment.accepted events = %d, want 1", events)
 	}
 }

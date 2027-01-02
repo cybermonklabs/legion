@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +121,7 @@ func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
 }
 
 type timedSender struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	clock *clocktest.Fake
 	sent  chan string
 
@@ -209,6 +208,14 @@ func (p *acknowledgingPublisher) PublishAsync(item contracts.Envelope) <-chan er
 	p.reading.Lock()
 	defer p.reading.Unlock()
 	answer := p.recordingPublisher.PublishAsync(item)
+	p.read[answer] = p.clock.Now()
+	return answer
+}
+
+func (p *acknowledgingPublisher) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+	p.reading.Lock()
+	defer p.reading.Unlock()
+	answer := p.recordingPublisher.Request(subject, item, options)
 	p.read[answer] = p.clock.Now()
 	return answer
 }

@@ -16,14 +16,22 @@ import (
 )
 
 func sessionContentFunctionBody() string {
-	ownOnly := fmt.Sprintf(`(exists (
+	ownOnly := fmt.Sprintf(`exists (
 				select 1 from public.session_owners tied
 				where tied.session_id = $1 and tied.login = %[1]s
+				offset 0)
+			and exists (
+				select 1 from public.agent_sessions held
+				where held.id = $1 and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) = %[1]s
+					and not exists (
+						select 1 from unnest(held.target_project_keys || held.project_key) named(key)
+						where not (($2->'sees') ? named.key) and exists (select 1 from public.projects known where known.key = named.key offset 0)
+						offset 0)
 				offset 0)
 			and not exists (
 				select 1 from public.session_owners tied
 				where tied.session_id = $1 and tied.login is distinct from %[1]s
-				offset 0))`, ViewerPerson("$2"))
+				offset 0)`, ViewerPerson("$2"))
 	coversItsPerson := fmt.Sprintf(`not exists (
 				select 1 from public.projects seen
 				left join public.people viewer_person on viewer_person.email = %[1]s
@@ -202,6 +210,7 @@ func TestALimitedMembersTokenReadsNoSessionWhosePersonSeesMore(t *testing.T) {
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects_filled default values;
+		insert into agent_sessions (id, person) values ('ses_tied', '`+bob+`');
 		insert into session_owners (session_id, login) values ('ses_tied', '`+bob+`');
 	`); err != nil {
 		t.Fatalf("tie ses_tied to bob: %v", err)
