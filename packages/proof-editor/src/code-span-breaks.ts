@@ -32,7 +32,7 @@ function endsParagraph(line: string, above: string, quoted: boolean): boolean {
 }
 
 function withCodeBreaksSettled(written: string, state: State): string {
-  const [first = "", ...later] = written.split(UNSETTLED);
+  const [first = "", ...later] = written.split(new RegExp(UNSETTLED, "u"));
   const quoted = state.stack.includes("blockquote");
   let settled = first;
   for (const part of later) {

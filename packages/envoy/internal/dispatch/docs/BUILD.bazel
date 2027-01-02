@@ -1173,6 +1173,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asks/askstest",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/blockcut",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
