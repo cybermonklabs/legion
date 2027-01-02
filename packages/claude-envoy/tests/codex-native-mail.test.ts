@@ -107,6 +107,22 @@ test.each([
   },
 )
 
+test("a person's command that Dispatch does not take is a card after the wait, and its person hears that it did not run", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  run.dispatch.refusesTakes = { status: 401, code: "UNAUTHENTICATED" }
+  await run.start(journal, { native: { ...NATIVE, waitsAreShort: true } })
+  const raw = run.person(SEND, "/compact", { issuedAt: Date.now() }).payload
+  const given = give(run, THREAD, "m-1", raw)
+  await runNext(run, journal)
+  expect(await given.word()).toBe("handled")
+  await run.until("the answer to reach Dispatch", () => run.dispatch.replies.length > 0)
+  expect(run.dispatch.replies.map(({ body }) => body.body)).toEqual([
+    expect.stringContaining("did not run"),
+  ])
+  expect(run.dispatch.accepts.length).toBeGreaterThan(1)
+})
+
 test("a person's message that Codex holds while its turn is interrupted is read once, and nobody hears of a Stop", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
