@@ -76,7 +76,7 @@ func (m *sessionRelays) awaitDoneAcks(stop context.Context, run *relayRun) bool 
 
 func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg bus.SessionMessage, start bus.SessionConsumerStart, bound bus.ConsumerBound) bool {
 	ledger := m.answerLedger()
-	if ledger == nil || msg.Delivered <= 1 && msg.StreamSeq > start.PriorDelivered {
+	if ledger == nil || msg.Delivered <= 1 && msg.StreamSeq > max(start.PriorDelivered, start.HandedOut) {
 		return false
 	}
 	streamID := held.key.streamID

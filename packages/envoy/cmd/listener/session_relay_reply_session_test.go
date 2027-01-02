@@ -1023,6 +1023,36 @@ func TestARelayWhoseTermEndsWhileItReadsTheLedgerLeavesTheAnsweredRepeatUnacknow
 	rig.requireOneLogLine(t, "WARN", relayAnsweredBeforeUnacked, sessionID, map[string]any{"stream_seq": seq, "error": bus.ErrSessionConsumerBound.Error()})
 }
 
+func TestARecreatedConsumersFirstDeliveryOfAMessageTheOneBeforeHandedOutIsReadFromTheLedger(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	ledger := testDeliveryLedger(t, conn, "test-machine", "0123456789abcdef")
+	sessionID := "ses_ledger_handed_out_" + id.New()
+	relays := &sessionRelays{replyPrefix: bus.RelayReplyPrefix, frames: map[string]*relayFrame{}, logger: logging.New("test"), term: endlessTerm(),
+		cfg: listenerDeliveryHandlerConfig{ledger: ledger}}
+	run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
+	start := bus.SessionConsumerStart{Created: true, MadeAgain: true, StartSeq: 11, AckFloor: 10, PriorDelivered: 10, HandedOut: 12}
+	storedAt := time.Now()
+	for _, row := range []struct {
+		seq  uint64
+		read bool
+	}{{12, true}, {13, false}} {
+		t.Run(strconv.FormatUint(row.seq, 10), func(t *testing.T) {
+			if err := ledger.Answered(relayAnswerKey("test-stream", row.seq, storedAt), sessionID); err != nil {
+				t.Fatalf("record in the ledger that %s answered message %d: %v", sessionID, row.seq, err)
+			}
+			acker := &countingAcker{}
+			answered := relays.answeredBefore(run, relays.messageHeld(run, "test-stream", row.seq),
+				bus.SessionMessage{StreamSeq: row.seq, StoredAt: storedAt, ConsumerSeq: 1, Delivered: 1, SessionAcker: acker}, start, nil)
+			if answered != row.read || acker.acks.Load() != map[bool]int32{true: 1, false: 0}[row.read] {
+				t.Fatalf("the first delivery of message %d by a consumer made again after one that delivered through %d and handed out through %d was taken as answered %t and acknowledged %d times; want %t: only a message the one before handed out is read from the ledger",
+					row.seq, start.PriorDelivered, start.HandedOut, answered, acker.acks.Load(), row.read)
+			}
+		})
+	}
+}
+
 type armedAnswerCreate struct {
 	natsgo.KeyValue
 	key            *atomic.Pointer[string]
