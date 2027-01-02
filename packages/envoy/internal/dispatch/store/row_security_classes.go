@@ -87,7 +87,10 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and the triggers are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it. A carried
+// pass of check_results takes the projects of every earlier pass at the commit that it was carried
+// from, whatever their words: the lists of results compare the words and leave out fewer
+// (SeenResults, api/core).
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
@@ -191,11 +194,11 @@ var RowSecurityClasses = RowSecurityList{
 	"comment_fallback_copies":        {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
 	"comment_list_marks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_list_marks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"comment_mentions":               {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
-	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true},
+	"comment_thread_follows":         {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_watermarks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
-	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true, LockOrder: 2800},
+	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true, LockOrder: 2800, Leaving: "20270102034500_kept_decisions_leave_the_key_fill"},
 	"definitions":                    {Class: RowSecurityLink, EachTarget: true, Unfound: heldByForeignKey, Key: "subject_project", Parents: from{askOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.person`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.person)", KeyOrder: []string{"id"}, LockOrder: 1000},
 	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
 	"delivery_session_group_members": {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
@@ -547,17 +550,23 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"comment_acceptances":                    {Class: RowSecurityOpen},
+	"comment_block_texts_owed":               {Class: RowSecurityServer, Holds: "the ids of a copied comment's blocks and a sum of the text of each", Surface: "content", Activated: true},
+	"comment_parties_cursor":                 {Class: RowSecurityServer, Holds: "the conversation and the post that the pass over the direct posts has reached", Surface: "content", Activated: true},
+	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
+	"moved_posts_copy":                       {Class: RowSecurityServer, Holds: "the message that the copy of the messages has reached", Surface: "content", Activated: true},
 	"person_answers":                         {Class: RowSecurityOpen},
 	"person_node_hours":                      {Class: RowSecurityOpen},
 	"person_nodes":                           {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
+	"user_agent_comment_thread_dismissed":    {Class: RowSecurityOpen},
 	"workflow_launch_task_texts":             {Class: RowSecurityOpen},
 	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
 	"workflow_people_waits":                  {Class: RowSecurityOpen},

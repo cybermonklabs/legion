@@ -18,20 +18,33 @@ interface LogEvent {
   project: unknown;
 }
 
-async function eventsAfter(get: DispatchGet, after: number, limit: number): Promise<LogEvent[]> {
-  const path = `/api/v1/events/log?after=${after}&limit=${limit}`;
+async function eventsAfter(
+  get: DispatchGet,
+  after: number,
+  limit: number,
+  sort: "id" | "-id" = "id"
+): Promise<LogEvent[]> {
+  const path = `/api/v2/events?after=${after}&limit=${limit}&sort=${sort}`;
   const body = await getOk(get, path);
-  if (!Array.isArray(body)) throw new Unreadable(`${path} answered no list of events`);
-  return body.map((raw) => {
+  const items = field(body, "items");
+  if (items === null && field(body, "total") === null) return [];
+  if (!Array.isArray(items) || items.length > limit) {
+    throw new Unreadable(`${path} answered no event page of at most ${limit} items`);
+  }
+  let previousId = after;
+  return items.map((raw) => {
     const { id, type, created_at } = asObject(raw) ?? {};
     if (
       typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id <= previousId ||
       typeof type !== "string" ||
       typeof created_at !== "string" ||
       Number.isNaN(Date.parse(created_at))
     ) {
-      throw new Unreadable(`${path} answered an event with no id, type or time`);
+      throw new Unreadable(`${path} answered an event with an invalid cursor, type or time`);
     }
+    previousId = id;
     return {
       id,
       type,
@@ -50,14 +63,12 @@ async function windowStart(get: DispatchGet, from: Date): Promise<number> {
     return next === undefined || Date.parse(next.created_at) >= from.getTime();
   };
   if (await reached(0)) return 0;
+  const [latest] = await eventsAfter(get, 0, 1, "-id");
+  if (latest === undefined) throw new Unreadable("the event log lost its latest readable event");
   let low = 0;
-  let high = 1;
-  while (!(await reached(high))) {
-    low = high;
-    high *= 2;
-  }
+  let high = latest.id;
   while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
+    const middle = low + Math.floor((high - low) / 2);
     if (await reached(middle)) high = middle;
     else low = middle;
   }
@@ -109,7 +120,7 @@ export function checkEvents(
 ): void {
   if (events.length === 0) {
     findings.unknown.push(
-      `/api/v1/events/log holds no event ${window}, so a Dispatch write cannot be ruled out`
+      `/api/v2/events holds no event ${window}, so a Dispatch write cannot be ruled out`
     );
   }
   for (const event of events) {
