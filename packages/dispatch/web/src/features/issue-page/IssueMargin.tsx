@@ -23,11 +23,11 @@ import {
   componentChipIds,
   IssueComponentsLine,
 } from "../issue/IssueComponentsLine";
+import { IssueLabels } from "../issue/IssueLabels";
 import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
-import { IssueLabels } from "../refs/IssueLabels";
 import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH, referencesOfKindQuery } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
