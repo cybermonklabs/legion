@@ -82,6 +82,7 @@ function main(work: string): number {
     ["base", base],
     ["head", ROOT],
   ]) {
+    mkdirSync(join(both, side), { recursive: true });
     for (const path of touched.filter((file) => existsSync(join(tree, file)))) {
       mkdirSync(join(both, side, dirname(path)), { recursive: true });
       copyFileSync(join(tree, path), join(both, side, path));
@@ -92,10 +93,17 @@ function main(work: string): number {
   if (copied === 0) return 0;
   copyFileSync(join(ROOT, "packages/dispatch/biome.limits.jsonc"), join(both, "biome.jsonc"));
   const biome = join(ROOT, "packages/dispatch/node_modules/.bin/biome");
-  const options = ["lint", "--reporter=json", "--max-diagnostics=none", "--colors=off", "."];
+  const options = [
+    "lint",
+    "--reporter=json",
+    "--max-diagnostics=none",
+    "--colors=off",
+    "base",
+    "head",
+  ];
   const report: Report = JSON.parse(run(biome, options, both));
   const read = report.summary.changed + report.summary.unchanged;
-  if (read < copied) {
+  if (read !== copied) {
     console.error(`check:limits: UNKNOWN: Biome read ${read} of ${copied} files`);
     return 2;
   }
