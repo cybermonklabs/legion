@@ -138,8 +138,10 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		unidentified bool
 		stopped      bool
 		cancelled    bool
+		unlinked     bool
 	}{
 		{name: "receipt accepted before attribution"},
+		{name: "receipt accepted and merged with no issue", unlinked: true},
 		{name: "stop while the event is missing", stopped: true},
 		{name: "cancelled in a new plan while the event is missing", cancelled: true},
 		{name: "missing original identity", unidentified: true},
@@ -237,6 +239,10 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				}
 			}
 			requireDelivery(false)
+			linked, source := &f.Issue.Key, "title"
+			if tc.unlinked {
+				linked, source = nil, "none"
+			}
 			recordMerge := func() {
 				t.Helper()
 				now := time.Now().UTC()
@@ -244,13 +250,26 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 					Repo: repo, Number: number, PullRepositoryID: repositoryID, PullRequestID: pullID,
 					HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: "merged",
 					VerifiedHeadRepository: repo,
-					IssueKey:               &f.Issue.Key, AttributionSource: "title", AttributionComplete: true, URL: url,
+					IssueKey:               linked, AttributionSource: source, AttributionComplete: true, URL: url,
 					MergedAt: &now, EventAt: &now, CheckedAt: &now, MergeCommitSHA: strings.Repeat("c", 40),
 				}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			recordMerge()
+			if tc.unlinked {
+				var key *string
+				var complete bool
+				if err := f.Database.Pool.QueryRow(t.Context(), `select issue_key, attribution_complete from pull_request_heads
+					where repo = $1 and number = $2`, repo, number).Scan(&key, &complete); err != nil {
+					t.Fatal(err)
+				}
+				source := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+				close := testserver.CloseRig{RouteTour: f.RouteTour, Issue: f.Issue.Key, Daemon: f.Daemon}
+				answer := close.Close(t, f.Daemon, uuid.NewString(), close.Revision(t))
+				t.Logf("PROBE stored issue nil=%t complete=%t delivered=%t close=%d %s", key == nil, complete, source.Delivered, answer.Code, answer.Body.String())
+				return
+			}
 			if got := len(f.Workflow(t).PullRequests); got != 1 {
 				t.Fatalf("workflow sees %d attributed pulls, want 1", got)
 			}
