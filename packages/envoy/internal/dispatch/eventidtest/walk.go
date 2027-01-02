@@ -41,6 +41,9 @@ func (p *Parser) Walk(sql string, visitor Visitor) error {
 	if errors.As(err, &callback) {
 		return callback.err
 	}
+	if parseErr, ok := err.(*sqlParseError); ok {
+		return parseErr.error
+	}
 	return err
 }
 

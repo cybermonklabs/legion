@@ -265,6 +265,15 @@ func (p *Pool) TurnLimits() TurnLimits {
 // takes after all of these and only tries. When that lock is busy, it gives them back, waits in
 // Postgres for that lock alone, keeps it, and then only tries the others.
 //
+// In Postgres it waits through QueueLockWait, or through QueueBoundedLockWait where its time to
+// wait is limited, so its backend checks each second that its client is still connected, where the
+// session has no check of its own. A write that ends while it waits there has pgx close its
+// connection, and the one cancel that pgx sends as it closes (pgconn's asyncClose) can miss the
+// backend: PostgreSQL drops a cancel that reaches it between two statements of the pipeline, and
+// one lost on the way does not reach it at all. The backend then sees within a second of the close
+// that its client is gone and ends, which gives back the locks it took before the busy one, rather
+// than hold up every write of them until the busy one is free.
+//
 // A write that has waited for TurnLimits.Release, over all that its clock counts (WithTurnClock), holds up no
 // write of something free: from then on it keeps its place at its busy lock alone, in memory and in
 // Postgres, and takes its other locks anew once that one is free. Where its busy lock is no owner's and
@@ -615,33 +624,6 @@ func (w *turnWriter) standAt(ctx context.Context, tx *turnTx, wants []turnWant) 
 	return err
 }
 
-// lineClientCheckBefore keeps the client_connection_check_interval in force before the line
-// statement, transaction-local, for restoreLineClientCheck.
-const lineClientCheckBefore = "dispatch.client_connection_check_interval_before"
-
-// The line statement of standFor runs with a client_connection_check_interval of 1s where none is
-// in force: saveLineClientCheck keeps the interval in force, setLineClientCheck sets 1s where that
-// is 0 and leaves a shorter or longer one of the session as it is, and restoreLineClientCheck sets
-// the kept one again for the statements after the line. A request that ends while its line
-// statement waits has pgx close the connection, and pgx sends one cancel as it closes (pgconn's
-// asyncClose). PostgreSQL drops a cancel that reaches the backend between two statements of the
-// pipeline, and one that is lost on the way does not reach it at all. Without the check, the
-// backend then takes the locks of the line before the busy one, waits for that one with its client
-// gone, and holds up every write of the locks it took until the busy one is free. With it, the
-// backend sees within a second of the close that its client is gone and ends, which gives back its
-// locks. Postgres arms the check as a statement starts, from the setting then, so the set is a
-// statement of its own before the line. The three are set_config(…, true), so none outlasts the
-// transaction, which a failed line rolls back (try).
-const (
-	saveLineClientCheck = `select pg_catalog.set_config('` + lineClientCheckBefore + `', ` +
-		`pg_catalog.current_setting('client_connection_check_interval'), true)`
-	setLineClientCheck = `select pg_catalog.set_config('client_connection_check_interval', ` +
-		`case when pg_catalog.current_setting('` + lineClientCheckBefore + `') OPERATOR(pg_catalog.=) '0' ` +
-		`then '1s' else pg_catalog.current_setting('` + lineClientCheckBefore + `') end, true)`
-	restoreLineClientCheck = `select pg_catalog.set_config('client_connection_check_interval', ` +
-		`pg_catalog.current_setting('` + lineClientCheckBefore + `'), true)`
-)
-
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) (busy turnLock, err error) {
 	left, limited := w.lineLeft(len(wants))
 	if limited && left <= 0 {
@@ -652,17 +634,12 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		statement, args = lineStatement(wants)
 	}
 	batch := &LockBatch{}
-	batch.Queue(saveLineClientCheck)
-	batch.Queue(setLineClientCheck)
 	var line *pgx.QueuedQuery
 	if limited {
-		restore := QueueStatementTimeout(&batch.batch, left)
-		line = batch.Queue(statement, args...)
-		restore()
+		line = QueueBoundedLockWait(batch, left, "", statement, args...)
 	} else {
 		line = QueueLockWait(batch, "", statement, args...)
 	}
-	batch.Queue(restoreLineClientCheck)
 	var names []string
 	if len(wants) > 1 {
 		line.Query(func(rows pgx.Rows) error {

@@ -23,10 +23,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +
-			"project's delivery-rank revision. " + DeliveryRankRule + " Each write that changes the order appends, in its " +
-			"own transaction, one quiet project.updated on the project whose changed is [rank_order] and whose rank_order " +
-			"is {revision, keys} after the write, with the revision advanced, so a reader that missed an event reads the " +
-			"order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, " +
+			"project's delivery-rank revision. " + DeliveryRankRule + " Each write that can change the order advances the " +
+			"revision. Dispatch then appends, soon after the write's commit, one quiet project.updated on the project " +
+			"whose changed is [rank_order] and whose rank_order is {revision, keys} as read after that write. Several writes " +
+			"can share one event, and an event can repeat the keys of the one before it with a higher revision. A reader " +
+			"that missed an event, or that cannot wait for it, reads the order here. An order that cannot be read, a dependency closure past the delivery-rank bound or a cycle, " +
 			"answers 200 {project, revision, unread: {code, reason}}. 404 PROJECT_NOT_FOUND for a project that does not " +
 			"exist or that the caller does not see.",
 		Handler:  (&Server{Server: s}).getProjectRankOrder,

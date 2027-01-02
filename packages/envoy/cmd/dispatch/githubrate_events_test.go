@@ -27,14 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -443,7 +441,7 @@ func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 func TestAnInstallationAClientMeetsIsInTheSetForAWeek(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 22, 0, 0, 0, time.UTC)
-	scopes := newGitHubRateScopes(4242, 5341240)
+	scopes := newGitHubRateScopes(4242)
 	scopes.now = func() time.Time { return now }
 	scopes.listed([]githubapp.Installation{{ID: 101, AppID: 4242, AccountLogin: "acme"}}, 4242)
 	counter := githubrate.NewCounter()
@@ -454,7 +452,7 @@ func TestAnInstallationAClientMeetsIsInTheSetForAWeek(t *testing.T) {
 	want := []githubrateevents.Scope{
 		githubrateevents.InstallationScope(4242, 101, "acme"),
 		githubrateevents.InstallationScope(5341240, 177587268, "cybermonklabs"),
-		githubrateevents.AppScope(4242), githubrateevents.AppScope(5341240),
+		githubrateevents.AppScope(4242),
 		githubrateevents.NoneScope(githubrateevents.ProgramDispatch),
 	}
 	if got := scopes.scopes(); !slices.Equal(got, want) {
@@ -462,87 +460,12 @@ func TestAnInstallationAClientMeetsIsInTheSetForAWeek(t *testing.T) {
 	}
 	now = now.Add(githubRateSeenWindow - time.Minute)
 	if got := scopes.scopes(); !slices.Contains(got, want[1]) {
-		t.Fatalf("the cancel App's installation left the set before %s without a token: %+v", githubRateSeenWindow, got)
+		t.Fatalf("the other App's installation left the set before %s without a token: %+v", githubRateSeenWindow, got)
 	}
 	now = now.Add(2 * time.Minute)
 	if got := scopes.scopes(); slices.Contains(got, want[1]) {
-		t.Fatalf("the cancel App's installation is still in the set %s after its last token: %+v", githubRateSeenWindow, got)
+		t.Fatalf("the other App's installation is still in the set %s after its last token: %+v", githubRateSeenWindow, got)
 	}
-}
-
-func TestCancelClientCallIsPublishedForItsInstallation(t *testing.T) {
-	t.Parallel()
-	_, pem := githubtest.Key(t)
-	fake := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/installation":
-			_, _ = io.WriteString(w, `{"id":88,"permissions":{"actions":"write","contents":"read","metadata":"read"}}`)
-		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/88":
-			_, _ = io.WriteString(w, `{"id":88,"permissions":{"actions":"write","contents":"read","metadata":"read"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/88/access_tokens":
-			var request struct {
-				Permissions map[string]string `json:"permissions"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode mint: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			request.Permissions["metadata"] = "read"
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_cancel", "expires_at": time.Now().Add(time.Hour),
-				"permissions": request.Permissions, "repository_selection": "selected",
-				"repositories": []map[string]any{{"id": 11, "full_name": "acme/web"}}})
-		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/runs/5":
-			_, _ = io.WriteString(w, `{"id":5,"status":"queued"}`)
-		default:
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
-	counter := githubrate.NewCounter()
-	counter.SetAccumulator(githubrate.NewAccumulator("merge_group_cancel"), false)
-	scopes := newGitHubRateScopes(42, 4242)
-	counter.OnInstallation(scopes.see)
-	cancel, err := githubapp.NewCancelClient(&auth.AppConfig{ID: 4242, ClientID: "Iv1.cancel", PEM: pem}, fake.URL, githubapp.WithRateCounter(counter))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := githubrate.WithCaller(t.Context(), "merge_group_cancel")
-	if _, _, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", ""); err != nil {
-		t.Fatalf("cancel client's read: %v", err)
-	}
-	var messages []listenerwire.Envelope
-	now := time.Now()
-	pass := githubrateevents.NewPass(githubrateevents.Config{
-		Identity: githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: now},
-		Counter:  counter, Accumulator: counter.Accumulator(), Scopes: scopes.scopes,
-		Publish: func(_ context.Context, item listenerwire.Envelope) error {
-			messages = append(messages, item)
-			return nil
-		},
-		Log: slog.New(slog.DiscardHandler),
-	})
-	pass.Once(ctx, now)
-	for _, item := range messages {
-		var payload githubrateevents.Payload
-		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.ScopeKind != githubrate.ScopeInstallation || payload.ScopeID != "88" {
-			continue
-		}
-		if item.Topic != "notifications.envoy.github_rate.acme._" || payload.Account != "acme" ||
-			payload.AppID == nil || *payload.AppID != 4242 {
-			t.Fatalf("cancel installation message has wrong subject or scope: %s %+v", item.Topic, payload)
-		}
-		for _, caller := range payload.Callers {
-			if caller.Caller == "merge_group_cancel" && len(caller.Calls) > 0 {
-				return
-			}
-		}
-		t.Fatalf("cancel installation message does not count the read: %+v", payload.Callers)
-	}
-	t.Fatalf("no installation 88 message in %+v", messages)
 }
 
 func TestADuplicatedMessageStoresOneRowByMessageID(t *testing.T) {

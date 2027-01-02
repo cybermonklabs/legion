@@ -487,7 +487,7 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/comments" && request.method === "POST") {
       const refusal = bodyRefusal(body.body as string);
       if (refusal !== undefined) return Response.json(refusal, { status: 400 });
       return Response.json({
@@ -817,7 +817,7 @@ async function commentPostedAsRead(file: string, body: string): Promise<void> {
     expect(requests, path).toEqual([]);
     const call = await run(argv, omp, "", reader);
     expect(call.code, call.stdout).toBe(0);
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/comments");
     expect(posted?.body, path).toMatchObject({ body });
   }
 }
@@ -1079,10 +1079,10 @@ describe("the dispatch CLI", () => {
       try {
         const commentId = "55555555-5555-4555-8555-555555555555";
         const artifactId = "66666666-6666-4666-8666-666666666666";
-        const slowPath =
+        const slow =
           command === "resolve-comment"
-            ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v1/issues/DSP-1/comments";
+            ? `PUT /api/v2/comments/${commentId}/state`
+            : "POST /api/v2/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1091,7 +1091,7 @@ describe("the dispatch CLI", () => {
           init?.signal?.throwIfAborted();
           const request = new Request(input, init);
           const path = new URL(request.url).pathname;
-          if (request.method === "POST" && path === slowPath) {
+          if (`${request.method} ${path}` === slow) {
             firstWriteAt ??= performance.now();
             keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
             if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
@@ -1422,6 +1422,22 @@ describe("the dispatch CLI", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("an identifier with a control character is refused before any request, on one line", async () => {
+    for (const command of ["results", "read"]) {
+      const { code, stdout } = await run([command, "--issue", "ACME-1\nmore"], omp);
+      expect({ code, lines: stdout.split("\n").slice(0, 2) }, command).toEqual({
+        code: 2,
+        lines: [
+          `dispatch ${command} was not called: 1 problem`,
+          '- --issue is "ACME-1\\nmore", which holds a control character, so the call names no issue',
+        ],
+      });
+      expect(stdout).not.toMatch(/^more/mu);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a bare - given to text flags is refused, one line per flag, listing no flags", async () => {
     const argv = [
       "result",
@@ -1644,16 +1660,21 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  test("dispatch results has no option --reads, and refuses it before any request", async () => {
-    const refused = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      omp
-    );
-    expect(refused.code, refused.stdout).toBe(2);
-    expect(refused.stdout).toContain("--reads");
-    expect(specResultQueries).toEqual([]);
-    expect(requests).toEqual([]);
-  });
+  test.each(["--reads", "--no-reads"])(
+    "dispatch results refuses %s before any request, and names the command that lists the results",
+    async (flag) => {
+      const refused = await run(
+        ["results", flag, "--project", "ACME", "--commit", SPEC_COMMIT],
+        omp
+      );
+      expect(refused.code, refused.stdout).toBe(2);
+      expect(refused.stdout).toContain(`${flag} is no flag of dispatch results any more`);
+      expect(refused.stdout).toContain("dispatch results --project KEY --commit SHA");
+      expect(refused.stdout).not.toContain("unknown flag");
+      expect(specResultQueries).toEqual([]);
+      expect(requests).toEqual([]);
+    }
+  );
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
     const results = Array.from({ length: 205 }, (_, i) =>
@@ -1696,7 +1717,7 @@ describe("the dispatch CLI", () => {
 
     expect(code).toBe(1);
     expect(stdout.trim()).toBe(printedBlockCapRefusal(1, DISPATCH_BLOCK_UNITS + 1));
-    const posted = requests.find((request) => request.path === "/api/v1/issues/DSP-1/comments");
+    const posted = requests.find((request) => request.path === "/api/v2/issues/DSP-1/comments");
     expect(posted?.body).toMatchObject({ body });
   });
 
@@ -1754,7 +1775,7 @@ describe("the dispatch CLI", () => {
 
     const posted = requests.filter((request) => request.method === "POST");
     expect(posted.map((request) => request.path)).toEqual([
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
     ]);
     for (const request of posted) {
@@ -2920,7 +2941,7 @@ describe("the dispatch CLI", () => {
     },
     {
       argv: ["comment", "--issue", "DSP-1", "--body", "This call's body"],
-      route: "POST /api/v1/issues/DSP-1/comments",
+      route: "POST /api/v2/issues/DSP-1/comments",
       other: {
         id: "0bbbbbbb-0000-4000-8000-000000000007",
         issue_key: "DSP-1",

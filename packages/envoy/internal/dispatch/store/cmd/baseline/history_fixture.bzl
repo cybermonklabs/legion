@@ -70,13 +70,15 @@ export HOME="$work/home" GOROOT="$goroot" GOCACHE="$work/cache" GOMODCACHE="$wor
 export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
-driver=internal/dispatch/store/cmd/baselinedriver
+driver=cmd/baselinedriver
 build() (
   local kind=$1 commit=$2 main=$3 tree="$work/$1-$2"
   mkdir -p "$tree"
-  "$git" -C "$work/repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
-    "$tar" -xf - -C "$tree" --strip-components=2
-  cd "$tree"
+  local trees=(packages/envoy)
+  if "$git" -C "$work/repo" grep -q -F -e "=> ../../dispatch/internal" "$commit" -- packages/envoy/go.mod; then trees+=(dispatch/internal); fi
+  "$git" -C "$work/repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- "${trees[@]}" |
+    "$tar" -xf - -C "$tree"
+  cd "$tree/packages/envoy"
   mkdir -p "$driver"
   cp -- "$main" "$driver/main.go"
   "$go" build -trimpath -tags "commit_$commit" -o "$out/$kind-driver-$commit" "./$driver"

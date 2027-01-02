@@ -297,7 +297,12 @@ func wantNobodyHolds(t *testing.T, taken notify.Published, err error) {
 func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
 	broker := newBrokerRig(t)
-	r := newRealServiceRigFor(t, ciphertest.ExchangeProject, broker)
+	roleOf := func(issue int) string {
+		project := strings.ToLower(ciphertest.ExchangeProject)
+		return fmt.Sprintf("legion-%s-%s-%d-implementer", project, project, issue)
+	}
+	served := map[bool]string{true: roleOf(101), false: roleOf(102)}
+	r := newRealServiceRigFor(t, ciphertest.ExchangeProject, broker, served[true], served[false])
 	conn := r.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(r.project, func() *nats.Conn { return conn })
 	if err != nil {
@@ -312,15 +317,51 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 		t.Fatalf("settle the credentials of a daemon with a broker token: %v", err)
 	}
 	pool := isolatedOutboxPool(t)
+	sendsBothWays := func(t *testing.T, credential listenerCredential, serviceFirst bool, role, session, text, key string, listener, mailbox int) {
+		t.Helper()
+		sends := r.daemonCalls(t, native.RoleSendVerb)
+		ways := []plan{{listener: credential, roleService: service}, {listener: credential}}
+		if !serviceFirst {
+			slices.Reverse(ways)
+		}
+		for attempt, way := range ways {
+			taken, err := way.roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, text, map[string]string{"kind": "example"}, key)
+			if err != nil || taken.Kept || taken.Holder != session {
+				t.Fatalf("attempt %d = %+v, %v; want the message with %s", attempt+1, taken, err, session)
+			}
+			r.wantStored(t, fmt.Sprintf("after attempt %d", attempt+1), text, listener, mailbox)
+			want := 0
+			if way.roleService != nil {
+				want = 1
+			}
+			if sent := len(sends()); sent != want {
+				t.Fatalf("attempt %d sent the role service %d messages, want %d", attempt+1, sent, want)
+			}
+		}
+	}
+	for serviceFirst, role := range served {
+		t.Run(fmt.Sprintf("a role that the service serves, first to the role service: %t", serviceFirst), func(t *testing.T) {
+			session, epoch := r.claims(t, role)
+			text := "words for " + role
+			sendsBothWays(t, settled.listener, serviceFirst, role, session, text, "legion-outbox:"+role, 0, 1)
+			request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: native.HeldRole{Role: role, Project: r.project, HolderEpoch: epoch}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := native.DecodeRoleCatchupAnswer(r.calls(t, session, native.RoleCallVerbCatchup, request))
+			if err != nil || page.Result != native.RoleCatchupResultPage || len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, text) {
+				t.Fatalf("%s reads %+v, %v; want a page with the one message", session, page, err)
+			}
+		})
+	}
 	issue := 0
 	for token, credential := range map[string]listenerCredential{"the shared token": {bearer: signInShared}, "the daemon's broker token": settled.listener} {
 		for _, serviceFirst := range []bool{true, false} {
 			issue++
-			role := fmt.Sprintf("legion-%s-%s-%d-implementer", strings.ToLower(r.project), strings.ToLower(r.project), issue)
+			role := roleOf(issue)
 			key := fmt.Sprintf("legion-outbox:%d:1", issue)
 			t.Run(fmt.Sprintf("%s at the listener, first to the role service: %t", token, serviceFirst), func(t *testing.T) {
 				session, text := r.holds(t, role), "words for "+role
-				sends := r.daemonCalls(t, native.RoleSendVerb)
 				hears, err := r.admin.SubscribeSync(idleRigDeliverSubjectPrefix + session)
 				if err != nil {
 					t.Fatal(err)
@@ -329,26 +370,9 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 				if err := r.admin.Flush(); err != nil {
 					t.Fatal(err)
 				}
-				ways := []plan{{listener: credential, roleService: service}, {listener: credential}}
-				if !serviceFirst {
-					slices.Reverse(ways)
-				}
-				for attempt, way := range ways {
-					taken, err := way.roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, text, map[string]string{"kind": "example"}, key)
-					if err != nil || taken.Kept || taken.Holder != session {
-						t.Fatalf("attempt %d = %+v, %v; want the message with %s", attempt+1, taken, err, session)
-					}
-					r.wantStored(t, fmt.Sprintf("after attempt %d", attempt+1), text, 1, 0)
-					want := 0
-					if way.roleService != nil {
-						want = 1
-					}
-					if sent := len(sends()); sent != want {
-						t.Fatalf("attempt %d sent the role service %d messages, want %d", attempt+1, sent, want)
-					}
-				}
+				sendsBothWays(t, credential, serviceFirst, role, session, text, key, 1, 0)
 				const last = "words that come after both attempts"
-				if taken, err := ways[1].roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, last, map[string]string{"kind": "example"}, key+":last"); err != nil || taken.Holder != session {
+				if taken, err := (plan{listener: credential}).roles(r.listener.url, pool, quietLogger()).Publish(t.Context(), notify.RoleTopicPrefix+role, last, map[string]string{"kind": "example"}, key+":last"); err != nil || taken.Holder != session {
 					t.Fatalf("the last message = %+v, %v; want it with %s", taken, err, session)
 				}
 				copies, message := 0, &nats.Msg{}

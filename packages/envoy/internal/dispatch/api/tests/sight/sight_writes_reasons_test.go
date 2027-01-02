@@ -269,6 +269,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/issues/{key}/asks":                                         2,
 	"POST /api/v2/issues/{key}/asks":                                         2,
 	"POST " + sightReminder:                                                  1,
+	"POST " + sightReport:                                                    1,
 	"DELETE /api/v1/issues/{key}/claim":                                      2,
 	"DELETE /api/v2/issues/{key}/claim":                                      2,
 	"POST /api/v1/issues/{key}/claim":                                        2,
@@ -399,6 +400,7 @@ var sightWriteParts = map[string]int{
 
 var sightUnsentWrites = map[string]string{
 	"PATCH /api/v2/agents/{session_id}":                                                                                 "the session itself alone, and its answer is the session's own count and reason, no project's row; every person and every other session is refused",
+	"POST /api/internal/access/logins":                                                                                  "the service accounts that read the access answers alone; every person and every other session is refused",
 	"DELETE /api/v2/credential-grants/{id}":                                                                             "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-grants/{id}/revoke":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/machine-lookup":                                                                   "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
@@ -438,7 +440,6 @@ var sightUnsentWrites = map[string]string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}":                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"POST /api/v2/projects/{key}/legion-outages":                                                                        "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/projects/{key}/legion/fence":                                                                           "the project's proven daemon alone; every person and every other session is refused",
-	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}":                                                             "a listed store alone; every person and every other session is refused",
 	"POST /api/v1/projects/{key}/results":                                                                               "a credential with the scope for results alone; every person is refused",
 	"POST /api/v2/projects/{key}/spec-check-results":                                                                    "a credential with the scope for results alone; every person is refused",
 	"POST /api/v2/session-moves/assign":                                                                                 "the one service that moves sessions alone; every person and every other session is refused",

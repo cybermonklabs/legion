@@ -93,8 +93,6 @@ type BrokerRefusalV2ForTest = BrokerRefusalV2
 
 type KnownSessionForTest = KnownSession
 
-const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
-
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
 var SightNotFoundForTest = SightNotFound

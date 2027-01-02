@@ -136,7 +136,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	edit := func(find, with string) {
 		t.Helper()
 		next := apitest.LatestVersion(t, database, choices.Id).Number + 1
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+choices.Id+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(find, with)},
 		})
 		testserver.AdviceFromResponse(t, response.Code, response.Body.String())
@@ -575,7 +575,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		{
 			what: "an edit of its words",
 			request: func() (string, map[string]any) {
-				return "/api/v1/artifacts/" + choices.Id + "/edits", map[string]any{
+				return "/api/v2/artifacts/" + choices.Id + "/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(apitest.KeptWords, "We ship gRPC first.")},
 				}
 			},

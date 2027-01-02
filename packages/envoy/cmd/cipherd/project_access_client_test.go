@@ -49,7 +49,7 @@ func newHeldRounds(t *testing.T) *heldRounds {
 		case <-r.Context().Done():
 			return
 		}
-		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v2/projects/"), "/membership")
+		project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/internal/projects/"), "/membership")
 		_, _ = fmt.Fprintf(w, `{"project":%q,"visibility":"public","owner":"alice@example.com","visible":true}`, project)
 	}))
 	h.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {

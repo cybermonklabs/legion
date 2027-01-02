@@ -36,6 +36,7 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "badge-danger-raised": ["oklch(94.1% .03 12.58)", "oklch(41% .159 10.272)"],
   "ink-muted": ["oklch(55.4% .046 257.417)", "oklch(70.4% .04 256.788)"],
   "ink-muted-strong": ["oklch(44.6% .043 257.281)", "oklch(70.4% .04 256.788)"],
+  "status-pill-ink": ["oklch(27.9% .041 260.031)", "oklch(92.9% .013 255.508)"],
   "surface-muted-strong": ["oklch(92.9% .013 255.508)", "oklch(37.2% .044 257.287)"],
   "filter-active-ink": ["oklch(50% .134 242.749)", "oklch(82.8% .111 230.318)"],
 };
