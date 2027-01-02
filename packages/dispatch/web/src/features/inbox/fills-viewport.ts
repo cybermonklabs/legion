@@ -1,5 +1,5 @@
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
-import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { inboxEntryState } from "./entry-state";
 import { parseInboxSearch } from "./inbox-route";
 

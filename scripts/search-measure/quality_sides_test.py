@@ -921,7 +921,7 @@ class GoneTest(unittest.TestCase):
                 issue(1): {"key": "ACME-1", "deleted_at": None},
                 "/api/v2/comments/c1": {"id": "c1", "deleted_at": None},
                 "/api/v2/comments/c2": {"id": "c2", "deleted_at": "2026-12-01T00:00:00Z"},
-                "/api/v2/messages/m1": {"id": "m0", "replies": []},
+                "/api/v2/comments/m1": (404, "COMMENT_NOT_FOUND"),
                 issue(2): (403, None), issue(3): (404, "ISSUE_NOT_FOUND"), issue(4): (410, "ARTIFACT_DELETED"),
                 issue(5): (404, "NO_ROUTE"), issue(6): (500, "INTERNAL"), issue(7): (410, "PAGE_TOKEN_EXPIRED"),
                 issue(8): (410, None),

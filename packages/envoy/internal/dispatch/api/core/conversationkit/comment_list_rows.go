@@ -34,7 +34,7 @@ var commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 var commentListStorageSQL = store.StorageIdentity{
 	Tables: []string{
 		"comments", "comment_mentions", "comment_deliveries", "comment_watermarks", "comment_list_marks",
-		"asks", "messages", "artifacts", "graph_nodes",
+		"asks", "artifacts", "graph_nodes",
 	},
 	Triggers: []store.StorageTrigger{
 		{Table: "comments", Name: "comments_watermark"},
@@ -44,7 +44,6 @@ var commentListStorageSQL = store.StorageIdentity{
 		{Table: "comment_list_marks", Name: "comment_list_marks_guard"},
 		{Table: "comments", Name: "comments_scope_marks"},
 		{Table: "asks", Name: "asks_scope_marks"},
-		{Table: "messages", Name: "messages_scope_marks"},
 		{Table: "artifacts", Name: "artifacts_scope_marks"},
 		{Table: "graph_nodes", Name: "graph_nodes_scope_marks_insert"},
 		{Table: "graph_nodes", Name: "graph_nodes_scope_marks_delete"},
@@ -83,7 +82,7 @@ func (s *Server) buildCommentList(ctx context.Context, who model.Actor, owner co
 	if err != nil {
 		return nil, err
 	}
-	comments, scopes, err := s.hydrateComments(ctx, s.Deps.Store.Pool, core.EveryReader, &who, comments)
+	comments, scopes, err := s.HydrateComments(ctx, s.Deps.Store.Pool, core.EveryReader, &who, comments)
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +159,9 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	if err := HydrateCommentReplyBlocks(ctx, tx, core.EveryReader, replies...); err != nil {
 		return nil, err
 	}
-	var scopes map[string]CommentScopes
+	var scopes map[string]commentScopes
 	if len(fresh) > 0 {
-		if scopes, err = hydrateCommentSides(ctx, tx, &who, fresh); err != nil {
+		if scopes, err = HydrateCommentSides(ctx, tx, &who, fresh); err != nil {
 			return nil, err
 		}
 	}
@@ -174,7 +173,7 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 			asked[index].ReplyBlock.Scope = row.BlockScope
 		}
 	}
-	ProjectStatusComments(ctx, fresh)
+	projectStatusComments(ctx, fresh)
 	reader := s.ReadDisplayTrees(ctx, trees)
 	reads := texttrees.ShapedComments(fresh, reader)
 	blocks := make([]*displaymodel.ReplyBlockRead, len(asked))
@@ -251,7 +250,7 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]CommentScopes, credential string) ([]*core.CommentListRow, error) {
+func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string) ([]*core.CommentListRow, error) {
 	rows := make([]*core.CommentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])
@@ -259,7 +258,7 @@ func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedCom
 			return nil, fmt.Errorf("encode the list answer: %w", err)
 		}
 		read := scopes[comments[index].ID]
-		row := &core.CommentListRow{Id: comments[index].ID, CreatedAt: comments[index].CreatedAt, Encoded: encoded, BlockScope: read.Block}
+		row := &core.CommentListRow{Id: comments[index].ID, CreatedAt: comments[index].CreatedAt, Encoded: encoded, BlockScope: read.block}
 		if read.readerBound {
 			row.ReaderBound = &credential
 		}

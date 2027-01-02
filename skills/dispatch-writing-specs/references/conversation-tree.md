@@ -28,7 +28,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
    When a later answer or post of the person's bears on a requirement, add it to that requirement's `--informed-by` list, wherever it stands. An accepted requirement stays accepted. The edit replaces the whole list, so give again each `informed by` address that the conversation read prints, with the revision.
 
 5. **Propose its first check in the same command.** Give what it shows, the command or the tests that run it (also tests not yet written), where it looks, and a fault that, traced through the check, makes it fail. Run it after the merge only when it cannot run before.
-   When one pull-request CI job runs the check, name that job in place of a command, never `ci-ok`.
+   Choose between `--check-ci-check` and `--check-run` by the skill's rule "Let CI prove each `before_merge` check it can", which holds here too.
    Propose its next check once the person accepts or edits the one before; after a rejection, follow step 6. When the person edits the requirement, correct a waiting check that no longer fits.
    Stop when each outcome and limit it states has a check that fails without it.
 

@@ -851,7 +851,6 @@ test.each([
       ["asks", "ASKS"],
       ["comments", "COMMENTS"],
       ["conversation-tree", "TREE"],
-      ["issue-messages", "MESSAGES"],
       ["issue-summary", "CORE-1"],
     ]) {
       const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
@@ -885,7 +884,7 @@ test.each([
       await advance(5_000);
       expect(
         sent.filter(({ read }) => read === "background").map(({ path }) => path.split("/")[4])
-      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE", "MESSAGES"]);
+      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE"]);
     } finally {
       feed.unmount();
       liveSocketFor(client).close();
