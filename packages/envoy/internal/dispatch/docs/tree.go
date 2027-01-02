@@ -481,11 +481,6 @@ func renderTreeError(err error) error {
 	return err
 }
 
-func documentMarkdown(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := documentMarkdownWithOffsets(tree)
-	return markdown, err
-}
-
 func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
 	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	countDocumentRender(markdown)
@@ -506,26 +501,6 @@ func layoutRenderingOf(schema pmdoc.Schema, tree *pmdoc.Node) (*layoutRendering,
 	return &layoutRendering{writer: pmdoc.RendererVersion, schema: schema, markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
-func renderedDocumentOf(schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, error) {
-	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
-	if err != nil {
-		return nil, err
-	}
-	return &pmdoc.RenderedDocument{Tree: tree.Node(), Writer: pmdoc.RendererVersion, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: schema}, nil
-}
-
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
-func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := tree.RenderWithBlockOffsets()
-	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
-}
-
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
@@ -535,14 +510,6 @@ func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) 
 		return nil, documentSchemaError(err)
 	}
 	return tree, nil
-}
-
-func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
-	tree, err := readFragmentForRendering(fragment)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {

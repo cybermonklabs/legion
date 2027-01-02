@@ -15,6 +15,7 @@ import (
 type TextReading struct {
 	schema Schema
 	counts textCounts
+	reader int
 	known  bool
 }
 
@@ -24,6 +25,15 @@ type textCounts struct {
 
 // Known reports whether r says anything.
 func (r TextReading) Known() bool { return r.known }
+
+// CountedBy is r as a reading of the code whose text carries the number writer. Without it, r is one of
+// this package. Two readers can count one text otherwise, so a ReadingRecord says whose counts it has.
+func (r TextReading) CountedBy(writer int) TextReading {
+	if r.reader = writer; writer == RendererVersion {
+		r.reader = 0
+	}
+	return r
+}
 
 // Size is what MeasureDocument answers for markdown, the text that r is of.
 func (r TextReading) Size(markdown string) DocumentSize {

@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -132,7 +133,10 @@ func (s *Service) readRebuildText(ctx context.Context, tx pgx.Tx, artifactID str
 	})
 	if err == nil {
 		err = whileLoading(ctx, func() (err error) {
-			text.held, text.refused, err = storedText(source, maxUpdateItems)
+			text.held, text.refused, err = storedText(source, maxUpdateItems, func(tree *pmdoc.Node) error {
+				_, err := s.textOfTree(ctx, artifactID, tree)
+				return err
+			})
 			return err
 		})
 	}
@@ -160,7 +164,7 @@ func (d storedDocument) seedWith(tree *pmdoc.Node) ([]byte, error) {
 	return encodeDocumentTreeHolding(tree, tree, seeded.GetMap(marksMapName))
 }
 
-func storedText(source RebuildSource, maxItems int) (held storedDocument, refused, err error) {
+func storedText(source RebuildSource, maxItems int, write func(tree *pmdoc.Node) error) (held storedDocument, refused, err error) {
 	if source.Refused != nil {
 		return storedDocument{}, source.Refused, nil
 	}
@@ -174,7 +178,10 @@ func storedText(source RebuildSource, maxItems int) (held storedDocument, refuse
 	case err != nil:
 		return storedDocument{}, err, nil
 	}
-	if _, _, err := renderTreeWithOffsets(tree); err != nil {
+	switch err := write(tree); {
+	case errors.Is(err, ErrServiceUnavailable) || errors.Is(err, doctext.ErrNoAnswer):
+		return storedDocument{}, nil, err
+	case err != nil:
 		return storedDocument{}, err, nil
 	}
 	seed, err := encodeDocumentTreeHolding(tree, tree, source.Doc.GetMap(marksMapName))

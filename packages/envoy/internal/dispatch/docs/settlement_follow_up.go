@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 type settleNext int
@@ -73,7 +75,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	if state.roomGeneration != generation {
 		return
 	}
-	if !replaced {
+	if !replaced && !errors.Is(err, doctext.ErrNoAnswer) {
 		state.settleFailures++
 		if state.settleFailures >= maxSettleFailures {
 			s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))

@@ -229,7 +229,10 @@ func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stam
 	var made closeVersion
 	tree, at := stamp.stamped, op.write.before
 	if at.room == nil {
-		at = textPoint{room: s.withoutRoom()}
+		var err error
+		if at, err = s.textBeside(ctx, op.tx, op.write.artifactID, stamp.read); err != nil {
+			return closeVersion{}, err
+		}
 	}
 	if len(op.updates) > 0 || stamp.schema != schema {
 		valid, err := s.readForkTree(op.fork)
@@ -248,6 +251,7 @@ func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stam
 	if err != nil {
 		return closeVersion{}, err
 	}
+	s.keepText(op.write, text)
 	written := treeOfText(text, tree)
 	made.staged, made.rendering = s.stampedVersion(op.write.artifactID, written), written.laidOut(schema)
 	return made, nil

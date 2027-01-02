@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -297,7 +297,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 	}
 	return refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version.number, At: version.at,
-		Markdown: version.markdown, Blocks: blocks, Located: located, Pointers: pointers,
+		Markdown: version.markdown, Codec: s.codec, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
 		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites, MostMoves: version.mostMoves,
 	}, nil
@@ -339,17 +339,20 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, version r
 	return renderedIndex{changes: changes, stated: indexing.Stated(), writes: indexing.Writes()}, endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func versionTree(logger *slog.Logger, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) *pmdoc.Node {
-	if tree != nil || len(blocks) == 0 || (!pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks)) {
-		return tree
+func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []pmdoc.BlockOffset) (*pmdoc.Node, error) {
+	if len(blocks) == 0 || !pmdoc.HasLinkKinds() && !refs.HoldsTypedBlocks(blocks) {
+		return nil, nil
 	}
-	read, err := pmdoc.ParseRendering(markdown)
+	read, _, err := doctext.ReadUnstamped(ctx, s.codec, markdown)
+	if doctext.Unanswered(ctx, err) != nil {
+		return nil, NoAnswer(artifactID, err)
+	}
 	if err != nil {
-		logTo(logger).Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
+		s.log().Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
 			"artifact", artifactID, "error", LoggedError(err))
-		return nil
+		return nil, nil
 	}
-	return read
+	return read, nil
 }
 
 func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer {
@@ -459,7 +462,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return refs.BlockIndexing{}, nil, err
 	}
-	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+	if err := indexing.KeepRespelledWith(ctx, tx, version.Codec); err != nil {
 		return refs.BlockIndexing{}, nil, err
 	}
 	cited, err := indexing.Cited(ctx, tx)
@@ -822,8 +825,17 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
+	if stored == nil {
 		return excerptReadMismatch, nil
+	}
+	if cut != nil {
+		holds, err := versionHolds(ctx, s.codec, versions.Stored{Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, *cut)
+		if err != nil {
+			return excerptRecorded, NoAnswer(document.FromID, err)
+		}
+		if !holds {
+			return excerptReadMismatch, nil
+		}
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err

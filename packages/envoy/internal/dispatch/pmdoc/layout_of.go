@@ -28,7 +28,9 @@ func (r TextReading) Grown(markdown string, by TextCounts) TextReading {
 	if counts.elements < 0 || counts.nodes < 0 || counts.cells < 0 {
 		return TextReading{}
 	}
-	return readingOf(r.schema, markdown, counts)
+	grown := readingOf(r.schema, markdown, counts)
+	grown.reader = r.reader
+	return grown
 }
 
 // BlockShape is what the writing of other blocks depends on. List is the type of a block that is a

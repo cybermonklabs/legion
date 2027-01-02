@@ -2,8 +2,10 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -90,7 +92,9 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	}
 	st.credit = credit
 
-	st.text, st.textErr = textInTransaction(ctx, first.at, st.read)
+	if st.text, st.textErr = textInTransaction(ctx, first.at, st.read); errors.Is(st.textErr, doctext.ErrNoAnswer) {
+		return settleDone, st.stoppedShort(st.textErr)
+	}
 	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

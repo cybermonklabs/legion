@@ -158,12 +158,12 @@ func TestARenderingServesATreeThatMarkdownShowsTheSame(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := writtenRendering(&written, valid)
+			got, serves := written.serving(valid.Node())
 
-			if err != nil || got.tree != stored || got.markdown != written.markdown {
-				t.Fatalf("writtenRendering answered %q (%v), want %q of the stored tree", got.markdown, err, written.markdown)
+			if got.tree != stored || serves && (got.markdown != written.markdown || got.layout != written.layout) {
+				t.Fatalf("the written tree serves %q, want %q of the stored tree", got.markdown, written.markdown)
 			}
-			if serves := got.layout == written.layout; serves != test.serves {
+			if serves != test.serves {
 				t.Errorf("the rendering of the written tree serves the stored one: %t, want %t", serves, test.serves)
 			}
 			if same := got.token == written.token && got.runs != nil; same != test.same {

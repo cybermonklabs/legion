@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -212,7 +213,7 @@ func (st *settlement) endedByTime(err error) bool {
 }
 
 func (st *settlement) wasStopped(outcome settleOutcome) bool {
-	return outcome.next == settleStopped || outcome.next == settleRoomFailed && st.limit.ended() != nil
+	return outcome.next == settleStopped || outcome.next == settleRoomFailed && (st.limit.ended() != nil || errors.Is(outcome.err, doctext.ErrLimit))
 }
 
 func (st *settlement) overtakenLocked() bool {
@@ -322,9 +323,9 @@ func (st *settlement) noteStop(cause error) {
 		s.log().Warn("dispatch: store that a document's settlement was stopped", "room", st.room, "error", LoggedError(err))
 	}
 	st.setNext(next)
-	level, message := slog.LevelWarn, "dispatch: a document's settlement was stopped at its time limit; it runs again later with more time"
+	level, message := slog.LevelWarn, "dispatch: a document's settlement was stopped at a limit; it runs again later with more time"
 	if stops >= settlementStopsLogged {
-		level, message = slog.LevelError, "dispatch: a document does not get its settlement; each try was stopped at its time limit"
+		level, message = slog.LevelError, "dispatch: a document does not get its settlement; each try was stopped at a limit"
 	}
 	s.log().Log(context.Background(), level, message, "room", st.room, "stops_in_a_row", stops, "next_try", next, "error", LoggedError(cause))
 }

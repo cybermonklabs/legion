@@ -38,8 +38,9 @@ func made(t *testing.T, codec doctext.Codec, from *roomtext.Text, position uint6
 
 func assertReadsAs(t *testing.T, text *roomtext.Text, blocks []*pmdoc.Node) {
 	t.Helper()
-	if !roomtext.SameContent(standFor(blocksOf(t, text.Document.Markdown, "read")), standFor(blocks)) {
-		t.Errorf("the text reads otherwise than the document:\n%s", text.Document.Markdown)
+	whole := textOf(t, doctext.Go(), 0, blocks)
+	if !roomtext.SameContent(standFor(blocksOf(t, text.Document.Markdown, "read")), standFor(blocksOf(t, whole.Document.Markdown, "read"))) {
+		t.Errorf("the text is\n%s\nand reads otherwise than the document written whole:\n%s", text.Document.Markdown, whole.Document.Markdown)
 	}
 }
 

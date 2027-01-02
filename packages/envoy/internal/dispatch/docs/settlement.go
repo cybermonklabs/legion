@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -241,6 +242,8 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 		return settleOutcome{}
 	case st.service.shuttingDown(st.room) && errors.Is(err, ErrServiceUnavailable):
 		next = settleRefusedInShutdown
+	case errors.Is(err, doctext.ErrLimit):
+		next = settleStopped
 	}
 	return settleOutcome{next: next, err: err, generation: st.generation}
 }

@@ -29,6 +29,14 @@ type Text struct {
 	entries     []entry
 }
 
+// At is t as the text of position. reading is what the text holds for a reader, where the caller knows it.
+func (t *Text) At(position uint64, reading pmdoc.TextReading) *Text {
+	at, document := *t, *t.Document
+	document.Tree, document.Layout = nil, document.Layout.WithReading(reading)
+	at.Position, at.Document = position, &document
+	return &at
+}
+
 func (t *Text) laidOut() *pmdoc.Layout {
 	if t.layout != nil {
 		return t.layout
@@ -266,8 +274,13 @@ func written(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*p
 	case !writing.Same:
 		document.Layout = document.Layout.WithoutReading()
 	}
+	countedBy(document, codec)
 	document.Tree = nil
 	return document, nil
+}
+
+func countedBy(document *pmdoc.RenderedDocument, codec doctext.Codec) {
+	document.Layout = document.Layout.WithReading(document.Layout.Reading().CountedBy(codec.Writer()))
 }
 
 func (s Step) splice(ctx context.Context, codec doctext.Codec, blocks []*pmdoc.Node) (*pmdoc.RenderedDocument, error) {

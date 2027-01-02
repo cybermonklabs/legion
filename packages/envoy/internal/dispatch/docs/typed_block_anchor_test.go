@@ -373,7 +373,7 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 		return nil, EditOutcome{}, err
 	}
 	if outcome.Changed {
-		markdown, offsets, err := documentMarkdownValidWithOffsets(written)
+		markdown, offsets, err := documentMarkdownWithOffsets(written.Node())
 		if err != nil {
 			return nil, EditOutcome{}, err
 		}

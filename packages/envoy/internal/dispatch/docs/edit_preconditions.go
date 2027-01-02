@@ -97,13 +97,16 @@ func refuseUnquotedRemoval(document *pmdoc.Node) operationValidator {
 		if !removes {
 			return nil
 		}
-		_, listed, err := documentBlocks(document)
+		valid, err := pmdoc.ValidateDocument(document, "the edit's precondition")
 		if err != nil {
-			return err
+			return documentSchemaError(err)
 		}
-		missing := &ErrPreconditionMissing{Op: op.Op, Block: block, Tokenless: !slices.ContainsFunc(listed, func(listed model.ArtifactBlock) bool {
-			return listed.ID == block
-		})}
+		tokens := documentTokens(valid)
+		if tokens.blocksErr != nil {
+			return documentSchemaError(tokens.blocksErr)
+		}
+		_, listed := tokens.blocks[block]
+		missing := &ErrPreconditionMissing{Op: op.Op, Block: block, Tokenless: !listed}
 		if op.Op == "delete" && op.Block == "" {
 			missing.Block, missing.Item = "", op.Find
 		}

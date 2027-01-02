@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -176,6 +177,8 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	case tree == nil:
 		return AskedText{}, nil
 	}
+	document := tree
+	at := sync.OnceValues(func() (textPoint, error) { return s.textBeside(ctx, s.queryFrom(ctx), artifactID, document) })
 	var answer AskedText
 	// kept for one release: stored-ask-state
 	keptRendered := false
@@ -187,7 +190,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		if took {
 			// kept for one release: stored-ask-state
 			if !kept {
-				if answer.Kept, err = keptMarkdown(tree, text); err != nil {
+				if answer.Kept, err = keptMarkdown(ctx, at, tree, text); err != nil {
 					return AskedText{}, err
 				}
 				// kept for one release: stored-ask-state
@@ -196,24 +199,14 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 			tree, text = served, nil
 		}
 	}
-	switch {
-	case text == nil && withBlocks:
-		rendered, err := renderDocumentTree(tree)
-		if err == nil {
-			err = rendered.tokenErr
-		}
-		if err != nil {
+	if text == nil {
+		if text, err = listAt(ctx, at, tree, withBlocks); err != nil {
 			return AskedText{}, err
 		}
-		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.blocks
-	case text == nil:
-		if answer.Markdown, answer.Token, err = renderTokenTree(tree); err != nil {
-			return AskedText{}, err
-		}
-	case withBlocks:
-		answer.Markdown, answer.Token, answer.Blocks = text.markdown, text.token, slices.Clone(text.blocks)
-	default:
-		answer.Markdown, answer.Token = text.markdown, text.token
+	}
+	answer.Markdown, answer.Token = text.markdown, text.token
+	if withBlocks {
+		answer.Blocks = slices.Clone(text.blocks)
 	}
 	// kept for one release: stored-ask-state
 	if !keptRendered {
@@ -222,13 +215,38 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	return answer, nil
 }
 
+func listAt(ctx context.Context, at func() (textPoint, error), tree *pmdoc.Node, withBlocks bool) (*renderedDocument, error) {
+	start, err := at()
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := start.document(ctx, tree)
+	if err != nil {
+		return nil, err
+	}
+	if withBlocks {
+		listed, err := listWithToken(rendered)
+		return &listed, err
+	}
+	token, err := nodeToken(tree)
+	return &renderedDocument{markdown: rendered.Markdown, token: token}, err
+}
+
 // kept for one release: stored-ask-state
-func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) {
+func keptMarkdown(ctx context.Context, at func() (textPoint, error), tree *pmdoc.Node, rendered *renderedDocument) (string, error) {
 	keptTree, took := servedAskTree(tree, true)
 	if !took && rendered != nil {
 		return rendered.markdown, nil
 	}
-	return documentMarkdown(keptTree)
+	start, err := at()
+	if err != nil {
+		return "", err
+	}
+	text, err := start.document(ctx, keptTree)
+	if err != nil {
+		return "", err
+	}
+	return text.Markdown, nil
 }
 
 func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool) (AskedText, error) {
@@ -239,7 +257,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 	if err != nil {
 		return AskedText{}, cmp.Or(ctx.Err(), unloadable)
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, nil, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, stored, tree, nil, kept)
 }
 
 func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
@@ -255,23 +273,30 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
 	if !withBlocks {
-		return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, nil, kept)
+		return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, lineFed, tree, nil, kept)
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: lineFed.Text, Kept: markdown}, tree, func() ([]pmdoc.BlockOffset, error) { return pmdoc.StoredOffsets(tree, source) }, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: lineFed.Text, Kept: markdown}, lineFed, tree, func() ([]pmdoc.BlockOffset, error) { return pmdoc.StoredOffsets(tree, source) }, kept)
 }
 
-func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, places func() ([]pmdoc.BlockOffset, error), kept bool) (AskedText, error) {
+func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, stored versions.Stored, tree *pmdoc.Node, places func() ([]pmdoc.BlockOffset, error), kept bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = cmp.Or(text.Kept, text.Markdown)
 	served, took := servedAskTree(tree, kept)
 	var err error
 	switch {
-	case places != nil && took:
-		text.Markdown, text.Blocks, err = documentBlocks(served)
+	case took:
+		var rendered *pmdoc.RenderedDocument
+		if rendered, err = s.textOfVersion(artifactID, stored, tree, true).document(ctx, served); err != nil {
+			return AskedText{}, err
+		}
+		text.Markdown = rendered.Markdown
+		if places != nil {
+			var listed renderedDocument
+			listed, err = listDocument(rendered)
+			text.Blocks = listed.blocks
+		}
 	case places != nil:
 		text.Blocks, err = blocksInPlace(tree, text.Markdown, places)
-	case took:
-		text.Markdown, err = documentMarkdown(served)
 	}
 	if err != nil {
 		return AskedText{}, err
@@ -287,7 +312,7 @@ func blocksInPlace(tree *pmdoc.Node, markdown string, places func() ([]pmdoc.Blo
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
-	document, err := listDocument(tree, &layoutRendering{markdown: markdown, offsets: offsets})
+	document, err := listDocument(&pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: offsets})
 	return document.blocks, err
 }
 

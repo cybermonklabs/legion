@@ -285,7 +285,9 @@ func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(
 func renderedLive(ctx context.Context, t *testing.T, tx pgx.Tx, service *Service, id string) (renderedTree, error) {
 	t.Helper()
 	render := func() (renderedTree, error) {
-		return renderStorable(ctx, tx, id, func() (*pmdoc.Node, error) { return liveTree(t, service, id), nil })
+		return renderStorable(ctx, tx, id, func() (*pmdoc.Node, error) { return liveTree(t, service, id), nil }, func(tree *pmdoc.Node) (textPoint, error) {
+			return service.textBeside(ctx, tx, id, tree)
+		})
 	}
 	rendered, err := render()
 	rendered.again = render

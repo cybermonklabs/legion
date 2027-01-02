@@ -102,6 +102,7 @@ type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	text     *roomtext.Text
 }
 
 func (l *layoutRendering) madeUnder(schema pmdoc.Schema) bool {

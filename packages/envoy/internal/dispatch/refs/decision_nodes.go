@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -604,7 +605,7 @@ type QuestionCitations struct {
 	stated graphstore.Uncaused
 }
 
-func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, record IndexedVersion, version int, at, now time.Time, markdown string, origins text.Origins, blocks []pmdoc.BlockOffset, located []text.Located, typed TypedFacts, asks []string) (QuestionCitations, error) {
+func PlanQuestionCitations(ctx context.Context, q store.Queryer, codec doctext.Codec, index BlockIndex, artifactID string, record IndexedVersion, version int, at, now time.Time, markdown string, origins text.Origins, blocks []pmdoc.BlockOffset, located []text.Located, typed TypedFacts, asks []string) (QuestionCitations, error) {
 	plan := QuestionCitations{held: index}
 	opened := make(map[Target]struct{}, len(asks))
 	for _, ask := range asks {
@@ -679,7 +680,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.nodeType(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	if err := b.planTextSince(ctx, q, index, VersionBlocks{Markdown: markdown}, nodes); err != nil {
+	if err := b.planTextSince(ctx, q, index, VersionBlocks{Markdown: markdown, Codec: codec}, nodes); err != nil {
 		return QuestionCitations{}, err
 	}
 	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, typed.askParents, added, record.Writer)

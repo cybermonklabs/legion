@@ -19,10 +19,6 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, codec doctext.Codec, broker
 	return moveApprovalAskWith(ctx, tx, codec, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement)
 }
 
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
-	return moveApprovalAskWith(ctx, tx, doctext.Go(), broker, artifactID, version, stored, tree, mover, keptEditor, bySettlement)
-}
-
 func moveApprovalAskWith(ctx context.Context, tx pgx.Tx, codec doctext.Codec, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
 	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
 	if err != nil {

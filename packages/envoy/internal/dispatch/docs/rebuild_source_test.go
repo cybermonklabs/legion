@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -134,7 +135,7 @@ func TestStoredTextIsTheTreeAndTheMarksOfTheStoredUpdates(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the source: %v", err)
 			}
-			held, refused, err := storedText(source, test.maxItems)
+			held, refused, err := storedText(source, test.maxItems, writtenInGo)
 			if !errors.Is(err, test.fails) || !errors.Is(refused, test.refused) {
 				t.Fatalf("the stored text is refused with %v and fails with %v, want %v and %v", refused, err, test.refused, test.fails)
 			}
@@ -151,6 +152,32 @@ func TestStoredTextIsTheTreeAndTheMarksOfTheStoredUpdates(t *testing.T) {
 			kept, _ := rebuilt.GetMap(marksMapName).Get("mark")
 			if text, err := renderDocument(rebuilt); err != nil || text != test.text || kept != "record" {
 				t.Fatalf("the new history reads %q (%v) with the mark's record %v, want %q and its record", text, err, kept, test.text)
+			}
+		})
+	}
+}
+
+func TestARebuildTellsATextWithoutAnAnswerFromARefusedOne(t *testing.T) {
+	t.Parallel()
+	first, _, _ := sourceUpdates(t)
+	for _, test := range []struct {
+		name           string
+		cause          error
+		fails, refuses bool
+	}{
+		{"not available", NoAnswer("document", doctext.ErrUnavailable), true, false},
+		{"past its limit", fmt.Errorf("write: %w", doctext.ErrLimit), true, false},
+		{"refused", fmt.Errorf("write: %w", pmdoc.ErrRenderingRefused), false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			source, err := readRebuildSource(t.Context(), memoryUpdates([][]byte{first}), maxUpdateItems)
+			if err != nil {
+				t.Fatalf("read the source: %v", err)
+			}
+			held, refused, err := storedText(source, maxUpdateItems, func(*pmdoc.Node) error { return test.cause })
+			if (err != nil) != test.fails || (refused != nil) != test.refuses || held.tree != nil {
+				t.Fatalf("the stored text is %+v, refused with %v and fails with %v", held, refused, err)
 			}
 		})
 	}
@@ -902,7 +929,7 @@ func TestRebuildSourceLeavesOutGuardedRanges(t *testing.T) {
 			t.Fatalf("read the source: %+v, %v", source, err)
 		}
 		requireGuardedClient(t, crdt.EncodeStateAsUpdateV1(source.Doc, nil), history.client, history.clock, false)
-		if held, refused, err := storedText(source, maxUpdateItems); err != nil || refused != nil || held.tree == nil {
+		if held, refused, err := storedText(source, maxUpdateItems, writtenInGo); err != nil || refused != nil || held.tree == nil {
 			t.Fatalf("read the stored text without the guarded part: %v, %v", refused, err)
 		}
 	})

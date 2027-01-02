@@ -1610,7 +1610,7 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 	others := &otherWrites{rng: rand.New(rand.NewPCG(seed, 0))}
 	seedServiceText(t, service, artifactID, others.document())
 	closeDocumentRoom(t, service, artifactID)
-	spliced, whole := 0, 0
+	spliced := 0
 	for round := range rounds {
 		at := fmt.Sprintf("seed %d, round %d", seed, round)
 		loaded, err := loadEdit(context.Background(), service, artifactID)
@@ -1636,11 +1636,7 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 			}
 		}
 		tree := persistedProofTree(t, service.store, artifactID)
-		if splicedRendering(held, held.RunsTo(tree), tree) != nil {
-			spliced++
-		} else {
-			whole++
-		}
+		before := service.renderPaths.textSpliced.Load()
 		forks := 0
 		service.checkRendering = func(point string, write *liveWrite) {
 			if point != "fork" {
@@ -1655,12 +1651,15 @@ func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
 			t.Fatalf("%s: the edit: %v", at, err)
 		}
 		service.checkRendering = nil
+		if service.renderPaths.textSpliced.Load() > before {
+			spliced++
+		}
 		if forks != 1 {
 			t.Fatalf("%s: the edit read %d forks, want one", at, forks)
 		}
 	}
-	if spliced == 0 || whole == 0 {
-		t.Fatalf("a splice took the other writes of %d rounds and declined those of %d, want some of each", spliced, whole)
+	if spliced == 0 {
+		t.Fatalf("no edit of %d rounds wrote its text from an earlier one", rounds)
 	}
 }
 

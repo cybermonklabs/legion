@@ -25,15 +25,15 @@ type textPoint struct {
 	blocks []roomtext.Block
 }
 
-func (s *Service) withoutRoom() *roomRendering {
-	return &roomRendering{codec: s.codec, paths: &s.renderPaths}
+func (s *Service) withoutRoom(artifactID string) *roomRendering {
+	return &roomRendering{room: artifactID, codec: s.codec, paths: &s.renderPaths}
 }
 
-func (s *Service) textPointOf(live *crdt.Doc) textPoint {
+func (s *Service) textPointOf(artifactID string, live *crdt.Doc) textPoint {
 	if rendering := s.renderingOf(live); rendering != nil {
 		return rendering.textPoint()
 	}
-	return textPoint{room: s.withoutRoom()}
+	return textPoint{room: s.withoutRoom(artifactID)}
 }
 
 func (r *roomRendering) textPoint() textPoint {
@@ -41,7 +41,11 @@ func (r *roomRendering) textPoint() textPoint {
 }
 
 func (r *roomRendering) publish(seq uint64, rendering *layoutRendering, blocks []roomBlock) {
-	r.text.Publish(&roomtext.Text{Position: seq, Document: rendering.of(nil), Blocks: shownBlocks(make([]roomtext.Block, 0, len(blocks)), blocks)})
+	text := rendering.text
+	if text == nil {
+		text = &roomtext.Text{Document: rendering.of(nil), Blocks: shownBlocks(make([]roomtext.Block, 0, len(blocks)), blocks)}
+	}
+	r.text.Publish(text.At(seq, rendering.layout.Reading()))
 }
 
 type savedText struct {
@@ -65,7 +69,7 @@ func (s *Service) savedTextOf(ctx context.Context, q store.Queryer, artifactID s
 	case errors.Is(err, pgx.ErrNoRows) || err == nil && markdown == nil:
 		return nil, nil
 	case err != nil:
-		return nil, fmt.Errorf("read the text that the document was saved with: %w", err)
+		return nil, fmt.Errorf("%w: read the text that the document was saved with: %w", ErrServiceUnavailable, err)
 	}
 	saved.markdown = *markdown
 	if token != "" && digest == schema.Digest() {
@@ -86,6 +90,95 @@ func (s *Service) firstTextOf(ctx context.Context, q store.Queryer, artifactID s
 	}
 	_, err = pmdoc.ValidateReadDocument(tree)
 	return first, documentSchemaError(err)
+}
+
+func (s *Service) textBeside(ctx context.Context, q store.Queryer, artifactID string, tree *pmdoc.Node) (textPoint, error) {
+	at := textPoint{room: s.withoutRoom(artifactID)}
+	if live := s.srv.GetDoc(artifactID); live != nil {
+		if rendering := s.renderingOf(live); rendering != nil {
+			if text := rendering.text.Newest(); text != nil {
+				at.room.text.Publish(text)
+				return at, nil
+			}
+		}
+	}
+	first, err := s.firstTextOf(ctx, q, artifactID, pmdoc.ServedSchema(), tree)
+	switch {
+	case err != nil:
+		return textPoint{}, err
+	case first.rendering != nil:
+		at.room.text.Publish(textFrom(first.rendering.of(nil), tree))
+	case first.saved != nil:
+		at.room.text.Publish(roomtext.Saved(first.saved.markdown, first.saved.writer, first.schema, shownBy(tree), first.saved.same))
+	}
+	return at, nil
+}
+
+func (s *Service) textOfVersion(artifactID string, stored versions.Stored, tree *pmdoc.Node, same bool) textPoint {
+	at, writer := textPoint{room: s.withoutRoom(artifactID)}, 0
+	if stored.RendererVersion != nil {
+		writer = *stored.RendererVersion
+	}
+	if s.codec != doctext.Go() || writer == doctext.EditorWriter {
+		at.room.text.Publish(roomtext.Saved(stored.Text, writer, pmdoc.ServedSchema(), shownBy(tree), same))
+	}
+	return at
+}
+
+func textFrom(document *pmdoc.RenderedDocument, tree *pmdoc.Node) *roomtext.Text {
+	return &roomtext.Text{Document: document, Blocks: shownBy(tree)}
+}
+
+func (s *Service) textOfTree(ctx context.Context, artifactID string, tree *pmdoc.Node) (*pmdoc.RenderedDocument, error) {
+	at, err := s.textBeside(ctx, s.queryFrom(ctx), artifactID, tree)
+	if err != nil {
+		return nil, err
+	}
+	return at.document(ctx, tree)
+}
+
+func (s *Service) textInWrite(ctx context.Context, q store.Queryer, write *liveWrite, tree *pmdoc.Node) (*roomtext.Text, error) {
+	at := textPoint{room: write.texts}
+	if at.room == nil {
+		var err error
+		if at, err = s.textBeside(ctx, q, write.artifactID, tree); err != nil {
+			return nil, err
+		}
+		write.texts = at.room
+	}
+	ctx, stop := withinTransaction(ctx)
+	defer stop()
+	text, err := at.next().text(ctx, tree)
+	return text, documentSchemaError(err)
+}
+
+func (s *Service) keepText(write *liveWrite, text *roomtext.Text) {
+	write.texts = s.withoutRoom(write.artifactID)
+	write.texts.text.Publish(text)
+}
+
+func (p textPoint) document(ctx context.Context, tree *pmdoc.Node) (*pmdoc.RenderedDocument, error) {
+	text, err := p.bounded(ctx, tree)
+	if err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return documentOfText(text, tree), nil
+}
+
+func (p textPoint) bounded(ctx context.Context, tree *pmdoc.Node) (*roomtext.Text, error) {
+	if _, joined := txFromContext(ctx); joined {
+		var stop context.CancelFunc
+		ctx, stop = withinTransaction(ctx)
+		defer stop()
+	}
+	return p.text(ctx, tree)
+}
+
+func (p textPoint) next() textPoint {
+	if newest := p.room.text.Newest(); newest != nil {
+		p.seq = newest.Position + 1
+	}
+	return p
 }
 
 func (r *roomRendering) publishFirst(loaded loadedText) {
@@ -136,10 +229,8 @@ func (r *roomRendering) written(ctx context.Context, seq uint64, shown []roomtex
 	switch {
 	case err != nil && ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrServiceUnavailable):
 		return nil, context.Cause(ctx)
-	case errors.Is(err, doctext.ErrNoAnswer):
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	case err != nil:
-		return nil, err
+		return nil, NoAnswer(r.room, err)
 	case made.Whole:
 		r.paths.textWhole.Add(1)
 		countDocumentRender(made.Document.Markdown)
@@ -154,7 +245,7 @@ func (r *roomRendering) written(ctx context.Context, seq uint64, shown []roomtex
 }
 
 func withinTransaction(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeoutCause(ctx, textInTransactionLimit, fmt.Errorf("%w: the text of the document took too long inside a transaction", ErrServiceUnavailable))
+	return context.WithTimeoutCause(ctx, textInTransactionLimit, fmt.Errorf("%w: %w: the text of the document took too long inside a transaction", ErrServiceUnavailable, doctext.ErrLimit))
 }
 
 func textInTransaction(ctx context.Context, at textPoint, tree *pmdoc.Node) (*roomtext.Text, error) {
@@ -172,9 +263,16 @@ func documentOfText(text *roomtext.Text, tree *pmdoc.Node) *pmdoc.RenderedDocume
 
 func treeOfText(text *roomtext.Text, tree *pmdoc.Node) renderedTree {
 	document := text.Document
-	return renderedTree{tree: tree, writer: document.Writer, markdown: document.Markdown, offsets: document.Offsets, layout: document.Layout, schema: document.Schema}
+	return renderedTree{tree: tree, writer: document.Writer, markdown: document.Markdown, offsets: document.Offsets, layout: document.Layout, schema: document.Schema, text: text}
 }
 
 func (t renderedTree) laidOut(schema pmdoc.Schema) *layoutRendering {
-	return &layoutRendering{writer: t.writer, schema: schema, markdown: t.markdown, offsets: t.offsets, layout: t.layout}
+	return &layoutRendering{writer: t.writer, schema: schema, markdown: t.markdown, offsets: t.offsets, layout: t.layout, text: t.text}
+}
+
+func (t renderedTree) asText() *roomtext.Text {
+	if t.text != nil {
+		return t.text
+	}
+	return textFrom(t.laidOut(t.schema).of(nil), t.tree)
 }

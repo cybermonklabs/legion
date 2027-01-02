@@ -40,6 +40,7 @@ type liveWrite struct {
 	flushed            *RoomFlush
 	shadow             *roomShadow
 	rendered           *pmdoc.RenderedDocument
+	texts              *roomRendering
 	renderingStored    bool
 	prepared           markedTree
 	before             textPoint
@@ -501,7 +502,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc, copied preloadedEdit) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
 	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
-	point, read, err := s.catchUpOpen(&copied, live)
+	point, read, err := s.catchUpOpen(ctx, &copied, live)
 	if err != nil {
 		return nil, err
 	}
@@ -609,6 +610,7 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 	w.fork, w.point, w.forkSeq, w.cold = edit.loaded.Doc, roomPoint{}, 0, true
 	w.forkRead, w.before = forkReadMark{}, textPoint{}
 	w.prepared, w.rendered = edit.prepared()
+	w.texts = edit.texts
 	w.forkHold = &roomHold{loaded: edit.loaded.Stamp.Version}
 	w.generation = edit.loaded.Generation
 	w.holdCopy(edit)
@@ -702,15 +704,17 @@ func (s *Service) renderingBefore(ctx context.Context, write *liveWrite, before 
 			if err != nil {
 				return nil, documentSchemaError(err)
 			}
+			s.keepText(write, text)
 			write.rendered = documentOfText(text, before.Node())
 			return write.rendered, nil
 		}
 		s.renderPaths.beforeRendered.Add(1)
-		rendered, err := renderedDocumentOf(schema, before)
-		if err == nil {
-			write.rendered = rendered
+		text, err := s.textInWrite(ctx, s.queryFrom(ctx), write, before.Node())
+		if err != nil {
+			return nil, err
 		}
-		return rendered, err
+		write.rendered = documentOfText(text, before.Node())
+		return write.rendered, nil
 	})
 }
 

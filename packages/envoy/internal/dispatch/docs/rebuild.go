@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -138,7 +139,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case FromStoredUpdates:
 			tree = text.held.tree
 		case FromSavedVersion:
-			parsed, parseErr := latest.stored().Tree()
+			parsed, parseErr := latest.stored().TreeWith(ctx, s.codec)
+			if doctext.Unanswered(ctx, parseErr) != nil {
+				return rebuiltDocument{}, NoAnswer(artifactID, parseErr)
+			}
 			if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 				return rebuiltDocument{}, rebuildOfNewerContent(newer)
 			}
@@ -148,7 +152,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if !open {
 				return rebuiltDocument{}, ErrIssueClosed
 			}
-			latestTree, latestErr := latest.stored().Tree()
+			latestTree, latestErr := latest.stored().TreeWith(ctx, s.codec)
+			if doctext.Unanswered(ctx, latestErr) != nil {
+				return rebuiltDocument{}, NoAnswer(artifactID, latestErr)
+			}
 			if newer := documentSchemaError(latestErr); errors.Is(newer, ErrDocNewerContent) {
 				return rebuiltDocument{}, rebuildOfNewerContent(newer)
 			}
@@ -184,7 +191,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		made.rendered.tree = tree
 		switch made.from {
 		case FromSavedVersion:
-			made.rendered.markdown, made.rendered.offsets, err = renderTreeWithOffsets(tree)
+			var rendered *pmdoc.RenderedDocument
+			if rendered, err = s.textOfVersion(artifactID, latest.stored(), stored, true).document(ctx, tree); err == nil {
+				made.rendered = renderedTree{tree: tree, writer: rendered.Writer, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout}
+			}
 		case FromMarkdown:
 			made.rendered, err = wholeDocumentRendering(written, working)
 		}
@@ -242,7 +252,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
-	if markdown == nil || latest.holds(canonical) {
+	unchanged := markdown == nil
+	if !unchanged {
+		if unchanged, err = latest.holds(ctx, s.codec, canonical); err != nil {
+			return RebuildReport{}, VersionResult{}, NoAnswer(artifactID, err)
+		}
+	}
+	if unchanged {
 		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, nil); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
@@ -253,9 +269,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, err
 	}
 	written, err := s.writeVersionTx(ctx, tx, artifactID, renderedTree{
-		tree: tree, writer: pmdoc.RendererVersion, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
+		tree: tree, writer: rebuilt.rendered.writer, markdown: canonical, offsets: offsets, schema: rebuilt.rendered.schema,
 		again: func() (renderedTree, error) {
-			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) })
+			return renderStorable(ctx, tx, artifactID, func() (*pmdoc.Node, error) { return stateTree(rebuilt.seed) }, func(*pmdoc.Node) (textPoint, error) {
+				at := textPoint{room: s.withoutRoom(artifactID)}
+				at.room.text.Publish(rebuilt.rendered.asText())
+				return at, nil
+			})
 		},
 	}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),

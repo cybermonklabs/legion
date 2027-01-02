@@ -681,7 +681,11 @@ func shadowHolds(service *Service, artifactID, text string) error {
 	}
 	shadow.mu.Lock()
 	defer shadow.mu.Unlock()
-	markdown, err := renderFragmentMarkdown(shadow.doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(shadow.doc.GetXmlFragment(fragmentName))
+	if err != nil {
+		return err
+	}
+	markdown, err := documentMarkdown(tree)
 	if err != nil || !strings.Contains(markdown, text) {
 		return fmt.Errorf("the room's shadow does not hold %q (%w)", text, err)
 	}

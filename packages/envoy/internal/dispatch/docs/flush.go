@@ -43,7 +43,7 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 func (s *Service) pointNow(room string, live *crdt.Doc) (roomPoint, pointRead, error) {
 	var at textPoint
 	point, read, settles, err := s.atPoint(room, live, func(roomPoint, *crdt.ApplyView) {
-		at = s.textPointOf(live)
+		at = s.textPointOf(room, live)
 	})
 	if settles {
 		s.scheduleSettle(room)
@@ -81,7 +81,7 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 			return
 		}
 		s.commitHooks.forkPointPosition(room)
-		fork, text = view.Clone(forkOptions(client)...), s.textPointOf(live)
+		fork, text = view.Clone(forkOptions(client)...), s.textPointOf(room, live)
 	})
 	if settles {
 		s.scheduleSettle(room)
@@ -105,7 +105,7 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint
 	var at textPoint
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
-		at = s.textPointOf(live)
+		at = s.textPointOf(room, live)
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
 	})
 	if err != nil {

@@ -29,7 +29,11 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
-			return documentMarkdown(tree)
+			before, err := s.textOfTree(ctx, artifactID, tree)
+			if err != nil {
+				return "", err
+			}
+			return before.Markdown, nil
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
 	if tree != read {
@@ -279,35 +283,17 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 	if err != nil {
 		before = nil
 	}
-	rendered, runs, err := renderedAfter(before, pmdoc.ServedSchema(), written)
+	text, err := s.textInWrite(ctx, s.queryFrom(ctx), joinedLiveWrite(ctx, artifactID), written.Node())
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
 	}
-	outcome.Written = batch.readBack(rendered.Tree, rendered.Markdown, rendered.Offsets)
-	return outcome, written, renderedTree{tree: rendered.Tree, writer: rendered.Writer, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs, token: outcome.Token}, nil
-}
-
-func renderedAfter(before *pmdoc.RenderedDocument, schema pmdoc.Schema, tree pmdoc.ValidDocument) (*pmdoc.RenderedDocument, []pmdoc.BlockRun, error) {
-	var runs []pmdoc.BlockRun
+	rendered := treeOfText(text, written.Node())
 	if before != nil {
-		runs = before.RunsTo(tree.Node())
-		if rendered := splicedRendering(before, runs, tree.Node()); rendered != nil {
-			return rendered, runs, nil
-		}
+		rendered.runs = before.RunsTo(rendered.tree)
 	}
-	rendered, err := renderedDocumentOf(schema, tree)
-	return rendered, runs, err
-}
-
-func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, after *pmdoc.Node) *pmdoc.RenderedDocument {
-	blocksOf := func(tree *pmdoc.Node) func(int) (*pmdoc.Node, error) {
-		return func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }
-	}
-	markdown, offsets, layout, spliced := before.Layout.Splice(before.Markdown, before.Offsets, runs, blocksOf(after), blocksOf(before.Tree))
-	if !spliced || before.Schema != pmdoc.ServedSchema() {
-		return nil
-	}
-	return &pmdoc.RenderedDocument{Tree: after, Writer: pmdoc.RendererVersion, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
+	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
+	rendered.token = outcome.Token
+	return outcome, written, rendered, nil
 }
 
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {

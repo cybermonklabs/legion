@@ -110,7 +110,7 @@ func (v batchedVersion) earlyBatch(t *testing.T, prepared VersionBlocks, size in
 			return err
 		}
 		due = true
-		if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		if err := indexing.KeepRespelledWith(ctx, tx, doctext.Go()); err != nil {
 			return err
 		}
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -144,7 +144,7 @@ func (v batchedVersion) lastBatch(t *testing.T, prepared VersionBlocks) (event i
 		if !indexing.Won() {
 			return fmt.Errorf("the pass lost the revision fence, though no pass finished a version since: %+v", index.stand)
 		}
-		if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		if err := indexing.KeepRespelledWith(ctx, tx, doctext.Go()); err != nil {
 			return err
 		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -313,7 +313,7 @@ func (v batchedVersion) storeQuestionLinks(t *testing.T, ask string) {
 		if err != nil {
 			return err
 		}
-		plan, err := PlanQuestionCitations(ctx, tx, index, artifact, prepared.Record, v.number, v.record.at, now,
+		plan, err := PlanQuestionCitations(ctx, tx, doctext.Go(), index, artifact, prepared.Record, v.number, v.record.at, now,
 			prepared.Markdown, testOrigins, prepared.Blocks, prepared.Located, TypedFacts{}, []string{ask})
 		if err != nil {
 			return err

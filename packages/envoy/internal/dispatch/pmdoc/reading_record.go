@@ -1,9 +1,12 @@
 package pmdoc
 
-import "bytes"
+import (
+	"bytes"
+	"cmp"
+)
 
 // ReadingRecord is a TextReading in the values that a store keeps, with what it holds for: the
-// SHA-256 of the text, the Digest of the block schema and the RendererVersion it was made with. Of
+// SHA-256 of the text, the Digest of the block schema and the number of the code that counted. Of
 // turns it back into a TextReading.
 type ReadingRecord struct {
 	TextSHA256             []byte
@@ -22,21 +25,21 @@ func (l *Layout) ReadingRecord(markdown string) (ReadingRecord, bool) {
 	sum := TextSum(markdown)
 	counts := l.reading.counts
 	return ReadingRecord{
-		TextSHA256: sum[:], SchemaDigest: l.reading.schema.Digest(), RendererVersion: RendererVersion,
+		TextSHA256: sum[:], SchemaDigest: l.reading.schema.Digest(), RendererVersion: cmp.Or(l.reading.reader, RendererVersion),
 		Elements: counts.elements, Nodes: counts.nodes, Cells: counts.cells,
 	}, true
 }
 
-// Of is the reading that r records, where it is one that this build would make of markdown under the
-// served schema, and the zero TextReading otherwise. Two documents can render to one text that only
+// Of is the reading that r records, where it is one that the code with the number reader would make of
+// markdown under the served schema, and the zero TextReading otherwise. Two documents can render to one text that only
 // one of them reads back as, so the caller must know that markdown is of the document r was made of.
-func (r ReadingRecord) Of(markdown string) TextReading {
+func (r ReadingRecord) Of(markdown string, reader int) TextReading {
 	schema := ServedSchema()
-	if r.RendererVersion != RendererVersion || r.SchemaDigest != schema.Digest() {
+	if r.RendererVersion != reader || r.SchemaDigest != schema.Digest() {
 		return TextReading{}
 	}
 	if sum := TextSum(markdown); !bytes.Equal(r.TextSHA256, sum[:]) {
 		return TextReading{}
 	}
-	return readingOf(schema, markdown, textCounts{elements: r.Elements, nodes: r.Nodes, cells: r.Cells})
+	return readingOf(schema, markdown, textCounts{elements: r.Elements, nodes: r.Nodes, cells: r.Cells}).CountedBy(reader)
 }

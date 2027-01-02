@@ -878,11 +878,6 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 	}
 }
 
-// KeepRespelled is KeepRespelledWith by the Go copy.
-func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) error {
-	return b.KeepRespelledWith(ctx, q, doctext.Go())
-}
-
 // KeepRespelledWith decides which of the plan's candidates hold what the text recorded for them at
 // their changed version holds, in another spelling (respelledBlocks), and takes each it keeps out of
 // the blocks the version changes: its row keeps its changed version and time and takes this
@@ -988,7 +983,7 @@ func (b BlockIndexing) Held() BlockIndex {
 
 // Queue queues the indexing's writes on a write phase's batch, which its caller runs in the
 // transaction holding the document's owner lock: the revision fence first (queueStand), then the
-// nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
+// nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelledWith kept,
 // which take this text's sha256 and excerpt and keep their changed version and time, then the
 // blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
 // excerpts, parents, positions and node columns; the text each of those blocks has at this

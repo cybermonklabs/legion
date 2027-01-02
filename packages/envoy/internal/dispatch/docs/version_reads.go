@@ -90,19 +90,6 @@ func storedBlocks(ctx context.Context, codec doctext.Codec, artifactID string, s
 	return stored.Text, blocks, err
 }
 
-func readsAs(stored string, declared int, markdown string) bool {
-	return versionHoldsInGo(versions.Stored{Text: stored, SchemaVersion: declared}, markdown)
-}
-
-func holdsRenderingUnder(_ pmdoc.Schema, stored string, stamp *int, declared int, _, rendering string) bool {
-	return versionHoldsInGo(versions.Stored{Text: stored, RendererVersion: stamp, SchemaVersion: declared}, rendering)
-}
-
-func versionHoldsInGo(stored versions.Stored, markdown string) bool {
-	holds, err := versionHolds(context.Background(), doctext.Go(), stored, markdown)
-	return holds && err == nil
-}
-
 func versionHolds(ctx context.Context, codec doctext.Codec, stored versions.Stored, markdown string) (bool, error) {
 	switch {
 	case stored.Text == markdown:
@@ -155,8 +142,8 @@ type latestVersionRow struct {
 	taskRunStarts    map[string]int
 }
 
-func (v latestVersionRow) holds(rendering string) bool {
-	return versionHoldsInGo(v.stored(), rendering)
+func (v latestVersionRow) holds(ctx context.Context, codec doctext.Codec, rendering string) (bool, error) {
+	return versionHolds(ctx, codec, v.stored(), rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {

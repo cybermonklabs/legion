@@ -57,6 +57,7 @@ func (t *Text) read(ctx context.Context, codec doctext.Codec, now []Block) (*Tex
 	if read.Document, ok = laidOut(schema, markdown, entries, pmdoc.TextCounts(readings[0].Counts)); !ok {
 		return nil, doctext.ErrWriteWhole
 	}
+	countedBy(read.Document, codec)
 	if len(read.apart) > 0 {
 		read.Document.Layout = read.Document.Layout.WithoutReading()
 	}

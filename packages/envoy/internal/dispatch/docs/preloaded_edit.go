@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,6 +25,7 @@ type preloadedEdit struct {
 	commits    *commitFollower
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
+	texts      *roomRendering
 	unstored   roomPoint
 	foldFirst  bool
 	again      accesslog.EditCase
@@ -105,7 +107,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 				return s.failedBeforeLock(ctx, artifactID, err)
 			}
 			edit.loaded = loaded
-			s.readPreloaded(edit)
+			s.readPreloaded(ctx, edit)
 			return nil
 		},
 		Forget: func() {
@@ -184,7 +186,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	}
 	edit.read = read
 	if text, err := at.text(ctx, read.tree.Node()); err == nil {
-		edit.rendered = documentOfText(text, read.tree.Node())
+		edit.keep(s, text)
 	}
 	return true
 }
@@ -195,20 +197,29 @@ func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
 	return markedTree{tree: tree, schema: schema}, err
 }
 
-func (s *Service) readPreloaded(edit *preloadedEdit) {
+func (e *preloadedEdit) keep(s *Service, text *roomtext.Text) {
+	e.texts = s.withoutRoom(e.artifactID)
+	e.texts.text.Publish(text)
+	e.rendered = documentOfText(text, e.read.tree.Node())
+}
+
+func (s *Service) readPreloaded(ctx context.Context, edit *preloadedEdit) {
 	edit.read, edit.rendered = markedTree{}, nil
 	read, err := s.readMarkedTree(edit.loaded.Doc)
 	if err != nil {
 		return
 	}
 	edit.read = read
-	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
-		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
-		edit.rendered = rendered
+	at, err := s.textBeside(ctx, s.store.Pool, edit.artifactID, read.tree.Node())
+	if err != nil {
+		return
+	}
+	if text, err := at.text(ctx, read.tree.Node()); err == nil {
+		edit.keep(s, text.At(text.Position, edit.loaded.reading.Of(text.Document.Markdown, text.Document.Writer)))
 	}
 }
 
-func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (bool, error) {
+func (s *Service) bringForward(ctx context.Context, e *preloadedEdit, apply func(doc *crdt.Doc) (bool, error)) (bool, error) {
 	doc := e.loaded.Doc
 	fragment := doc.GetXmlFragment(fragmentName)
 	kept := e.read.blocksOf(fragment)
@@ -239,9 +250,14 @@ func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (b
 	if rendered == nil {
 		return true, nil
 	}
-	if after, runs, err := renderedAfter(rendered, read.schema, read.tree); err == nil {
-		after.Layout = after.Layout.WithReading(rendered.ReadChanges(after, runs, nil))
-		e.rendered = after
+	at := textPoint{room: e.texts}
+	if at.room == nil {
+		at.room = s.withoutRoom(e.artifactID)
+		at.room.text.Publish(textFrom(rendered, rendered.Tree))
+	}
+	if text, err := at.next().bounded(ctx, read.tree.Node()); err == nil {
+		after := documentOfText(text, read.tree.Node())
+		e.keep(s, text.At(text.Position, rendered.ReadChanges(after, rendered.RunsTo(after.Tree), nil)))
 	}
 	return true, nil
 }
@@ -293,7 +309,7 @@ func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, arti
 	return bytes, nil
 }
 
-func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
+func (s *Service) catchUpOpen(ctx context.Context, edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
 	if edit.loaded.Doc == nil {
 		return roomPoint{}, pointRead{}, nil
 	}
@@ -313,7 +329,7 @@ func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, p
 	}
 	if whole {
 		edit.rendered = nil
-		whole, _ = edit.bringForward(func(doc *crdt.Doc) (bool, error) {
+		whole, _ = s.bringForward(ctx, edit, func(doc *crdt.Doc) (bool, error) {
 			for _, update := range updates {
 				if err := crdt.ApplyUpdateV1With(doc, update, nil, crdt.WithoutFormatCleanup()); err != nil {
 					return false, err
@@ -367,6 +383,7 @@ func (s *Service) returnCopy(ctx context.Context, write *liveWrite) {
 	}
 	*edit = write.copied
 	edit.read = write.prepared
+	edit.texts = write.texts
 	if write.prepared.tree.Node() != nil && write.rendered != nil && write.rendered.Schema == write.prepared.schema {
 		edit.rendered = write.rendered
 	}
@@ -459,7 +476,7 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 	tx, _ := txFromContext(ctx)
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
 	var bounds storedBounds
-	added, err := edit.bringForward(func(doc *crdt.Doc) (added bool, err error) {
+	added, err := s.bringForward(ctx, edit, func(doc *crdt.Doc) (added bool, err error) {
 		defer accesslog.EditOf(ctx).Load()()
 		bounds, added, err = caughtUp(ctx, tx, write.artifactID, stand, doc)
 		return added, err

@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -326,7 +327,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
 	var written renderedTree
 	if err == nil {
-		written, err = writtenRendering(opts.rendered, tree)
+		written, err = s.writtenRendering(ctx, write, opts.rendered, tree)
 	}
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
@@ -381,7 +382,13 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		if opts.refuse != nil {
 			working = opts.refuse.working
 		}
-		if previous, written, err = op.dropImageLinks(err, previous, written, opts.rendered, working); err != nil {
+		if previous, written, err = op.dropImageLinks(err, previous, written, opts.rendered, func(tree *pmdoc.Node) (renderedTree, error) {
+			text, err := s.textInWrite(ctx, op.tx, write, tree)
+			if err != nil {
+				return renderedTree{}, err
+			}
+			return treeOfText(text, tree), nil
+		}, working); err != nil {
 			return writtenOperation{}, err
 		}
 		if err := working(); err != nil {
@@ -560,10 +567,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if checkErr := working(); checkErr != nil {
 				return checkErr
 			}
-			markdown, offsets, renderErr := documentMarkdownValidWithOffsets(retry.valid)
+			retried, renderErr := s.textOfTree(ctx, artifactID, retry.valid.Node())
 			if renderErr != nil {
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
+			markdown, offsets := retried.Markdown, retried.Offsets
 			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
 			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
@@ -630,24 +638,34 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 	}
 }
 
-func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (now renderedTree, err error) {
-	now.tree = tree.Node()
+func (s *Service) writtenRendering(ctx context.Context, write *liveWrite, written *renderedTree, tree pmdoc.ValidDocument) (renderedTree, error) {
 	if written != nil && written.tree != nil {
-		same := written.tree.EqualWithBlockIDs(now.tree)
-		if same {
-			now.runs, now.token = written.runs, written.token
-		}
-		if same || written.tree.RendersAs(now.tree) {
-			now.writer, now.markdown, now.offsets, now.layout = written.writer, written.markdown, written.offsets, written.layout
+		if now, serves := written.serving(tree.Node()); serves {
 			return now, nil
 		}
 	}
-	now.writer = pmdoc.RendererVersion
-	now.markdown, now.offsets, now.layout, err = documentRenderingValidWithLayout(tree)
+	text, err := s.textInWrite(ctx, s.queryFrom(ctx), write, tree.Node())
+	if err != nil {
+		return renderedTree{}, err
+	}
+	now := treeOfText(text, tree.Node())
 	if written != nil && now.markdown == written.markdown {
 		now.layout = now.layout.WithReading(written.layout.Reading())
 	}
-	return now, err
+	return now, nil
+}
+
+func (t *renderedTree) serving(tree *pmdoc.Node) (now renderedTree, serves bool) {
+	now.tree = tree
+	same := t.tree.EqualWithBlockIDs(tree)
+	if same {
+		now.runs, now.token = t.runs, t.token
+	}
+	if !same && !t.tree.RendersAs(tree) {
+		return now, false
+	}
+	now.writer, now.markdown, now.offsets, now.layout, now.text = t.writer, t.markdown, t.offsets, t.layout, t.text
+	return now, true
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record MarkRecord) error {
@@ -668,7 +686,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 			}
 		}
 		again = true
-		return s.runMargin(&op, markID, plain)
+		return s.runMargin(ctx, &op, markID, plain)
 	})
 	if err != nil {
 		return err
@@ -677,15 +695,17 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	return s.recordLiveOperation(ctx, &op, actor, rendered, false, publishedRendering{})
 }
 
-func (s *Service) runMargin(op *liveOperation, markID string, plain any) (*pmdoc.RenderedDocument, error) {
+func (s *Service) runMargin(ctx context.Context, op *liveOperation, markID string, plain any) (*pmdoc.RenderedDocument, error) {
 	_, reused := s.reuseRendering(op.write, op.fork, "margin")
 	rendered := op.write.rendered
 	var outsideSchema error
 	if !reused {
-		schema := pmdoc.ServedSchema()
 		valid, readErr := s.readForkTree(op.fork)
 		if readErr == nil {
-			rendered, readErr = renderedDocumentOf(schema, valid)
+			var text *roomtext.Text
+			if text, readErr = s.textInWrite(ctx, op.tx, op.write, valid.Node()); readErr == nil {
+				rendered = documentOfText(text, valid.Node())
+			}
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, ErrDocOutsideSchema) {
@@ -819,6 +839,7 @@ type renderedTree struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	layout   *pmdoc.Layout
+	text     *roomtext.Text
 	runs     []pmdoc.BlockRun
 	head     *int64
 	schema   pmdoc.Schema

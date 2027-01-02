@@ -94,11 +94,12 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 			return renderedTree{}, authorCapture{}, err
 		}
 	}
+	start := func(tree *pmdoc.Node) (textPoint, error) { return s.textBeside(ctx, tx, room, tree) }
 	render := func() (renderedTree, error) {
 		if fromStore {
-			return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) { return s.storedTree(ctx, room) })
+			return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) { return s.storedTree(ctx, room) }, start)
 		}
-		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) { return stateTree(read) })
+		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) { return stateTree(read) }, start)
 	}
 	rendered, err := render()
 	if err != nil {
@@ -120,7 +121,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	return rendered, capture, nil
 }
 
-func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func() (*pmdoc.Node, error)) (renderedTree, error) {
+func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func() (*pmdoc.Node, error), start func(tree *pmdoc.Node) (textPoint, error)) (renderedTree, error) {
 	schema := pmdoc.ServedSchema()
 	tree, err := read()
 	if err != nil {
@@ -130,11 +131,19 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(storable)
+	at, err := start(storable)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: storable, writer: pmdoc.RendererVersion, markdown: markdown, offsets: offsets, schema: schema, otherTree: storable != tree}, nil
+	ctx, stop := withinTransaction(ctx)
+	defer stop()
+	text, err := at.next().text(ctx, storable)
+	if err != nil {
+		return renderedTree{}, documentSchemaError(err)
+	}
+	rendered := treeOfText(text, storable)
+	rendered.schema, rendered.otherTree = schema, storable != tree
+	return rendered, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -207,11 +216,18 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if write.cold {
 		capture = capture.withoutInflight(write, actor)
 	}
+	start := func(tree *pmdoc.Node) (at textPoint, err error) {
+		if write.texts == nil {
+			at, err = s.textBeside(ctx, tx, room, tree)
+			write.texts = at.room
+		}
+		return textPoint{room: write.texts}, err
+	}
 	render := func() (renderedTree, error) {
 		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) {
 			valid, err := s.readForkTree(fork)
 			return valid.Node(), err
-		})
+		}, start)
 	}
 	rendered, reused := s.reuseRendering(write, fork, "capture")
 	if reused {
@@ -220,11 +236,13 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 			return renderedTree{}, authorCapture{}, err
 		}
 		if tree != rendered.tree {
-			markdown, offsets, err := documentMarkdownWithOffsets(tree)
+			text, err := s.textInWrite(ctx, tx, write, tree)
 			if err != nil {
 				return renderedTree{}, authorCapture{}, err
 			}
-			rendered = renderedTree{tree: tree, writer: pmdoc.RendererVersion, markdown: markdown, offsets: offsets, schema: rendered.schema, otherTree: true}
+			schema := rendered.schema
+			rendered = treeOfText(text, tree)
+			rendered.schema, rendered.otherTree = schema, true
 		}
 	} else if rendered, err = render(); err != nil {
 		return renderedTree{}, authorCapture{}, err

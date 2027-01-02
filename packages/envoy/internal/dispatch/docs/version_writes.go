@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -61,16 +62,26 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		}
 		return VersionResult{Version: latest.Version}, nil
 	}
-	if latest.holds(rendered.markdown) {
+	holds, err := latest.holds(ctx, s.codec, rendered.markdown)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if holds {
 		return unwritten()
 	}
-	if !pmdoc.OtherRenderer(latest.rendererVersion) {
+	if !doctext.OtherWriter(s.codec, latest.rendererVersion) {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return unwritten()
+		if !changed {
+			reads, err := versionHolds(ctx, s.codec, versions.Stored{Text: latest.markdown, SchemaVersion: latest.schemaVersion}, rendered.markdown)
+			if err != nil {
+				return VersionResult{}, err
+			}
+			if reads {
+				return unwritten()
+			}
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -194,7 +205,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		return versionWriteResult{}, err
 	}
 	if !spec.closedIssue {
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
+		if err := moveApprovalAskWith(ctx, tx, s.codec, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
 			return versionWriteResult{}, err
 		}
 		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, eventSink(ctx)); err != nil {

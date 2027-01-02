@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roomtext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,13 +136,11 @@ func (st *settlement) storeReading() {
 		return
 	}
 	reading := rendered.layout.Reading()
-	if rendered.writer == pmdoc.RendererVersion {
+	if s.codec == doctext.Go() && rendered.writer == pmdoc.RendererVersion {
 		reading = pmdoc.ReadWhole(rendered.tree, rendered.markdown)
 	}
 	if text := st.text; reading.Known() && text.Document.Markdown == rendered.markdown {
-		document := documentOfText(text, nil)
-		document.Layout = document.Layout.WithReading(reading)
-		st.versionedText.room.text.Publish(&roomtext.Text{Position: st.versionedAt, Document: document, Blocks: text.Blocks})
+		st.versionedText.room.text.Publish(text.At(st.versionedAt, reading))
 	}
 	record, known := rendered.layout.WithReading(reading).ReadingRecord(rendered.markdown)
 	if !known {
@@ -161,7 +159,14 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged
+	if contentChanged {
+		holds, err := st.latest.holds(ctx, s.codec, markdown)
+		if err != nil {
+			return false, err
+		}
+		versioning = !holds
+	}
 	if versioning && st.owner.Retired {
 		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
 			"room", room, "latest_version", st.latest.Number)
@@ -278,8 +283,11 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	if written != nil {
 		version = &written.version
 	} else {
-		if st.latest.Number == 0 || !st.latest.holds(markdown) {
+		if st.latest.Number == 0 {
 			return nil, false, nil
+		}
+		if holds, err := st.latest.holds(ctx, s.codec, markdown); err != nil || !holds {
+			return nil, false, err
 		}
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
 			return nil, false, err
@@ -315,13 +323,13 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	tree := versionTree(s.logger, room, markdown, offsets, st.versioned)
+	tree := st.versioned
 	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
 	located := refs.NewReader(ctx, tx, record.Writer, "artifact", room, s.origins).Mentions(markdown)
-	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, offsets, located, facts, asks)
+	plan, err := refs.PlanQuestionCitations(ctx, tx, s.codec, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, offsets, located, facts, asks)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

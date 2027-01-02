@@ -30,15 +30,16 @@ func TestAReadingRecordIsTheReadingOfItsTextAlone(t *testing.T) {
 			continue
 		}
 		known++
-		if got := stored.Of(read.Markdown); got != read.Layout.reading {
+		if got := stored.Of(read.Markdown, RendererVersion); got != read.Layout.reading {
 			t.Errorf("%s: the stored reading comes back as %+v, want %+v", corpus.name, got, read.Layout.reading)
 		}
 		other := stored
 		other.RendererVersion++
 		for what, got := range map[string]TextReading{
-			"another text":               stored.Of(read.Markdown + "\n"),
-			"another renderer's version": other.Of(read.Markdown),
-			"no row":                     ReadingRecord{}.Of(read.Markdown),
+			"another text":               stored.Of(read.Markdown+"\n", RendererVersion),
+			"another renderer's version": other.Of(read.Markdown, RendererVersion),
+			"another reader's counts":    stored.Of(read.Markdown, RendererVersion+1),
+			"no row":                     ReadingRecord{}.Of(read.Markdown, RendererVersion),
 		} {
 			if got != (TextReading{}) {
 				t.Errorf("%s: %s gives the reading %+v, want none", corpus.name, what, got)
@@ -104,13 +105,13 @@ func TestAReadingRecordPastTheReadersLimitsSaysNothing(t *testing.T) {
 	stored := ReadingRecord{SchemaDigest: ServedSchema().Digest(), RendererVersion: RendererVersion, Elements: 1, Nodes: 2}
 	sum := sha256.Sum256([]byte(markdown))
 	stored.TextSHA256 = sum[:]
-	if got := stored.Of(markdown); !got.Known() {
+	if got := stored.Of(markdown, RendererVersion); !got.Known() {
 		t.Fatalf("the reading of %q comes back as %+v, want it known", markdown, got)
 	}
 	nodes, cells := stored, stored
 	nodes.Nodes, cells.Cells = nodeGuard*MaxDocumentElements+1, maxTablePaddingCells+1
 	for what, past := range map[string]ReadingRecord{"nodes": nodes, "cells": cells} {
-		if got := past.Of(markdown); got != (TextReading{}) {
+		if got := past.Of(markdown, RendererVersion); got != (TextReading{}) {
 			t.Errorf("a stored reading with too many %s comes back as %+v, want none", what, got)
 		}
 	}
@@ -145,7 +146,7 @@ func TestAReadingRecordHoldsUnderTheSchemaItWasMadeWith(t *testing.T) {
 	if err := installStoreManifest(t, other); err != nil {
 		t.Fatal(err)
 	}
-	if got := stored.Of(read.Markdown); got != (TextReading{}) {
+	if got := stored.Of(read.Markdown, RendererVersion); got != (TextReading{}) {
 		t.Errorf("the reading made under another schema comes back as %+v, want none", got)
 	}
 	if readsBlocksOfAnyLengthOf(doc, read).proven.prove(edited) {
@@ -160,7 +161,7 @@ func TestAReadingRecordHoldsUnderTheSchemaItWasMadeWith(t *testing.T) {
 	if ServedSchema() == made {
 		t.Fatal("the second install of the schema kept the first manifest, so this compares no content")
 	}
-	if got := stored.Of(read.Markdown); !got.Known() || got.schema != ServedSchema() || got.counts != read.Layout.reading.counts {
+	if got := stored.Of(read.Markdown, RendererVersion); !got.Known() || got.schema != ServedSchema() || got.counts != read.Layout.reading.counts {
 		t.Errorf("under a second manifest of its schema the reading comes back as %+v, want the counts %+v", got, read.Layout.reading.counts)
 	}
 }

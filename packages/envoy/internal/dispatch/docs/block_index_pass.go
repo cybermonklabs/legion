@@ -556,7 +556,9 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	if pass.eventID, err = versionEventID(ctx, q, pass.issueKey, artifactID, pass.version); err != nil {
 		return preparedPass{}, false, err
 	}
-	pass.tree = versionTree(s.logger, artifactID, pass.markdown, pass.blocks, nil)
+	if pass.tree, err = s.versionTree(ctx, artifactID, pass.markdown, pass.blocks); err != nil {
+		return preparedPass{}, false, err
+	}
 	before, err := refs.LatestIndexedBelow(ctx, q, artifactID, pass.version)
 	if err != nil {
 		return preparedPass{}, false, err

@@ -705,9 +705,13 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
+		tree, err := service.versionTree(ctx, document, live, offsets)
+		if err != nil {
+			t.Fatalf("read version %d: %v", version, err)
+		}
 		_, err = service.indexRenderedVersion(ctx, tx, renderedVersion{
 			artifactID: document, number: version, at: versionAt, markdown: live, blocks: offsets,
-			tree: versionTree(service.logger, document, live, offsets, nil),
+			tree: tree,
 		})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)

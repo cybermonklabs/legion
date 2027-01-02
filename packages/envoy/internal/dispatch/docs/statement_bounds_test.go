@@ -402,9 +402,13 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			issue := "CORE-1"
 			var indexed error
 			queued := holdDocumentBlocks(t, database, "the index", storetest.ConnOf(tx).PgConn().PID(), bounds, func() {
+				tree, err := service.versionTree(joined, owed, markdown, blocks)
+				if err != nil {
+					t.Error(err)
+				}
 				pass := &preparedPass{
 					artifactID: owed, version: 1, versionAt: time.Now(), issueKey: &issue,
-					markdown: markdown, blocks: blocks, tree: versionTree(service.logger, owed, markdown, blocks, nil),
+					markdown: markdown, blocks: blocks, tree: tree,
 				}
 				if pass.eventID, indexed = versionEventID(joined, tx, &issue, owed, 1); indexed != nil {
 					return
