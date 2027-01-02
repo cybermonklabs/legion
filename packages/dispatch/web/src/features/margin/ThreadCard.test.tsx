@@ -1768,7 +1768,7 @@ function inDrawnOrder(...parts: (Element | null)[]): boolean {
   );
 }
 
-test("a refused Accept stands once, directly under the card's head and above the words it changes, the reason and the replies", async () => {
+test("a refused Accept stands once, under the words it changes and above the reason and the replies", async () => {
   const view = renderCard(
     {
       ...suggestionThread({ body: "Red reads better here." }),
@@ -1786,8 +1786,9 @@ test("a refused Accept stands once, directly under the card's head and above the
     expect(
       inDrawnOrder(
         within(card).getByRole("button", { name: "Reject suggestion" }),
-        refusal,
         card.querySelector("del"),
+        card.querySelector("ins"),
+        refusal,
         reason,
         replies
       )
