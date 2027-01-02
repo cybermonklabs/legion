@@ -426,6 +426,7 @@ func (c *core) lookAtMissing(s *session, b *behind, lost func()) {
 		defer c.workers.Done()
 		ctx, cancel := context.WithTimeout(c.ctx, lookTimeout)
 		defer cancel()
+		c.r.holds.missingDue(s.name)
 		found, err := c.d.Look.Place(ctx, placeOf(placed))
 		c.r.queue.put(func() {
 			switch {

@@ -454,16 +454,12 @@ func TestABrokenHeaderHoldsUpNeitherTheSliceNorTheMailBesideIt(t *testing.T) {
 
 type signAtTheMissing struct {
 	Look
-	due, given atomic.Bool
-	note       func()
+	due atomic.Bool
 }
 
 func (s *signAtTheMissing) Place(ctx context.Context, place look.Place) (look.Look, error) {
-	if s.due.Load() && s.given.CompareAndSwap(false, true) {
-		if s.note == nil {
-			return look.Look{Verdict: look.Sign}, nil
-		}
-		s.note()
+	if s.due.Load() {
+		return look.Look{Verdict: look.Sign}, nil
 	}
 	return s.Look.Place(ctx, place)
 }
@@ -491,15 +487,13 @@ func TestMailThatTheSearchMissesIsNotLostWhileTheLogShowsASign(t *testing.T) {
 				rig.otherSign(noted, native.FanoutSign{Store: rig.logID, Seq: 1, PublicationDigest: messageID, StoredAt: 1})
 				run.untilSession(waiting, "the slice to know of the note", func(*session) bool { return run.core.signed })
 			})
-			if c.duringLook {
-				sign.note = noteOfAnother
-			}
-			run.holds.beforeCompare = func(string) {
-				if c.aside != 0 && !c.duringLook {
-					noteOfAnother()
-					return
-				}
-				sign.due.Store(true)
+			switch {
+			case c.aside == 0:
+				run.holds.beforeMissing = func(string) { sign.due.Store(true) }
+			case c.duringLook:
+				run.holds.beforeMissing = func(string) { noteOfAnother() }
+			default:
+				run.holds.beforeCompare = func(string) { noteOfAnother() }
 			}
 			run.begin()
 			rig.passed(rig.mail(rig.foreign(), "the message at the place"))
@@ -513,6 +507,7 @@ func TestMailThatTheSearchMissesIsNotLostWhileTheLogShowsASign(t *testing.T) {
 				t.Fatalf("while the sign stands the session has a mark: %v, and the entries %v, want the mark alone", rig.hasMark(waiting), got)
 			}
 			back.Store(true)
+			sign.due.Store(false)
 			rig.endSign(noted, revision)
 			rig.untilEntries(waiting, jsonNumber(mail[0]), jsonNumber(mail[1]), jsonNumber(mail[2]))
 		})

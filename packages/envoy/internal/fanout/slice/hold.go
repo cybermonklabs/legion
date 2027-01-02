@@ -19,3 +19,5 @@ func (holds) logDue(uint64) {}
 func (holds) mailCounted(string) {}
 
 func (holds) compareDue(string) {}
+
+func (holds) missingDue(string) {}

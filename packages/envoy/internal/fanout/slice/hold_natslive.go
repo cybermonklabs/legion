@@ -9,6 +9,7 @@ type holds struct {
 	beforeMail, beforeLog func(seq uint64)
 	afterCount            func(session string)
 	beforeCompare         func(session string)
+	beforeMissing         func(session string)
 }
 
 func (h holds) mailCounted(session string) {
@@ -20,6 +21,12 @@ func (h holds) mailCounted(session string) {
 func (h holds) compareDue(session string) {
 	if h.beforeCompare != nil {
 		h.beforeCompare(session)
+	}
+}
+
+func (h holds) missingDue(session string) {
+	if h.beforeMissing != nil {
+		h.beforeMissing(session)
 	}
 }
 
