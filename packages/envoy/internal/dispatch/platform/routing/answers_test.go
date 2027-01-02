@@ -137,6 +137,7 @@ func TestTwoFormsAtOneStatus(t *testing.T) {
 		{"its own form at 200", stated, `{"number":3,"text":"v3"}`, versionJSON{Number: 3, Text: "v3"}},
 		{"the other form at 200", stated, `{"outcome":"passed"}`, comparisonJSON{Outcome: "passed"}},
 		{"its own form at the 200 that it leaves out", both, `{"number":3,"text":"v3"}`, versionJSON{Number: 3, Text: "v3"}},
+		{"an empty answer", stated, `{}`, versionJSON{}},
 		{"the first of two others", others, `{"outcome":"passed"}`, comparisonJSON{Outcome: "passed"}},
 		{"the second of two others", others, `{"reason":"late"}`, withdrawnJSON{Reason: "late"}},
 	} {
@@ -154,6 +155,7 @@ func TestTwoFormsAtOneStatus(t *testing.T) {
 	}{
 		{`{"number":3,"added":1}`, versionJSON{Number: 3}},
 		{`{"outcome":"passed","added":1}`, comparisonJSON{Outcome: "passed"}},
+		{`{"number":3,"text":"v3","outcome":"passed"}`, versionJSON{Number: 3, Text: "v3"}},
 		{`{"added":1}`, versionJSON{}},
 	} {
 		if _, err := stated.Decode(http.StatusOK, header, []byte(test.unstated)); err == nil {
@@ -164,8 +166,10 @@ func TestTwoFormsAtOneStatus(t *testing.T) {
 			t.Errorf("a shipped client's read of %s gave %+v, %v, want %+v", test.unstated, answer.Output, err, test.want)
 		}
 	}
-	if answer, err := stated.decode(http.StatusOK, header, []byte(`{"number":"bad"}`), false); err == nil {
-		t.Errorf("a shipped client's read of a number that is a text gave %+v, want the error of the operation's own form", answer.Output)
+	for _, wrong := range []string{`{"number":"bad"}`, `{"outcome":5}`} {
+		if answer, err := stated.decode(http.StatusOK, header, []byte(wrong), false); err == nil {
+			t.Errorf("a shipped client's read of %s gave %+v, want the error of the form that has the member", wrong, answer.Output)
+		}
 	}
 
 	bare := stated

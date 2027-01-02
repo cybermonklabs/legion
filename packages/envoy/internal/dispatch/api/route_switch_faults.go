@@ -41,6 +41,9 @@ func (s *server) caseFaultsOf(route core.ApiRoute) []string {
 	for _, column := range columnsOfEntries(route.RouteRow) {
 		refuse("it states Cases and %s, which only an entry reads, so there it would hold nobody", column)
 	}
+	if route.DryRuns {
+		refuse("it states Cases and DryRuns, and its DryRun is where each case states its dry run")
+	}
 	for _, fault := range route.By.Faults() {
 		refuse("%s", fault)
 	}
@@ -114,6 +117,9 @@ func entryFaults(route core.ApiRoute, held core.Case) []string {
 	}
 	if entry.HasCases() {
 		faults = append(faults, "its entry states Cases of its own")
+	}
+	if entry.DryRuns {
+		faults = append(faults, "its entry states DryRuns, which its switch does not ask, so a dry run would write: state the dry run of the case in the route's DryRun")
 	}
 	if (entry.Method == http.MethodGet) != (route.Method == http.MethodGet) {
 		faults = append(faults, fmt.Sprintf("its entry %s %s and the route are not both reads or both writes", entry.Method, entry.Pattern))
@@ -253,7 +259,7 @@ func (held *switchCase) reads(field string) bool {
 
 var (
 	columnsOfSwitch = rowColumns("Method", "Pattern", "Description", "Versions", "Internal", "Undecoded", "Resource", "Kind", "Key", "TimeFields", "Position", "CrossProject",
-		"Query", "Body", "Shape", "Refusals", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun")
+		"Query", "Body", "Shape", "Refusals", "List", "CLI", "NoCommand", "DataChecks", "BodyLimit", "NoSession", "By", "Cases", "DryRun", "DryRuns")
 	columnsThatMayDiffer = rowColumns("Handler", "Description", "CLI", "NoCommand", "Versions", "By", "Cases", "DryRun")
 )
 
@@ -412,7 +418,7 @@ func fieldFaults(served *routeSwitch) []string {
 	route := served.route
 	var faults []string
 	declared := membersOfBody(route.Body)
-	read, parameters := map[string]bool{}, map[string]bool{dryRunKey: true}
+	read, parameters := map[string]bool{}, map[string]bool{routing.DryRunKey: true}
 	for field, place := range served.places {
 		switch _, stated := declared[field]; {
 		case place == routing.PartQuery:
@@ -456,10 +462,10 @@ func fieldFaults(served *routeSwitch) []string {
 }
 
 func dryRunFaults(served *routeSwitch) []string {
-	_, takes := served.query.Field(dryRunKey)
+	_, takes := served.query.Field(routing.DryRunKey)
 	held := len(served.dry) > 0
 	for _, entry := range served.cases {
-		_, declared := entry.query.Field(dryRunKey)
+		_, declared := entry.query.Field(routing.DryRunKey)
 		held = held || declared
 	}
 	var faults []string
@@ -467,7 +473,7 @@ func dryRunFaults(served *routeSwitch) []string {
 		if served.cases[name] == nil {
 			continue
 		}
-		if _, declared := served.cases[name].query.Field(dryRunKey); declared {
+		if _, declared := served.cases[name].query.Field(routing.DryRunKey); declared {
 			faults = append(faults, fmt.Sprintf("the entry of %s takes dry_run itself, so its DryRun states one for it that no request reaches", name))
 		}
 		for _, member := range slices.Sorted(maps.Keys(served.cases[name].members)) {

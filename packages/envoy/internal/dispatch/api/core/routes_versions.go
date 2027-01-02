@@ -62,7 +62,7 @@ type RouteRow struct {
 	Delegation              routing.DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
-	DryRunKey               string
+	DryRuns                 bool
 	Judge                   *routing.JudgeAdmission
 	PublisherReads          bool
 	ResultsScope            bool

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // The forms of an issue list's advances filter that its line names as advances_form
@@ -32,7 +34,7 @@ func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesF
 }
 
 // DryRunSuffix ends the route that a dry run is observed under, after the pattern of the route it tries.
-const DryRunSuffix = "?dry_run=true"
+const DryRunSuffix = "?" + routing.DryRunKey + "=true"
 
 // NoteDryRun marks a request that only tries what its route does. Its line says dry_run, and its time
 // is observed beside the route's, as a route of its own. Call it on the handler's goroutine before any

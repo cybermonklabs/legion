@@ -12,8 +12,9 @@ import (
 )
 
 // DelegationPolicyFaults returns one fault for each route of table whose grant to a delegation-only
-// token that token's gate cannot enforce. It judges the body of a row alone: an /api/v1 route file
-// declares none, and the gate reads that body itself.
+// token that token's gate cannot enforce. DryRuns is such a grant, for the dry runs of a write. It
+// judges the body of a row alone: an /api/v1 route file declares none, and the gate reads that body
+// itself.
 func DelegationPolicyFaults(table []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range table {
@@ -28,7 +29,7 @@ func DelegationPolicyFaults(table []core.ApiRoute) []string {
 func delegationFault(route core.ApiRoute) string {
 	operation, state, body := route.Delegation, route.DelegationState, route.Body
 	switch {
-	case route.DryRunKey != "":
+	case route.DryRuns:
 		return dryRunFault(route)
 	case operation == "" && state == "" && !route.DelegationRead:
 		return ""
@@ -65,8 +66,8 @@ func dryRunFault(route core.ApiRoute) string {
 		return "states a dry run, and the decoder does not read it"
 	}
 	query, err := route.QuerySchema()
-	if key, declared := query.Field(route.DryRunKey); err != nil || !declared || query.Type.FieldByIndex(key.Index).Type.Kind() != reflect.Bool {
-		return fmt.Sprintf("states a dry run by %s, which is no boolean of its query", route.DryRunKey)
+	if key, declared := query.Field(routing.DryRunKey); err != nil || !declared || query.Type.FieldByIndex(key.Index).Type.Kind() != reflect.Bool {
+		return "states a dry run, and its query has no boolean " + routing.DryRunKey
 	}
 	return ""
 }

@@ -13,7 +13,7 @@ import (
 
 func TestOnlyTheKeyOnceAsTrueAsksForADryRun(t *testing.T) {
 	t.Parallel()
-	tries := RouteFromPolicy(http.MethodPost, "/api/v2/things", routing.Policy{DryRunKey: "dry_run"}, nil, routing.RequestBody{})
+	tries := RouteFromPolicy(http.MethodPost, "/api/v2/things", routing.Policy{DryRuns: true}, nil, routing.RequestBody{})
 	for query, want := range map[string]bool{
 		"dry_run=true":              true,
 		"dry%5Frun=true":            true,
@@ -45,7 +45,7 @@ func TestOnlyTheKeyOnceAsTrueAsksForADryRun(t *testing.T) {
 
 func TestADryRunAdmitsATokenThatMayOnlyComputeAndNoOtherLimitedToken(t *testing.T) {
 	t.Parallel()
-	write := RouteFromPolicy(http.MethodPost, "/api/v2/things", routing.Policy{DryRunKey: "dry_run"}, nil, routing.RequestBody{})
+	write := RouteFromPolicy(http.MethodPost, "/api/v2/things", routing.Policy{DryRuns: true}, nil, routing.RequestBody{})
 	dryRun := write.ForDryRuns()
 	refusal := func(actor model.Actor, route ApiRoute) string {
 		refused, _ := LimitedCallerRefusal(actor, LimitedTokenFactsOf(&route), limitedTokenMessages{}, http.MethodPost, StepPath{}).(*apicode.Refused)

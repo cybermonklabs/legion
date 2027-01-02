@@ -37,7 +37,7 @@ import (
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
+// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRuns): a handler
 // takes it from here alone, since a request that only its own input calls a dry run was admitted as the
 // write, and its answer is kept as the write's.
 type Request struct {
@@ -643,8 +643,6 @@ func decodeJSON(body []byte, into any, strict bool) error {
 	return decoder.Decode(into)
 }
 
-// formOf is the one of types that an answer is read as: the first that has the whole answer, else the one that
-// has the most of its members. An answer that is no object, and that no type has whole, is read as the first.
 func formOf(types []reflect.Type, answer []byte) reflect.Type {
 	if len(types) == 1 {
 		return types[0]

@@ -58,6 +58,8 @@ type BodyForm struct {
 }
 
 // AnswerForm is what the output's type does not state of the answers (AnswerSet).
+// Where Also states one more form for a status, neither form may have every member of the other: a client reads
+// an answer as the form that has all of it.
 type AnswerForm struct {
 	Headers            map[string]string
 	Nullable           bool
