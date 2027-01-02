@@ -335,6 +335,40 @@ func TestTheIndexCheckPairsLookupsOneToOne(t *testing.T) {
 	}
 }
 
+func TestTheIndexCheckNamesEachLookupThatTheRequestLoses(t *testing.T) {
+	t.Parallel()
+	lookup := func(alias, condition string) planNode {
+		return planNode{Type: "Index Scan", Relation: "probe", Alias: alias, Index: "probe_pkey", IndexCond: condition}
+	}
+	plans := map[string]planNode{
+		"owner": {Type: "Nested Loop", Plans: []planNode{
+			lookup("p", "(p.id = k.id)"), lookup("p_1", "(p_1.id = (InitPlan 3).col1)"), lookup("p_2", "(p_2.id = (InitPlan 7).col1)"),
+		}},
+		"request": {Type: "Nested Loop", Plans: []planNode{
+			lookup("p_1", "(p_1.id = (InitPlan 12).col1)"), lookup("p", "(p.id = k.id)"), {Type: "Seq Scan", Relation: "probe", Alias: "p_2"},
+		}},
+	}
+	var owner, request statementSearches
+	for mode := range bitmapScans {
+		owner.byTable[mode], request.byTable[mode] = map[string][]indexSearch{}, map[string][]indexSearch{}
+		plans["owner"].search("", "", nil, owner.byTable[mode])
+		plans["request"].search("", "", nil, request.byTable[mode])
+	}
+	found := faultList{}
+
+	comparePlans(requestStatement{sql: "select"}, owner, request, checkCatalog{protected: map[string]tableRows{"probe": {held: seededRows}}}, found, oneRowReads{})
+
+	got := found.sorted()
+	if len(got) == 0 {
+		t.Fatal("the check answered no fault for a lookup that only the owner makes")
+	}
+	for _, fault := range got {
+		if !slices.Equal(fault.Lookups, []string{"(p.id = (InitPlan).col1)"}) {
+			t.Errorf("the check answered %v, want the one lookup of the owner's that the request does not make, as (p.id = (InitPlan).col1)", fault)
+		}
+	}
+}
+
 func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

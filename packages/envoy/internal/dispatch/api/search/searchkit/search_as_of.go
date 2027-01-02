@@ -99,10 +99,10 @@ func searchAsOfDocumentMatch(versions searchVersions) string {
 }
 
 var searchAsOfPosts = `text_posts as materialized (
-  select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
-    from text_matched v cross join lateral ` + store.KeyOf("c", store.Key{Column: "id", Value: store.CanonicalUUID(`v.id`)}) + `
-    join public.comments c on c.id = c_key.id
-   where v.kind = 'comment' and c.deleted_at is null and ` + core.SearchCommentOwned("c") + `
+  select 'comment' as kind, text_post.id, text_post.issue_key, text_post.artifact_id, text_post.author, text_post.created_at, v.r
+    from text_matched v cross join lateral ` + store.KeyOf("text_post", store.Key{Column: "id", Value: store.CanonicalUUID(`v.id`)}) + `
+    join public.comments text_post on text_post.id = text_post_key.id
+   where v.kind = 'comment' and text_post.deleted_at is null and ` + core.SearchCommentOwned("text_post") + `
   union all
   select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
     from text_matched v cross join lateral ` + store.KeyOf("k", store.Key{Column: "id", Value: store.CanonicalUUID(`v.id`)}) + `
@@ -183,7 +183,7 @@ var searchAsOfKeptTexts = `text_candidates as materialized (
    where w.kind in ('comment', 'ask')
 ),
 text_posts as materialized (
-` + searchAsOfKept("comment", "c.id, c.issue_key, c.artifact_id, c.created_at", "public.comments", "c") + ` and ` + core.SearchCommentOwned("c") + `
+` + searchAsOfKept("comment", "text_post.id, text_post.issue_key, text_post.artifact_id, text_post.created_at", "public.comments", "text_post") + ` and ` + core.SearchCommentOwned("text_post") + `
   union all
 ` + searchAsOfKept("ask", "k.id, k.issue_key, k.artifact_id, k.created_at",
 	askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.CreatedAt)), "k") + `
@@ -571,8 +571,8 @@ page as (
       offset 0
     ) shown_ask on true
     left join lateral (
-      select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) as artifact_id
-        from ` + store.KeyOf("c", store.Key{Column: "id", Value: store.CanonicalUUID(`r.id`)}) + ` join comments c on c.id = c_key.id
+      select coalesce(shown_post.artifact_id, (shown_post.anchor->>'artifact_id')::uuid) as artifact_id
+        from ` + store.KeyOf("shown_post", store.Key{Column: "id", Value: store.CanonicalUUID(`r.id`)}) + ` join comments shown_post on shown_post.id = shown_post_key.id
        where r.kind = 'comment'
       offset 0
     ) shown_comment on true

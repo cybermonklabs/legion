@@ -28,7 +28,10 @@ import (
 // Table, whose policy for store.RequestRole is false: Postgres gives it no row and no error. Where Check is true, nothing
 // was lost for certain: the request's plan looks into Table fewer times than the owner's, and each of its lookups keeps
 // the columns of one of the owner's, so a person has to read both plans. Otherwise a search was lost: only the request
-// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without.
+// reads Table whole, or it searches Table without the columns of the owner's Index Cond in Without. Lookups holds the
+// Index Cond of each search of Table that the owner's plan of the statement makes and the request's does not, with the
+// numbers that Postgres adds to a repeated alias and to its subplans taken off, so that a reader can tell which lookup
+// of the statement the request lost.
 type IndexFault struct {
 	Table      string
 	Without    []string
@@ -38,6 +41,7 @@ type IndexFault struct {
 	Function   string
 	Refused    error
 	Bitmaps    []string
+	Lookups    []string
 	Place, SQL string
 	Statements int
 }
@@ -61,6 +65,9 @@ func (f IndexFault) String() string {
 		what = fmt.Sprintf("lost index: %s is read whole, with bitmap scans %s", f.Table, strings.Join(f.Bitmaps, " and "))
 	default:
 		what = fmt.Sprintf("lost index: %s is searched without %s, with bitmap scans %s", f.Table, strings.Join(f.Without, ", "), strings.Join(f.Bitmaps, " and "))
+	}
+	if len(f.Lookups) > 0 {
+		what += fmt.Sprintf(", where the owner searches it by %s", strings.Join(f.Lookups, " and by "))
 	}
 	return fmt.Sprintf("%s | %d statements, the first at %s | %s", what, f.Statements, f.Place, excerpt(f.SQL))
 }
@@ -661,11 +668,12 @@ func comparePlans(statement requestStatement, owner, request statementSearches, 
 			}
 			wanted, searches := owner.byTable[mode][table], request.byTable[mode][table]
 			whole, lost := lostSearches(wanted, searches)
+			lookups := lostLookups(wanted, searches)
 			if whole {
-				found.add(statement, IndexFault{Table: table, Whole: true, Bitmaps: []string{bitmaps}})
+				found.add(statement, IndexFault{Table: table, Whole: true, Bitmaps: []string{bitmaps}, Lookups: lookups})
 			}
 			for _, columns := range lost {
-				found.add(statement, IndexFault{Table: table, Without: columns, Bitmaps: []string{bitmaps}})
+				found.add(statement, IndexFault{Table: table, Without: columns, Bitmaps: []string{bitmaps}, Lookups: lookups})
 			}
 			if !whole && len(lost) == 0 && len(searches) < len(wanted) {
 				found.add(statement, IndexFault{Table: table, Check: true, Bitmaps: []string{bitmaps}})
@@ -692,7 +700,7 @@ func (l faultList) add(statement requestStatement, fault IndexFault) {
 	key := strings.Join([]string{fault.Table, fault.Function, strings.Join(fault.Without, ","), fmt.Sprint(fault.Whole, fault.Check, fault.Closed), about}, "\x00")
 	held := l[key]
 	if held == nil {
-		fault.Place, fault.SQL = statement.place, statement.sql
+		fault.Place, fault.SQL, fault.Lookups = statement.place, statement.sql, slices.Clone(fault.Lookups)
 		held = &heldFault{IndexFault: fault, sent: map[string]bool{}}
 		l[key] = held
 	}
@@ -702,6 +710,12 @@ func (l faultList) add(statement requestStatement, fault IndexFault) {
 			held.Bitmaps = append(held.Bitmaps, bitmaps)
 		}
 	}
+	for _, lookup := range fault.Lookups {
+		if !slices.Contains(held.Lookups, lookup) {
+			held.Lookups = append(held.Lookups, lookup)
+		}
+	}
+	slices.Sort(held.Lookups)
 }
 
 func (l faultList) sorted() []IndexFault {
@@ -765,6 +779,25 @@ func lostSearches(owner, request []indexSearch) (whole bool, lost [][]string) {
 		weaker = slices.Delete(weaker, by, by+1)
 	}
 	return wholeReads(request) > wholeReads(owner), lost
+}
+
+func lostLookups(owner, request []indexSearch) []string {
+	made := map[string]int{}
+	for _, search := range request {
+		made[search.lookup]++
+	}
+	var lost []string
+	for _, search := range owner {
+		switch {
+		case search.lookup == "":
+		case made[search.lookup] > 0:
+			made[search.lookup]--
+		default:
+			lost = append(lost, search.lookup)
+		}
+	}
+	slices.Sort(lost)
+	return slices.Compact(lost)
 }
 
 func wholeReads(searches []indexSearch) int {

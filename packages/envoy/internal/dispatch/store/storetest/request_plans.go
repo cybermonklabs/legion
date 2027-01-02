@@ -123,6 +123,7 @@ var bitmapScans = [...]string{"off", "on"}
 type indexSearch struct {
 	columns []string
 	whole   bool
+	lookup  string
 }
 
 type statementSearches struct {
@@ -245,6 +246,7 @@ func (n planNode) search(relation, alias string, partial []string, into map[stri
 		relation, alias = n.Relation, n.Alias
 	case "BitmapAnd":
 		var together indexSearch
+		var lookups []string
 		for _, below := range n.Plans {
 			arm := map[string][]indexSearch{}
 			below.search(relation, alias, partial, arm)
@@ -255,11 +257,14 @@ func (n planNode) search(relation, alias string, partial []string, into map[stri
 				}
 				for _, search := range searches {
 					together.columns = append(together.columns, search.columns...)
+					lookups = append(lookups, search.lookup)
 				}
 			}
 		}
 		slices.Sort(together.columns)
 		together.columns = slices.Compact(together.columns)
+		slices.Sort(lookups)
+		together.lookup = strings.Join(lookups, " and ")
 		into[relation] = append(into[relation], together)
 		return
 	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
@@ -269,11 +274,21 @@ func (n planNode) search(relation, alias string, partial []string, into map[stri
 		into[relation] = append(into[relation], indexSearch{
 			columns: columnsOf(alias, n.IndexCond),
 			whole:   n.IndexCond == "" && n.OrderBy == "" && !slices.Contains(partial, n.Index),
+			lookup:  lookupOf(n.IndexCond),
 		})
 	}
 	for _, below := range n.Plans {
 		below.search(relation, alias, partial, into)
 	}
+}
+
+var (
+	repeatedAlias = regexp.MustCompile(`\b([a-z_][a-z0-9_]*?)_[0-9]+\b`)
+	planNumber    = regexp.MustCompile(`\b(InitPlan|SubPlan|CTE) [0-9]+\b`)
+)
+
+func lookupOf(condition string) string {
+	return planNumber.ReplaceAllString(repeatedAlias.ReplaceAllString(condition, "$1"), "$1")
 }
 
 var sqlString = regexp.MustCompile(`'(?:[^']|'')*'`)

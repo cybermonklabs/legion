@@ -7,8 +7,8 @@ body: |-
   A statement that runs as the request role finds the words of the keyword versions and of the
   documents through the key functions `dispatch_text_version_search_keys` and
   `dispatch_document_search_keys`. Before, the request role read those tables in full. The lookup
-  of a text's newest version before the cut now reads one version, where it read and sorted every
-  version before the cut, on the owner's pool too. The answers do not change.
+  of a text's newest version before the cut now reads one version as the request role too, where
+  that role read the whole table of versions. The answers do not change.
 time: 2027-01-02T09:26:08Z
 custom:
   Issue: INFRA-7181

@@ -31,23 +31,40 @@ const (
 	searchAtCutVersionRows = 3
 )
 
-type searchAtCutForeignLoss struct{ table, column, holds, repairedBy string }
+type searchAtCutForeignLoss struct{ table, column, holds, lookup, repairedBy string }
 
 var searchAtCutForeignLosses = []searchAtCutForeignLoss{
 	{table: "events", column: "payload", repairedBy: "dispatch://INFRA-7885"},
 	{table: "artifact_deletions", repairedBy: "dispatch://INFRA-7885"},
-	{table: "asks", holds: "pg_input_is_valid(a.id, 'uuid')", repairedBy: "dispatch://INFRA-7885"},
-	{table: "artifacts", holds: "'block_artifact'->>'id')::uuid, a.block_artifact_id)", repairedBy: "dispatch://INFRA-7885"},
+	{table: "asks", holds: "pg_input_is_valid(a.id, 'uuid')", lookup: "(r.id = CASE WHEN pg_input_is_valid(a.id, 'uuid'::text)", repairedBy: "dispatch://INFRA-7885"},
 	{table: "graph_nodes", repairedBy: "dispatch://INFRA-10021"},
-	{table: "artifacts", holds: "store_artifact.id::text = ", repairedBy: "dispatch://INFRA-8556"},
-	{table: "comments", holds: "c.id = (case when tv.id ~", repairedBy: "dispatch://INFRA-8556"},
+	{table: "artifacts", holds: "store_artifact.id::text = ", lookup: "((a.id)::text = ", repairedBy: "dispatch://INFRA-7284"},
+	{table: "comments", holds: "c.id = (case when tv.id ~", lookup: "(c.id = CASE WHEN (v.id ~ '", repairedBy: "dispatch://INFRA-8556"},
 	{table: "ask_block_texts", repairedBy: "dispatch://INFRA-8556"},
 	{table: "comment_block_texts", repairedBy: "dispatch://INFRA-8556"},
 	{table: "document_blocks", repairedBy: "dispatch://INFRA-8556"},
 }
 
-func (l searchAtCutForeignLoss) covers(fault storetest.IndexFault) bool {
-	return fault.Table == l.table && (l.column == "" || slices.Contains(fault.Without, l.column)) && strings.Contains(fault.SQL, l.holds)
+func (l searchAtCutForeignLoss) covers(fault storetest.IndexFault, lookup string) bool {
+	return fault.Table == l.table && (l.column == "" || slices.Contains(fault.Without, l.column)) &&
+		strings.Contains(fault.SQL, l.holds) && strings.Contains(lookup, l.lookup)
+}
+
+func searchAtCutRepairs(fault storetest.IndexFault) ([]string, bool) {
+	lookups := fault.Lookups
+	if len(lookups) == 0 {
+		lookups = []string{""}
+	}
+	var repairs []string
+	for _, lookup := range lookups {
+		at := slices.IndexFunc(searchAtCutForeignLosses, func(loss searchAtCutForeignLoss) bool { return loss.covers(fault, lookup) })
+		if at < 0 {
+			return nil, false
+		}
+		repairs = append(repairs, searchAtCutForeignLosses[at].repairedBy)
+	}
+	slices.Sort(repairs)
+	return slices.Compact(repairs), true
 }
 
 func searchAtCutVersionRowsRead(t *testing.T, database *store.Store, role, ask string, cut asof.Cut) float64 {
@@ -89,8 +106,9 @@ func searchAtCutVersionRowsRead(t *testing.T, database *store.Store, role, ask s
 // HIDDEN. The searches read the question's text at the cut (searchkit.SearchAsOfVersionAtForTest), and that read takes
 // at most 3 rows of search_text_versions as the owner and as the request role, though the question has 41 versions. On
 // PostgreSQL 18.7 and later no statement of the searches loses an index as the request role that the owner uses, apart
-// from the losses searchAtCutForeignLosses names with the work that repairs each. An older server keeps the indexes of
-// leaky conditions too, so the test logs that the index check is not applicable there.
+// from the lookups that searchAtCutForeignLosses names by their owner's index condition, each with the work that
+// repairs it; an entry without a lookup names each read of its table. An older server keeps the indexes of leaky
+// conditions too, so the test logs that the index check is not applicable there.
 func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutRoleWord: apitest.QueryVector()}}
@@ -233,8 +251,8 @@ func TestASearchAtAPastTimeKeepsItsIndexesUnderTheRequestRole(t *testing.T) {
 			t.Logf("not a proven loss in a search at the cut: %s", fault)
 			continue
 		}
-		if at := slices.IndexFunc(searchAtCutForeignLosses, func(loss searchAtCutForeignLoss) bool { return loss.covers(fault) }); at >= 0 {
-			t.Logf("a loss that %s repairs, in a search at the cut: %s", searchAtCutForeignLosses[at].repairedBy, fault)
+		if repairs, ok := searchAtCutRepairs(fault); ok {
+			t.Logf("a loss that %s repairs, in a search at the cut: %s", strings.Join(repairs, " and "), fault)
 			continue
 		}
 		t.Errorf("a search at the cut as %s loses an index of %s (PostgreSQL %s): %s", store.RequestRole, fault.Table, server, fault)
