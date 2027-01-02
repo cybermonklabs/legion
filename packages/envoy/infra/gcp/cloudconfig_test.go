@@ -207,7 +207,7 @@ func TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers(t *testing.T) {
 		user  gcp.NATSUserArgs
 		grant core.Permissions
 	}{
-		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindHost, "example-host-a"), pc, natsgrant.ListenerPairOwner("example-host-a"))},
+		{args.Users[0], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-host-a"), pc, natsgrant.SessionListenerOwner("example-host-a"))},
 		{args.Users[1], core.Permissions{Publish: *args.Users[1].Permissions.Publish.Core(), Subscribe: *args.Users[1].Permissions.Subscribe.Core()}},
 		{args.Users[2], core.WithProtectedConsumerDenies(kindGrant(core.KindDispatch, "example-dispatch"), pc, natsgrant.DispatchOwner("example-dispatch"))},
 		{args.Users[3], core.WithProtectedConsumerDenies(kindGrant(core.KindListenerHost, "example-listener-a"), pc, natsgrant.SessionListenerOwner("example-listener-a"))},

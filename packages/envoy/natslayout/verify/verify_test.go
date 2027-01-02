@@ -36,8 +36,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	writers := reviewed.WriterGrants()
 	edge, err := natsgrant.Edge(testMachine, []string{"P1"})
 	require.NoError(t, err)
-	proof, err := natsgrant.ProofFrontier([]string{"P1"})
-	require.NoError(t, err)
 	atNative := nativeGrants(t)
 	grants := Grants{}
 	for _, p := range l.Placements {
@@ -61,14 +59,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.BrokerWake()
 		case natsgrant.KindJSRead:
 			grant = natsgrant.JSRead()
-		case natsgrant.KindProofFrontier:
-			grant = proof
 		case natsgrant.KindStepDown:
 			grant = natsgrant.StepDown()
-		case natsgrant.KindOSSVFind:
-			grant = natsgrant.OSSVFind()
-		case natsgrant.KindOSSVFindConsumers:
-			grant = natsgrant.OSSVFindConsumers()
 		case natsgrant.KindTopology:
 			grant = natsgrant.Topology()
 		case natsgrant.KindEdgeListener:

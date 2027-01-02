@@ -7,8 +7,8 @@
 +++ b/packages/envoy/natsgrant/natsgrant.go
 @@ -741,8 +741,8 @@
  	grant := liveView(sessionID, bus.SessionReplies(sessionID))
- 	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
- 	// answer the viewers of every session.
+ 	// Not in liveView: SessionPattern has its rights for every session, and the user that holds it must
+ 	// not read or answer the viewers of every session.
 -	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
 -	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
 +	grant.Publish = append(grant.Publish, acprelay.Subject("*", "up.*"))

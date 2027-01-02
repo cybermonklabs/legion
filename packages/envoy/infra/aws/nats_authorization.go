@@ -34,7 +34,6 @@ type UserArgs struct {
 	Publish           *nats.RulesArgs `pulumi:"publish,optional"`
 	Subscribe         *nats.RulesArgs `pulumi:"subscribe,optional"`
 	HasSeed           bool            `pulumi:"hasSeed,optional"`
-	MachineID         *string         `pulumi:"machineId,optional"`
 	ListenerMachineID *string         `pulumi:"listenerMachineId,optional"`
 	DispatchMachineID *string         `pulumi:"dispatchMachineId,optional"`
 	Daemon            bool            `pulumi:"daemon,optional"`
@@ -69,7 +68,7 @@ func (a *AuthorizationArgs) plain() *rendering.NatsAuthorization {
 	for i, u := range a.Users {
 		users[i] = rendering.NatsUser{
 			Name: u.Name, NKey: u.NKey, Publish: u.Publish.Core(), Subscribe: u.Subscribe.Core(), HasSeed: u.HasSeed,
-			MachineID: u.MachineID, ListenerMachineID: u.ListenerMachineID, DispatchMachineID: u.DispatchMachineID,
+			ListenerMachineID: u.ListenerMachineID, DispatchMachineID: u.DispatchMachineID,
 			Daemon: u.Daemon, ClickHouse: u.ClickHouse, GitHubWebhook: u.GitHubWebhook,
 		}
 	}

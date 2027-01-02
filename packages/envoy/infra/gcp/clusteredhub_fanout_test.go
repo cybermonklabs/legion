@@ -45,7 +45,6 @@ func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
 		return u
 	}
 	return map[string][]gcp.NATSUserArgs{
-		"machineId": {user("static-host", func(u *gcp.NATSUserArgs) { u.MachineID = pulumi.StringRef(u.Name) })},
 		"listenerMachineId": {
 			user("static-listener", func(u *gcp.NATSUserArgs) { u.ListenerMachineID = pulumi.StringRef(u.Name) }),
 			user("static-webhook", func(u *gcp.NATSUserArgs) { u.ListenerMachineID, u.GitHubWebhook = pulumi.StringRef(u.Name), true }),

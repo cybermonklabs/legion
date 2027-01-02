@@ -236,7 +236,6 @@ type FamilyGrant uint8
 const (
 	FamilyGrantNone FamilyGrant = iota
 	FamilyGrantListener
-	FamilyGrantHost
 	FamilyGrantDispatch
 	FamilyGrantDispatchListener
 	FamilyGrantEdge
@@ -262,8 +261,6 @@ func familyDeny(p Permissions, grant FamilyGrant, overlap subjectOverlap) Permis
 	switch grant {
 	case FamilyGrantListener:
 		name = "Listener"
-	case FamilyGrantHost:
-		name = "Host"
 	case FamilyGrantDispatch:
 		name = "Dispatch"
 	case FamilyGrantDispatchListener:
@@ -342,8 +339,6 @@ func Builders() []Builder {
 		}
 		family := FamilyGrantNone
 		switch {
-		case name == "Host":
-			family = FamilyGrantHost
 		case name == "Dispatch":
 			family = FamilyGrantDispatch
 		case name == "DispatchListener":

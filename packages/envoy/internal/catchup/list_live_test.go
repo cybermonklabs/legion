@@ -225,7 +225,6 @@ func theLogRefuses(t *testing.T) {
 	store.Publish = append(store.Publish, answers)
 	foreign := map[string]natsgrant.Permissions{
 		"a-listener": natsgrant.FamilyDeny(natsgrant.Listener("machine-a", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener),
-		"a-host":     natsgrant.FamilyDeny(natsgrant.Host("machine-a"), natsgrant.FamilyGrantHost),
 		"a-dispatch": natsgrant.FamilyDeny(natsgrant.Dispatch("machine-a", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener),
 	}
 	var users []string

@@ -5,7 +5,7 @@
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
 @@ -222,8 +222,6 @@
- 		name = "Host"
+ 		name = "Listener"
  	case FamilyGrantDispatch:
  		name = "Dispatch"
 -	case FamilyGrantDispatchListener:

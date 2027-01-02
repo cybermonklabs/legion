@@ -231,7 +231,7 @@ func TestEachRoleServiceCallIsItsCallersOwn(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Dispatch": natsgrant.Dispatch(dotted, storeWords), "Listener": natsgrant.Listener(dotted, storeWords), "ListenerHost": natsgrant.ListenerHost(dotted, storeWords),
 		"WebhookListener": natsgrant.WebhookListener(dotted, storeWords), "WebhookListenerHost": natsgrant.WebhookListenerHost(dotted, storeWords),
-		"Host": natsgrant.Host(dotted), "Edge": edge(t, dotted, "PRIV"), "DispatchListener": natsgrant.DispatchListener(dotted, storeWords),
+		"Edge": edge(t, dotted, "PRIV"), "DispatchListener": natsgrant.DispatchListener(dotted, storeWords),
 	} {
 		grants[name+"("+dotted+")"] = grant
 	}

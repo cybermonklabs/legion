@@ -219,8 +219,9 @@ func TestWithoutTheCutThePodsProgramTradesAgainWhenItWaitsLongerThanItsTokenLive
 	program := destination.programAt(t, s.hubs[2].URL(), client, nats.RetryOnFailedConnect(true))
 	var in time.Time
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Until(over)+otherListIsInWithin, time.Second), 10*time.Millisecond, "the pod's program to sign in as "+moved.name, func() bool {
+		connected := program.IsConnected()
 		in = time.Now()
-		return program.IsConnected()
+		return connected
 	})
 	closed := s.hubs[0].Closed(t, cid)
 	t.Logf("the pod's program is in %s after the take, %s after its first token ended, %s after the legacy login ended and %s after the legacy list was over",

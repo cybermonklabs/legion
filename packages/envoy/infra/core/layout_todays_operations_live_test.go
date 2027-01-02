@@ -32,7 +32,6 @@ var todayStaticKinds = map[string]string{
 	rigListenerHost: natsgrant.KindListener,
 	rigWebhook:      natsgrant.KindWebhookListener,
 	rigDispatch:     natsgrant.KindDispatch,
-	rigHost:         natsgrant.KindListener,
 	rigDaemon:       natsgrant.KindDaemon,
 	rigSessions:     natslayout.KindSession,
 }
@@ -83,10 +82,10 @@ var todayStaticKinds = map[string]string{
 // At each step each listener, webhook listener and Dispatch, static and through the callout,
 // subscribes its own machine's per-account prefix of every store account, and is refused another
 // machine's and the role service's replies to its own machine, which lie beside the per-account
-// prefixes. The user that a host's sessions share is refused all of them (account-replies).
+// prefixes (account-replies).
 func TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS(t *testing.T) {
 	t.Parallel()
-	static := []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon, rigSessions}
+	static := []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigDaemon, rigSessions}
 	for _, run := range layoutSteps {
 		t.Run(string(run), func(t *testing.T) {
 			t.Parallel()
@@ -415,7 +414,7 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		t.Run("own-keys", func(t *testing.T) { d.ownKeyWrites(t, conn, grant, machine) })
 	}
 	if slices.Contains([]string{natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDispatch}, c.kind) {
-		t.Run("account-replies", func(t *testing.T) { d.accountReplies(t, conn, c.name, machine) })
+		t.Run("account-replies", func(t *testing.T) { d.accountReplies(t, conn, machine) })
 	}
 	if step != string(natslayout.StepContainment) {
 		d.pushesToday(t, conn, grant, c, machine)
@@ -478,7 +477,6 @@ var todayFamily = []struct {
 	{rigListener, core.KindListener, false},
 	{rigListenerHost, core.KindListenerHost, false},
 	{rigWebhook, core.KindListenerHost, true},
-	{rigHost, core.KindHost, false},
 	{rigDispatch, core.KindDispatch, false},
 }
 
@@ -486,17 +484,13 @@ func todaySwitched(t *testing.T, name string, kind core.UserKind, webhook bool) 
 	t.Helper()
 	grant, ok := core.KindGrant(kind, name, webhook)
 	require.True(t, ok)
-	subscribe := slices.Clone(grant.Subscribe.Allow)
-	if kind == core.KindHost {
-		subscribe = append(subscribe, natsgrant.ReplyRoot+".listener."+name+".>")
-	}
 	return &rigStatic{name: "fixture-switched-" + name, account: natslayout.ClientsAccount, grant: natsgrant.Permissions{
 		Publish: grant.Publish.Allow, PublishDeny: grant.Publish.Deny,
-		Subscribe: subscribe, SubscribeDeny: grant.Subscribe.Deny,
+		Subscribe: grant.Subscribe.Allow, SubscribeDeny: grant.Subscribe.Deny,
 	}}
 }
 
-func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine string) {
+func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, machine string) {
 	subscribe := func(t *testing.T, prefix string, allowed bool) {
 		t.Helper()
 		subject, before := prefix+".x", conn.LastError()
@@ -513,7 +507,7 @@ func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine s
 	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t, nil)).StoreAccounts()
 	t.Run("own-machine", func(t *testing.T) {
 		for _, a := range accounts {
-			subscribe(t, listenerPrefix(machine, a.Name), name != rigHost)
+			subscribe(t, listenerPrefix(machine, a.Name), true)
 		}
 	})
 	t.Run("other-machine", func(t *testing.T) {

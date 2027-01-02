@@ -32,7 +32,7 @@ type expiryGrantHub struct {
 	uri                                               string
 	owner                                             *bus.Client
 	listener, dispatch, session, shared, daemon, edge string
-	listenerHost, host, reader                        string
+	listenerHost, reader                              string
 }
 
 func startExpiryGrantHub(t *testing.T) expiryGrantHub {
@@ -45,12 +45,11 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	daemonSeed, daemonKey := testnats.User(t)
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerHostSeed, listenerHostKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
 	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
-	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
+	hub.listenerHost, hub.reader = listenerHostSeed, readerSeed
 	listener, dispatch, daemon, shared := natsgrant.Listener("m", storeWords), natsgrant.Dispatch("m", storeWords), natsgrant.Daemon(), natsgrant.SessionPattern()
-	listenerHost, host := natsgrant.ListenerHost("m", storeWords), natsgrant.Host("m")
+	listenerHost := natsgrant.ListenerHost("m", storeWords)
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
 	edge := edge(t, "m", "PRIV")
@@ -62,7 +61,6 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 		testnats.StaticUser{NKey: daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerHostKey, Publish: listenerHost.Publish, Subscribe: listenerHost.Subscribe},
-		testnats.StaticUser{NKey: hostKey, Publish: host.Publish, Subscribe: host.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
 	), []string{"-js"}, false)
 	hub.owner, err = bus.ConnectOwningStream([]string{hub.uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
@@ -91,13 +89,13 @@ func TestExpiryNoticeGrants(t *testing.T) {
 		require.Equal(t, body, stored.Data)
 	})
 
-	t.Run("only the listener's, Dispatch's, a listener host's and a host's users publish on the subject", func(t *testing.T) {
+	t.Run("only the listener's, Dispatch's and a listener host's users publish on the subject", func(t *testing.T) {
 		reader, _ := grantedConnection(t, hub.uri, hub.reader)
 		received, err := reader.SubscribeSync("notifications.>")
 		require.NoError(t, err)
 		require.NoError(t, reader.FlushWithContext(ctx))
 		for _, writer := range []struct{ name, seed string }{
-			{"listener", hub.listener}, {"dispatch", hub.dispatch}, {"listener host", hub.listenerHost}, {"host", hub.host},
+			{"listener", hub.listener}, {"dispatch", hub.dispatch}, {"listener host", hub.listenerHost},
 		} {
 			accepted, refused := publishOutcome(t, hub.uri, writer.seed, received, []string{subject})
 			require.Empty(t, refused, "the %s's user was refused its publish of %s", writer.name, subject)
@@ -118,18 +116,16 @@ func TestExpiryNoticeGrants(t *testing.T) {
 		require.Equal(t, "control", string(msg.Data), "a refused publish on %s reached the reader", subject)
 	})
 
-	t.Run("a listener host's and a host's users receive a notice on their subscription", func(t *testing.T) {
-		for _, other := range []struct{ name, seed string }{{"listener host", hub.listenerHost}, {"host", hub.host}} {
-			conn, _ := grantedConnection(t, hub.uri, other.seed)
-			sub, err := conn.SubscribeSync("notifications.>")
-			require.NoError(t, err)
-			require.NoError(t, conn.FlushWithContext(ctx))
-			control, _ := grantedConnection(t, hub.uri, hub.listener)
-			require.NoError(t, control.Publish(subject, []byte(other.name)))
-			require.NoError(t, control.FlushWithContext(ctx))
-			msg := nextMsg(t, sub, "a notice at the "+other.name+"'s user")
-			require.Equal(t, subject, msg.Subject)
-		}
+	t.Run("a listener host's user receives a notice on its subscription", func(t *testing.T) {
+		conn, _ := grantedConnection(t, hub.uri, hub.listenerHost)
+		sub, err := conn.SubscribeSync("notifications.>")
+		require.NoError(t, err)
+		require.NoError(t, conn.FlushWithContext(ctx))
+		control, _ := grantedConnection(t, hub.uri, hub.listener)
+		require.NoError(t, control.Publish(subject, []byte("notice")))
+		require.NoError(t, control.FlushWithContext(ctx))
+		msg := nextMsg(t, sub, "a notice at the listener host's user")
+		require.Equal(t, subject, msg.Subject)
 	})
 
 	t.Run("no session, daemon or edge user subscribes to it or reads it from the stream", func(t *testing.T) {

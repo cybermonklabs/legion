@@ -13,4 +13,4 @@
 +		return grant
  	case config.NATSJSRead:
  		return natsgrant.JSRead()
- 	case config.NATSProofFrontier:
+ 	case config.NATSStepDown:

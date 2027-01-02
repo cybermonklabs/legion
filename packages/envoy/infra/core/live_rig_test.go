@@ -53,7 +53,6 @@ const (
 	rigListenerHost = "layout-listener-host"
 	rigWebhook      = "layout-webhook"
 	rigDispatch     = "layout-dispatch"
-	rigHost         = "layout-host"
 	rigDaemon       = "layout-daemon"
 	rigSessions     = "layout-sessions"
 	rigEdge         = "layout-edge"
@@ -84,7 +83,6 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 			keyed(rigListenerHost, core.KindListenerHost, rigListenerHost, false),
 			keyed(rigWebhook, core.KindListenerHost, rigWebhook, true),
 			keyed(rigDispatch, core.KindDispatch, rigDispatch, false),
-			keyed(rigHost, core.KindHost, rigHost, false),
 			keyed(rigDaemon, core.KindDaemon, "", false),
 			keyed(rigSessions, core.KindSession, "", false),
 			{
@@ -237,10 +235,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},
-	{natsgrant.KindProofFrontier, "proof-frontier/-/PROJ", natscred.ServiceUser, natsgrant.ProofFrontierInbox},
 	{natsgrant.KindStepDown, "stepdown/-/*", natscred.StepDownUser, natsgrant.StepDownInbox},
-	{natsgrant.KindOSSVFind, "ossv-find/-/*", natscred.ServiceUser, natsgrant.OSSVFindInbox},
-	{natsgrant.KindOSSVFindConsumers, "ossv-find-consumers/-/*", natscred.ServiceUser, natsgrant.OSSVFindConsumersInbox},
 	{natsgrant.KindTopology, "topology/-/*", natscred.ServiceUser, natsgrant.TopologyInbox},
 	{natsgrant.KindEdgeListener, "edge-listener/" + rigEdge + "/P1", natscred.ServiceUser, natsgrant.EdgeInboxPrefix(rigEdge)},
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},

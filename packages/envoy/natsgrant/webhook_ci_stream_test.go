@@ -100,10 +100,10 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	require.True(t, subscribes(mutant), "the control must detect one leaked advisory")
 	for name, grant := range map[string]Permissions{
 		"Listener": listener, "ListenerHost": ListenerHost("test-hub", nil),
-		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
+		"Edge": edge, "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
-		if name == "Host" || name == "Session" {
+		if name == "Session" {
 			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
 		}
 	}
