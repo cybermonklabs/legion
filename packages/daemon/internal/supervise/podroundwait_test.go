@@ -431,6 +431,26 @@ func TestARoundOpenedOnAClaimAndItsWorkersAnswerEachAskForTheRound(t *testing.T)
 	asks.want(t, 2, 0, "at the worker's answer,")
 }
 
+func endedArchitectWithATask(t *testing.T, stands func() (bool, error)) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	c := rootClaim()
+	h.token = c.Token
+	var exact atomic.Bool
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return exact.Load(), nil }
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands() }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateIdle)
+	exact.Store(true)
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	h.wantCalls("Resume", 0)
+	return h
+}
+
 func TestAnAskedStartOfAnArchitectWithATaskIsMadeAfterEachWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -444,20 +464,7 @@ func TestAnAskedStartOfAnArchitectWithATaskIsMadeAfterEachWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h := newBareHarness(t)
-			c := rootClaim()
-			h.token = c.Token
-			var exact atomic.Bool
-			h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return exact.Load(), nil }
-			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateIdle)
-			exact.Store(true)
-			h.observe(runtime.Gone)
-			h.wantState(StateQueued)
-			h.wantCalls("Resume", 0)
+			h := endedArchitectWithATask(t, func() (bool, error) { return true, nil })
 
 			h.rt.OnResume = func(context.Context) error { return tc.refusal }
 			if err := h.handle(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1}); !errors.Is(err, tc.refusal) {
@@ -477,4 +484,57 @@ func TestAnAskedStartOfAnArchitectWithATaskIsMadeAfterEachWait(t *testing.T) {
 			h.wantCalls("Resume", 3)
 		})
 	}
+}
+
+func TestAnAskedStartOfAnArchitectWithATaskReadsItsWorkAfterAWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stands bool
+		read   error
+		state  ClaimState
+		starts int
+	}{
+		{"its issue left the work", false, nil, StateQueued, 1},
+		{"one read of the work failed", true, errBoom, StateLaunching, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stands, read := true, error(nil)
+			h := endedArchitectWithATask(t, func() (bool, error) { return stands, read })
+
+			h.rt.OnResume = func(context.Context) error { return ErrLaunchWaits }
+			if err := h.handle(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1}); !errors.Is(err, ErrLaunchWaits) {
+				t.Fatalf("the asked start answered %v, want its wait", err)
+			}
+			h.wantCalls("Resume", 1)
+
+			h.rt.OnResume = nil
+			stands, read = tc.stands, tc.read
+			h.advance(testProbe)
+			h.wantCalls("Resume", 1)
+			h.wantState(tc.state)
+
+			read = nil
+			h.advance(testProbe)
+			h.wantCalls("Resume", tc.starts)
+		})
+	}
+}
+
+func TestAMessageStartsNoArchitectWhoseTaskHasNotLaunchedIt(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := rootClaim()
+	h.token = c.Token
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	h.must(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1})
+	h.advance(podRoundRetry)
+	h.wantCalls("Spawn", 0)
+	h.wantCalls("Resume", 0)
 }
