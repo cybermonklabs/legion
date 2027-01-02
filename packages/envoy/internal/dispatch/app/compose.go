@@ -234,6 +234,10 @@ func sharedKeyFaults(composed []ComposedRoute) []string {
 			fault = ", and only one of the two gives a session its own keys (SessionOwnsKey)"
 		case served && judgesKeptAnswer(holder) != judgesKeptAnswer(sharing):
 			fault = ", and only one of the two judges who still gets a kept answer (AuthorizeStoredSuccess)"
+		case served && holder.ReleasesRefusals() != sharing.ReleasesRefusals():
+			fault = ", and only one of the two withholds a kept answer from a caller who may not read it (WithholdsStoredSuccess)"
+		case served && rereadsKeptAnswer(holder) != rereadsKeptAnswer(sharing):
+			fault = ", and only one of the two answers a repeat with what was written as it is now (Reread)"
 		}
 		if fault != "" {
 			faults = append(faults, fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s%s", route.Module, route.Key(), shared, fault))
@@ -244,6 +248,10 @@ func sharedKeyFaults(composed []ComposedRoute) []string {
 
 func judgesKeptAnswer(route core.ApiRoute) bool {
 	return route.AuthorizeStoredSuccess != nil || route.Hooks.AuthorizeStoredSuccess != nil
+}
+
+func rereadsKeptAnswer(route core.ApiRoute) bool {
+	return route.Reread != nil || route.Hooks.Reread != nil
 }
 
 func endedWrite(address string) bool {

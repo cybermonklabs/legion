@@ -128,6 +128,13 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 	const unasked = "api.Register: an operation gives Reread beside WithholdsStoredSuccess or a Recovery, and the server would not ask both: "
 	ofProject := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject}
 	bound := routing.Bind(testserver.PaintOperation(nil), testserver.Paints, routing.Hooks{})
+	sharingKeys := func(holder, sharing routing.Hooks) app.Module {
+		return apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/rusts", routing.OnlyV2
+		}), testserver.Paints, holder), routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/projects/{key}/rusts"
+		}), testserver.Paints, sharing))
+	}
 	for _, refused := range []struct {
 		why    string
 		module app.Module
@@ -191,6 +198,12 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Huma.Path = "/paints"
 			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/issues"
 		}), testserver.Paints, routing.Hooks{})), "scratch: POST /api/v2/paints shares the Idempotency-Keys of POST /api/v2/issues, and only one of the two judges who still gets a kept answer (AuthorizeStoredSuccess)"},
+		{"a kept answer withheld at the first of two addresses alone", sharingKeys(routing.Hooks{WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) { return false, nil }}, routing.Hooks{}),
+			"scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/projects/{key}/rusts, and only one of the two withholds a kept answer from a caller who may not read it (WithholdsStoredSuccess)"},
+		{"a kept answer withheld at the second of two addresses alone", sharingKeys(routing.Hooks{}, routing.Hooks{WithholdsStoredSuccess: func(context.Context, *routing.Request, []byte) (bool, error) { return false, nil }}),
+			"scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/projects/{key}/rusts, and only one of the two withholds a kept answer from a caller who may not read it (WithholdsStoredSuccess)"},
+		{"a kept answer read anew at one of two addresses", sharingKeys(routing.Hooks{Reread: func(context.Context, *routing.Request, string, int, []byte) (any, error) { return nil, nil }}, routing.Hooks{}),
+			"scratch: " + path + " shares the Idempotency-Keys of POST /api/v2/projects/{key}/rusts, and only one of the two answers a repeat with what was written as it is now (Reread)"},
 		{"the keys of an address whose cases hold them", app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
 			built := app.Built{Operations: []routing.Binding{routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[struct{ Body testserver.Paint }, testserver.PaintOutput]) {
 				operation.Huma.Path = "/paints"

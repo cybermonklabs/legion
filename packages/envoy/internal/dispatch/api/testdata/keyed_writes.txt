@@ -1,0 +1,145 @@
+PUT /api/internal/agents/{session_id}/unsubscribe-requests/{event_id}/report: KeptAnswer (no project)
+PUT /api/internal/issues/{key}/attestations/{generation}/{task}/{attester}/{place}: none
+POST /api/internal/issues/{key}/notices: Recovery
+PUT /api/internal/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}: none
+POST /api/internal/issues/{key}/role-failures: none
+PUT /api/internal/issues/{key}/role-holders: none
+POST /api/internal/issues/{key}/runs/{run}/reports: AnswerHoldsSecret, AuthorizeBeforeRun, AuthorizeRequestKey, BeforeClaim, KeepsDecision, Recovery, RequiresRequestKey
+PUT /api/internal/issues/{key}/waits/{id}: AuthorizeBeforeRun, AuthorizeRequestKey, KeepsDecision, KeyedFor
+PUT /api/internal/projects/{key}/controller: none
+PUT /api/internal/projects/{key}/fence: none
+POST /api/internal/projects/{key}/outages: Recovery
+PATCH /api/internal/search-records/{id}: KeptAnswer (no project)
+POST /api/v2/agents/{session_id}/artifacts: Recovery
+POST /api/v2/agents/{session_id}/comments: KeptAnswer (no project), Recovery
+POST /api/v2/agents/{session_id}/interrupts: KeptAnswer (agent), Recovery
+POST /api/v2/agents/{session_id}/messages: KeptAnswer (no project), Recovery
+PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report: KeptAnswer (no project)
+PATCH /api/v2/agents/{session_id}: KeptAnswer (no project)
+POST /api/v2/artifacts/{id}/approval-requests: none
+POST /api/v2/artifacts/{id}/asks: KeyedFor, Recovery
+POST /api/v2/artifacts/{id}/comments: Recovery
+POST /api/v2/artifacts/{id}/edits: none
+POST /api/v2/artifacts/{id}/plan-reviews: none
+POST /api/v2/artifacts/{id}/rebuilds: none
+POST /api/v2/artifacts/{id}/restores: none
+POST /api/v2/artifacts/{id}/reviews: none
+DELETE /api/v2/artifacts/{id}/subscribers/{session_id}: none
+POST /api/v2/artifacts/{id}/versions: none
+DELETE /api/v2/artifacts/{id}: none
+PATCH /api/v2/artifacts/{id}: none
+DELETE /api/v2/asks/{id}/followers/{session_id}: none
+PUT /api/v2/asks/{id}/followers/{session_id}: none
+POST /api/v2/asks/{id}/instructed-rewrites: none
+PUT /api/v2/asks/{id}/rewrite: none
+POST /api/v2/asks/{id}/rewrites: none
+PUT /api/v2/asks/{id}/state: HidesRow
+PATCH /api/v2/asks/{id}: HidesRow
+POST /api/v2/broadcasts: KeptAnswer (broadcast), Recovery
+PUT /api/v2/comments/{id}/body: HidesRow
+PUT /api/v2/comments/{id}/deliveries/{attempt}/state: SessionOwnsKey
+POST /api/v2/comments/{id}/deliveries: none
+POST /api/v2/comments/{id}/direct-replies: Reread, SessionOwnsKey
+PUT /api/v2/comments/{id}/followers/{session_id}: AuthorizeStoredSuccess
+DELETE /api/v2/comments/{id}/followers/{session_id}: none
+POST /api/v2/comments/{id}/replies: Reread
+PUT /api/v2/comments/{id}/state: HidesRow, Reread
+DELETE /api/v2/comments/{id}: HidesRow, Reread
+PATCH /api/v2/comments/{id}: HidesRow, Reread
+DELETE /api/v2/credential-grants/{id}: KeptAnswer (no project)
+PUT /api/v2/credential-requests/{id}/state: KeptAnswer (no project)
+POST /api/v2/definitions: KeptAnswer (no project), Recovery
+POST /api/v2/deploys: KeptAnswer (no project)
+PUT /api/v2/going-requests/{id}/cancellation: KeptAnswer (no project)
+POST /api/v2/going-requests: KeptAnswer (question)
+PUT /api/v2/going-runs/{id}/plan-review: AuthorizeRequestKey, AuthorizeStoredSuccess, KeptAnswer (no project)
+PUT /api/v2/going-runs/{id}/reversal: AuthorizeBeforeRun, AuthorizeRequestKey, AuthorizeStoredSuccess, KeptAnswer (no project), Resumes
+PUT /api/v2/going-runs/{id}/state: AuthorizeStoredSuccess, KeptAnswer (no project)
+POST /api/v2/going-runs: KeptAnswer (run)
+POST /api/v2/issues/{key}/artifacts: Recovery
+POST /api/v2/issues/{key}/asks: KeyedFor, Recovery
+PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}: none
+POST /api/v2/issues/{key}/check-in/reminders: KeptAnswer (reminder), KeyedFor
+DELETE /api/v2/issues/{key}/claim: none
+PUT /api/v2/issues/{key}/claim: none
+POST /api/v2/issues/{key}/comments: Recovery
+POST /api/v2/issues/{key}/constraints: WithholdsStoredSuccess
+PUT /api/v2/issues/{key}/decisions/{block_id}/state: none
+POST /api/v2/issues/{key}/handoffs: none
+POST /api/v2/issues/{key}/lenses: WithholdsStoredSuccess
+POST /api/v2/issues/{key}/messages: Recovery
+POST /api/v2/issues/{key}/node-operations: Recovery
+POST /api/v2/issues/{key}/nodes/{id}/findings: WithholdsStoredSuccess
+POST /api/v2/issues/{key}/nodes/{id}/pointers: WithholdsStoredSuccess
+PUT /api/v2/issues/{key}/nodes/{id}/state: WithholdsStoredSuccess
+POST /api/v2/issues/{key}/notice-comments: Recovery
+POST /api/v2/issues/{key}/parent-approvals: none
+PUT /api/v2/issues/{key}/plans/{id}: AuthorizeStoredSuccess, KeyedFor
+PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}: none
+POST /api/v2/issues/{key}/result-carries/dry-run: KeptAnswer (dry run)
+POST /api/v2/issues/{key}/result-carries: KeptAnswer (check)
+POST /api/v2/issues/{key}/results/dry-run: KeptAnswer (dry run)
+POST /api/v2/issues/{key}/results: KeptAnswer (check)
+POST /api/v2/issues/{key}/risks: WithholdsStoredSuccess
+POST /api/v2/issues/{key}/role-failures: none
+PUT /api/v2/issues/{key}/role-holder-session-set: none
+PUT /api/v2/issues/{key}/role-holder-set: none
+PUT /api/v2/issues/{key}/runs/{run}/reports: AnswerHoldsSecret, AuthorizeBeforeRun, AuthorizeRequestKey, BeforeClaim, KeepsDecision, Recovery, RequiresRequestKey
+PUT /api/v2/issues/{key}/state: Recovery
+POST /api/v2/issues/{key}/status-writes: none
+PUT /api/v2/issues/{key}/steps/{id}/commit-set: none
+PUT /api/v2/issues/{key}/steps/{id}/experiment: none
+PUT /api/v2/issues/{key}/steps/{id}/rating: none
+PUT /api/v2/issues/{key}/steps/{id}: none
+DELETE /api/v2/issues/{key}/subscribers/{session_id}: none
+POST /api/v2/issues/{key}/tasks/{task}/release/open: none
+PUT /api/v2/issues/{key}/workflow/import/continuation: none
+PUT /api/v2/issues/{key}/workflow/import: none
+PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement: none
+PUT /api/v2/issues/{key}/workflow/waits/{id}: AuthorizeBeforeRun, AuthorizeRequestKey, KeepsDecision, KeyedFor
+PATCH /api/v2/issues/{key}: KeyedFor
+POST /api/v2/issues: AuthorizeStoredSuccess, KeptAnswer (issue)
+POST /api/v2/machine-login-lookups: KeptAnswer (no project)
+DELETE /api/v2/machine-logins/{id}: KeptAnswer (no project)
+POST /api/v2/markdown-file-round-trips: KeptAnswer (no project)
+POST /api/v2/markdown-round-trips: KeptAnswer (no project)
+DELETE /api/v2/me/agent-tokens/{id}: AuthorizeStoredSuccess, KeptAnswer (no project)
+PATCH /api/v2/me/agent-tokens/{id}: AuthorizeStoredSuccess, KeptAnswer (no project)
+POST /api/v2/me/agent-tokens: AnswerHoldsSecret, KeptAnswer (no project)
+DELETE /api/v2/me/github-account: KeptAnswer (no project)
+PATCH /api/v2/me/marks/{kind}/{id}: KeptAnswer (marks)
+PATCH /api/v2/me/marks: KeptAnswer (marks)
+DELETE /api/v2/me/push-subscriptions/{id}: KeptAnswer (no project)
+POST /api/v2/me/push-subscriptions: KeptAnswer (no project)
+DELETE /api/v2/me/signins/{id}: KeptAnswer (no project)
+PUT /api/v2/members/{email}: KeptAnswer (no project)
+PUT /api/v2/messages/{id}/deliveries/{attempt}/state: AuthorizeStoredSuccess
+POST /api/v2/messages/{id}/deliveries: none
+POST /api/v2/messages/{id}/replies: Reread
+DELETE /api/v2/messages/{id}: HidesRow, Reread
+PATCH /api/v2/messages/{id}: HidesRow, Reread
+DELETE /api/v2/priorities/{id}: KeptAnswer (no project)
+PATCH /api/v2/priorities/{id}: KeptAnswer (no project)
+POST /api/v2/priorities: KeptAnswer (no project)
+DELETE /api/v2/projects/{key}/access/persons/{email}: none
+PUT /api/v2/projects/{key}/access/persons/{email}: none
+PUT /api/v2/projects/{key}/access: none
+DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}: none
+PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}: none
+POST /api/v2/projects/{key}/architecture-syncs: Resumes
+POST /api/v2/projects/{key}/artifacts: Recovery
+PUT /api/v2/projects/{key}/controller: none
+POST /api/v2/projects/{key}/legion-outages: Recovery
+PUT /api/v2/projects/{key}/legion/fence: none
+POST /api/v2/projects/{key}/related-searches: none
+POST /api/v2/projects/{key}/spec-check-results: none
+DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}: none
+PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}: none
+PATCH /api/v2/projects/{key}: none
+POST /api/v2/projects: KeptAnswer (project)
+PUT /api/v2/results/{id}/state: HidesRow
+PUT /api/v2/results/{id}/supersession: AuthorizeStoredSuccess
+POST /api/v2/search-records/{id}/opened-hits: KeptAnswer (no project)
+DELETE /api/v2/settings/new-issue: KeptAnswer (no project)
+PUT /api/v2/settings/new-issue: KeptAnswer (no project)
+DELETE /api/v2/tokens/{id}: AuthorizeRequestKey, AuthorizeStoredSuccess, KeptAnswer (no project)
