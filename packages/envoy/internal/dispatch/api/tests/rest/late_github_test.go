@@ -374,7 +374,8 @@ func TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer(t *testing.T) 
 				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}})), http.StatusOK)
 			notices := func() int64 {
 				t.Helper()
-				return apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1 and target = $2`, rig.Issue, "session:"+architect)
+				return apitest.CountRows(t, rig.Database, `
+					select count(*) from comments c join comment_mentions m on m.comment_id = c.id where c.issue_key = $1 and m.target = $2`, rig.Issue, "session:"+architect)
 			}
 			if told := notices(); told != 0 {
 				t.Fatalf("the architect has %d notices before the close, want none", told)
