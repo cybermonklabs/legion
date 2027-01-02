@@ -58,8 +58,8 @@ import {
 } from "../conversation/delivery";
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentStates } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, SUSPENDED_WAKES, useAgentText } from "../refs/AgentName";
+import { listedAgentState, useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { doubtedNote } from "../writes/keyed-write";
@@ -125,7 +125,7 @@ const STATUS: Record<Presence, PresenceView> = {
   ),
 };
 
-type ListFact = "gone" | "unresponsive";
+type ListFact = "gone" | "unresponsive" | "suspended";
 
 function livePresence(
   status: AgentStreamStatus,
@@ -134,7 +134,7 @@ function livePresence(
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
   if (silent) return "silent";
-  if (listFact === "unresponsive") return undefined;
+  if (listFact === "unresponsive" || listFact === "suspended") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
 
@@ -167,6 +167,7 @@ interface SilenceTexts {
 
 const LIST_FACT_TEXT: Record<ListFact, string> = {
   gone: LEFT_LIST_TEXT,
+  suspended: SUSPENDED_WAKES,
   unresponsive: MISSED_HEARTBEATS_TEXT,
 };
 
@@ -296,8 +297,8 @@ export function AgentConversationPage({
         : turn?.reason;
   }
   const listFact: ListFact | undefined =
-    agent?.state === "unresponsive"
-      ? "unresponsive"
+    agent?.state === "unresponsive" || agent?.state === "suspended"
+      ? agent.state
       : agent === undefined && seenListed === sessionId
         ? "gone"
         : undefined;
@@ -526,9 +527,9 @@ export function AgentConversationPage({
           </span>
         )}
         {agent === undefined ? null : (
-          <AgentUnresponsiveNote
+          <AgentAvailabilityNote
             lastSeen={agent.last_seen ?? undefined}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
+            state={listedAgentState(agent.state)}
           />
         )}
         <PinButton

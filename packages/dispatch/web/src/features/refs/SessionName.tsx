@@ -106,6 +106,7 @@ export const AGENT_SPAN_CLASS = "min-w-0 [overflow-wrap:anywhere]";
 const STATE_MARK_CLASS: Record<AgentState, string> = {
   "not-running": `${MARK_CLASS} border-2 border-solid ${offlineDotBorder}`,
   running: `${MARK_CLASS} ${liveDotBg}`,
+  suspended: `${MARK_CLASS} border-2 border-dashed ${stalledDotBorder}`,
   unknown: `${MARK_CLASS} border border-dashed ${unknownDotBorder}`,
   unresponsive: `${MARK_CLASS} border-2 border-solid ${stalledDotBorder}`,
 };
@@ -113,6 +114,7 @@ const STATE_MARK_CLASS: Record<AgentState, string> = {
 const PAGE_STATE_MARK_CLASS: Record<AgentState, string> = {
   "not-running": `${MARK_CLASS} border-2 border-solid border-page-not-run`,
   running: `${MARK_CLASS} ${pageSegmentDoneBg}`,
+  suspended: `${MARK_CLASS} border-2 border-dashed border-page-waiting`,
   unknown: `${MARK_CLASS} border border-dashed border-page-not-run`,
   unresponsive: `${MARK_CLASS} border-2 border-solid border-page-waiting`,
 };
@@ -120,6 +122,7 @@ const PAGE_STATE_MARK_CLASS: Record<AgentState, string> = {
 const STATE_LABEL: Record<AgentState, string> = {
   "not-running": "Not running",
   running: "Running",
+  suspended: "Suspended",
   unknown: "Running state unknown",
   unresponsive: "Unresponsive",
 };
@@ -127,6 +130,7 @@ const STATE_LABEL: Record<AgentState, string> = {
 const STATE_NOTE: Record<AgentState, string> = {
   "not-running": "",
   running: "",
+  suspended: " · a message sent to it is stored and wakes it",
   unknown: "",
   unresponsive:
     " · it has missed its heartbeats without ending: it keeps its roles and claims, and messages are stored for it",

@@ -25,7 +25,8 @@ import {
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useHeldSends } from "../conversation/held-sends";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { AgentAvailabilityNote, AgentName, useAgentText } from "../refs/AgentName";
+import { listedAgentState } from "../refs/agent-registry";
 import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { type AgentReply, agentSendKey } from "./AgentMessageComposer";
@@ -128,7 +129,10 @@ export function AgentRow({
   // The row's attributes name the session as its `AgentName` does: by its current registry title.
   const label = text.sessionText(agent.session_id, agent.title);
   const machine = sessionMachine(agent);
-  const machineAndDir = `${sessionMachineAndHost(agent)} · ${agent.dir}`;
+  const machineAndDir =
+    agent.dir === ""
+      ? sessionMachineAndHost(agent)
+      : `${sessionMachineAndHost(agent)} · ${agent.dir}`;
   // From `md` the row is one line, so the directory keeps the segment that names the session's
   // work and the whole path is the hover its `title` is. Below `md` it has a line of its own
   // under the name and a phone has no hover to ask that `title` with, so it shows the path
@@ -231,7 +235,7 @@ export function AgentRow({
           <Link className={machineLink} data-agent-machine={machine} to={buildMachinePath(machine)}>
             {machine}
           </Link>
-          {` · ${shownDir}`}
+          {shownDir === "" ? null : ` · ${shownDir}`}
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
@@ -254,10 +258,7 @@ export function AgentRow({
             messaging, so the row says which it is rather than looking like any other: its
             name's mark alone is a ring a reader would have to hover. */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentAvailabilityNote lastSeen={agent.last_seen} state={listedAgentState(agent.state)} />
           <span className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}>
             {agent.last_activity === null ? (
               "No Dispatch activity"

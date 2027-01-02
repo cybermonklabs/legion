@@ -104,6 +104,7 @@ import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { SUSPENDED_WAKES } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "../sidebar/Sidebar";
@@ -7234,6 +7235,34 @@ test("a listed session the registry next holds as unresponsive is named so in th
   await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
   expect(screen.queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
+});
+
+test("a session the registry lists as suspended from its owner's record is named so, says a message wakes it, and takes a message", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await screen.findByTestId("agent-footer-machine");
+  await nextRegistryRead(view, [
+    {
+      ...agent,
+      capabilities: [],
+      dir: "",
+      from_record: true,
+      last_seen: 0,
+      state: "suspended",
+      suspended_since: "2026-12-22T08:09:10Z",
+    },
+  ]);
+  const header = screen.getByTestId("agent-view-header");
+  expect((await within(header).findByTestId("agent-suspended")).textContent).toBe("Suspended");
+  expect(within(header).queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
+  expect(connectionStatus()).toEqual([]);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(SUSPENDED_WAKES);
+  expect(screen.queryByTestId("agent-not-listed")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+  await modeSettled("steer");
 });
 
 test("a session the registry holds as unresponsive shows the turns it still streams under the list's word, through a reconnect", async () => {

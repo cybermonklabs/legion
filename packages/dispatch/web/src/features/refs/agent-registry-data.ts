@@ -4,7 +4,13 @@ import { queryOptions } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
-export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
+export type AgentState = "running" | "unresponsive" | "suspended" | "not-running" | "unknown";
+
+export type ListedAgentState = Extract<AgentState, "running" | "unresponsive" | "suspended">;
+
+export function listedAgentState(state: string): ListedAgentState {
+  return state === "unresponsive" || state === "suspended" ? state : "running";
+}
 
 export type AgentRow = Pick<
   AgentStateRow,

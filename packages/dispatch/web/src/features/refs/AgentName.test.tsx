@@ -8,12 +8,19 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
-import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import {
+  liveDotBg,
+  offlineDotBorder,
+  stalledDotBorder,
+  unknownDotBorder,
+} from "../../theme/shell-classes";
+import {
+  AgentAvailabilityNote,
   AgentName,
   AskResolutionLine,
   Avatar,
   askResolutionParts,
+  SUSPENDED_WAKES,
   useAgentText,
 } from "./AgentName";
 import {
@@ -331,6 +338,41 @@ test("a listed session is running, an unlisted one not running, and a failed ref
       expect(unknown.className).toContain("border-dashed");
     }
     expect(agentNode(view.container, LISTED_ID).textContent).toBe("Planner");
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("a suspended session is marked Suspended, not Running, and its note says a message wakes it", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([{ ...listed(LISTED_ID, "Sleeper", 0), state: "suspended" }])
+  );
+  const { view } = renderWith(
+    <>
+      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
+      <AgentAvailabilityNote lastSeen={undefined} state="suspended" />
+      <AgentAvailabilityNote lastSeen={Date.now()} state="running" />
+    </>
+  );
+  try {
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe(
+        "suspended"
+      )
+    );
+    const asleep = mark(view.container, LISTED_ID);
+    expect(asleep.getAttribute("aria-label")).toBe("Suspended");
+    expect(asleep.getAttribute("title")).toBe(
+      "Suspended · a message sent to it is stored and wakes it"
+    );
+    expect(asleep.className).toContain(stalledDotBorder);
+    expect(asleep.className).toContain("border-dashed");
+    expect(screen.queryByRole("img", { name: "Running" })).toBeNull();
+    const note = screen.getByTestId("agent-suspended");
+    expect(note.textContent).toBe("Suspended");
+    expect(note.getAttribute("title")).toBe(SUSPENDED_WAKES);
+    expect(screen.getAllByTestId("agent-suspended")).toHaveLength(1);
   } finally {
     view.unmount();
     agents.mockRestore();

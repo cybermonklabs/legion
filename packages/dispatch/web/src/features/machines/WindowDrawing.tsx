@@ -11,10 +11,11 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { type AgentGroup, agentGroup } from "../agents/agent-groups";
+import { agentGroup } from "../agents/agent-groups";
 import type { NeedsYouBySession } from "../agents/ask-tally";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import type { MachinePane, MachineWindow } from "./machine-model";
+import { SessionActivity } from "./SessionActivity";
 import { parseTmuxLayout, type TmuxLayout, type TmuxLayoutPane } from "./tmux-layout";
 
 const MIN_PANE_WIDTH_PX = 96;
@@ -52,13 +53,6 @@ function windowShape(
   if (panesTooSmall(layout, width)) return { layout, reason: "panes-too-small" };
   return { layout, reason: undefined };
 }
-
-const STATE_LABEL: Record<AgentGroup, string> = {
-  active: "Active",
-  idle: "Idle",
-  "needs-you": "Needs you",
-  quiet: "Quiet",
-};
 
 function useMeasuredWidth(node: HTMLElement | null): number | undefined {
   const [width, setWidth] = useState<number | undefined>(undefined);
@@ -159,9 +153,7 @@ function PaneBody({
   return (
     <>
       <AgentName sessionId={pane.session.session_id} storedTitle={pane.session.title} />
-      <span data-state={group} data-testid="window-pane-state">
-        {STATE_LABEL[group]}
-      </span>
+      <SessionActivity agent={pane.session} group={group} testId="window-pane-state" />
       {pane.zoomed ? <span data-testid="window-pane-zoomed">Zoomed</span> : null}
       {pane.otherSessions.length === 0 ? null : (
         <span

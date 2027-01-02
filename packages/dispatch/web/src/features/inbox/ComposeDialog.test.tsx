@@ -675,6 +675,59 @@ test("an unlisted recipient's warning distinguishes issue comments from broadcas
   }
 });
 
+test("a suspended recipient reads Suspended and that the message wakes it, takes the send, and reads Running once it runs", async () => {
+  const user = userEvent.setup();
+  const suspended = {
+    ...reviewer,
+    capabilities: [],
+    dir: "",
+    from_record: true,
+    last_seen: 0,
+    state: "suspended",
+    suspended_since: "2026-12-22T08:09:10Z",
+  } satisfies Agent;
+  const dialog = renderDialog([planner, suspended, builder]);
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (session, input) => directPost(session, input.body, [attempt(session, "queued")])
+  );
+  const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  try {
+    await pickRecipients(user, ["Reviewer"]);
+    const states = within(screen.getByRole("list", { name: "Each recipient's state" }));
+    const row = states.getByText("Reviewer").closest("li") as HTMLElement;
+    await waitFor(() =>
+      expect(row).toHaveTextContent("Suspended · The message is stored for it and wakes it")
+    );
+    expect(within(row).getByTestId("agent-suspended")).toHaveTextContent("Suspended");
+    expect(row).not.toHaveTextContent("Running");
+
+    await write(user, "Comment", "Wake up, please.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("region", { name: "Where your message went" });
+    expect(createAgentMessage.mock.calls.map(([session]) => session)).toEqual(["reviewer-session"]);
+  } finally {
+    createAgentMessage.mockRestore();
+    getComment.mockRestore();
+    dialog.restore();
+  }
+
+  const again = renderDialog([planner, suspended, builder]);
+  try {
+    await pickRecipients(user, ["Reviewer"]);
+    const states = within(screen.getByRole("list", { name: "Each recipient's state" }));
+    const row = states.getByText("Reviewer").closest("li") as HTMLElement;
+    await waitFor(() => expect(row).toHaveTextContent("The message is stored for it and wakes it"));
+    act(() => {
+      again.queryClient.setQueryData(agentsQuery().queryKey, [planner, reviewer, builder]);
+    });
+    await waitFor(() => expect(row).toHaveTextContent("Running"));
+    expect(row).not.toHaveTextContent("wakes it");
+    expect(within(row).queryByTestId("agent-suspended")).not.toBeInTheDocument();
+  } finally {
+    again.restore();
+  }
+});
+
 test("the draft and issue stay as recipients change, and clearing the issue keeps the draft", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
