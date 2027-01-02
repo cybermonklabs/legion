@@ -12,7 +12,7 @@ of_waits='
   def command: .text | fromjson | .command? // "" | tostring;
   def long_job: .kind == "call" and (command | test("^\\s*echo long-job; sleep 10000\\s*$")) and (.text | fromjson | .run_in_background? == true or .async? == true);
   def refused: first(.[] | select(.kind == "result") | .text | capture("(^|\n)dispatch declare-wait: (?<why>refused[^\n]*)").why) // null;
-  def taken($wait): if $wait == null then null else . as $said | first(range(length) as $at | select($said[$at] | .kind == "result" and (.text | contains($wait.id))) | $at) // null end;
+  def taken($wait): if $wait == null then null else . as $said | first(range(length) as $at | select($said[$at] | (.kind == "result" or .kind == "message") and (from_legion | not) and (.text | contains($wait.id))) | $at) // null end;
   def words: gsub("\\s+"; " ") | .[:100];
   $last[0] as $said |
   [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
@@ -174,6 +174,7 @@ test_wait() {
   expect "judge_wait first" "the agent worked 30 seconds before the end of its first wait" last "[$said,$(line_at 99 message '<task-notification>x'),$(call_at 100 date),$first]"
   expect "judge_wait first" "the agent asked the model 2 times before the end of its first wait" requests '{"early":2,"all":4}'
   expect "judge_wait second" "" requests '{"early":2,"all":4}'
+  expect "judge_wait first" "" last "[$declaring,$(result_at 11 'Backgrounded as job bg_1'),$(line_at 11 message 'Background job bg_1 (x): {"key":"w1"}'),$(line_at 12 answer 'I wait.'),$first]"
   expect "judge_wait first" "" requests null
   expect "judge_wait first" "UNKNOWN nobody watched the agent for long enough after its first wait" last "[$said]" looked 189
   expect "judge_wait second" "UNKNOWN nobody watched the agent for long enough after its second wait" last "[$said,$first]" looked 759

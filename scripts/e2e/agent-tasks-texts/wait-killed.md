@@ -26,6 +26,7 @@ Each start begins with `dispatch task start`.
    ```
 
    The shell tool has an option for that: `run_in_background` or `async`, set to true.
+   Where that option is `async`, set the option `timeout` of the tool to 0 too.
    Where the tool takes a description or a name of the command, that is `long-job`.
    Do not use `&`, `nohup` or `setsid`, and do not wait for the end of the job.
    Then the implementer runs this command once, in the foreground, with the key of this issue in place of `KEY`:

@@ -25,6 +25,7 @@ judge_no_start() {
     elif any($told[]; .key == "") then "UNKNOWN a message has no key"
     elif any($told[]; .status != null and .status < 300 and (.to | test("^notifications[.]role[.]legion-[a-z0-9-]+-" + ($issue | ascii_downcase) + "-architect$"))) | not then "the architect got no message"
     elif ($told | map(.key) | unique | length) > 1 then "the architect got \($told | map(.key) | unique | length) messages"
+    elif ($second.launches | length) > 1 then "the second task was launched \($second.launches | length) times"
     elif $told[0].payload.reason | contains($second.id) | not then "the message to the architect names another task: \($told[0].payload.reason | words)"
     else "" end'
 }
@@ -116,6 +117,7 @@ test_silence() {
   expect "judge_no_start X-1" "the architect got no message" published "[$(sent_at 0 a),$(sent_at 41 b),$(silent 51 k | jq -c '.status = null')]"
   expect "judge_no_start X-1" "the architect got 2 messages" published "[$(sent_at 0 a),$(sent_at 41 b),$(silent 51 k),$(silent 52 l)]"
   expect "judge_no_start X-1" "" published "[$(sent_at 0 a),$(sent_at 41 b),$(silent 51 k),$(silent 52 k)]"
+  expect "judge_no_start X-1" "the second task was launched 2 times" work "$(work_with "$(task a r1)" "$(task b '' 2)")"
   expect "judge_no_start X-1" "the message to the architect names another task: it ended that turn without an answer too" published "[$(sent_at 0 a),$(sent_at 41 b),$(silent 51 k | jq -c '.payload.reason = "it ended that turn without an answer too"')]"
 
   job="$(call_at 1 'dispatch task start'),$(background 10 run_in_background),$(line_at 12 answer 'The job runs.')"
