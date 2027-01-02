@@ -526,6 +526,21 @@
       "effect": "adds"
     },
     {
+      "name": "step_starts_ended_at",
+      "sha256": "93d5a02c307adc471ab0dac4a3cc401870416dd5fb4712d1b578083b06f971dd",
+      "effect": "adds"
+    },
+    {
+      "name": "resumed_goal_spec",
+      "sha256": "d4cb8b0d110880921c448187bf9ba61fab25dc9912bc83f0d73e6cb5583aae74",
+      "effect": "adds"
+    },
+    {
+      "name": "outbox_first_attempt",
+      "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
+      "effect": "adds"
+    },
+    {
       "name": "actor_owner_create_request",
       "sha256": "c5ad395549e31d7afc6cbff4a643502a65bd284523a71f3332913b0565c192d8",
       "effect": "adds"
@@ -2000,10 +2015,7 @@
       "difference": "deleted",
       "match": {
         "kind": "notice",
-        "notice": [
-          "pr-merged",
-          "checks-red"
-        ]
+        "notice": ["pr-merged", "checks-red"]
       },
       "after": "old#>>'{payload,kind}' = 'pr-merged' or old#>>'{payload,phase}' is distinct from 'accepting'",
       "migration": "boot: SettleRetiredControllerNotice",

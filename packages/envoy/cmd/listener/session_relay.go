@@ -657,6 +657,7 @@ type relayRun struct {
 	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
 	attemptedAt       atomic.Uint64
+	startedAt         uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -1911,7 +1912,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		kept = kept && m.clk().Now().Sub(asked) <= sideAnswerHolds
 		var publish func()
 		if err == nil && kept {
-			run.restarted(run.listedAt, start, filter)
+			m.restarted(run, run.listedAt, start, filter)
 			known := true
 			if called {
 				reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
@@ -2052,12 +2053,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	var refused bool
 	if err == nil && settleLost == nil && !holds {
 		if side == sessionpath.NotKnown {
-			run.goesOn(at, start, filter)
+			m.goesOn(run, at, start, filter)
 			if mayWait {
 				run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
 			}
 		} else {
-			run.restarted(at, start, filter)
+			m.restarted(run, at, start, filter)
 		}
 		reading, cancelRead := clock.WithShownTimeout(m.clk(), locked, storeRequestWaitOr(relayFactReadMost))
 		start, err = m.cfg.client.OnItsStream(reading, start)
@@ -2225,14 +2226,15 @@ func relayRestartCallBudget() time.Duration {
 
 const relayFactReadMost = time.Second
 
-func (r *relayRun) restarted(at uint64, start bus.SessionConsumerStart, filter []string) {
-	r.requestLeft, r.unfollowed, r.gained = time.Time{}, false, false
-	r.goesOn(at, start, filter)
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) {
+	run.requestLeft, run.unfollowed, run.gained = time.Time{}, false, false
+	m.goesOn(run, at, start, filter)
 }
 
-func (r *relayRun) goesOn(at uint64, start bus.SessionConsumerStart, filter []string) {
-	r.restartedAt.Store(at)
-	r.consumerName, r.consumerCreated, r.filter = start.Name, start.CreatedAt, filter
+func (m *sessionRelays) goesOn(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) {
+	run.restartedAt.Store(at)
+	run.startedAt = m.delivery.mark()
+	run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 }
 
 func (m *sessionRelays) stopLost(run *relayRun) {

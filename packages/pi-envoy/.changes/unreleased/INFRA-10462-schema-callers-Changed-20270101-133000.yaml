@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch limits`, and the check of a file's size before its upload, read the server's limits at `GET /api/v2/schema`. What the command prints is the same. Against a server older than that address, `dispatch limits` is refused, and an upload goes on without the check, so the server itself refuses a file that is too large.
+time: 2027-01-01T13:30:00Z
+custom:
+  Issue: INFRA-10462
