@@ -4,6 +4,7 @@ import {
   type Receipt,
   type Selection,
   sessionsBeingAddedSource,
+  spanMembershipSource,
 } from "../../../../shared/contract";
 import type { Timeline } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
@@ -40,6 +41,15 @@ const approximate: Receipt["coverage"][number] = {
   through: null,
   state: "partial",
   detail: "On fixture-host, 1 session uses times clipped to the cut: fixture-session.",
+};
+// The writer's line for experiment members that only the span view names: always partial.
+const spanMembers: Receipt["coverage"][number] = {
+  source: spanMembershipSource,
+  host: "linux-experiments",
+  through: null,
+  state: "partial",
+  detail:
+    "Span membership has no completeness source: spans that reach the span view after this generation's observation are left out.",
 };
 const unknown: Receipt["coverage"][number] = {
   source: "sessions unknown at the cut",
@@ -102,6 +112,12 @@ test.each([
     coverage: [complete, unknown],
     marker: true,
     sessionCoverage: true,
+  },
+  {
+    name: "with a partial span membership line",
+    coverage: [complete, spanMembers],
+    marker: true,
+    sessionCoverage: false,
   },
   {
     name: "with every source complete",

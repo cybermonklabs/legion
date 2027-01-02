@@ -37,6 +37,15 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   The modern host, configured trial folder and experiment workspace sources apply the path and window rules to the newest surviving row of a committed batch.
   Each source takes only its own hosts' keys and applies the same rule to a named read and a whole-window read.
+  Then the span view (`ACTIVITY_SPAN_VIEW`) adds each experiment pod session that carries an `experiment:` tag whose value matches the launcher's ID rule and that the transcript read did not name, as a member of the modern host with the evidence `experiment_tag`, no title and no role.
+  Such a member has no transcript span, activity or intervals, so the writer gives it an observed span from its first call's start to its last call's end; every experiment count reads members through their observed spans.
+  A session the transcript read names, as a member or as a note, keeps the transcript's answer; the writer also never adds a span row beside a transcript row it keeps.
+  The span read is bounded by `start_time` to the window, in parts of at most six hours, and leaves out spans that reached the view at or after the observation.
+  A read of what changed reads spans that started since half an hour before the previous observation, and the writer widens the span rows it kept.
+  A span that arrives later, after a call longer than that or in an ingestion backlog, is found by the sweep: the first read of what changed after each whole hour also reads, for the rest of the window, the spans that arrived in the past hour of arrivals, which ends ten minutes before that whole hour. Each sweep query covers at most one hour of arrivals; after an outage the sweep reads one query for each hour it missed.
+  The previous observation is the span frontier only when the previous generation's span read succeeded, as its span coverage line shows. After a refresh whose span read found no view, no read saw the spans that arrived since the last read that did, so the next read of what changed reads the spans of the whole window, in the same parts and with no sweep, and still keeps the span members earlier refreshes found.
+  A member that only spans name is never held as missing: it leaves when no span read names it.
+  The span count is always partial, since no source says through when the spans are complete. If the view is missing (ClickHouse 60 or 81, as after a store restore, which does not hold it), the read adds no member and the coverage says what the refresh kept: a read of what changed keeps the span members earlier refreshes found and leaves out new ones, and a whole read leaves out every span member. Any other failure fails the refresh.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.

@@ -856,6 +856,78 @@
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"id\":\"compaction-[\\\"fixture-a\\\",\\\"same-id\\\",6,\\\"2030-03-17 17:48:00.010\\\"]\",\"at\":1900000080010,\"kind\":\"compaction\",\"label\":\"Context compacted\",\"href\":null,\"host\":\"fixture-a\",\"sessionId\":\"same-id\"}\n"
   },
   {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150001"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
+    "fingerprint": "2a611a4b3819dc397de0e49492d186c9a92b6e669d4e3d46a8491c908ff52ebc",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"fixture-run\",\"experimentId\":\"fixture-experiment\",\"startedAt\":1900000079000,\"endedAt\":1900000079500}\n"
+  },
+  {
     "fingerprint": "2c4a16cb9dec5530a4f4323a2a73c5db64b6e50e6f1922d574566ee11171432e",
     "params": [
       [
