@@ -1,5 +1,6 @@
 import {
   DELIVERY_CAPABILITIES,
+  deliveryCauseText,
   MAX_BROADCAST_RECIPIENTS,
 } from "@legion/contracts/dispatch-api-constants";
 
@@ -159,7 +160,7 @@ export function excludedParts(
   const parts: AgentPart[] = ["Excluded: "];
   excluded.forEach(({ reason, sessionId, storedTitle }, index) => {
     if (index > 0) parts.push(", ");
-    parts.push({ sessionId, storedTitle }, ` (${reason})`);
+    parts.push({ sessionId, storedTitle }, ` (${deliveryCauseText(reason)})`);
   });
   return parts;
 }

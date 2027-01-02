@@ -1,5 +1,4 @@
 /** @stack real delivery through the fake Envoy and the listener's own refusals */
-import { NO_LIVE_SESSION } from "@legion/contracts";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { KEYSTROKE_DEBOUNCE_MS } from "../web/src/features/search/useTieredSearch";
@@ -668,7 +667,7 @@ test("a mention reaches a session the listener's list has dropped while its reco
     await expect.poll(() => getSentMessages()).toMatchObject([{ target_session: "planner" }]);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText("sent");
-    await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
+    await expect(deliveries).not.toContainText("no live agent");
   } finally {
     await alice.close();
   }
@@ -693,7 +692,7 @@ test("a mention of a session the listener holds no record of is still refused as
       delivery: "btw",
     });
     await expect(page.getByRole("list", { name: "Mention deliveries" })).toContainText(
-      "no live session planner"
+      "no live agent planner"
     );
     expect(await getSentMessages()).toEqual([]);
   } finally {
@@ -739,7 +738,7 @@ test("a mention of a session the listener could not read stays pending, not refu
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText("pending");
     await expect(deliveries).not.toContainText("failed");
-    await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
+    await expect(deliveries).not.toContainText("no live agent");
     expect(await getSentMessages()).toEqual([]);
 
     await setSessionRecord("planner", "present");

@@ -886,7 +886,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(new RegExp(`Failed: ${NO_LIVE_SESSION} s1`));
+    await screen.findByText(/Failed: no live agent s1/);
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -4238,7 +4238,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await screen.findByText(/no live agent worker/);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
@@ -4264,7 +4264,7 @@ test("a comment-delivery retry stays offered when the target is known by its rec
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await screen.findByText(/no live agent worker/);
     await waitFor(() =>
       expect(
         queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
@@ -4342,7 +4342,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} reviewer`));
+    await screen.findByText(/no live agent reviewer/);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(/role:reviewer no longer supports Send\./)).toBeTruthy();
   } finally {

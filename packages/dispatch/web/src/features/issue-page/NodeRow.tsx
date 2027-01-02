@@ -29,6 +29,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { DECISION_STATE_WORDS } from "../decision-card/decision-card-words";
 import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -565,6 +566,8 @@ export function RowMargin({
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const agentText = useAgentText(node, context);
+  const keeper =
+    node.state === "kept" && node.keptBy !== undefined ? agentText.author(node.keptBy) : undefined;
   if (node.child !== undefined) {
     return (
       <RowLabel place={ROW_LABEL_PLACE}>
@@ -595,11 +598,8 @@ export function RowMargin({
               glyph: stateGlyph,
               tone: context ? undefined : stateTone(node),
               value: node.state,
-              word: nodeStateWord(node.state),
-              by:
-                node.state === "kept" && node.keptBy !== undefined
-                  ? agentText.author(node.keptBy)
-                  : undefined,
+              word: keeper === undefined ? nodeStateWord(node.state) : DECISION_STATE_WORDS.kept_by,
+              by: keeper,
             }
       }
     />

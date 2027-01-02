@@ -2,7 +2,7 @@
  *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Comment, Message, MessageRead } from "@legion/contracts";
+import { type Comment, deliveryCauseText, type Message, type MessageRead } from "@legion/contracts";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
@@ -190,7 +190,7 @@ async function deliveredCopies(id: string): Promise<BroadcastCreated["recipients
 
 function outcomeWordsIn(read: BroadcastCreated, sessionId: string): string {
   const left = (read.excluded ?? []).find((item) => item.session_id === sessionId);
-  if (left !== undefined) return `Left out: ${left.reason}`;
+  if (left !== undefined) return `Left out: ${deliveryCauseText(left.reason)}`;
   const copy = (read.recipients ?? []).find((recipient) => recipient.session_id === sessionId);
   return attemptWords(copy?.message.deliveries?.at(-1));
 }
@@ -203,7 +203,7 @@ function attemptWords(attempt: { state: string; error: string | null } | undefin
     case "queued":
       return "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours";
     case "failed":
-      return `Failed: ${attempt.error ?? "no reason was recorded"}`;
+      return `Failed: ${deliveryCauseText(attempt.error ?? "no reason was recorded")}`;
     default:
       return "Sent";
   }
@@ -868,7 +868,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const created = (await (await answer).json()) as BroadcastCreated;
     await expect(dialog).toBeVisible();
-    expect(outcomeWordsIn(created, unknown.session_id)).toBe("Left out: no live session");
+    expect(outcomeWordsIn(created, unknown.session_id)).toBe("Left out: no live agent");
     for (const each of [running, stalled, unknown]) {
       await expect(outcomeOf(page, each.session_id)).toContainText(
         outcomeWordsIn(created, each.session_id)
@@ -884,7 +884,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
       "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
     );
-    await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live session");
+    await expect(outcomeOf(page, unknown.session_id)).toContainText("Left out: no live agent");
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
@@ -968,7 +968,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     });
     await dialog.getByRole("button", { name: "Send" }).click();
     const failedOutcome = outcomeOf(page, unknown.session_id);
-    await expect(failedOutcome).toContainText(`Failed: ${failure}`);
+    await expect(failedOutcome).toContainText(`Failed: no live agent ${unknown.session_id}`);
     const failedLabel = (await failedOutcome.textContent()) ?? "";
     expect(failedLabel, "the failed send's outcome").toContain(unknown.session_id);
     expect(failedLabel, "the failed send's outcome").not.toContain("Stored");
@@ -1011,7 +1011,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       )
       .toMatchObject({ error: failure, state: "failed" });
     const failedMention = outcomeOf(page, unknown.session_id);
-    await expect(failedMention).toContainText(`Failed: ${failure}`);
+    await expect(failedMention).toContainText(`Failed: no live agent ${unknown.session_id}`);
     await expect(failedMention).not.toContainText(/left out/i);
     await dialog.getByRole("button", { name: "Done" }).click();
     await page.mouse.move(0, 0);

@@ -570,6 +570,6 @@ test("a name is not called absent when its deleted documents kept changing on a 
   };
   const { code, stdout } = await readDocument("absent.md");
   expect(code).not.toBe(0);
-  expect(stdout).toContain("documents changed during each of 3 readings");
+  expect(stdout).toContain("artifacts changed during each of 3 readings");
   expect(stdout).not.toContain("not found");
 });

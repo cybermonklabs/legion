@@ -1,4 +1,5 @@
 import type { Actor } from "@legion/contracts";
+import { DECISION_STATE_WORDS } from "../../decision-card/decision-card-words";
 import { type NodeState, nodeStateWord } from "../page-words";
 import type { DecisionsEntry, NamedEntry } from "./decisions-parts";
 
@@ -18,10 +19,13 @@ export function entryStanding(
         ? entry.standing
         : undefined;
   if (token === undefined) return undefined;
-  const word = nodeStateWord(token);
   const keeper =
     token === "kept" && entry.kind === "decision" && entry.keptBy !== undefined
       ? nameOf(entry.keptBy)
       : undefined;
-  return { token, words: keeper === undefined ? word : `${word} ${keeper}` };
+  return {
+    token,
+    words:
+      keeper === undefined ? nodeStateWord(token) : `${DECISION_STATE_WORDS.kept_by} ${keeper}`,
+  };
 }

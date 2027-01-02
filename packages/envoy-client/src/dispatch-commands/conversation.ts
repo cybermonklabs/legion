@@ -5,6 +5,7 @@ import {
   type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  deliveryCauseText,
   type Message,
   type MessageDelivery,
   type MessageDeliveryMode,
@@ -907,7 +908,7 @@ async function issueMessageResult(
 function arrivalText(attempt: MessageDelivery | undefined): string {
   if (attempt === undefined) return "Dispatch recorded no delivery attempt for it";
   if (attempt.state === "failed") {
-    return `its delivery failed: ${attempt.error ?? "the listener gave no reason"}`;
+    return `its delivery failed: ${deliveryCauseText(attempt.error ?? "the listener gave no reason")}`;
   }
   if (attempt.state === "pending") return "its delivery is still on its way";
   if (attempt.state === "queued") {

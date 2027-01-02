@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
   failedSendText,
+  ROLE_SEND_UNREAD_CAUSE,
   sendNeverTried,
 } from "./dispatch-api-constants";
 
@@ -23,13 +24,13 @@ for (const { name, reason, attempt, words, never = false } of [
     name: `a send tried for ${span} says how long, in its largest whole unit`,
     reason: "no live session s1",
     attempt: { first_tried_at, stopped_at: stopped },
-    words: `no live session s1. First tried at <${first_tried_at}>. Dispatch gave up after ${span}, at <${stopped}>.`,
+    words: `no live agent s1. First tried at <${first_tried_at}>. Dispatch gave up after ${span}, at <${stopped}>.`,
   })),
   {
     name: "a send that ended less than a minute after its first try says one time",
     reason: "no live session s1",
     attempt: { first_tried_at, stopped_at: "2026-12-27T10:03:40Z" },
-    words: `no live session s1. Dispatch tried at <${first_tried_at}> and gave up within a minute.`,
+    words: `no live agent s1. Dispatch tried at <${first_tried_at}> and gave up within a minute.`,
   },
   {
     name: "a send that was never tried says so",
@@ -37,6 +38,12 @@ for (const { name, reason, attempt, words, never = false } of [
     attempt: { stopped_at },
     words: `not sent. Dispatch never tried to send it, and gave up at <${stopped_at}>.`,
     never: true,
+  },
+  {
+    name: "a stored cause that says session reads as the agent",
+    reason: ROLE_SEND_UNREAD_CAUSE,
+    attempt: { first_tried_at, stopped_at: "2026-12-27T10:03:40Z" },
+    words: `Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered. Dispatch tried at <${first_tried_at}> and gave up within a minute.`,
   },
   {
     name: "a reason that ends its own sentence gets no second full stop",

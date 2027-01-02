@@ -1615,7 +1615,7 @@ describe("executeDispatchTool", () => {
     expect(await said({ state: "sent" })).toBe("it reached that agent as aside");
     expect(await said({ state: "pending" })).toBe("its delivery is still on its way");
     expect(await said({ state: "failed", error: "no live session" })).toBe(
-      "its delivery failed: no live session"
+      "its delivery failed: no live agent"
     );
   });
 
@@ -20184,7 +20184,7 @@ describe("executeDispatchTool", () => {
         "Comment:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s1 failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
         "Attempt 2 to session:s1: sent",
         "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
         "Attempt 1 to session:s3 failed: side turn failed",
@@ -20199,7 +20199,7 @@ describe("executeDispatchTool", () => {
         "Message:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s1 failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
         "Attempt 2 to session:s1: queued",
         "Reply chain:",
         "- none",
@@ -20208,7 +20208,7 @@ describe("executeDispatchTool", () => {
         "Message:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 1 to role:reviewer failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
         "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
         "Reply chain:",
         "- none",

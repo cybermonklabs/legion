@@ -20,6 +20,7 @@ import { abortOnReaderAct } from "../../../components/reader-acts";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
+import { DECISION_STATE_WORDS } from "../../decision-card/decision-card-words";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -888,7 +889,7 @@ test("a decision reads how it stands in the three states the page names", async 
     colour: "decision",
     shape: GLYPH_NAMES[GLYPH_TOKENS.states.decision.kept],
     token: "kept",
-    word: `${NODE_STATE_WORDS.decision.kept} alice`,
+    word: `${DECISION_STATE_WORDS.kept_by} alice`,
   });
   expect(
     rowOf(view, D("kept")).querySelector("[data-node-state-by][data-author-text]")?.textContent
@@ -968,7 +969,7 @@ test("a kept decision moves to the reader's own decisions and the focus to the n
     expect(rowsOfPart(view, "yours")).toEqual([D("second"), D("kept"), "a-answered", "a-declined"]);
     expect(
       words(rowOf(view, D("second")).querySelector("[data-node-margin] [data-node-state]"))
-    ).toBe(`${NODE_STATE_WORDS.decision.kept} alice`);
+    ).toBe(`${DECISION_STATE_WORDS.kept_by} alice`);
     expect(rowOf(view, D("second")).querySelectorAll("button[data-row-action]").length).toBe(0);
     await waitFor(() => expect(focusedRow(view)).toBe(D("first")));
   } finally {
@@ -1010,7 +1011,7 @@ test("a decision that leaves the review list by no act of the reader keeps the f
   expect(rowsOfPart(kept, "yours")).toContain(D("second"));
   expect(
     words(rowOf(kept, D("second")).querySelector("[data-node-margin] [data-node-state]"))
-  ).toBe(`${NODE_STATE_WORDS.decision.kept} bob`);
+  ).toBe(`${DECISION_STATE_WORDS.kept_by} bob`);
   expect(focusedRow(kept)).toBe(D("second"));
   kept.unmount();
 

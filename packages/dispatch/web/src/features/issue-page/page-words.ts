@@ -77,7 +77,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   },
   decision: {
     change_requested: "Change requested",
-    kept: "Agreed by",
+    kept: "Agreed",
     replaced: "Replaced",
     waiting_review: "Waiting for review",
   },

@@ -1305,7 +1305,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     });
     await waitFor(() =>
       expect(outcomeOf("planner-session")).toEndWith(
-        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+        `Failed: no live agent planner-session. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
       )
     );
     expect(outcomeOf("planner-session")).not.toContain("Left out");
