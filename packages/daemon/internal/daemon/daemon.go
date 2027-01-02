@@ -593,6 +593,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
+				var open []chan struct{}
+				openStepEndReads.Range(func(read, _ any) bool {
+					open = append(open, read.(chan struct{}))
+					return true
+				})
+				for _, read := range open {
+					select {
+					case <-read:
+					case <-ctx.Done():
+						return intake.Result{}, ctx.Err()
+					}
+				}
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})

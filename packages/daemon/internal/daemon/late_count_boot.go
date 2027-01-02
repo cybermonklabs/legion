@@ -21,6 +21,8 @@ import (
 
 const legacyStepEndReaders = 8
 
+var openStepEndReads sync.Map
+
 func (w *workflowRuntime) recoverLateCounts(ctx context.Context, budget time.Duration) error {
 	if w.engine == nil {
 		return nil
@@ -225,7 +227,11 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 	attempt, cancel = context.WithTimeout(reading, keepFinalBound)
 	var ends []report.StepRecord
 	if err = attempt.Err(); err == nil {
+		open := make(chan struct{})
+		openStepEndReads.Store(open, struct{}{})
 		ends, err = reader.IssueStepEnds(attempt, issue.key)
+		openStepEndReads.Delete(open)
+		close(open)
 		if err == nil {
 			err = attempt.Err()
 		}
