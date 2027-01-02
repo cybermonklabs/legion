@@ -64,6 +64,7 @@ async function readSetting(
   project?: string
 ): Promise<unknown> {
   const answer = await read(route(setting.read, project), setting);
+  if (setting.shape === "object") return asObject(answer)?.[setting.field] ?? null;
   if (setting.list !== "projects") return answer;
   const row = asObject(
     (answer as readonly unknown[]).find((candidate) => {
@@ -73,6 +74,13 @@ async function readSetting(
   );
   if (row === null) throw new Error(`Project ${project} was not found.`);
   return row[setting.field] ?? null;
+}
+
+function writtenPart(answer: unknown, field: string, unset: boolean): unknown {
+  const { [field]: part, write_recipients } = asObject(answer) ?? {};
+  const recipients = write_recipients === undefined ? {} : { write_recipients };
+  if (!unset) return { ...asObject(part), ...recipients };
+  return write_recipients === undefined ? null : { value: null, ...recipients };
 }
 
 export async function configCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -127,15 +135,13 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     const [write = "PUT"] = methods;
     const method = action === "unset" && methods.includes("DELETE") ? "DELETE" : write;
     const unsets = action === "unset" || (setting.shape === "boolean" && value === "false");
-    let body: Record<string, unknown> = { actor: context.actor };
+    const body: Record<string, unknown> = { actor: context.actor };
     let repo: string | undefined;
     if (setting.shape === "source") {
       repo = sourceParts.join("/");
       if (action !== "unset") body[setting.field] = value;
     } else if (setting.shape === "object") {
-      if (action !== "unset") {
-        body = { ...JSON.parse(value as string), actor: context.actor };
-      }
+      body[setting.field] = action === "unset" ? null : JSON.parse(value as string);
     } else if (setting.shape === "boolean") {
       body[setting.field] = !unsets;
     } else if (action === "unset") {
@@ -147,7 +153,10 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     }
     const answer = await context.client.sendRoute(method, path, JSON.stringify(body));
     const noContent = method === "DELETE" && setting.noContentOnDelete === true;
-    const payload = "payload" in answer ? answer.payload : null;
+    const answered = "payload" in answer ? answer.payload : null;
+    const unsetPart = setting.shape === "object" && action === "unset";
+    const payload =
+      setting.shape === "object" ? writtenPart(answered, setting.field, unsetPart) : answered;
     const object = asObject(payload);
     const { value: payloadValue } = object ?? {};
     const negotiatedEmpty =
@@ -165,8 +174,9 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         `Dispatch returned an unexpected response (${answer.status}); the write may have taken effect. Read the setting before retrying.`
       );
     }
-    let result: unknown = noContent ? null : payload;
-    if (!noContent && object !== null && Object.hasOwn(object, "write_recipients")) {
+    const removed = noContent || unsetPart;
+    let result: unknown = removed ? null : payload;
+    if (!removed && object !== null && Object.hasOwn(object, "write_recipients")) {
       const { write_recipients: _recipients, ...value } = object;
       result = value;
     }
