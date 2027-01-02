@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The reads of an issue's role holders, runs and collaborators, and the event of a change of the
+  holders, name as role holders only the agents that the reader sees. The comment about a delivery
+  that reached no holder of its role says why in Dispatch's own words, or that the server's log has
+  the details, and names no agent. The answer to a write counts as reached only agents whose person
+  may see the project. A limited member gets the history of an agent of their own, as they get its
+  live view.
+time: 2027-01-01T21:35:00Z
+custom:
+  Issue: role-holders-by-sight

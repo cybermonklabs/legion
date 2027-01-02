@@ -88,6 +88,7 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//dispatch:__subpackages__",
         "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",

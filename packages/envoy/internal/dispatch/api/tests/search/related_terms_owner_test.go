@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,9 +54,8 @@ const (
 // step declares the rule that it weighs the words under, and no other route does.
 func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range apptest.Table(false) {
 		if slices.Contains(route.OwnerRules, store.OwnerWeighsRelatedTerms) {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -88,8 +88,8 @@ func termsOwnerSettle(t *testing.T, rig *testserver.PrivateProjectRig, listed bo
 	}
 }
 
-func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, project string) (searchkit.RelatedTermsForTest, error) {
-	var picked searchkit.RelatedTermsForTest
+func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, project string) (searchkit.RelatedTerms, error) {
+	var picked searchkit.RelatedTerms
 	ctx = store.WithViewer(ctx, store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open})
 	err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
 		var role string
@@ -101,7 +101,7 @@ func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig
 		}
 		var err error
 		picked, err = api.ServerPickRelatedTermsForTest(rig.Served, ctx, tx, project, termsOwnerText, termsOwnerTitle,
-			searchkit.RelatedExclusionForTest{}, viewer, searchkit.PriceUnheldTermsForTest)
+			searchkit.RelatedExclusion{}, viewer, searchkit.PriceUnheldTerms)
 		return err
 	})
 	return picked, err
@@ -156,7 +156,7 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 		got := map[string]string{}
 		for login, viewer := range readers {
 			owned, err := api.ServerPickRelatedTermsForTest(rig.Served, ctx, rig.Database.Pool, home, termsOwnerText, termsOwnerTitle,
-				searchkit.RelatedExclusionForTest{}, viewer, searchkit.PriceUnheldTermsForTest)
+				searchkit.RelatedExclusion{}, viewer, searchkit.PriceUnheldTerms)
 			if err != nil {
 				t.Fatalf("%s: pick the terms as the owner for %s: %v", when, login, err)
 			}

@@ -51,7 +51,17 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/artifacts/" + w.notes},
 			{Target: "/api/v2/artifacts/" + w.spec + "?include=text,blocks"},
 			{Target: "/api/v2/artifacts/" + w.handbook + "?include=blocks"},
+			{Target: "/api/v2/artifacts/" + w.notes + "?version=2&include=text"},
+			{Target: "/api/v2/artifacts/" + w.notes + "?version=2&include=blocks,task_identities"},
+			{Target: "/api/v2/artifacts/" + w.notes + "?version=3", Missing: true},
 			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
+		}
+	}},
+	{Route: "GET /api/v2/artifacts/{id}/versions", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/artifacts/" + w.notes + "/versions"},
+			{Target: "/api/v2/artifacts/" + w.spec + "/versions?sort=-number"},
+			{Target: "/api/v2/artifacts/" + w.Removed + "/versions", Removed: true},
 		}
 	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
