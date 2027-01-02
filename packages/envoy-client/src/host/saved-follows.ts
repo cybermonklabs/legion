@@ -213,11 +213,43 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
     }
     if (record?.kind !== "relay-position") continue;
-    const { consumer, sequence, follows, ended, drain } = record.payload;
+    const {
+      consumer,
+      sequence,
+      follows,
+      ended,
+      gap_floor,
+      gap_pending,
+      waiting_gap,
+      gap_notice_id,
+      drain,
+    } = record.payload;
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
     if (follows === undefined) {
-      position = { ...position, follows: position?.follows ?? {}, resume };
+      const sameStream = resume?.stream_id === position?.resume?.stream_id;
+      if (sameStream) {
+        position = {
+          ...position,
+          follows: position?.follows ?? {},
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      } else {
+        position = {
+          follows: position?.follows ?? {},
+          ended: position?.ended,
+          drain: position?.drain,
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      }
       continue;
     }
     const times = { ...follows };
@@ -231,6 +263,10 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     position = {
       resume,
       follows: times,
+      ...(gap_floor === undefined ? {} : { gap_floor }),
+      ...(gap_pending === undefined ? {} : { gap_pending }),
+      ...(waiting_gap === undefined ? {} : { waiting_gap }),
+      ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
       ended: ended && { ...ended },
       drain: drain && { ...drain, owed: [...drain.owed] },
     };

@@ -125,6 +125,7 @@ With a change base, the Job stages that commit's migration files for the selecte
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and supplies the `postgres_bun` login on the same server.
+Tests that name `postgres_dispatch` or `postgres_dispatch_large` run on that server too.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
 It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.

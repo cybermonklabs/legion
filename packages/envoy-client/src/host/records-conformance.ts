@@ -173,7 +173,6 @@ async function startMailHost(
     opening: new AbortController().signal,
     recordOf: async () => undefined,
     startsFirst: false,
-    record: "kept",
   });
   return {
     ...mail,

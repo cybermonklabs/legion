@@ -27,6 +27,7 @@ import {
   leavesOutWords,
   leftOutWords,
   movedWords,
+  RECORD_LOST,
   refusedWords,
   replacedWords,
   sessionWords,
@@ -46,6 +47,13 @@ const listGapNotice = (gapId: string, at?: ListAt): string =>
   ["list-gap", gapId, at?.listSeq, at?.write].join(":");
 
 const oldPathNotice = (session: string): string => `old-path:${session}`;
+
+export const lossNotice = (at: number): string => `record-lost:${at}`;
+
+export const recordLost = (recordLostAt: number) => ({
+  recordLostAt,
+  notices: [{ id: lossNotice(recordLostAt), text: RECORD_LOST }],
+});
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 

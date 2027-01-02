@@ -92,6 +92,29 @@ describe("a person's end of a subscription on native", () => {
     expect(next.steps).toEqual(["list", REPORT]);
   });
 
+  test("is finished by another open process where the one that saved it is killed at once", async () => {
+    const world = new World(REMOVED.seed);
+    const killed = await opened(world, new RemovalAgent(...topics, team));
+    const agent = new RemovalAgent(...topics, team);
+    const other = await world.openBeside({ removals: agent.removals });
+    world.holdWrite = (batch) => {
+      if (batch.some(({ kind }) => kind === "removal"))
+        world.kill = { at: world.writes + 1, when: "after" };
+      return undefined;
+    };
+    await killed.handle(removalMessage());
+    world.holdWrite = () => undefined;
+    expect([killed.isAlive, other.isAlive, agent.asks]).toEqual([false, true, []]);
+
+    expect(await other.handle(removalMessage())).toBe("handled");
+    expect(agent.asks).toEqual(UNFOLLOWS);
+    const answered = agent.handed.map(({ id }) => id);
+    await other.mail.host.save(news({ answered, list: list(team) }));
+    await world.pass(2 * MINUTE);
+    expect(agent.steps).toContain(REPORT);
+    expect(await stateOf(world)).toBe("reported");
+  });
+
   test("that came while the session was away is carried out at its start, and a gap asks for more", async () => {
     const world = new World(REMOVED.seed);
     const agent = new RemovalAgent(...topics, team);
