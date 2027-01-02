@@ -56,3 +56,5 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - base-states: 20270102T045805Z-454c76d70479-0032
 - last-size2: 20270102T050145Z-2aaf30800f1b-5283
 - base-cycle: 20270102T050534Z-454c76d70479-79a0
+- 05:08Z: last-daemon (older head 453d5c19b6): Executed 159 out of 159 tests: 157 tests pass and 2 fail locally. Both failures are the block delete, repaired at 2aaf30800f.
+- 05:10Z: last-size2 (corrected recipe): the version-16 build's steps pass, then today's Dispatch refuses that build's database ("migrations refused": baseline #20938 needs release legion-envoy-v91.0.0 in between). So plan-task-size.sh cannot pass on main, with or without this change. last-size3 runs the same proof with the version-18 build as LEGION_E2E_SIZE_V16_BINARY (bin/size18.sh) to run the moved calls.
