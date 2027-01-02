@@ -18,39 +18,39 @@ var (
 )
 
 var (
-	ProjectAccessInput = both("PROJECT_ACCESS_INPUT", http.StatusBadRequest, "An access write names neither an owner nor a visibility, a visibility other than public or private, or a person by no email.")
+	ProjectAccessInput = v2Only("PROJECT_ACCESS_INPUT", http.StatusBadRequest, "An access write names neither an owner nor a visibility, a visibility other than public or private, or a person by no email.")
 
-	ProjectOwnerRequired = both("PROJECT_OWNER_REQUIRED", http.StatusForbidden, "Only the project's owner, as a full member, or an administrator of this Dispatch changes who may see the project.")
+	ProjectOwnerRequired = v2Only("PROJECT_OWNER_REQUIRED", http.StatusForbidden, "Only the project's owner, as a full member, or an administrator of this Dispatch changes who may see the project.")
 
-	OwnerNotAllowed = both("OWNER_NOT_ALLOWED", http.StatusBadRequest, "The new owner is not a full member who has signed in.")
+	OwnerNotAllowed = v2Only("OWNER_NOT_ALLOWED", http.StatusBadRequest, "The new owner is not a full member who has signed in.")
 
-	AccessListFull = both("ACCESS_LIST_FULL", http.StatusConflict, "The access list already names as many people as it holds.")
+	AccessListFull = v2Only("ACCESS_LIST_FULL", http.StatusConflict, "The access list already names as many people as it holds.")
 
 	// MachineLoginApprovalInFlight means the removal could not take the person's machine-login
 	// approval lock. Retry the removal, under a new Idempotency-Key if the request was keyed.
-	MachineLoginApprovalInFlight = both("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, which another write about the same person holds. Retry the removal, under a new Idempotency-Key if it was keyed.")
+	MachineLoginApprovalInFlight = v2Only("MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict, "The removal could not take the person's machine-login approval lock, which another write about the same person holds. Retry the removal, under a new Idempotency-Key if it was keyed.")
 
 	AdminRequired = both("ADMIN_REQUIRED", http.StatusForbidden, "The route is an administrator's, and the caller is not an administrator of this Dispatch signed in as themselves rather than through an agent's credential.")
 
-	MemberInput = both("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")
+	MemberInput = v2Only("MEMBER_INPUT", http.StatusBadRequest, "A member write names a person by no email, or a kind other than full or restricted.")
 
-	MemberNotFound = both("MEMBER_NOT_FOUND", http.StatusNotFound, "Nobody has signed in with the email the member write names.")
+	MemberNotFound = v2Only("MEMBER_NOT_FOUND", http.StatusNotFound, "Nobody has signed in with the email the member write names.")
 	// MemberOwns refuses making a person restricted while they own a project or an access group,
 	// since only a full member owns one.
-	MemberOwns = both("MEMBER_OWNS", http.StatusConflict, "The person owns a project or an access group, and only a full member owns one, so they are not made restricted.")
+	MemberOwns = v2Only("MEMBER_OWNS", http.StatusConflict, "The person owns a project or an access group, and only a full member owns one, so they are not made restricted.")
 
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden, "Only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers.")
-	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
-	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
+	PrivacyStoreRequired  = v2Only("PRIVACY_STORE_REQUIRED", http.StatusForbidden, "The caller is not a listed privacy store, or acknowledges for a store other than its own.")
+	PrivacyRevisionStale  = v2Only("PRIVACY_REVISION_STALE", http.StatusConflict, "The revision is not the project's open privacy preparation.")
 )
 
 var (
-	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it.")
+	PrivateSwitchUnavailable = v2Only("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it.")
 	// PrivateListBehind follows a switch that stands, so it is no 5xx: a client repeats a keyed write
 	// after one of those, and that repeat would read as done.
-	PrivateListBehind = both("PRIVATE_LIST_BEHIND", http.StatusConflict, "The project is private, but Envoy's list of private projects does not hold it yet. Dispatch goes on adding it. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether the list holds it.")
+	PrivateListBehind = v2Only("PRIVATE_LIST_BEHIND", http.StatusConflict, "The project is private, but Envoy's list of private projects does not hold it yet. Dispatch goes on adding it. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether the list holds it.")
 
-	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
+	RestrictedMemberUnavailable = v2Only("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )
 
 var (

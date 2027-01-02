@@ -33,7 +33,8 @@
   Weigh this against the extra merge runs that `skill://legion-plan-review` counts.
 
 - **CI lanes:**
-  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
+  On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+  It neither builds nor tests the other targets that the change reaches, so a green run is no evidence for them, whatever their size. No pull request label changes these filters.
   For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
   If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
 

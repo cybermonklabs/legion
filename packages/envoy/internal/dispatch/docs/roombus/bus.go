@@ -175,14 +175,11 @@ func (b *Bus) send() {
 		b.queue = b.queue[1:]
 		b.bytes -= message.size()
 		b.mu.Unlock()
-		b.sendOne(message)
+		b.faults.aroundSend(b.sendOne)(message)
 	}
 }
 
 func (b *Bus) sendOne(message outgoing) {
-	if b.faults.dropsSent(message.kind) {
-		return
-	}
 	body := message.body
 	if message.alone != nil && int64(len(body)) > b.transport.MaxPayload() {
 		body = message.alone
@@ -200,7 +197,29 @@ func (b *Bus) countDrops(kind Kind, n uint64) {
 }
 
 // Connected reports whether this process has its connection to the bus. It never waits.
-func (b *Bus) Connected() bool { return b.transport.Connected() }
+func (b *Bus) Connected() bool { return b.Connection() == envoybus.RoomConnected }
+
+// Connection reads this process's connection to the bus. It never waits.
+func (b *Bus) Connection() envoybus.RoomConnection { return b.transport.Connection() }
+
+// AwaitRenewal waits while a planned renewal of its login keeps the connection away, or until ctx
+// ends. Nothing signals the end of envoybus.RoomRenewalLimit, so it reads the connection again after
+// that long, and a renewal that does not end holds its caller for less than twice the limit.
+func (b *Bus) AwaitRenewal(ctx context.Context) {
+	for {
+		changed := b.transport.ConnectionChanged()
+		if b.Connection() != envoybus.RoomRenewing || ctx.Err() != nil {
+			return
+		}
+		limit := b.clock.NewTimer(envoybus.RoomRenewalLimit)
+		select {
+		case <-changed:
+		case <-limit.C():
+		case <-ctx.Done():
+		}
+		limit.Stop()
+	}
+}
 
 // Alone reports that the deployment has no bus, so this process has no other to ask.
 func (b *Bus) Alone() bool { return b.transport.Alone() }

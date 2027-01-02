@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -168,7 +169,16 @@ func (f *fixture) title(t *testing.T, key, title string) {
 
 func (f *fixture) upload(t *testing.T, key, name, body string) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": body}, http.StatusCreated)
+	upload := map[string]any{"name": name, "content": body}
+	var replaced string
+	err := f.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = $2`, key, name).Scan(&replaced)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		must(t, err)
+		_, token, err := f.documents.TextWithToken(t.Context(), replaced)
+		must(t, err)
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, http.StatusCreated)
 }
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {

@@ -487,7 +487,7 @@ Three measures go with `open-docs`:
   It judges neither figure.
   If the command is killed with SIGKILL in its outage, NATS stays stopped: `kubectl -n <ns> scale statefulset nats --replicas 3` starts it.
 
-- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
+- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channel, `dispatch_doc_awareness`, and reads `pg_stat_statements`.
   `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
   A roll that the count is meant to cover must fall inside the count's time, which `notifications.json` gives as `began` and `ended`.
   Its `pg_stat_statements_dealloc` above 0 says that PostgreSQL dropped statements in the count, so their calls are a lower bound.

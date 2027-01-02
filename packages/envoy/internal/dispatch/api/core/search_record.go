@@ -1,10 +1,6 @@
 package core
 
 const (
-	SearchStepWordsRead = "words_read"
-)
-
-const (
 	SearchOutcomeOK = "ok"
 
 	SearchOutcomeTimedOut = "timed_out"

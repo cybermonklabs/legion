@@ -1,4 +1,4 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
 import {
   type ComponentPropsWithRef,
@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 
-import type { DisplayTree } from "../../api/types";
 import { timestampDisplay } from "./agent-timestamps";
 import { registerBodyReferences } from "./copy-references";
 import {
@@ -29,13 +28,8 @@ import { citesPost } from "./post-citation";
 import { useProjectKeys } from "./project-keys";
 import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
-import {
-  questionReferences,
-  type ReferenceTarget,
-  useQuestionMap,
-  useReferenceLabel,
-  useReferenceTarget,
-} from "./reference-target";
+import { questionReferences, useQuestionMap } from "./reference-queries";
+import { type ReferenceTarget, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import { RecordIssue } from "./role-holders";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
 import type { TaskCommentScope } from "./task-comments";

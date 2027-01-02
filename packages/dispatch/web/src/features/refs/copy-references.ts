@@ -20,6 +20,7 @@ interface CopiedTimestamp {
 type CopiedWord = CopiedReference | CopiedTimestamp;
 
 const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
+const AVATAR_SELECTOR = "[data-person-avatar]";
 const TIMESTAMP_SELECTOR = `${AGENT_TIMESTAMP_SELECTOR}, ${TIME_LINK_SELECTOR}`;
 
 function writtenTimestamp(element: Element): string | undefined {
@@ -110,10 +111,10 @@ function copyReferences(event: ClipboardEvent): void {
   }
   data.setData(
     "text/plain",
-    renderedText(cloneSelected(whole, (element) => plainWord(copied.get(element))))
+    renderedText(withoutAvatars(cloneSelected(whole, (element) => plainWord(copied.get(element)))))
   );
   const markup = document.createElement("div");
-  markup.append(whole.cloneContents());
+  markup.append(withoutAvatars(whole.cloneContents()));
   for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {
     const literal = writtenTimestamp(time);
     if (literal === undefined) continue;
@@ -149,6 +150,11 @@ function plainWord(word: CopiedWord | undefined): Node | undefined {
   const words = document.createElement("span");
   words.append(...Array.from(element.childNodes, (node) => node.cloneNode(true)), ` (${address})`);
   return words;
+}
+
+function withoutAvatars(copy: DocumentFragment): DocumentFragment {
+  for (const avatar of copy.querySelectorAll(AVATAR_SELECTOR)) avatar.remove();
+  return copy;
 }
 
 function cloneSelected(

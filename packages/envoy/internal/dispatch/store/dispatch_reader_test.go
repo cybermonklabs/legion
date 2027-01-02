@@ -43,6 +43,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"merge_bot_build_journal.payload",
 	"merge_bot_stagings.first_failure",
 	"messages.send_request_key",
 	"passkey_links.token_sha256",
@@ -90,7 +91,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"merge_bot_build_journal.payload", "passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 // readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
 // only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
@@ -356,6 +357,10 @@ func readableCredentials(columns map[string]bool) []string {
 	return readable
 }
 
+const ensureReaderRoleSQL = `do $$ begin
+  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+exception when duplicate_object or unique_violation then null; end $$;`
+
 func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), sql); err != nil {
@@ -413,6 +418,42 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 	return rows.Err()
 }
 
+// TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration: a migration that adds a column or a
+// table grants the read role the columns it may read. The read role dispatch_reader reads by
+// column, and only the columns a migration grants it by name
+// (20261224052013_dispatch_reader_columns); a deployment makes its operators' read-only login a
+// member. A column a migration adds, and a table or a view it makes, are unreadable to the role
+// until a migration grants them: write "grant select (<column>, ...) on <table> to
+// dispatch_reader;" in the migration that adds them. Grant no column that holds a credential, a
+// key, a token or its hash, and name it in dispatch_reader_test.go's dispatchReaderNeverRead; the
+// tests of that file whose names start with TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema
+// check withheld credentials and safe-column access in fresh and deployed-late migration order, and
+// with the cutover before a migration that has a lower number. Grant the role nothing else: no
+// table privilege, no write, no sequence, no default privilege and no membership. A table
+// privilege, a default privilege and a membership each reach a later column too.
+//
+// schema_migrations and index_build_declarations are the runner's tables, so the runner grants the
+// role their named columns after each run's migrations, also a run that applies none
+// (read_role.go). It grants only the columns it holds with grant option, so a migrating login that
+// neither owns a runner table nor holds its columns with grant option grants nothing on it, rather
+// than failing the run.
+//
+// The cutover grants the named columns of earlier migrations, and an approved later column where a
+// deployed database has it already. The later grant migrations grant the rest,
+// 20261226015608_dispatch_reader_task_run_starts, 20261227104800_dispatch_reader_run_report_columns
+// and 20261228233500_dispatch_reader_meaning_vector_columns among them, and no grants Job runs
+// after them. The newest baseline holds the cutover, so a fresh database, and a deployed one that
+// has run the cutover, run a migration that merges late, with a lower number than 20261224052013,
+// after the cutover, and the cutover grants nothing of what such a migration adds. So the migration
+// grants its columns itself where the role exists, as 20261223090100_event_recipients does, or a
+// later migration grants them. A deployed database that has not run the cutover runs such a
+// migration before it, and the cutover revokes the role's privileges on every table and sequence of
+// schema public, and its default privileges, before it grants its own columns, so there the
+// migration's columns stay readable only where the cutover names them or a later migration grants
+// them. A deployed database also keeps a column that only an earlier text of an edited migration
+// made, and a fresh database never shows it: grant it where it stands, and test the grant on a
+// database that holds the column. The cutover grants a table only where it stands, so a release
+// that first drops a table does not stop it.
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
@@ -556,6 +597,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			execScript(t, t.Context(), st, "create the read role", ensureReaderRoleSQL)
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -675,6 +717,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			continue
 		}
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
@@ -734,6 +777,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			for _, query := range []string{
 				"select status from public.request_keys limit 1",
+				"select task_base_refresh_after, task_base_route_event_at, task_base_route_read_at, task_repository_refresh_after, verified_repository_pull_repository_id, verified_repository_pull_request_id from public.pull_request_heads limit 1",
+				"select verified_cross_repository, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at, verified_repository_received_at from public.pull_request_window_facts limit 1",
+				"select verified_pull_repository_id, verified_pull_request_id from public.merge_bot_pull_request_claims limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
 				"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
 				"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
@@ -766,7 +812,11 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				}
 				readerSQL(t, child, query)
 			})
-			for _, column := range headColumns {
+			for _, column := range slices.Concat(headColumns, []string{
+				"task_base_refresh_after", "task_base_route_event_at", "task_base_route_read_at",
+				"task_repository_refresh_after",
+				"verified_repository_pull_repository_id", "verified_repository_pull_request_id",
+			}) {
 				t.Run("missing "+column+" grant", func(t *testing.T) {
 					child, err := tx.Begin(t.Context())
 					if err != nil {
@@ -786,6 +836,14 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				})
 			}
 			for _, name := range []string{
+				"merge_bot_pull_request_claims.verified_pull_repository_id",
+				"merge_bot_pull_request_claims.verified_pull_request_id",
+				"pull_request_window_facts.verified_cross_repository",
+				"pull_request_window_facts.verified_pull_repository_id",
+				"pull_request_window_facts.verified_pull_request_id",
+				"pull_request_window_facts.verified_repository_head_sha",
+				"pull_request_window_facts.verified_repository_event_at",
+				"pull_request_window_facts.verified_repository_received_at",
 				"workflow_run_launches.placement",
 				"workflow_run_report_refusals.submitter_session",
 				"workflow_task_pull_requests.original_repository_id",
@@ -944,10 +1002,7 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	execScript(t, ctx, st, "grant the read role what it held before", `
-		do $$ begin
-		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
-		exception when duplicate_object or unique_violation then null; end $$;
+	execScript(t, ctx, st, "grant the read role what it held before", ensureReaderRoleSQL+`
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;
@@ -1013,6 +1068,9 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_database_size(current_database())",
 		"select max(version), max(applied_at) from public.schema_migrations",
 		"select type, count(*) from public.events group by type limit 1",
+		"select * from public.event_delivery limit 1",
+		"select * from public.event_delivery_outstanding limit 1",
+		"select * from public.event_delivery_published limit 1",
 		"select * from public.issues limit 1",
 		"select id, owner, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by from public.agent_tokens limit 1",
 		"select id, owner, name, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by from public.agent_read_tokens limit 1",
@@ -1032,6 +1090,8 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",
+		"select sum(words) / sum(items), min(counted_at) from public.search_item_lengths",
+		"select xmin, ctid from public.events limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)
@@ -1111,7 +1171,9 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 // per-step lock and pin are not what the test's first check is about.
 func applyTheFilesThrough(t *testing.T, st *Store, version int) {
 	t.Helper()
-	applyAboveWith(t, st, shippedMigrations(t), 0, version, applyRecheckingForTemplate)
+	if err := applyAboveWith(context.Background(), st, shippedMigrations(t), 0, version, applyRecheckingForTemplate); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestABootWithTheVersionTableGrantedWritesNoCatalogRow(t *testing.T) {

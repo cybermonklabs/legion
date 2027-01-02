@@ -9,18 +9,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
-	eventIDPosition = core.PositionFieldForAPI{Field: "id", Type: core.PositionInteger}
+	eventIDPosition = routing.PositionField{Field: "id", Type: routing.PositionInteger}
 )
 
 type eventLogV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	After          *string        `query:"after"`
-	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
+	After          *string           `query:"after"`
+	Before         *string           `query:"before"`
+	Sort           routing.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 // HighestPublicEventID reads the highest event id that the event log shows, which leaves out
@@ -42,7 +43,7 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	through, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -75,5 +76,5 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
+	core.WriteTreesJSON(w, r, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }

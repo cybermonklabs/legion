@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -74,10 +74,10 @@ func (p sightPlanter) plantDocuments() {
 		t.Fatal("HIDDEN's issue holds no document")
 	}
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: "acme/hidden", Number: 17, State: "open", Issue: issue.Key})
-	if second := testserver.CreateProjectDocument(t, tour.Handler, apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
+	if second := apitest.UploadDocument(t, tour.Handler, "/api/v1/projects/"+apitest.SightHidden, "notes.md", "# Notes\n\nHIDDEN's second version."+
 		f.Plant("planted23documentv2", "the text of a project document's second version", "HIDDEN's notes.md, version 2")+
 		"\n\n## A section"+f.Plant("planted23section", "the heading of a section of that version", "HIDDEN's notes.md, version 2")+
-		"\n\n:::decision{#planted23block}\nIt holds.\n:::\n"); second.ID != f.Hidden.Document {
+		"\n\n:::decision{#planted23block}\nIt holds.\n:::\n").Artifact; second.ID != f.Hidden.Document {
 		t.Fatalf("a second notes.md of HIDDEN is the document %s, want a second version of %s", second.ID, f.Hidden.Document)
 	}
 	apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key,
@@ -291,7 +291,7 @@ func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour
 	apitest.SeedExec(t, tour.Database, "tie the broadcast's session to the control",
 		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.TourRecipient, apitest.SightControl)
 	address := "dispatch://" + f.Hidden.Issue
-	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
+	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
 		"on": address, "kind": graphstore.LensKindPreMortem, "verdict": "HIDDEN's work can stall.",
 	}, "alice"); invoked.Code != http.StatusCreated {
 		t.Fatalf("invoke a lens on HIDDEN's issue: %d %s", invoked.Code, invoked.Body.String())
@@ -375,15 +375,18 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *testserver.S
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `
 		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
 		values ($1, $2, $3, $4, $5, false, $6)`,
-		store.GitHubCacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
+		github.CacheKey(sightSnippetRepository, apitest.SightSnippetCommit, apitest.SightSnippetPath), sightSnippetRepository,
 		apitest.SightSnippetCommit, apitest.SightSnippetPath, content,
-		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+store.GitHubSnippetEntryBytes)
+		len(sightSnippetRepository)+len(apitest.SightSnippetCommit)+len(apitest.SightSnippetPath)+len(content)+github.SnippetEntryBytes)
 	owner, repo, _ := strings.Cut(sightSnippetRepository, "/")
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		route := http.MethodGet + " " + version + "/repositories/{owner}/{repo}/snippet"
 		f.WalkValues[route+" {owner}"] = owner
 		f.WalkValues[route+" {repo}"] = repo
 	}
+	f.WalkValues["GET /api/v2/snippets ?"] = url.Values{
+		"repo": {sightSnippetRepository}, "blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"},
+	}.Encode()
 }
 
 func sightHiddenDaemon(t *testing.T) string {

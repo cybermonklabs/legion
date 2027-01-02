@@ -1,6 +1,6 @@
 # Optional servers for a target
 
-`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_large"]`, `["seaweedfs"]`, `["moto"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
 `bun_test` uses the same wrapper.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
@@ -77,7 +77,6 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
-`postgres_dispatch_disk` is `postgres_dispatch` without that reservation, so it keeps a medium test's files in the test's directory: name it for a medium test whose databases can pass twice 2,048 MiB, as those of `dispatch_full_margin_memory_test` do.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.
@@ -123,6 +122,11 @@ A second `Put` of the same bytes, as `TestS3AgainstAnS3CompatibleServer` makes, 
 Keep `one-collection.sh`'s checks before and after writes so a limit that makes a write grow a volume fails the test.
 The checks catch that growth and a collection outside the expected ones; they do not catch every growth the master starts on its own.
 
+The `moto` service starts moto's server on loopback and gives the test its URL in `AGENT_SECRETS_MOTO_URL`.
+It runs the server from `//bazel/moto:runtime`: the `@moto_runtime` repository unpacks a pinned CPython and the pinned wheels of moto with flask and flask-cors into one tree, and one build action compiles its bytecode, so the test reads no package index and no host Python.
+The pins are for x86_64 Linux only, so a target that names the service carries the `x86_64` tag.
+No bot raises them: the author of a change that needs a newer moto or CPython raises the constants at the top of `bazel/moto/lock.py` and runs `python3 bazel/moto/lock.py` from the repository root, with `uv` on `PATH`, which writes `bazel/moto/moto.MODULE.bazel` again.
+
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 `state_change_base` holds the migrations whose versions the change's base has (`@envoy_migrations_base`), or all but the two newest where the change adds none or the run names no base.
@@ -162,7 +166,7 @@ Where the change adds none, the store lacks the base's two newest files, so that
 A migration that merges with an older version than the newest stored one runs over stored rows too, after the newer ones, as a running store applies it.
 After its merge a migration runs over stored rows once more, in the run of the push to `main`, whose base is the last `main` commit that passed; after that only while it is one of the two newest and the change adds none.
 The test stores its rows at the base's schema, so a change's migration does not meet rows that an older release stored, for example from before a column existed.
-An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`migrate` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
+An edit of an older file is neither tested over them nor sent a second time: a store that has recorded the version skips the file (`MigrateWith` in `telemetry/migrate.go`), so the edit reaches only a store that has yet to apply it.
 Such a store can hold rows, as production does between the file's merge and its deploy, so write an edit of a file that is not deployed yet as a new migration if it changes what happens to rows.
 The log of both tests names the files that the run applied.
 A plain local run names no base, so it applies the two newest files; to test the files of a change alone there, stage the base as the header of `bazel/change_base.bzl` shows.

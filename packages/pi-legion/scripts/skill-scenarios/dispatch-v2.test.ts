@@ -458,7 +458,11 @@ test("the reads the skills name are answered from the addresses a recording hold
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {
   await using server = await standIn(recording);
-  for (const route of ["/api/v1/issues/DEMO-1/comments", "/api/v2/artifacts/art-1"]) {
+  for (const route of [
+    "/api/v1/issues/DEMO-1/comments",
+    "/api/v2/issues/DEMO-1",
+    "/api/v2/artifacts/art-1",
+  ]) {
     const plain = await server.get(route);
     expect(await server.get(`${route}?as_of=${at}`)).toEqual({ ...plain, cut: at });
     expect(plain).toMatchObject({ status: 200, cut: null });
@@ -1088,7 +1092,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v1/issues/DEMO-3/comments"]
   );
   const refused: readonly (readonly [string, number, string, boolean])[] = [
-    ["/api/v2/issues/DEMO-1?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
+    ["/api/v2/issues/DEMO-1/handoffs?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1?blocks=true", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1/text", 404, "NO_ROUTE", true],
     ["/api/v2/issues/DEMO-1/comments?limit=0", 400, "INVALID_LIMIT", true],

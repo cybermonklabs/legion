@@ -79,7 +79,7 @@ func TestOriginSizeNoticeWaitsForFileBackedStaging(t *testing.T) {
 			started := time.Now()
 			go func() {
 				if mode == "slow_staging" {
-					endLaneMessage(cfg, role, origin, original, refusal)
+					endLaneMessage(cfg, role, origin, 0, original, refusal)
 					answer <- nil
 					return
 				}

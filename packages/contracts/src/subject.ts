@@ -218,6 +218,8 @@ const GITHUB_READINESS_KIND = "readiness" as const;
 
 const GITHUB_BODY_KIND = "body" as const;
 
+const GITHUB_PR_WORKFLOW_KIND = "pr_workflow" as const;
+
 /** The kinds of GitHub's lane a subscriber gets only by naming them, as the listener's
  *  contracts.githubKindsNamedOnly lists them. A ci or stream subject has tokens after its kind; a
  *  readiness or body subject may end at its kind (notifications.github.<owner>.<repo>.body). */
@@ -226,6 +228,7 @@ export const GITHUB_KINDS_NAMED_ONLY: readonly string[] = [
   GITHUB_STREAM_KIND,
   GITHUB_READINESS_KIND,
   GITHUB_BODY_KIND,
+  GITHUB_PR_WORKFLOW_KIND,
 ];
 
 const GITHUB_KINDS_ENDING_A_SUBJECT: readonly string[] = [GITHUB_READINESS_KIND, GITHUB_BODY_KIND];
@@ -280,13 +283,102 @@ export function slackSubject(team: string, channel: string, kind: string) {
   return `notifications.slack.${team}.${channel}.${kind}`;
 }
 
-export const SUBJECT_SEGMENT_REPLACED = [".", " ", "\t", "\r", "\n", "*", ">"] as const;
+export const SUBJECT_SEGMENT_REPLACED = [
+  ".",
+  "*",
+  ">",
+  "\u0000",
+  "\u0001",
+  "\u0002",
+  "\u0003",
+  "\u0004",
+  "\u0005",
+  "\u0006",
+  "\u0007",
+  "\u0008",
+  "\u0009",
+  "\u000a",
+  "\u000b",
+  "\u000c",
+  "\u000d",
+  "\u000e",
+  "\u000f",
+  "\u0010",
+  "\u0011",
+  "\u0012",
+  "\u0013",
+  "\u0014",
+  "\u0015",
+  "\u0016",
+  "\u0017",
+  "\u0018",
+  "\u0019",
+  "\u001a",
+  "\u001b",
+  "\u001c",
+  "\u001d",
+  "\u001e",
+  "\u001f",
+  "\u0020",
+  "\u007f",
+  "\u0080",
+  "\u0081",
+  "\u0082",
+  "\u0083",
+  "\u0084",
+  "\u0085",
+  "\u0086",
+  "\u0087",
+  "\u0088",
+  "\u0089",
+  "\u008a",
+  "\u008b",
+  "\u008c",
+  "\u008d",
+  "\u008e",
+  "\u008f",
+  "\u0090",
+  "\u0091",
+  "\u0092",
+  "\u0093",
+  "\u0094",
+  "\u0095",
+  "\u0096",
+  "\u0097",
+  "\u0098",
+  "\u0099",
+  "\u009a",
+  "\u009b",
+  "\u009c",
+  "\u009d",
+  "\u009e",
+  "\u009f",
+  "\u00a0",
+  "\u1680",
+  "\u2000",
+  "\u2001",
+  "\u2002",
+  "\u2003",
+  "\u2004",
+  "\u2005",
+  "\u2006",
+  "\u2007",
+  "\u2008",
+  "\u2009",
+  "\u200a",
+  "\u2028",
+  "\u2029",
+  "\u202f",
+  "\u205f",
+  "\u3000",
+] as const;
 
 type SubjectSegmentReplaced = (typeof SUBJECT_SEGMENT_REPLACED)[number];
 
+const REPLACED_PATTERN = new RegExp(`[\\p{Cs}${SUBJECT_SEGMENT_REPLACED.join("")}]`, "gu");
+
 export function sanitizeSubjectSegment(value: string): string {
-  const replaced: readonly string[] = SUBJECT_SEGMENT_REPLACED;
-  return Array.from(value, (char) => (replaced.includes(char) ? "_" : char)).join("");
+  return value.replace(REPLACED_PATTERN, "_");
 }
 
 type SanitizedSubjectSegment<

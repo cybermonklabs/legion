@@ -99,9 +99,11 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	p.sideBySide(
 		func(p sightPlanter) {
 			p.plantReasoning(seeds.hub)
+			p.plantDaemon(seeds.hub.Issue)
 			p.plantDelivery(seeds.hub)
 			p.plantBoard()
 			p.plantAnsweredByBoth(seeds.hub.Issue)
+			p.plantRefusedSends(seeds.hub.Issue)
 		},
 		func(p sightPlanter) { p.plantWork() },
 		func(p sightPlanter) { p.plantMeaningSoFar() },
@@ -126,6 +128,7 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	)
 	p.plantMarks()
 	p.askByMeaning()
+	p.plantCheckIn()
 	routed := &seeds.routed
 	f.SeenMore = []apitest.ProjectFixture{acted, undone, replied, proven}
 	if routed.visible.Key != "" {
@@ -138,6 +141,34 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 	tour.Handler, f.Rig.Handler = handler, handler
 	routed.kept, routed.pins, routed.silent = *p.kept, p.pins, *p.silent
 	return seeds
+}
+
+const (
+	sightCheckInList = "GET /api/v2/agents/{session_id}/check-ins"
+	sightCheckIn     = "/api/v2/issues/{key}/check-in"
+	sightReminder    = sightCheckIn + "/reminders"
+	sightCheckInWord = "plantedCheckInPrompt"
+)
+
+func (p sightPlanter) plantCheckIn() {
+	p.t.Helper()
+	issue := p.f.Hidden.Issue
+	prompt := "Report here." + p.f.Plant(sightCheckInWord, "the prompt of HIDDEN's check-in", issue)
+	var id string
+	if err := p.tour.Database.Pool.QueryRow(p.t.Context(), `
+		update check_ins set owner_login = $2, session_id = $3, prompt = $4, anchor_at = now() - interval '1 day'
+		where issue_key = $1 and state = 'active' returning id::text`,
+		issue, apitest.SightControl, testserver.SightHiddenAgentSession, prompt).Scan(&id); err != nil {
+		p.t.Fatalf("plant HIDDEN's check-in: %v", err)
+	}
+	p.keep("check-in", id)
+	p.f.WalkReadAs[sightCheckInList] = p.f.HiddenAgent
+	p.f.WalkValues[sightCheckInList+" {session_id}"] = testserver.SightHiddenAgentSession
+
+	path := "/api/v2/issues/" + issue + "/check-in/reminders"
+	recorded := p.signed(http.MethodPost, path, map[string]any{"check_in_id": id})
+	apitest.RequireTaken(p.t, "plant a reminder for HIDDEN's check-in", recorded, http.StatusCreated)
+	p.exec("bring HIDDEN's check-in due again", `update check_ins set anchor_at = now() - interval '1 day' where id = $1`, id)
 }
 
 type sightKept struct {

@@ -135,7 +135,6 @@ func checkBaselines(migrations []Migration) []error {
 			case covered.Version >= baseline.Version:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers version %d, at or above the baseline's own version %d: a baseline's version is above every version it covers", baseline.Name, line, covered.Version, baseline.Version))
 			case !ok:
-				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, and the set holds no file of version %d: the files a baseline covers stay in the set", baseline.Name, line, covered.Identity.Name, covered.Version))
 			case file.Baseline != nil:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, which is a baseline itself: a baseline covers ordinary files alone", baseline.Name, line, file.Name))
 			case covered.Identity != file.Identity() && !slices.Contains(file.Replaces, covered.Identity):

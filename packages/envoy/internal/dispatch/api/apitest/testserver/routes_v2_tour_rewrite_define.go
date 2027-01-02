@@ -19,6 +19,24 @@ func rewriteDefineTourSteps() []TourStep {
 	alice := TourPerson("alice")
 	return []TourStep{
 		{
+			Method: http.MethodPut, Pattern: "/asks/{id}/rewrite", Status: http.StatusAccepted,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"id": tour.Ask(t, tour.Issue(t))},
+					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
+				}
+			},
+			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
+			RefusesUndeclared: true,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t))}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Path: map[string]string{"id": tour.Ask(t, tour.Issue(t))}, As: alice}
@@ -49,6 +67,13 @@ func rewriteDefineTourSteps() []TourStep {
 				return TourRequest{Body: map[string]any{"ask_id": tour.Ask(t, tour.Issue(t)), "words": []string{"tour"}}, As: alice}
 			},
 			ReplayMoves: []string{"state", "definitions", "failure", "calls"},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/definitions", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.definition(t)
+				return TourRequest{As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/definitions/{id}", Status: http.StatusOK,

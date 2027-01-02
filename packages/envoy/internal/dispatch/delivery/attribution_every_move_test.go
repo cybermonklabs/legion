@@ -6,8 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type everyMove struct {
@@ -368,15 +371,19 @@ func TestALinkToThePullRequestMovesItWithOneEventWhicheverPassReadsItFirst(t *te
 	m.moved("the head pass after it", number, m.issues.own, m.issues.bystander, sourceTitleBody, want)
 }
 
+// A body's trailer names an issue only while the id of the repository the issue resolves to holds
+// it, so a reparent under an issue of another repository takes the pull request from it, and the
+// reparent back gives it back, each with one event. (A branch's or a title's one key would keep it:
+// the project still names the pull request's repository, rule 22.)
 func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
 	const number = 2103
 	m.merge(number, &firstSourcePull{
-		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+		title: "feat: the work", body: "Works on it.\n\nDispatch: " + m.issues.own, branch: "topic", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	m.moved("the merge", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 1})
+	m.moved("the merge", number, "", m.issues.own, sourceTitleBody, map[string]int{m.issues.own: 1})
 
 	elsewhere := "GDGT-649"
 	m.reparentOwn(&elsewhere)
@@ -390,7 +397,7 @@ func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 	m.reparentOwn(nil)
 	m.pass()
 	m.credited(number, "the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
+	m.moved("the reparent back", number, "", m.issues.own, sourceTitleBody, map[string]int{m.issues.own: 3})
 }
 
 func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
@@ -470,6 +477,46 @@ func (m *everyMove) reparentOwn(parent *string) {
 	}
 	if _, err := m.pool.Exec(m.ctx, `update issues set parent_key = $2 where key = $1`, m.issues.own, parent); err != nil {
 		m.t.Fatalf("reparent %s under %v: %v", m.issues.own, parent, err)
+	}
+}
+
+func TestTheEventsOfOneStoredPassShareItsCommitTime(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2110
+	m.merge(number, &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"},
+	})
+	reading := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	delivery := events.NewLiveDelivery(metrics.New(), clocktest.WithNow(clocktest.New(reading), func() time.Time {
+		reading = reading.Add(time.Second)
+		return reading
+	}))
+	m.broker.TimeDeliveries(delivery)
+	pass := func(step string) time.Time {
+		t.Helper()
+		m.stored()
+		times := storetest.CommitTimes{}
+		delivery.SendLast(m.ctx, times)
+		if len(times) < 2 {
+			t.Fatalf("%s sent the commit times %v, want those of both issues' events", step, times)
+		}
+		var committed time.Time
+		for _, at := range times {
+			if committed.IsZero() {
+				committed = at
+			}
+			if !at.Equal(committed) {
+				t.Fatalf("%s sent the commit times %v, want one time for its one commit", step, times)
+			}
+		}
+		return committed
+	}
+	m.link(m.issues.own, firstSourceURL(number))
+	linked := pass("the pass after the link")
+	m.unlink(m.issues.own, firstSourceURL(number))
+	if unlinked := pass("the pass after the unlink"); !unlinked.After(linked) {
+		t.Errorf("the second commit is timed at %v, want later than the first's %v", unlinked, linked)
 	}
 }
 

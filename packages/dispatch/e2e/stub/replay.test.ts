@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { Page, Route } from "@playwright/test";
 
-import { answers } from "../stub/fixtures/endpoint";
+import { answers } from "../fake/endpoint";
+import { world } from "../fake/world";
 import { serveEndpoints } from "../stub/fixtures/fixtured";
-import { world } from "../stub/fixtures/world";
 import type { SentRequest } from "../stub/known-misses";
 import { recordedOrigin } from "../stub/origin";
 import type { Har, HarEntry } from "../stub/recording";

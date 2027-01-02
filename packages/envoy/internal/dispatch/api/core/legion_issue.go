@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,7 +74,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		}
 	}
 	answer := LegionIssueResponse{Issue: key}
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
+	if answer.Project, err = issues.ProjectOf(ctx, tx, key); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegionIssueResponse{}, Errorf(apicode.NotFound, "not found")
 		}

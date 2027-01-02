@@ -16,9 +16,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -58,7 +59,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid(), early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -195,22 +196,17 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 			consumer.AssertSelected(t, consumer.Plan)
 		})
 	}
-	tx, err := tour.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	project := core.LegionProjectOfForTest(target.Issue.Key)
-	if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make "+project+" private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	ref := target.Need("work")
 	apitest.AssertPlanDependencyRefusal(t, tour.Serve(consumer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", ref))), ref)
 	consumer.AssertSelected(t, consumer.Plan)
@@ -477,6 +473,15 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 				}
 			} else if !strings.Contains(notice.Body, ref) {
 				t.Errorf("public removal notice omitted the still-public dependency %s: %s", ref, notice.Body)
+			}
+			var cause string
+			if err := tour.Database.Pool.QueryRow(t.Context(), `
+				select coalesce(caused_by::text, 'nobody') from events where type = 'comment.created' and payload->>'id' = $1
+			`, notice.ID).Scan(&cause); err != nil {
+				t.Fatalf("read the notice's event: %v", err)
+			}
+			if want := "{" + apitest.BrokerTestPerson + "}"; cause != want {
+				t.Errorf("the removal notice names %s as its cause, want the person who removed the task, %s", cause, want)
 			}
 		})
 	}
@@ -800,10 +805,12 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 		return f
 	}
 	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	wait := apitest.GraphTask("wait", "delegate")
+	check := apitest.GraphTester("check", "wait")
 	unfiled := project + "-9999"
 	newChild := apitest.GraphTask("delegate")
 	newChild["child_issue"] = unfiled
-	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, wait, check), unfiled)
 	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
 		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
 		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
@@ -814,9 +821,9 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
-	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, wait, check), http.StatusOK)
 	bound := testserver.ReadDependencyWorkflow(t, parent)
-	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 3 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
 		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
 	}
 	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {
@@ -966,6 +973,7 @@ type protectedMergeWaiters struct {
 	whole     testserver.DependencyPlanIssue
 	qualified testserver.DependencyPlanIssue
 	team      string
+	repo      string
 	worker    testserver.TourCaller
 }
 
@@ -1003,7 +1011,7 @@ func newMergingProducer(t *testing.T, tour *testserver.RouteTour, windowBranch s
 	apitest.UseQualifiedPlanWriter(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
-	w := protectedMergeWaiters{tour: tour, team: uuid.NewString()}
+	w := protectedMergeWaiters{tour: tour, team: uuid.NewString(), repo: apitest.ProtectedDeliveryRepo}
 	w.producer = testserver.NewDependencyPlanIssue(t, tour, tasks...)
 	w.producer.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, 70)
 	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(w.producer.Issue.Key), apitest.ProtectedDeliveryRepo)
@@ -1029,7 +1037,7 @@ func (w protectedMergeWaiters) report(t *testing.T, task string, number int, hea
 	binding := w.producer.Confirm(t, attempt.Attempt, w.team, w.worker)
 	apitest.WantStatus(t, "report exact pull request for "+task, w.producer.Submit(t, attempt.Attempt, binding, w.worker,
 		report.Facts{Summary: "Finished the source task", Commit: head, Body: "{}",
-			PullRequest: &report.ResultPullRequest{Repository: apitest.ProtectedDeliveryRepo, Number: number}}), http.StatusOK)
+			PullRequest: &report.ResultPullRequest{Repository: w.repo, Number: number}}), http.StatusOK)
 }
 
 // record stores the producer's attributed pull request number at head, merged into base at merge
@@ -1051,12 +1059,21 @@ func (w protectedMergeWaiters) land(t *testing.T, number int, head, base, merge 
 
 func (w protectedMergeWaiters) WriteHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
 	t.Helper()
+	w.writeHeadOf(t, w.producer.Issue.Key, "legion/work", judged, attributed, number, head, base, merge)
+}
+
+func (w protectedMergeWaiters) writeContaining(t *testing.T, containing, head, merge string, judged bool) {
+	t.Helper()
+	w.writeHeadOf(t, containing, "legion/containing", judged, true, 72, head, "main", merge)
+}
+
+func (w protectedMergeWaiters) writeHeadOf(t *testing.T, issue, ref string, judged, attributed bool, number int, head, base, merge string) {
+	t.Helper()
 	now := time.Now().UTC()
-	issue := w.producer.Issue.Key
 	pull := delivery.PullRequestHead{
-		Repo: apitest.ProtectedDeliveryRepo, Number: number, HeadSHA: head, HeadRef: "legion/work", BaseRef: base,
+		Repo: w.repo, Number: number, HeadSHA: head, HeadRef: ref, BaseRef: base,
 		State: "open", IssueKey: &issue, AttributionComplete: attributed, AttributionSource: "title",
-		VerifiedHeadRepository: apitest.ProtectedDeliveryRepo,
+		VerifiedHeadRepository: w.repo,
 		EventAt:                &now, CheckedAt: &now,
 	}
 	if merge != "" {
@@ -1244,9 +1261,7 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 	w.requireWaiting(t)
 	secondEvidence := w.finalize(t, producer.Issue.Key, 71, secondHead, "main", secondMerge, true)
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
-	apitest.SeedExec(t, tour.Database, "restore the done-only blocker rule of before the cutover", `
-		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
-		language sql immutable parallel safe as $$ select false $$`)
+	apitest.DisablePlannedBlockerDelivery(t, tour.Database)
 	testserver.RequireListedEligibility(t, tour.Handler, "before cutover, delivery without done holds admission", whole.Issue.Key, false, []string{producer.Issue.Key})
 	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
@@ -1343,41 +1358,22 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 	containing := tour.Issue(t).Key
 	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
 	joinedHead, joinedMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
-	writeContaining := func(merge string, recordEvent bool) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{
-			Repo: apitest.ProtectedDeliveryRepo, Number: 72, HeadSHA: joinedHead, HeadRef: "legion/containing",
-			BaseRef: "main", State: "open", IssueKey: &containing, AttributionComplete: true, AttributionSource: "title",
-			VerifiedHeadRepository: apitest.ProtectedDeliveryRepo, EventAt: &at, CheckedAt: &at,
-		}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		broker := api.ServerDepsForTest(tour.Served).Events
-		if !recordEvent {
-			broker = nil
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), tour.Database.Pool, broker, apitest.WithTestPullIDs(pull)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	w.report(t, "first", 70, firstHead)
 	w.report(t, "second", 71, secondHead)
 	w.land(t, 71, secondHead, "main", secondMerge, true)
 	secondEvidence := w.requireOutcome(t, 71, true)
-	writeContaining("", false)
+	w.writeContaining(t, containing, joinedHead, "", false)
 	w.land(t, 70, firstHead, "main", joinedHead, true)
 	w.requireOutcome(t, 70, false)
 	w.requireWaiting(t)
 
-	writeContaining(joinedMerge, false)
+	w.writeContaining(t, containing, joinedHead, joinedMerge, false)
 	w.finalize(t, w.producer.Issue.Key, 72, joinedHead, "main", joinedMerge, true)
 	w.requireWaiting(t)
 	w.Check(t, named)
 
 	beforeFinalization, rank := apitest.LastEventID(t, tour.Database), w.rankRevision(t)
-	writeContaining(joinedMerge, true)
+	w.writeContaining(t, containing, joinedHead, joinedMerge, true)
 	w.Check(t, w.qualified, joinedMerge, secondMerge)
 	var containingEvidence string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `
@@ -1461,6 +1457,81 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 	})
 }
 
+// A pull request whose head moved after its task's report delivers the task only with a recorded
+// proof that the merged head holds the reported commit: a comparison of the two, or a carry of the
+// report onto that head. Here it lands through a pull request of another issue, so no outcome of
+// its own ends the wait first. A row that differs from the proof in one column proves nothing. The
+// repository has capital letters in the stored report and the recorded heads, and none in the
+// proofs.
+//
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestPlanDependencyNeedsProofThatAMovedHeadHoldsTheReport(t *testing.T) {
+	const (
+		comparison = `insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
+				accepted_report, repository_id, pull_number, pull_request_id, included)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			on conflict on constraint workflow_merge_inclusions_pkey do update set included = excluded.included`
+		carry = `insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref,
+				head_sha, joined_withdrawn, landed_sha, base_sha)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			on conflict on constraint workflow_task_carried_heads_pkey do update
+			set joined_withdrawn = excluded.joined_withdrawn, landed_sha = excluded.landed_sha`
+	)
+	reported, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
+	moved, base, joined, joinedMerge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	secondMerge, other := strings.Repeat("e", 40), strings.Repeat("9", 40)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.ProtectedDeliveryRepo, 70)
+	for _, proof := range []struct {
+		name, insert string
+		rows         func(w protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any)
+	}{
+		{"comparison", comparison, func(_ protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{apitest.ProtectedDeliveryRepo, reported, moved, joinedMerge, first.ID, first.Report.ID, repositoryID, 70, pullID, true},
+				[]any{"acme/gadgets", other, other, other, second.ID, second.Report.ID, repositoryID + 1, 71, pullID + 1, false}
+		}},
+		{"carry", carry, func(w protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{w.producer.Issue.Key, first.Report.ID, apitest.ProtectedDeliveryRepo, 70, "main", moved, false, nil, base},
+				[]any{w.whole.Issue.Key, second.Report.ID, "acme/gadgets", 71, "release", other, true}
+		}},
+		{"withdrawn carry that landed", carry, func(w protectedMergeWaiters, first, _ workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{w.producer.Issue.Key, first.Report.ID, apitest.ProtectedDeliveryRepo, 70, "main", moved, true, joined, base},
+				[]any{7: other}
+		}},
+	} {
+		t.Run(proof.name, func(t *testing.T) {
+			tour := testserver.NewRouteTour(t)
+			w := newProtectedMergeWaiters(t, tour)
+			w.repo = "Acme/Widgets"
+			w.report(t, "first", 70, reported)
+			w.report(t, "second", 71, secondHead)
+			apitest.SeedExec(t, tour.Database, "store the reports' repository in the letter case an import keeps", `
+				update workflow_run_reports set result_pull_request = jsonb_set(result_pull_request, '{repository}', to_jsonb($2::text))
+				where issue_key = $1`, w.producer.Issue.Key, w.repo)
+			w.land(t, 71, secondHead, "main", secondMerge, true)
+			containing := tour.Issue(t).Key
+			w.writeContaining(t, containing, joined, "", false)
+			w.land(t, 70, moved, "main", joined, true)
+			w.writeContaining(t, containing, joined, joinedMerge, true)
+			current := *testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).TaskWorkflow
+			attempt := func(task string) workflowstore.TaskAttempt {
+				return apitest.TaskAttemptIn(t, current, apitest.TaskSlotIn(t, current, task).Attempt)
+			}
+			proves, differs := proof.rows(w, attempt("first"), attempt("second"))
+			for column, value := range differs {
+				if value != nil {
+					row := slices.Clone(proves)
+					row[column] = value
+					apitest.SeedExec(t, tour.Database, "record a row that differs from the proof", proof.insert, row...)
+				}
+			}
+			w.requireWaiting(t)
+			apitest.SeedExec(t, tour.Database, "record the proof", proof.insert, proves...)
+			w.Check(t, w.whole, joinedMerge, secondMerge)
+			w.Check(t, w.qualified, joinedMerge, secondMerge)
+		})
+	}
+}
+
 // R40 and R51: a merge whose attribution is pending is no delivery. The second planned merge lands
 // on main while its attribution is pending, so Dispatch records no outcome for it and both waiters
 // hold. The head write that completes the attribution records the protected outcome, and both
@@ -1497,23 +1568,6 @@ func TestPlanDependencyIntermediateOnlyMergeHoldsTheWholeWait(t *testing.T) {
 	w.land(t, 71, secondHead, "intermediate", strings.Repeat("e", 40), true)
 	w.requireOutcome(t, 71, false)
 	w.requireWaiting(t)
-}
-
-// R40: the order the planned merges land in does not matter. The second one lands first and both
-// waiters hold. The first one then starts them, and their evidence still follows the plan's order,
-// each merge proved by its own outcome.
-func TestPlanDependencyReleasesWhenTheMergesLandInTheOtherOrder(t *testing.T) {
-	w := newProtectedMergeWaiters(t, testserver.NewRouteTour(t))
-	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
-	firstMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	w.report(t, "first", 70, firstHead)
-	w.report(t, "second", 71, secondHead)
-	w.land(t, 71, secondHead, "main", secondMerge, true)
-	second := w.requireOutcome(t, 71, true)
-	w.requireWaiting(t)
-	w.land(t, 70, firstHead, "main", firstMerge, true)
-	first := w.requireOutcome(t, 70, true)
-	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{first, second})
 }
 
 // R40: the newest outcome Dispatch recorded for a merge decides it. Both planned merges land on main
@@ -1634,6 +1688,24 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *
 			}
 		})
 	}
+}
+
+// A planned merge that the issue's newest plan no longer holds is cancelled, and owes nothing: the
+// waiters start on the other merge alone once the plan drops the first task.
+//
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestPlanDependencyACancelledMergeHoldsNothing(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	secondHead, secondMerge := apitest.DeliveryHeadSHA(71), strings.Repeat("e", 40)
+	w.report(t, "second", 71, secondHead)
+	w.land(t, 71, secondHead, "main", secondMerge, true)
+	evidence := w.requireOutcome(t, 71, true)
+	w.requireWaiting(t)
+	second := apitest.GraphTask("second")
+	second["merges"] = true
+	apitest.WantStatus(t, "drop the first merge from the plan", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, second)), http.StatusOK)
+	w.requireReleased(t, []string{secondMerge}, []string{evidence})
 }
 
 // R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of

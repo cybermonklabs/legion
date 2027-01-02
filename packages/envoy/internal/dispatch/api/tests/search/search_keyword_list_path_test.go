@@ -87,7 +87,7 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 	database := pathFlipWorld(t, serverOnLists(oneList))
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 	home := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
-	search := func(lists core.SearchKeywordListsForTest, wideRows int) searchkit.SearchParametersForTest {
+	search := func(lists searchkit.SearchKeywordListsForTest, wideRows int) searchkit.SearchParametersForTest {
 		fields := home
 		fields.WideRows = wideRows
 		return keywordListSearch{fields: fields}.parameters(t, lists)
@@ -105,9 +105,9 @@ func TestHiddenRowsDoNotChooseTheWayASearchIsRead(t *testing.T) {
 			parameters: search(oneList, pathFlipRows+50)},
 		{name: "a list for each kind", parameters: search(kindLists, 0), path: "wide", flips: true},
 		{name: "a list for each kind by the reader's rows, as many as the wide read takes", path: "wide",
-			parameters: search(core.SearchKindListsByOwnRowsForTest, pathFlipRows)},
+			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, pathFlipRows)},
 		{name: "a list for each kind by the reader's rows, fewer than the wide read takes", path: "narrow",
-			parameters: search(core.SearchKindListsByOwnRowsForTest, 0)},
+			parameters: search(searchkit.SearchKindListsByOwnRowsForTest, 0)},
 	}
 	share := func() (held float64) {
 		t.Helper()
@@ -156,7 +156,7 @@ func TestTheRowsOfASearchsProjectsAreCountedInAnIndexAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+core.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, format json) "+searchkit.SearchKeywordListRowsReachedForTest, []string{"HOME"}, 100).Scan(&raw); err != nil {
 			t.Fatal(err)
 		}
 		scans := explaintest.ScanReads(t, explaintest.OnePlan(t, json.RawMessage(raw)))

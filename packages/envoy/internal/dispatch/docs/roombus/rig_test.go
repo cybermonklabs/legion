@@ -30,7 +30,7 @@ func connectRooms(t *testing.T, url, name string) *envoybus.Rooms {
 	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) { return "", false }, natscred.Credential{}, roomKeys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, rooms.Close()) })
-	testwait.Eventually(t, name+"'s connection to the bus", rooms.Connected)
+	testwait.Eventually(t, name+"'s connection to the bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 	return rooms
 }
 

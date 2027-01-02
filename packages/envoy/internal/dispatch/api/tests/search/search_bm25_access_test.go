@@ -32,7 +32,7 @@ func TestBM25ReadRejectsPrivateCandidatesOnTheOneKeywordList(t *testing.T) {
 	bm25ReadRejectsPrivateCandidates(t, oneList)
 }
 
-func bm25ReadRejectsPrivateCandidates(t *testing.T, lists core.SearchKeywordListsForTest) {
+func bm25ReadRejectsPrivateCandidates(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	f := testserver.SeedProjectAccess(t, true)
 	document := testserver.CreateProjectDocument(t, f.Handler, "VAULT", apitest.ProjectAccessWord+" handbook", "The "+apitest.ProjectAccessWord+" handbook.")
@@ -60,7 +60,7 @@ func bm25ReadRejectsPrivateCandidates(t *testing.T, lists core.SearchKeywordList
 }
 
 func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path searchkit.SearchBM25PathForTest, lists core.SearchKeywordListsForTest,
+	text, list string, kinds []string, rankedTitle bool, path searchkit.SearchBM25PathForTest, lists searchkit.SearchKeywordListsForTest,
 ) {
 	t.Helper()
 	ctx := context.Background()
@@ -112,11 +112,11 @@ func TestBM25PrivateCrowdTakesNoCandidatePlaceOnTheOneKeywordList(t *testing.T) 
 	bm25PrivateCrowdTakesNoCandidatePlace(t, oneList)
 }
 
-func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists core.SearchKeywordListsForTest) {
+func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	crowd, states := contracts.SearchKindDepth+1, []string{"as they were saved"}
 	if lists == oneList {
-		crowd, states = core.SearchKeywordListMatches+1, append(states, "written out")
+		crowd, states = searchkit.SearchKeywordListMatches+1, append(states, "written out")
 	}
 	f := testserver.SeedProjectAccess(t, true)
 	ctx := context.Background()
@@ -188,7 +188,7 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	}
 	p := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: searchkit.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+	for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
 		requireNamedKeyChecksAccess(t, ctx, f, p, searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&p)), lists)))
 	}
 }

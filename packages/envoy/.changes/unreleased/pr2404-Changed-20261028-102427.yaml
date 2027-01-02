@@ -21,6 +21,19 @@ body: |-
     policy to a proved new subscription, so a returning old connection cannot receive beside it.
     Reconnects are judged before policy correction; two pods of this build keep the same subject.
 
+    The machine's `envoy_listener` bucket also holds the clean-hand-back and standby marks and the
+    delivery ledger, and no session's last-seen record. A graceful stop keeps its subscription
+    after its release until the lease record names the next holder `subscribed` (3 s at most after
+    the NAKs, and 1.25 s after its release at least), then drains and, when every step of the
+    hand-over went through, writes a clean-hand-back mark, `handback.<durable>.<the revision it
+    released>` (JSON: `instance`, `boot`, `revision`; the bucket's 20 minute `MaxAge` removes it).
+    The lease record also carries `former_boots` and `ack_wait_owed`, the ack wait the releasing
+    term still owed its successor. A successor that took a released record carrying `unsettled`
+    without `ack_wait_owed` and without `stale_binding` is a hand-back candidate: once the mark for
+    the revision it replaced is there, its settle hold ends at the first 250 ms poll from 3 s, by
+    3.25 s while each poll's reads answer within the poll, and the mark clears the `stale_binding`
+    its take set; otherwise the hold keeps its 7 s cap.
+
     First readiness proves both registry copies, fresh naming admission and a current
     lease observation when a lease applies. Until both copies have completed one usable
     read, followed-topic messages retry with a bounded delay and at most 128 waiting.

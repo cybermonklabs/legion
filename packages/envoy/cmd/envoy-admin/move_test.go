@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -240,6 +241,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a pod that has been ended", set: func(_ *testing.T, s *moveStand) { s.refuses("service_ended") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  service_ended: an operator has ended this pod, or the tokens of its account up to this one. Start the same command in another pod, or with a token made since\n"},
 		{name: "a word from later", set: func(_ *testing.T, s *moveStand) { s.refuses("after_lunch") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  after_lunch: the sign-in service refused the request with a word that this command does not know\n"},
 		{name: "a login without the right to the records", without: readsRecords, set: func(*testing.T, *moveStand) {}, want: unreadStays + "  no_right: bus: read stream KV_envoy_transfers's last message on $KV.envoy_transfers.ses_moved: the hub refused the call: " + readsRecords + "\n"},
+		{name: "a login without the right to write the records", without: "$KV." + native.TransfersBucket + ".>", set: func(*testing.T, *moveStand) {}, want: legacyStays + "  no_right: write the record: the hub refused the call: $KV.envoy_transfers.ses_moved\n"},
 		{name: "no bucket", set: func(t *testing.T, s *moveStand) {
 			if err := s.JS.DeleteKeyValue(native.TransfersBucket); err != nil {
 				t.Fatal(err)
@@ -266,7 +268,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 				topics[i] = fmt.Sprintf("notifications.example.%03d.%s", i, strings.Repeat("x", 371))
 			}
 			s.follows(t, topics...)
-		}, want: legacyStays + "  list_too_large: its topics take 64400 bytes, the limit is 64000\n"},
+		}, want: legacyStays + "  list_too_large: its topics take 64401 bytes, the limit is 64000\n"},
 		{name: "a notice lane that holds mail", set: func(t *testing.T, s *moveStand) {
 			s.Mail(t, noticeLane, noticeLane)
 			s.follows(t, noticeLane)
@@ -351,26 +353,38 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 			s.ends(t, "the next run", handedOver, sessionmove.ExitDone)
 		})
 	}
-	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
-		t.Run("stopped by "+signal.String(), func(t *testing.T) {
-			t.Parallel()
-			s := newMoveStand(t, "")
-			asked, release := s.holds()
-			m := s.start(t)
-			testwait.Receive(t, "the first request", asked)
-			signals(t, m, signal)
-			result, _, exit := m.end(t)
-			if want := "still open: stopped while move ID waited for the sign-in service, since TIME.\n  The sign-in service has not named a side. Nobody serves ses_moved now. Run the same command again.\n"; result != want || exit != sessionmove.ExitOpen {
-				t.Errorf("the stopped run ended with %d and\n%s", exit, result)
-			}
-			release()
-			s.ends(t, "the next run", handedOver, sessionmove.ExitDone)
-		})
+	for _, tc := range []struct {
+		waitsFor string
+		says     []string
+		holds    func(s *moveStand, t *testing.T) (held <-chan struct{}, release func())
+	}{
+		{"the sign-in service", []string{"has not named a side"}, (*moveStand).holds},
+		{"the old logins to end", []string{"says native", "has not named a side"}, (*moveStand).holdsTheOldLogins},
+	} {
+		for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+			t.Run("stopped by "+signal.String()+" while it waits for "+tc.waitsFor, func(t *testing.T) {
+				t.Parallel()
+				s := newMoveStand(t, "")
+				held, release := tc.holds(s, t)
+				m := s.start(t)
+				testwait.Receive(t, "the run to wait for "+tc.waitsFor, held)
+				signals(t, m, signal)
+				result, _, exit := m.end(t)
+				isWanted := func(says string) bool {
+					return result == "still open: stopped while move ID waited for "+tc.waitsFor+", since TIME.\n  The sign-in service "+says+". Nobody serves ses_moved now. Run the same command again.\n"
+				}
+				if !slices.ContainsFunc(tc.says, isWanted) || exit != sessionmove.ExitOpen {
+					t.Errorf("the stopped run ended with %d and\n%s", exit, result)
+				}
+				release()
+				s.ends(t, "the next run", handedOver, sessionmove.ExitDone)
+			})
+		}
 	}
 	t.Run("taken over", func(t *testing.T) {
 		t.Parallel()
 		s := newMoveStand(t, "")
-		asked, release := s.holds()
+		asked, release := s.holds(t)
 		first := s.start(t)
 		testwait.Receive(t, "the first run's request", asked)
 		signals(t, first, syscall.SIGSTOP)
@@ -418,7 +432,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.Change != nil || s.sent() != 0 {
+		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || s.sent() != 0 {
 			t.Errorf("the record is %+v, %v, after %d requests", record, err, s.sent())
 		}
 	})
@@ -517,7 +531,7 @@ func (s *moveStand) unreadableFromTheLook(t *testing.T) {
 	s.unreadable(t)
 }
 
-func (s *moveStand) holds() (asked <-chan struct{}, release func()) {
+func (s *moveStand) holds(*testing.T) (asked <-chan struct{}, release func()) {
 	first := make(chan struct{}, 1)
 	s.signIn.Answers = func(request *sessionmove.Request) error {
 		if request == nil {
@@ -533,6 +547,26 @@ func (s *moveStand) holds() (asked <-chan struct{}, release func()) {
 		s.signIn.Lock()
 		defer s.signIn.Unlock()
 		s.signIn.Answers = nil
+	}
+}
+
+func (s *moveStand) holdsTheOldLogins(t *testing.T) (written <-chan struct{}, release func()) {
+	t.Helper()
+	s.signIn.OldLogins = 12 * time.Minute
+	stored := make(chan struct{}, 1)
+	watch, err := s.JS.Subscribe("$KV."+native.TransfersBucket+"."+livetest.Session, func(m *nats.Msg) {
+		if record, err := native.DecodeTransfer(m.Data); err == nil && record.Step == native.TransferStepLogins {
+			stored <- struct{}{}
+		}
+	}, nats.OrderedConsumer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored, func() {
+		_ = watch.Unsubscribe()
+		s.signIn.Lock()
+		defer s.signIn.Unlock()
+		s.signIn.OldLogins = 0
 	}
 }
 

@@ -145,7 +145,7 @@ func (route doneRoute) start(t *testing.T, handler http.Handler, key string, wit
 
 func (rig closeDeployRig) startBesideItsHeldIssue(
 	t *testing.T, route doneRoute, key string, withChildren bool,
-) (holder *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder) {
+) (holder *lockstep.Hold, pid storetest.CurrentPID, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	read, resumed := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(resumed) })
@@ -193,7 +193,7 @@ func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T)
 			if response, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
 				t.Fatalf("the close answered %d %s before it waited for its owner", response.Code, response.Body)
 			}
-			if holds, err := storetest.HoldsTransactionID(t.Context(), rig.Database, pid); err != nil || holds {
+			if holds, err := storetest.HoldsTransactionID(t.Context(), rig.Database, pid()); err != nil || holds {
 				t.Errorf("while the close waits for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
 			holder.Release()
@@ -210,7 +210,7 @@ func TestACloseThatReadsDeploysWaitsForItsOwnerWithNoTransactionID(t *testing.T)
 func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testing.T) {
 	t.Parallel()
 	rig := newCloseDeployRig(t, "", true, true)
-	var pid uint32
+	var pid storetest.CurrentPID
 	var asks atomic.Int32
 	deploysLocked := false
 	askedAgain := make(chan struct{})
@@ -220,7 +220,7 @@ func TestAnExactCloseThatReadsDeploysAsksForItsOwnerWithNoTransactionID(t *testi
 			deploysLocked = true
 		case deploysLocked && sql == store.OwnerLockStatement:
 			deploysLocked = false
-			if holds, err := storetest.HoldsTransactionID(context.Background(), rig.Database, pid); err != nil || holds {
+			if holds, err := storetest.HoldsTransactionID(context.Background(), rig.Database, pid()); err != nil || holds {
 				t.Errorf("as the exact close asks for its owner, its backend holds a transaction id: %t, %v; want none", holds, err)
 			}
 			if asks.Add(1) == 2 {
@@ -289,7 +289,7 @@ func TestACloseAndTheRollbackFloorsDeployFanOutBothFinish(t *testing.T) {
 		name  string
 		exact bool
 	}{{"an ordinary close", false}, {"an exact close", true}} {
-		serve := func(t *testing.T) (rig closeDeployRig, handler http.Handler, closePID uint32, tries *atomic.Int32) {
+		serve := func(t *testing.T) (rig closeDeployRig, handler http.Handler, closePID storetest.CurrentPID, tries *atomic.Int32) {
 			t.Helper()
 			rig = newCloseDeployRig(t, "", true, kind.exact)
 			served, handler, closePID := rig.Serve(t, nil)
@@ -399,12 +399,12 @@ func (rig closeDeployRig) holdDeployAhead(t *testing.T) deployAhead {
 	return deployAhead{project: project, recorded: recorded}
 }
 
-func (rig closeDeployRig) answerBehind(t *testing.T, deploy deployAhead, pid uint32, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func (rig closeDeployRig) answerBehind(t *testing.T, deploy deployAhead, pid storetest.CurrentPID, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	if response, early := storetest.WaitForQueuedBehind(t, deploy.project.Tx, pid, answered); early {
 		t.Fatalf("the close answered %d %s before the deploy ahead of it was recorded", response.Code, response.Body)
 	}
-	if holds, err := storetest.HoldsTransactionID(t.Context(), rig.Database, pid); err != nil || holds {
+	if holds, err := storetest.HoldsTransactionID(t.Context(), rig.Database, pid()); err != nil || holds {
 		t.Errorf("while the close waits behind the deploy, its backend holds a transaction id: %t, %v; want none", holds, err)
 	}
 	deploy.project.Release()
@@ -427,7 +427,7 @@ func requireNoCloseOnTheDeployBeforeOneThatIsBeingRecorded(t *testing.T, route d
 			deploy := rig.holdDeployAhead(t)
 			response := rig.answerBehind(t, deploy, pid, route.start(t, handler, rig.Key, false))
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
-			apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+			apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 
 			rig.Record(t, rig.Key, "live", "tester", "pass", apitest.AfterMergeC2)
 			again := testwait.Receive(t, "the close at the new deploy", route.start(t, handler, rig.Key, false))
@@ -477,7 +477,7 @@ func TestACloseThatWaitsForItsIssueHoldsItsDeployKeys(t *testing.T) {
 			holder, pid, answered := rig.startBesideItsHeldIssue(t, tc.route, named, tc.several)
 			defer holder.Release()
 			for _, key := range tc.keys {
-				if !slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, key), pid) {
+				if !slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, key), pid()) {
 					t.Errorf("while the close waits for its issue, its backend does not hold the key %s", key)
 				}
 			}
@@ -577,7 +577,7 @@ func TestAStatusChangeStepDoesNotCloseOnADeployReadBeforeAnEarlierStep(t *testin
 	apitest.CloseCheckStatus(t, rig.Database, child, "done", true)
 	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 	apitest.CloseCheckStatus(t, rig.Database, parent, "triage", false)
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 	if got, want := testserver.ChangedOf(t, response), []string{child + " done under " + rig.Key}; !slices.Equal(got, want) {
 		t.Errorf("the refusal names the changes %v, want %v", got, want)
 	}
@@ -613,7 +613,7 @@ func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 				t.Fatal(err)
 			}
 			holder.Release()
-			apitest.CloseCheckRefusal(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
+			apitest.RequireRefused(t, testwait.Receive(t, "the refused close once its owner is free", answered), http.StatusConflict, apitest.CloseCheckNotPassing, "live")
 			apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
 		})
 	}

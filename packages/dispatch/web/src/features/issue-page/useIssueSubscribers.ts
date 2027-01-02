@@ -1,8 +1,7 @@
+import type { Subscriber } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useRef } from "react";
-
 import { api } from "../../api/client";
-import type { Subscriber } from "../../api/types";
 import { subscribedIssue, useUnsubscribe } from "../issue/useUnsubscribe";
 import { standsFailed } from "../refs/reference-target";
 import type { ListedWrite } from "../writes/useListedWrite";
@@ -19,8 +18,9 @@ export interface IssueSubscribers {
   readonly unsubscribe: ListedWrite;
 }
 
-export function useIssueSubscribers(issueKey: string): IssueSubscribers {
+export function useIssueSubscribers(issueKey: string, enabled = true): IssueSubscribers {
   const subscribers = useQuery({
+    enabled,
     queryKey: ["subscribers", issueKey],
     queryFn: () => api.getIssueSubscribers(issueKey),
   });

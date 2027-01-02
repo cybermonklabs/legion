@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,7 +94,7 @@ func holdIssueLoad(t *testing.T, serving *testserver.TestServerOptions) *loadHol
 
 func (hold *loadHold) On(key string) { hold.holding.Store(&key) }
 
-func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStatusRig, pid uint32, what string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStatusRig, pid storetest.CurrentPID, what string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.UntilPolling(t, 5*time.Millisecond, what+" (what was last read)", func() (*httptest.ResponseRecorder, bool) {
 		select {
@@ -106,8 +107,8 @@ func awaitAnswerOrQueueBehindIssuePatch(t *testing.T, rig *testserver.LegionStat
 			select exists (
 				select 1 from pg_stat_activity a
 				where a.datname = current_database() and a.application_name = $2 and a.pid = any(pg_blocking_pids($1::int))
-			)`, int64(pid), issuekit.IssuePatchApplicationName).Scan(&queued); err != nil {
-			t.Fatalf("read what blocks backend %d: %v", pid, err)
+			)`, int64(pid()), issuekit.IssuePatchApplicationName).Scan(&queued); err != nil {
+			t.Fatalf("read what blocks backend %d: %v", pid(), err)
 		}
 		return nil, queued
 	})
@@ -137,14 +138,21 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 		}
 		each := writers(t, rig)
 		for _, write := range writes {
+			var unchanged *apitest.ManagedTree
 			for _, writer := range each {
 				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+					if unchanged == nil {
+						made := rig.ManagedTree(t, write.shape)
+						unchanged = &made
+					}
+					tree := *unchanged
+					unchanged = nil
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
 						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
 						requireChildStatusUnchanged(t, rig, before, tree.Keys()...)
+						unchanged = &tree
 						return
 					}
 					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)
@@ -484,7 +492,7 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	published := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
 		response := httptest.NewRecorder()
-		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+root+"/role-holder-set",
 			daemonToken, map[string]any{"holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
 		published <- response
 	})
@@ -815,7 +823,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
-								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
+								"/api/v2/issues/"+root+"/role-holder-set", map[string]any{"holders": holders}), http.StatusOK)
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
 							requireRootDisplayRefused(t, rig, root, route, architect, stage)
 

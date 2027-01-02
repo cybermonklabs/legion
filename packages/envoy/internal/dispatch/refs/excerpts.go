@@ -69,7 +69,9 @@ const excerptWriteStatementTimeout = 150 * time.Second
 
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	})
 }
 
 // ExcerptRecord is the write of the excerpts of one document version, as ExcerptsMoved plans it: of
@@ -109,8 +111,10 @@ func (r ExcerptRecord) Queue(b *store.WriteBatch) {
 		kinds[index], ids[index] = target.Kind, target.ID
 		blockIDs[index], texts[index], cleared[index] = excerpt.BlockID, excerpt.Text, !found
 	}
-	b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
-		r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+			r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
+	})
 }
 
 const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
@@ -204,7 +208,7 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		version     *int
 		block, text *string
 	}
-	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, excerptsMovedQuery, fromID, version)
 	if err != nil {
 		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
@@ -502,7 +506,8 @@ func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wa
 }
 
 func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
-	b.Queue("owe the reference excerpts of "+fromID, `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("owe the reference excerpts of "+fromID, `
 		with owed as (
 			insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
 			on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
@@ -510,15 +515,17 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 		select pg_notify('dispatch_excerpts_owed', '')
 		where `+documentHoldsMention("$1")+`
 	`, fromID, version)
+	})
 }
 
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.QueueLockWait("lock the reference excerpts of "+fromID, `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLockWait("lock the reference excerpts of "+fromID, `
 		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id
 		for no key update
 	`, fromID)
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
 		with owed as (
 			update refs set excerpt_version = null
 			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
@@ -526,6 +533,7 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 		select pg_notify('dispatch_excerpts_owed', '')
 		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
 	`, fromID)
+	})
 }
 
 const staleExcerptsBatch = 100
@@ -544,6 +552,10 @@ func WithStaleExcerptsReport(ctx context.Context, report *StaleExcerptsReport) c
 }
 
 func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
+	return markStaleExcerpts(ctx, pool, staleExcerptsWalkRows)
+}
+
+func markStaleExcerpts(ctx context.Context, pool Pool, walkRows int) (int64, error) {
 	seams := staleExcerptsSeamsOf(ctx)
 	report, _ := ctx.Value(staleExcerptsReportKey{}).(*StaleExcerptsReport)
 	size := staleExcerptsBatch
@@ -552,7 +564,7 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 	after := staleExcerptsWalkStart
 	for {
 		started := time.Now()
-		documents, marked, err := markStaleExcerptsBatch(ctx, pool, after, size, seams)
+		documents, through, marked, err := markStaleExcerptsBatch(ctx, pool, after, walkRows, size, seams)
 		if err != nil {
 			return 0, fmt.Errorf("mark stale reference excerpts: %w", err)
 		}
@@ -564,18 +576,22 @@ func MarkStaleExcerpts(ctx context.Context, pool Pool) (int64, error) {
 			}
 		}
 		seams.runAfterBatch(documents)
-		if len(documents) < size {
+		if through == "" {
 			return owed, nil
 		}
-		after = documents[len(documents)-1]
+		after = through
 	}
 }
+
+const staleExcerptsWalkRows = 10000
+
+const staleExcerptsWalkKeys = `select id as key from artifacts where id > $1::uuid order by id`
 
 var staleExcerptDocumentsQuery = `
 	select a.id::text, a.issue_key
 	from artifacts a
 	cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention
-	where a.id > $1::uuid
+	where a.id > $1::uuid and a.id <= $3::uuid
 	  and greatest(coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0),
 	               coalesce((select o.version from reference_excerpt_owed o where o.artifact_id = a.id), 0))
 	      < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id)
@@ -609,39 +625,50 @@ var markStaleDocumentStatement = `
 	)
 	select count(*) from owed`
 
-func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, seams staleExcerptsSeams) ([]string, int64, error) {
+func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, walkRows, size int, seams staleExcerptsSeams) (documents []string, through string, owed int64, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size)
+	through, more, err := store.KeysetStep(ctx, tx, walkRows, staleExcerptsWalkKeys, after)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, "", 0, fmt.Errorf("read the next documents of the walk for stale excerpts: %w", err)
 	}
-	var documents []string
+	if through == "" {
+		return nil, "", 0, nil
+	}
+	rows, err := tx.Query(ctx, staleExcerptDocumentsQuery, after, size, through)
+	if err != nil {
+		return nil, "", 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
 	var owners []store.Owner
 	for rows.Next() {
 		var document string
 		var issueKey *string
 		if err := rows.Scan(&document, &issueKey); err != nil {
 			rows.Close()
-			return nil, 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
+			return nil, "", 0, fmt.Errorf("scan a document whose excerpts are behind: %w", err)
 		}
 		documents = append(documents, document)
 		owners = append(owners, *store.OwnerOf(issueKey, &document))
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+		return nil, "", 0, fmt.Errorf("list the documents whose excerpts are behind: %w", err)
+	}
+	switch {
+	case len(documents) == size:
+		through = documents[size-1]
+	case !more:
+		through = ""
 	}
 	if len(documents) == 0 {
-		return nil, 0, nil
+		return nil, through, 0, nil
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	seams.runAfterOwnersLocked(tx, documents)
-	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
 		for _, document := range documents {
@@ -657,10 +684,10 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 		restore()
 		return nil
 	}); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
-	return documents, owed, nil
+	return documents, through, owed, nil
 }

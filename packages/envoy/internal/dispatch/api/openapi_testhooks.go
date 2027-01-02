@@ -14,7 +14,7 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
-func renderOpenAPIHooks() ([]OpenAPIFile, error) {
+func withOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
 	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, openAPIHooksInfo(), apicode.HookCodes())
@@ -29,7 +29,7 @@ func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return []OpenAPIFile{{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}}, nil
+	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {
@@ -45,7 +45,8 @@ func openAPIHooksInfo() openapi31.Info {
 			"dispatchd-test, the build with the tag testhooks, serves each hook at its /api/v1 path and at " +
 			"its /api/v2/_test path, and no deployment serves any: the production build mounts none, and " +
 			"the public documents (dispatch-openapi.json, dispatch-openapi-v2.json) describe none. Every " +
-			"operation is marked x-test-hook and lists no x-refusal-codes. components.x-refusal-codes lists " +
+			"operation is marked x-test-hook. A write at an /api/v2/_test path lists WRITE_CONFLICT alone in its " +
+			"x-refusal-codes, and every other operation lists none. components.x-refusal-codes lists " +
 			"every code only a test hook answers, once, with its status; the operations of the /api/v2 " +
 			"document leave out the codes of " + openAPIHookRefusalLayer + ", which a keyed write the " +
 			"slow-write hook delays answers when its context ends during the delay. Every object a Go " +

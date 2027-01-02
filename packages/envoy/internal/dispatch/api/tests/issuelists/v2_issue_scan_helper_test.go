@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -41,6 +42,7 @@ type issueScanRecord struct {
 	Part      issueScanPart
 	CTE       string
 	Index     string
+	IndexCond string
 	Node      explaintest.Node
 	RowsRead  float64
 }
@@ -334,6 +336,7 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 			Part:      part,
 			CTE:       cte,
 			Index:     index,
+			IndexCond: indexCond,
 			Node:      node,
 			RowsRead:  rowsRead,
 		})
@@ -368,7 +371,7 @@ func classifyIssueScan(sqlText, cte string, node explaintest.Node, indexName, in
 		return classifyLastEventScan(cte, node, indexName)
 	}
 
-	if strings.TrimSpace(sqlText) == "select key from issues where key = $1" && indexName == "issues_pkey" {
+	if strings.TrimSpace(sqlText) == core.IssueHeldQuery && indexName == "issues_pkey" {
 		return issueScanStart
 	}
 	if (node.Alias == "named_parent" || strings.HasPrefix(node.Alias, "named_parent_")) && indexName == "issues_pkey" {

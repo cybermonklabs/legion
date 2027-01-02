@@ -835,7 +835,7 @@ func readQuestionMap(t *testing.T, ctx context.Context, q store.Queryer, who mod
 	t.Helper()
 	meta, err := QuestionMap(ctx, q, who, doc, NewQuestionBlocksCache())
 	if err == nil && meta.HasPendingCopies() {
-		meta, err = QuestionMapCopies(ctx, q, who, meta)
+		meta, err = QuestionMapCopies(ctx, q, *model.ServerViewer, who, meta)
 	}
 	if err != nil {
 		t.Fatalf("question map of %s: %v", doc, err)
@@ -1029,7 +1029,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := &statementRecorder{Queryer: tx}
-			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id, NewQuestionBlocksCache())
+			got, err := questionMap(WithPending(ctx, row.queued), recorder, row.queued.id, NewQuestionBlocksCache())
 			if err != nil {
 				t.Fatalf("question map of %s: %v", row.queued.id, err)
 			}
@@ -1070,7 +1070,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
 			}})
 		}
@@ -1088,7 +1088,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		{"the stored version", ctx, map[string]text.Ref{"c": ref(first), "d": ref(first)}},
 		{"the queued version", WithPending(ctx, queuedDocument{id: document.artifact, markdown: markdown}), map[string]text.Ref{"c": ref(second), "d": ref(first)}},
 	} {
-		got, err := questionMap(read.ctx, database.Pool, nil, document.artifact, NewQuestionBlocksCache())
+		got, err := questionMap(read.ctx, database.Pool, document.artifact, NewQuestionBlocksCache())
 		if err != nil {
 			t.Fatalf("the question map of %s: %v", read.name, err)
 		}

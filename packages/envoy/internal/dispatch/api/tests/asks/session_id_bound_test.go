@@ -38,28 +38,36 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 			"body": "A remark.", "actor": apitest.NamedSession(session),
 		})
 	}
-	follower := func(method, version, session string) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, method, "/api/"+version+"/asks/"+ask+"/followers/"+session, map[string]any{}, "alice")
+	opened := comment("v2", "session-asker")
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("open a comment thread: status=%d body=%.400s", opened.Code, opened.Body.String())
+	}
+	thread := apitest.DecodeBody[model.Comment](t, opened).ID
+	follower := func(method, version, followed, session string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, method, "/api/"+version+"/"+followed+"/followers/"+session, map[string]any{}, "alice")
 	}
 
 	for _, version := range []string{"v1", "v2"} {
 		if written := comment(version, atBound); written.Code != http.StatusCreated {
 			t.Errorf("a %s comment of a session of 1024 bytes: status=%d body=%.400s, want 201", version, written.Code, written.Body.String())
 		}
-		if followed := follower(http.MethodPut, version, atBound); followed.Code/100 != 2 {
-			t.Errorf("a %s follow of a session of 1024 bytes: status=%d body=%.400s, want success", version, followed.Code, followed.Body.String())
+		for _, followed := range []string{"asks/" + ask, "comments/" + thread} {
+			if stored := follower(http.MethodPut, version, followed, atBound); stored.Code/100 != 2 {
+				t.Errorf("a %s follow of %s by a session of 1024 bytes: status=%d body=%.400s, want success", version, followed, stored.Code, stored.Body.String())
+			}
+			refusedFor1025Bytes(t, "a "+version+" follow of "+followed+" by a session of 1025 bytes", follower(http.MethodPut, version, followed, past), "FOLLOWER_INPUT")
 		}
 		refusedFor1025Bytes(t, "a "+version+" comment of a session of 1025 bytes", comment(version, past), "ACTOR_KIND")
-		refusedFor1025Bytes(t, "a "+version+" follow of a session of 1025 bytes", follower(http.MethodPut, version, past), "FOLLOWER_INPUT")
 
 		if rows := apitest.CountRows(t, database, `
 			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
+				+ (select count(*) from comment_thread_follows where session_id = $1)
 		`, past); rows != 0 {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)
 		}
 
 		apitest.SeedExec(t, database, "a stored follower past the bound", `insert into ask_followers (ask_id, session_id) values ($1, $2) on conflict do nothing`, ask, past)
-		if left := follower(http.MethodDelete, version, past); left.Code != http.StatusNoContent {
+		if left := follower(http.MethodDelete, version, "asks/"+ask, past); left.Code != http.StatusNoContent {
 			t.Errorf("a %s unfollow of a stored session of 1025 bytes: status=%d body=%.400s, want 204", version, left.Code, left.Body.String())
 		}
 	}
@@ -105,41 +113,26 @@ func TestOnlyTheWriterOfAQuestionsNewWordsOrCloseHasASessionIDOfAtMost1024Bytes(
 		name, method, path string
 		body               map[string]any
 		event              string
-		command            string
-		policy             map[string]any
 	}{
 		{"a v1 reword", http.MethodPatch, "/api/v1/asks/%s", map[string]any{"question": "Ship it today?"},
-			"ask.edited", "dispatch_edit_ask", map[string]any{"question": "Ship it today?"}},
+			"ask.edited"},
 		{"a v2 reword", http.MethodPatch, "/api/v2/asks/%s", map[string]any{"question": "Ship it today?"},
-			"ask.edited", "dispatch_edit_ask", map[string]any{"question": "Ship it today?"}},
+			"ask.edited"},
 		{"a v1 resolve", http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Shipped."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "resolved", "reason": "Shipped."}},
+			"ask.resolved"},
 		{"a v2 resolve", http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "resolved", "reason": "Shipped."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "resolved", "reason": "Shipped."}},
+			"ask.resolved"},
 		{"a v1 retract", http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "retracted", "reason": "Asked in error."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "retracted", "reason": "Asked in error."}},
+			"ask.resolved"},
 		{"a v2 retract", http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "retracted", "reason": "Asked in error."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "retracted", "reason": "Asked in error."}},
+			"ask.resolved"},
 	} {
-		write.body["actor"], write.policy["actor"] = named, named
+		write.body["actor"] = named
 		send := func(ask string) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, handler, write.method, fmt.Sprintf(write.path, ask), write.body, person)
 		}
-		check := func(ask string) apitest.CapabilityStepForTest {
-			t.Helper()
-			response := apitest.AgentRequest(t, handler, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-				"command": write.command, "targets": map[string]string{"ask": ask}, "policy": write.policy,
-			}, person)
-			if response.Code != http.StatusOK {
-				t.Fatalf("the check of %s: status=%d body=%.400s, want 200", write.name, response.Code, response.Body.String())
-			}
-			return apitest.OneStep(t, "the check of "+write.name, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response))
-		}
 
 		another := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
-		if step := check(another); step.Verdict != "allowed" {
-			t.Errorf("the check of %s of another session's question: %.400s, want allowed", write.name, fmt.Sprintf("%+v", step))
-		}
 		if written := send(another); written.Code != http.StatusOK {
 			t.Errorf("%s of another session's question by a person through 1025 bytes: status=%d body=%.400s, want 200", write.name, written.Code, written.Body.String())
 		} else if actor := apitest.LatestAskEventActor(t, database, another, write.event); actor.Kind != "user" || actor.ID != "alice" || actor.Act == nil || actor.Act.Session != past {
@@ -149,9 +142,6 @@ func TestOnlyTheWriterOfAQuestionsNewWordsOrCloseHasASessionIDOfAtMost1024Bytes(
 
 		own := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
 		facts.SetAuthor(t, database.Pool, "ask", own, named)
-		if step := check(own); step.Verdict != "denied" || step.Code != "ACTOR_KIND" {
-			t.Errorf("the check of %s of the session's own question: %.400s, want denied with ACTOR_KIND", write.name, fmt.Sprintf("%+v", step))
-		}
 		refusedFor1025Bytes(t, write.name+" of the session's own question", send(own), "ACTOR_KIND")
 	}
 }

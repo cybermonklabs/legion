@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ClaimHolder(actor model.Actor, liveTitle string) string {
@@ -35,32 +36,44 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 // ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that the list of agents does not show them.
 func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) string {
 	if holder.Kind == "session" && !s.seesHolder(ctx, q, viewer, holder.ID) {
-		holder.Origin, liveTitle = nil, ""
+		holder, liveTitle = hiddenHolder(viewer, holder), ""
 	}
 	return ClaimHolder(holder, liveTitle)
 }
 
 // ClaimHolderInAnswer is ClaimHolderFor the caller of r, whose handler holds no transaction open.
 func (s *Server) ClaimHolderInAnswer(r *http.Request, holder model.Actor, liveTitle string) string {
-	if !s.callerSeesHolder(r, holder) {
-		holder.Origin, liveTitle = nil, ""
+	holder, hidden := s.holderInAnswer(r, holder)
+	if hidden {
+		liveTitle = ""
 	}
 	return ClaimHolder(holder, liveTitle)
 }
 
-func (s *Server) callerSeesHolder(r *http.Request, holder model.Actor) bool {
+func hiddenHolder(viewer model.Viewer, holder model.Actor) model.Actor {
+	kind, id := ActorToldTo(viewer, holder.Kind, holder.ID)
+	return model.Actor{Kind: kind, ID: id}
+}
+
+func (s *Server) holderInAnswer(r *http.Request, holder model.Actor) (told model.Actor, hidden bool) {
 	if holder.Kind != "session" {
-		return true
+		return holder, false
 	}
 	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err != nil {
 		s.logUnjudgedHolder(r.Context(), err)
-		return false
+		return hiddenHolder(viewer, holder), true
 	}
-	return !resolved || s.seesHolder(r.Context(), s.Database(), viewer, holder.ID)
+	if !resolved || s.seesHolder(r.Context(), s.Database(), viewer, holder.ID) {
+		return holder, false
+	}
+	return hiddenHolder(viewer, holder), true
 }
 
 func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
+	if namesHiddenDaemon(viewer, session) {
+		return false
+	}
 	seen, err := s.ProjectVisibleSessions(ctx, q, []string{session}, viewer)
 	if err != nil {
 		s.logUnjudgedHolder(ctx, err)
@@ -69,6 +82,9 @@ func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer,
 }
 
 func (s *Server) logUnjudgedHolder(ctx context.Context, err error) {
+	if store.EndedByClient(ctx, err) {
+		return
+	}
 	s.Log().WarnContext(ctx, "dispatch: the refusal of a claim leaves without its holder's title and state, since it could not be read whether its caller sees that agent",
 		append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 }
@@ -81,8 +97,10 @@ func (s *Server) withoutHiddenHolder(r *http.Request, body []byte) ([]byte, erro
 		Claim *model.IssueClaim `json:"claim"`
 	}
 	if json.Unmarshal(body, &refused) != nil || refused.Claim == nil ||
-		!slices.ContainsFunc(HolderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) ||
-		s.callerSeesHolder(r, refused.Claim.Actor) {
+		!slices.ContainsFunc(HolderRefusals, func(code apicode.Code) bool { return code.Name() == refused.Code }) {
+		return body, nil
+	}
+	if _, hidden := s.holderInAnswer(r, refused.Claim.Actor); !hidden {
 		return body, nil
 	}
 	body, err := replaceMember(body, "error", func([]byte) ([]byte, error) { return json.Marshal(keptRefusalText) })
@@ -102,22 +120,25 @@ type ClaimConflict struct {
 }
 
 func (c *ClaimConflict) Error() string {
-	return c.said(false)
+	return c.said(c.Claim.Actor, false)
 }
 
-func (c *ClaimConflict) said(holderHidden bool) string {
-	holder, at := ClaimHolder(c.Claim.Actor, c.LiveTitle), c.Claim.At.UTC().Format(time.RFC3339)
+func (c *ClaimConflict) said(by model.Actor, hidden bool) string {
+	holder, at := ClaimHolder(by, c.LiveTitle), c.Claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"
 	if c.Forcible {
 		alternative = "or a human can force the claim"
 	}
-	if c.Claim.Actor.Kind != "session" {
-		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			holder, at, c.Claim.Actor.ID, alternative)
+	if by.Kind == "system" {
+		return fmt.Sprintf("%s claimed this issue at %s; %s", holder, at, strings.TrimPrefix(alternative, "or "))
 	}
-	if holderHidden {
+	if by.Kind != "session" {
+		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
+			holder, at, by.ID, alternative)
+	}
+	if hidden {
 		return fmt.Sprintf("session %s claimed this issue at %s and still holds it; ask that session to release it, %s",
-			c.Claim.Actor.ID, at, alternative)
+			by.ID, at, alternative)
 	}
 	switch {
 	case c.State == envoy.StateUnresponsive && c.LastSeen.IsZero():

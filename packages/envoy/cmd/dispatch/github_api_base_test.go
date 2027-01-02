@@ -40,7 +40,7 @@ func TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL(t *testing.T) {
 			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
 				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
+			}), &out, nil)
 			if code != 2 || !strings.HasPrefix(out.String(), `redeliver-webhooks: DISPATCH_GITHUB_API_BASE="`) || !strings.Contains(out.String(), shape) {
 				t.Errorf("redeliverWebhooks = %d, %q; want 2 and the shape refusal of DISPATCH_GITHUB_API_BASE", code, out.String())
 			} else if strings.Contains(out.String(), "madeUpGitHub") {

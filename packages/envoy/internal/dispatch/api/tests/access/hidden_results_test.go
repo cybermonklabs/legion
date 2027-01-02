@@ -69,7 +69,7 @@ func (results *hiddenResults) record(t *testing.T, issue, check, run string) dis
 func (results *hiddenResults) recordAt(t *testing.T, issue, check, run, commit, verdict string) displaymodel.CheckResult {
 	t.Helper()
 	return apitest.RecordBranchResultAsPerson(t, results.Rig.Handler, issue, "alice", apitest.ResultBody(
-		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, verdict, commit, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
+		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, verdict, commit, map[string]any{"run": run, "run_branch": "main", "surface": "cli"}))
 }
 
 const agentNamingSeen = "a member's agent whose token names SEEN alone"
@@ -299,6 +299,9 @@ func TestTheRepeatOfARetractionNamesNoEarlierResultThatItsCallerLost(t *testing.
 		if strings.Contains(outsider.Body.String(), said) {
 			t.Errorf("the repeat by an outsider names %q: %s", said, outsider.Body)
 		}
+	}
+	if body := first[apitest.SightOutsider]; !strings.HasSuffix(outsider.Body.String(), body[strings.LastIndexByte(body, '}'):]) {
+		t.Errorf("the repeat by an outsider ends with %q, want the end of the first answer, %q", outsider.Body.String()[max(0, outsider.Body.Len()-2):], body[strings.LastIndexByte(body, '}'):])
 	}
 }
 

@@ -111,6 +111,31 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	}
 }
 
+func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*runtime.SpawnSpec)
+	}{
+		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
+		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
+		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l := launchOf(t, r, agentOrderSpec(t))
+			tc.change(&l.spec)
+			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
+				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAStartOfTodaysWayCarriesNoAgentOrder(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -154,20 +179,28 @@ func TestAPodThatMountsProviderKeysTellsTheirDirectoryInTheOrder(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfTheNewWayIsRefusedForEachRoleButTheImplementer(t *testing.T) {
+func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, spec := range []runtime.SpawnSpec{claudeWorkerSpec(t), rootSpec(t)} {
-		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
-		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the "+string(spec.Role)+" ") {
-			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", spec.Role, err)
+	for role, taken := range map[claim.Role]bool{
+		claim.RolePlanner: true, claim.RoleImplementer: true, claim.RoleTester: true, claim.RoleReviewer: true, claim.RoleMerger: true,
+		claim.RoleArchitect: false, "critic": false,
+	} {
+		token, err := claim.NewToken("legion", testTree, role)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := r.prepare(agentOrderSpec(t)); err != nil {
-		t.Errorf("an order of the new way for the implementer = %v, want none", err)
+		spec := testSpec(t, token, role, testTree)
+		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+		switch _, err := r.prepare(spec); {
+		case taken && err != nil:
+			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
+		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
+			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
+		}
 	}
 }
 

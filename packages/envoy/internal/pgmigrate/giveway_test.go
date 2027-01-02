@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -85,8 +86,8 @@ func requireCancelled(t *testing.T, ended <-chan error) {
 	t.Helper()
 	err := testwait.Receive(t, "S's statement to end", ended)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("S's statement = %v, want SQLSTATE 57014: the lock watch cancels it", err)
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Fatalf("S's statement = %v, want SQLSTATE %s: the lock watch cancels it", err, pgerrcode.QueryCanceled)
 	}
 }
 
@@ -109,6 +110,20 @@ func requireStillBuilding(t *testing.T, ctx context.Context, conn *pgx.Conn, pid
 
 func giveWayLines(records *logtest.Recorder) []map[string]string {
 	return warnings(records, "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it")
+}
+
+func linesOf(all *logtest.Recorder, migration string) *logtest.Recorder {
+	own := &logtest.Recorder{}
+	for _, record := range all.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key != "migration" || attr.Value.String() != migration {
+				return true
+			}
+			_ = own.Handle(context.Background(), record)
+			return false
+		})
+	}
+	return own
 }
 
 func warnings(records *logtest.Recorder, start string) []map[string]string {
@@ -231,8 +246,10 @@ func awaitTheRunnerBehind(t *testing.T, ctx context.Context, admin *pgx.Conn, ru
 	})
 }
 
-//nolint:paralleltest // each row's logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	for _, row := range []struct {
 		application string
 		givesWay    bool
@@ -241,9 +258,10 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 		{"other", false},
 	} {
 		t.Run(row.application, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
-			records := &logtest.Recorder{}
-			logtest.SetDefault(t, records)
+			alter := alterT()
+			alter.Name = "0002_" + row.application + ".up.sql"
 			url := testpg.URL(t)
 			admin := connect(t, ctx, url)
 			if _, err := admin.Exec(ctx, "create table t (c int); insert into t select generate_series(1, 10); create index t_x on t (c)"); err != nil {
@@ -275,13 +293,13 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			err = (Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}}).Exec(ctx, tx, alterT(), nil)
+			err = (Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}}).Exec(ctx, tx, alter, nil)
 			if !row.givesWay {
 				var timedOut *LockTimeoutError
 				if !errors.As(err, &timedOut) {
 					t.Fatalf("Exec = %v, want a *LockTimeoutError: the watch cancels no session of another application", err)
 				}
-				if lines := giveWayLines(records); len(lines) != 0 {
+				if lines := giveWayLines(linesOf(records, alter.Name)); len(lines) != 0 {
 					t.Fatalf("the watch wrote cancels %v, want none", lines)
 				}
 				return
@@ -296,7 +314,7 @@ func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 				t.Fatalf("H's transaction = %v, want it still open", err)
 			}
 			requireCancelled(t, ended)
-			requireOneGiveWayLine(t, records, alterT().Name, "t_x", "t", pid)
+			requireOneGiveWayLine(t, linesOf(records, alter.Name), alter.Name, "t_x", "t", pid)
 		})
 	}
 }
@@ -481,8 +499,8 @@ func deadlockCheckAfter(t *testing.T, ctx context.Context, conn *pgx.Conn, bound
 func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error) {
 	t.Helper()
 	var pgErr *pgconn.PgError
-	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != "40P01" {
-		t.Fatalf("the run's attempts = %v, want the first to fail with SQLSTATE 40P01: the runner's own deadlock check did not end it", attempts)
+	if len(attempts) == 0 || !errors.As(attempts[0], &pgErr) || pgErr.Code != pgerrcode.DeadlockDetected {
+		t.Fatalf("the run's attempts = %v, want the first to fail with SQLSTATE %s: the runner's own deadlock check did not end it", attempts, pgerrcode.DeadlockDetected)
 	}
 	t.Logf("Postgres's detail of the first attempt's 40P01: %q", pgErr.Detail)
 	if err != nil || len(attempts) != 2 {
@@ -492,10 +510,11 @@ func requireRetriedAfterDeadlock(t *testing.T, err error, attempts []error) {
 
 //nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	for _, application := range []string{giveWayApplication, "other"} {
 		t.Run(application, func(t *testing.T) {
-			records := &logtest.Recorder{}
-			logtest.SetDefault(t, records)
+			t.Parallel()
 			ctx := context.Background()
 			url := testpg.URL(t)
 			admin := connect(t, ctx, url)
@@ -528,7 +547,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			runner := connect(t, ctx, url)
 			deadlockCheckAfter(t, ctx, runner, 3*time.Second)
 			runnerPID := runner.PgConn().PID()
-			drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
+			drop := Migration{Version: 2, Name: "0002_" + application + ".up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
 			locking := Locking{GiveWayTo: giveWayApplication, GiveWayKeys: []int64{giveWayKey}, Deadline: giveUp(t)}.ForRun()
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			retry := locking
@@ -554,7 +573,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			}
 			builtErr := testwait.Receive(t, "S's build to return", built)
 			var pgErr *pgconn.PgError
-			if errors.As(builtErr, &pgErr) && pgErr.Code == "40P01" {
+			if errors.As(builtErr, &pgErr) && pgErr.Code == pgerrcode.DeadlockDetected {
 				t.Fatalf("the deadlock ended S's build rather than the drop (detail %q): the drop's own deadlock check must come first", pgErr.Detail)
 			}
 			if builtErr != nil {
@@ -564,7 +583,7 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			fake.Advance(LockTimeoutRetryPause)
 			err = testwait.Receive(t, "the run's drop to return", done)
 			requireRetriedAfterDeadlock(t, err, attempts)
-			lost := warnings(records, "pgmigrate: a migration lost a deadlock")
+			lost := warnings(linesOf(records, drop.Name), "pgmigrate: a migration lost a deadlock")
 			if len(lost) != 1 || lost[0]["attempt"] != "1" || lost[0]["reason"] == "" {
 				t.Fatalf("the run's lines about its lost deadlock are %v, want one, of attempt 1 with its reason", lost)
 			}

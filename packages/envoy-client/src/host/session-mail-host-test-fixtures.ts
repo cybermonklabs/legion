@@ -1,4 +1,4 @@
-import { type Envelope, IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import { DELIVERY_CAPABILITIES, type Envelope, IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { bearerCredential } from "../bearer";
@@ -8,6 +8,7 @@ import type { HostWord, RoleGiven, RoleName } from "../native/host";
 import type { SessionGap } from "../native/session-news";
 import { digestOfWords, type HandledIdentity } from "./identity";
 import { createStoreHold } from "./record-delivery";
+import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
 import type {
   Binding,
   ConfirmedHostRecords,
@@ -24,16 +25,21 @@ import {
   type HostMessage,
   type MailTimes,
   NeverShownError,
+  type OpenRecord,
   type OpenSessionMail,
   openSessionMailHost,
   type Placed,
   type SessionMailHarness,
   type SessionMailHostSetup,
+  type StopEnd,
+  unsavedLines,
 } from "./session-mail-host";
+import { createSessionOutage, type SessionOutage } from "./session-outage";
 
 const SETTLE_TURNS = 10_000;
 export const MINUTE = 60_000;
 export const SESSION = BINDING.sessionId;
+export const NEXT = "recipient-b";
 export const PROTO = "__proto__";
 export const AT = {
   logId: "log-a",
@@ -48,7 +54,7 @@ export const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
 const attemptOf = ({ id, attempt }: DispatchDelivery): string => `${id}:${attempt}`;
 
 type MessageItem = Extract<SessionItem, { readonly kind: "message" }>;
-type Item = Omit<Partial<MessageItem>, "kind" | "mail" | "envelope"> & {
+type Item = Omit<Partial<MessageItem>, "kind" | "mail"> & {
   readonly mail?: Partial<MessageItem["mail"]>;
 };
 
@@ -210,6 +216,8 @@ export const list = (...topics: readonly string[]): NonNullable<SessionNews["lis
 
 export type NewRecord = Pick<HostRecord, "kind" | "payload">;
 
+export const STOP_WORDS = { "not-run": "it did not run", "not-known": "it may have run" };
+
 export class ReplyRoute {
   readonly requests: {
     readonly path: string;
@@ -248,6 +256,10 @@ export class ReplyRoute {
 
   async #answer(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
+    if (request.method === "GET") {
+      const deliveries = [{ attempt: 1, session_id: this.#target }];
+      return Response.json({ message: { id: POST, deliveries }, replies: [] });
+    }
     const reply = (await request.json()) as DeliveryReplyArgs & {
       readonly actor: { readonly id: string };
     };
@@ -274,24 +286,33 @@ export class World {
   readonly commands: string[] = [];
   readonly asked: string[] = [];
   readonly posts: { readonly id: string; readonly result: DeliveryReplyArgs }[] = [];
+  readonly claims: RoleName[] = [];
   readonly keys = new Set<string | undefined>();
   readonly taken = new Set<string>();
   readonly logged: string[] = [];
   isBusy = false;
   hasQueue = false;
-  accept: (delivery: DispatchDelivery, signal: AbortSignal) => Promise<Acceptance> = async (
-    delivery
-  ) => ({ kind: "taken", delivery });
+  accept: (
+    delivery: DispatchDelivery,
+    signal: AbortSignal,
+    isNew: () => Promise<boolean>
+  ) => Promise<Acceptance> = async (delivery) => ({ kind: "taken", delivery });
   refusePost: () => Error | undefined = () => undefined;
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
   readonly rejectsOnce = new Set<string>();
-  wasRead = true;
+  readonly drops = new Map<string, Promise<void>>();
   mayHaveSeen: boolean | Promise<boolean> = false;
-  takesBack: "as it is" | "not-known" = "as it is";
+  knowsHandOver = false;
+  savesHandOver = false;
+  stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
+  takesBack: "as it is" | "not-known" | "seen" = "as it is";
+  readonly askedBackForStop: boolean[] = [];
   takingBack: Promise<void> | undefined;
+  readonly givesUp = new Map<string, (end: StopEnd) => void>();
   mailTimes: Partial<MailTimes> = {};
+  readonly earlier = new Map<string, World>();
   readonly slow = new Map<string, Promise<void>>();
   noAnswer: string | undefined;
   holdWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined = () => undefined;
@@ -341,6 +362,10 @@ export class World {
     }
   }
 
+  openRecord(): OpenRecord {
+    return { binding: this.binding, records: this.store.open() };
+  }
+
   async view(): Promise<RecordView> {
     return found(await this.store.open().read(this.binding));
   }
@@ -361,26 +386,74 @@ export class World {
     await this.settle();
   }
 
+  relayRecords(): RecordRuntime {
+    const { binding } = this;
+    const store = this.store.open();
+    return createRecordRuntime({
+      journal: {
+        binding,
+        store,
+        place: "the store of this test",
+        tellsSaves: true,
+        isOpen: () => true,
+        open: () => store.read(binding),
+        effectOf: (row) => store.confirmRow(binding, row),
+        writeEntry: () => undefined,
+        savedEntry: async () => ({ kind: "found", value: undefined }),
+        took: () => undefined,
+        mayOwnLine: async () => ({ kind: "found", value: false }),
+        branchMoved: () => undefined,
+      },
+      log: (line) => this.logged.push(line),
+      outage: {
+        waits: () => undefined,
+        refused: () => undefined,
+        openRefused: () => undefined,
+        answered: () => undefined,
+        sessionChanged: () => undefined,
+        close: () => undefined,
+      },
+    });
+  }
+
   async start(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
+    const process = this.launch();
+    await process.open(options);
+    return process;
+  }
+
+  async openBeside(): Promise<Process> {
+    const process = this.#next();
+    await process.open({});
+    return process;
+  }
+
+  launch(): Process {
     this.#process?.end();
     this.mailTimes = {};
     this.#waiting = [];
-    return this.openBeside(options);
+    return this.#next();
   }
 
-  async openBeside(options: Partial<SessionMailHostSetup> = {}): Promise<Process> {
-    const process = new Process(this);
-    this.#process = process;
-    await process.open(options, () => {
+  #next(): Process {
+    const newId = (): string => {
       this.#ids += 1;
       return `id-${this.#ids}`;
-    });
+    };
+    const process = new Process(this, newId);
+    this.#process = process;
     return process;
   }
 
   whenFree(go: () => void): void {
     if (this.isBusy) this.#waiting.push(go);
     else go();
+  }
+}
+
+export class NextWorld extends World {
+  override get binding(): Binding {
+    return { ...BINDING, sessionId: NEXT };
   }
 }
 
@@ -391,13 +464,32 @@ export class ProtoWorld extends World {
 }
 
 export class Process {
+  onAnswer: () => void = () => undefined;
   readonly #world: World;
   readonly #answers = new Map<object, HostWord>();
   #isAlive = true;
   #mail: OpenSessionMail | undefined;
+  readonly harness: SessionMailHarness;
+  readonly outage: SessionOutage;
+  readonly #note: (text: string) => Promise<boolean>;
+  readonly #newId: () => string;
 
-  constructor(world: World) {
+  constructor(world: World, newId: () => string) {
     this.#world = world;
+    this.#newId = newId;
+    this.harness = this.#harness();
+    this.#note = unsavedLines({
+      sessionId: world.binding.sessionId,
+      harness: this.harness,
+      failed: (error) => world.logged.push(String(error)),
+      newId,
+    });
+    this.outage = createSessionOutage({
+      clock: world.timeline,
+      note: this.#note,
+      save: async () => true,
+      told: new Set(),
+    });
   }
 
   get mail(): OpenSessionMail {
@@ -405,40 +497,39 @@ export class Process {
     return this.#mail;
   }
 
-  async open(options: Partial<SessionMailHostSetup>, newId: () => string): Promise<void> {
+  setup(): SessionMailHostSetup {
     const { timeline, logged } = this.#world;
-    let silentBefore = 0;
-    let silentFrom: number | undefined;
-    const storeSilentMs = (): number =>
-      silentBefore + (silentFrom === undefined ? 0 : timeline.now() - silentFrom);
-    const opening = openSessionMailHost({
+    return {
       binding: this.#world.binding,
       records: this.#records(),
-      harness: this.#harness(),
+      harness: this.harness,
       hold: createStoreHold({
         awaitRetry: () => {
           const { promise, resolve } = Promise.withResolvers<void>();
           timeline.setTimer(250, resolve);
           return promise;
         },
-        refused: () => {
-          silentFrom ??= timeline.now();
-        },
-        answered: () => {
-          silentBefore = storeSilentMs();
-          silentFrom = undefined;
-        },
+        now: () => timeline.now(),
       }),
-      storeSilentMs,
+      outage: this.outage,
+      claimRole: (role) => this.#world.claims.push(role),
+      roleAnswered: () => undefined,
+      note: this.#note,
+      opening: new AbortController().signal,
       mailTimes: () => ({ nothingMissingAt: new Map(), ...this.#world.mailTimes }),
+      takes: () => DELIVERY_CAPABILITIES,
       clock: timeline,
+      clockOffset: () => undefined,
       log: (line) => logged.push(line),
-      newId,
+      newId: this.#newId,
       startsFirst: false,
       record: "kept",
-      ...options,
-    });
-    void opening.then((mail) => {
+      recordOf: async (session) => this.#world.earlier.get(session)?.openRecord(),
+    };
+  }
+
+  async open(options: Partial<SessionMailHostSetup>): Promise<void> {
+    void openSessionMailHost({ ...this.setup(), ...options }).then((mail) => {
       this.#mail = mail;
     });
     await this.#world.settle();
@@ -500,7 +591,9 @@ export class Process {
 
   #answer(key: object, word: HostWord): void {
     if (this.#answers.has(key)) throw new Error("the host answered one call twice");
-    if (this.#isAlive) this.#answers.set(key, word);
+    if (!this.#isAlive) return;
+    this.#answers.set(key, word);
+    this.onAnswer();
   }
 
   #records(): ConfirmedHostRecords {
@@ -538,13 +631,26 @@ export class Process {
     };
   }
 
-  #place(identity: HandledIdentity, text: string): Placed<DurableEffect> {
+  #place(
+    identity: HandledIdentity,
+    text: string,
+    givenUp?: Promise<StopEnd>,
+    begin?: () => Promise<void>
+  ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
     const effect = Promise.withResolvers<DurableEffect>();
-    let state: "queued" | "seen" | "gone" = "queued";
+    let state: "queued" | "seen" | "gone" | StopEnd = "queued";
+    void givenUp?.then((end) => {
+      state = end;
+    });
+    void world.drops.get(text)?.then(() => {
+      if (!world.drops.delete(text) || state !== "queued") return;
+      state = "gone";
+      effect.reject(new Error("the harness dropped it"));
+    });
     queueMicrotask(world.onPlace);
-    world.whenFree(() => {
+    const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
       if (world.isNeverShown) {
         admitted.resolve();
@@ -565,15 +671,20 @@ export class Process {
         await world.slow.get(text);
         effect.resolve(found(await world.store.open().confirmRow(world.binding, row)));
       })();
-    });
+    };
+    if (begin === undefined) world.whenFree(show);
+    else void begin().then(() => world.whenFree(show), effect.reject);
     if (world.hasQueue) admitted.resolve();
     return {
       admitted: admitted.promise,
       effect: effect.promise,
-      takeBack: async () => {
+      takeBack: async (forStop = false) => {
+        world.askedBackForStop.push(forStop);
         if (world.takingBack !== undefined) await world.takingBack;
+        if (forStop && state === "not-run") return "taken";
+        if (forStop && state === "not-known") return "not-known";
         if (state !== "queued") return "seen";
-        if (world.takesBack === "not-known") return "not-known";
+        if (world.takesBack !== "as it is") return world.takesBack;
         state = "gone";
         return "taken";
       },
@@ -585,18 +696,20 @@ export class Process {
     const wordsOf = (lines: readonly string[], words: string): string =>
       [...lines, words].join("\n");
     return {
-      show: (message) => {
+      stopWords: STOP_WORDS,
+      show: (message, begin) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
         const words =
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
-        return this.#place(identity, wordsOf(lines, startsTurn ? words : `(card) ${words}`));
+        const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
+        return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),
-      accept: async (delivery, signal) => {
+      accept: async (delivery, signal, _rendered, isNew) => {
         if (delivery.mode === "btw") return { kind: "card" };
-        const word = await world.accept(delivery, signal);
+        const word = await world.accept(delivery, signal, isNew);
         if (word.kind === "taken") world.taken.add(attemptOf(delivery));
         return word;
       },
@@ -614,10 +727,16 @@ export class Process {
           return { admitted: Promise.resolve(), effect: answer(), takeBack: async () => "seen" };
         }
         if (!delivery.body.startsWith("!")) {
-          const placed = this.#place(identity, wordsOf(lines, `turn: ${delivery.body}`));
+          const givenUp = Promise.withResolvers<StopEnd>();
+          world.givesUp.set(delivery.body, givenUp.resolve);
+          const words = wordsOf(lines, `turn: ${delivery.body}`);
+          const placed = this.#place(identity, words, givenUp.promise);
           return {
             admitted: placed.admitted,
-            effect: placed.effect.then((effect) => ({ kind: "conversation" as const, effect })),
+            effect: Promise.race([
+              placed.effect.then((effect) => ({ kind: "conversation" as const, effect })),
+              givenUp.promise.then((end) => ({ kind: "stopped" as const, end })),
+            ]),
             takeBack: placed.takeBack,
           };
         }
@@ -662,8 +781,9 @@ export class Process {
           throw new DispatchServiceError("REPLY_FORBIDDEN", 403, "the attempt was not accepted");
         world.posts.push({ id: delivery.id, result });
       },
+      knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
-      wasRead: async () => world.wasRead,
+      stillHandling: (identity) => world.stillHandling(identity),
     };
   }
 }

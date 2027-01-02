@@ -123,6 +123,7 @@ func (w *rankWindow) startWorker() string {
 }
 
 type rankWindowPull struct {
+	ID                            int64
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
 	Body                          string
@@ -318,11 +319,12 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 	case tail == "commits":
 		g.encode(w, http.StatusOK, []any{})
 	default:
+		repository := map[string]any{"id": g.repoID, "full_name": g.repo}
 		g.encode(w, http.StatusOK, map[string]any{
-			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
+			"id": p.ID, "number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", g.repo, n),
 			"state": "open", "merged": false, "updated_at": p.ApprovedAt.Format(time.RFC3339),
-			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": map[string]any{"full_name": g.repo}},
-			"base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": g.repo}},
+			"head": map[string]any{"ref": p.HeadRef, "sha": p.Head, "repo": repository},
+			"base": map[string]any{"ref": p.BaseRef, "repo": repository},
 		})
 	}
 }

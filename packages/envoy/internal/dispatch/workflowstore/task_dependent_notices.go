@@ -182,7 +182,13 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			continue
 		}
 		failed[input.ID] = true
-		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: failure.Fix})
+		// The notice names the fix as active only while it is current: a release can release a fix
+		// in the same write that started it (SettleHeldCI), and the next take then runs it.
+		fix := failure.Fix
+		if attempt := w.Attempt(fix); attempt == nil || !attempt.Current {
+			fix = ""
+		}
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: fix})
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -236,7 +242,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			continue
 		}
 		source := w.Attempt(failure.Source)
-		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+		if source == nil || source.TaskKey != fix.TaskKey {
 			continue
 		}
 		pull := w.ReportedPull(source)

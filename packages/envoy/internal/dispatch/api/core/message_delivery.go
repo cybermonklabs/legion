@@ -4,8 +4,12 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+)
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+// UntriedReplacedText and PossiblySentReplacedText are what Dispatch itself says of an attempt that a retry in another mode replaced.
+const (
+	UntriedReplacedText      = "not sent: replaced by a retry in another mode"
+	PossiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
 )
 
 const AttemptVisibility = `(select arg from attempt_visibility)`
@@ -14,32 +18,31 @@ var WithheldAttemptsSQL = `
 		with attempt_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg),
 		withheld as materialized (
 			select m.id from messages m
-			where m.id = any($1::uuid[]) and ` + access.ViewerFlag(AttemptVisibility, "private") + ` and not ` + access.AttemptClause("m", AttemptVisibility) + `
+			where m.id = any($1::uuid[]) and not ` + access.EveryRowSeen(AttemptVisibility) + ` and not ` + access.AttemptClause("m", AttemptVisibility) + `
 		)
 	`
 
-// AttemptsWithheld tells whether the caller gets the attempts of the message id only as they were committed
+// CallerSeesEveryRow tells whether the caller of ctx reads every row, so that no row has to be asked about.
+func CallerSeesEveryRow(ctx context.Context) bool {
+	viewer, read := ViewerFrom(ctx)
+	return read && access.SeesEveryRow(viewer)
+}
+
+// AttemptsWithheld tells whether the caller gets the attempts of one of the messages ids only as they were committed
 // (access.AttemptClause).
-func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
+func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, error) {
+	if CallerSeesEveryRow(ctx) {
+		return false, nil
+	}
 	defer AuthTimeOf(ctx).Span()()
 	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return false, err
 	}
 	var withheld bool
-	err = q.QueryRow(ctx, WithheldAttemptsSQL+`select exists (select 1 from withheld)`, []string{id}, credential).Scan(&withheld)
-	return withheld, err
-}
-
-// AttemptsAsCommitted is what the writer of a message knew of its attempts when the message was stored. It tells nothing of the
-// agent that it went to, not even whether there is one.
-func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
+	var reader []byte
+	if err := q.QueryRow(ctx, WithheldAttemptsSQL+`select exists (select 1 from withheld), `+AttemptVisibility, ids, credential).Scan(&withheld, &reader); err != nil {
+		return false, err
 	}
-	first := deliveries[0]
-	return []model.MessageDelivery{{
-		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
-		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
-	}}
+	return withheld, access.KeepArgument(ctx, reader)
 }

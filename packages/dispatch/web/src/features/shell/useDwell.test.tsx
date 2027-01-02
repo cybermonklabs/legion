@@ -5,11 +5,13 @@ import { createPortal } from "react-dom";
 
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { useDwell } from "./useDwell";
 
 afterEach(() => {
   jest.useRealTimers();
+  restorePageVisibility();
 });
 
 function Watched({
@@ -162,6 +164,138 @@ test("an element taller than its own scroller does not dwell on a sliver", async
     });
     await Promise.resolve();
     expect(dwelled).toEqual([]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test.each([
+  {
+    dwells: true,
+    height: 3_256,
+    name: "82 %, between two steps of its own height",
+    pane: 717,
+    scroll: [40, 300, 460, 500, 560, 588],
+  },
+  {
+    dwells: true,
+    height: 3_256,
+    name: "80 %, between two steps of its own height",
+    pane: 500,
+    scroll: [40, 300, 340, 370, 400],
+  },
+  {
+    dwells: true,
+    height: 20_000,
+    name: "82 %, before the first step of its own height",
+    pane: 717,
+    scroll: [40, 300, 588],
+  },
+  {
+    dwells: false,
+    height: 3_256,
+    name: "just under 75 %",
+    pane: 500,
+    scroll: [40, 300, 340, 374],
+  },
+  {
+    dwells: false,
+    height: 3_256,
+    name: "70 %, after it filled more",
+    pane: 717,
+    scroll: [40, 300, 500, 588, 660, 640, 600, 560, 502],
+  },
+])(
+  "an element of $height px that a scroll leaves in a pane of $pane px at $name",
+  async ({ dwells, height, pane, scroll }) => {
+    jest.useFakeTimers();
+    const screen = installIntersectionObserver();
+    const dwelled: Element[] = [];
+    const view = render(
+      <div data-testid="scroller" style={{ overflowY: "auto" }}>
+        <Watched onDwell={(element) => dwelled.push(element)} />
+      </div>
+    );
+    try {
+      const element = view.getByTestId("watched");
+      Object.defineProperty(view.getByTestId("scroller"), "clientHeight", {
+        configurable: true,
+        value: pane,
+      });
+      for (const visible of scroll) {
+        act(() => screen.frame(element, { height, screen: 900, visible }));
+        await jump(16);
+      }
+      const visible = scroll.at(-1);
+      act(() => screen.frame(element, { height, screen: 900, visible }));
+      await jump(1_000);
+      expectSameElements(dwelled, dwells ? [element] : []);
+    } finally {
+      view.unmount();
+      screen.restore();
+    }
+    expect(screen.observed().length).toBe(0);
+  }
+);
+
+test("a second that the tab is hidden in ends, and a whole one begins when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    act(() => screen.show(element));
+    await jump(400);
+    setPageHidden(true);
+    await jump(3_000);
+    expectSameElements(dwelled, []);
+    setPageHidden(false);
+    await jump(900);
+    expectSameElements(dwelled, []);
+    await jump(100);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test("an element that comes on screen in a hidden tab begins its second when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    setPageHidden(true);
+    act(() => screen.show(element));
+    await jump(3_000);
+    expectSameElements(dwelled, []);
+    setPageHidden(false);
+    await jump(1_000);
+    expectSameElements(dwelled, [element]);
+  } finally {
+    view.unmount();
+    screen.restore();
+  }
+});
+
+test("an element that left the screen in a hidden tab begins no second when the tab is shown", async () => {
+  jest.useFakeTimers();
+  const screen = installIntersectionObserver();
+  const dwelled: Element[] = [];
+  const view = render(<Watched onDwell={(element) => dwelled.push(element)} />);
+  try {
+    const element = view.getByTestId("watched");
+    act(() => screen.show(element));
+    await jump(400);
+    setPageHidden(true);
+    act(() => screen.hide(element));
+    setPageHidden(false);
+    await jump(3_000);
+    expectSameElements(dwelled, []);
   } finally {
     view.unmount();
     screen.restore();

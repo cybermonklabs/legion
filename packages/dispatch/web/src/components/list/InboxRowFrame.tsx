@@ -1,3 +1,4 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type ComponentProps,
   createContext,
@@ -5,8 +6,6 @@ import {
   type ReactNode,
   useContext,
 } from "react";
-
-import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -15,6 +14,7 @@ import { WindowSlotContext } from "./ListFrame";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
+import { StatusMark } from "./status";
 import { UrgencyBadge } from "./urgency";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
@@ -102,6 +102,7 @@ export type ShortRowPart =
   | "kind"
   | "title"
   | "end"
+  | "handled"
   | "owner"
   | "text"
   | "after";
@@ -119,6 +120,7 @@ export function ShortRowFrame({
   priority,
   section,
   selected,
+  status,
   urgency,
 }: {
   age: "compact" | "relative";
@@ -133,6 +135,7 @@ export function ShortRowFrame({
   priority: PriorityView;
   section: string;
   selected: boolean;
+  status?: string | undefined;
   urgency: AskUrgency | null;
 }): ReactNode {
   const text = children("text");
@@ -167,7 +170,18 @@ export function ShortRowFrame({
             {children("approval")}
             <PriorityTag priority={priority} tooltip />
             <UrgencyBadge urgency={urgency} />
-            <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
+            <div className="flex min-w-0 grow items-baseline gap-2">
+              {children("handled")}
+              {status === undefined ? null : (
+                <span
+                  className="relative -mr-1 inline-flex h-5 shrink-0 items-center text-sm before:content-['\200b']"
+                  data-inbox-row-status=""
+                >
+                  <StatusMark labelled status={status} />
+                </span>
+              )}
+              {children("owner")}
+            </div>
           </div>
         ) : null}
         {text == null ? null : (

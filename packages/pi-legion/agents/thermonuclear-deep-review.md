@@ -2,7 +2,7 @@
 name: thermonuclear-deep-review
 description: Use to review a diff for security and correctness defects, including bugs, breakages, developer-experience regressions, and feature-gate leaks.
 # @review is the deployment's `review` model role. The Go daemon starts only if the operator configures a model for this agent.
-# The operator can set modelRoles.review or a task.agentModelOverrides entry for this agent (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# The operator can set modelRoles.review or a task.agentModelOverrides entry for this agent.
 model: ["@review"]
 autoloadSkills: [thermonuclear-deep-review]
 ---

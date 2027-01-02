@@ -21,13 +21,17 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
 A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
-`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
-It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
+`go_test_by_hand(name, of, tests, gotags)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
+It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, with the build tags of `gotags` added, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
 Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test` runs no target that is not a test, and `bazel run` gives the binary the shell's environment.
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
-The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
-`bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch`; a package elsewhere first widens it.
+The base test target `of` can leave those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`, or omit a build tag that `gotags` names, as `serversbuild_test` does with `natslive`.
+It can also keep them in its ordinary selection, as `legion_test` does with `SUDO_TESTS` and `LEAK_CHECK_TESTS`.
+Each test then skips without the settings it reads.
+The `name` target runs the selected tests with the shell's settings.
+`bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so a base target's `-test.skip` of them names no test without an owner.
+The daemon Go Job prints `NOT RUN BY CI` with `name` for each such test that a step runs and that no CI target selects; a test that its base target keeps in its selection is not one of them.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` and to `packages/envoy/cmd/dispatch` and `packages/envoy/infra/serversbuild`; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
@@ -85,9 +89,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
   The execution image supplies the dynamic loader and shared libraries.
 
-  Register `pmdoc_comparison_proxy` and `skew_packs` (`bazel/skew_packs.bzl`) after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Register `pmdoc_comparison_proxy` after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve its canonical repository name.
   Bazel 8.9 assigns those names in declaration order.
-  Moving either of them ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+  Moving it ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
 
 - `go_sdk` is the same Go SDK with no module source, no `//:go_work` and no caches of its own: a target that loads or builds packages with it sets `GOCACHE`, `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, or also names `go_stdlib`, which sets all three.
   Without them, `ci` hands the test the runner's own caches.
@@ -101,6 +105,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A command that cannot finish, or a `use` path outside the workspace, fails the action, so the test then does not start.
   The required pull-request job runs this small test for changes to the root `go.work` or `go.work.sum`, any `go.mod` or `go.sum`, or `packages/daemon/docker/worker.Dockerfile`.
   It also runs when a changed file belongs to the `bazel/go` package.
+  It also runs when a change adds or removes a `.go` file, or changes which packages from outside the standard library a `.go` file imports, since either can leave a module untidy.
   An edit below a file's imports does not invalidate its result.
   `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the graph action's input files before any action runs, so the contents of a `go.mod` cannot choose them.
   `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.

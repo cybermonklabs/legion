@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -3670,9 +3670,7 @@
+@@ -4598,9 +4598,7 @@
  }
  
  func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {

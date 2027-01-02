@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
+import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
@@ -23,12 +24,11 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentStates } from "../refs/agent-registry";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
-import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
 const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -145,11 +145,12 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
       </p>
       {dismiss.isError ? (
         <p className={`mt-1 text-xs ${dangerText}`}>
-          {dismiss.error instanceof SendStoppedError
-            ? stoppedWriteNote("the dismissal of this request", "made", {
-                anew: "Pressing Dismiss again sends a new dismissal.",
-              })
-            : apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
+          {doubtedNote(
+            dismiss.error,
+            "the dismissal of this request",
+            "made",
+            "Pressing Dismiss again sends a new dismissal."
+          ) ?? apiErrorMessage(dismiss.error, "Could not dismiss this request.")}
         </p>
       ) : null}
       {!dismiss.isError && unsettled !== undefined ? (

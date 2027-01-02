@@ -80,6 +80,17 @@ func lostStagingRunner(job RunJob) bool {
 	return cievidence.Conclusion(job.Conclusion).IsExactFailure() && (job.Steps == 0 || job.FailedSteps == 0)
 }
 
+// noResultRun reports a run conclusion that tested nothing (spec R5): GitHub ended the run
+// cancelled, stale or startup_failure. It blames no member, and the staging tests the same commit
+// again, as after an outside cancel.
+func noResultRun(conclusion string) bool {
+	switch cievidence.Conclusion(conclusion) {
+	case cievidence.ConclusionCancelled, cievidence.ConclusionStale, cievidence.ConclusionStartupFailure:
+		return true
+	}
+	return false
+}
+
 // These are step names GitHub lists on a staging push using the split CI workflow.
 // A setup step prepares the runner or its services, reads the run's selection, or uploads
 // evidence. ci-route.test.sh checks each workflow's setup and work inventories against its push.
@@ -122,7 +133,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-zsh",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
-	"Install the prepush strace recorder",
 	"Pull the test container images",
 	"Check the test Docker's contract",
 	"Read the service's settings back",

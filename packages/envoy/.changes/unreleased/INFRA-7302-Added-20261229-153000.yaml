@@ -4,7 +4,7 @@ body: |-
   how many helper connections it asked the shared pool for, `helpers.opened` how many opened, and
   `us` the sum of the time those were held, which can pass the search's own time. It is recorded
   when the search fails too, and names no kind and no project.
-  To keep the largest record within 9,000 bytes, each listed embedding call now keeps at most 160
+  To keep the largest record within 9,000 bytes, each listed embedding call now keeps at most 96
   bytes of the names in `other_headers`, not 192.
   `DISPATCH_MEANING_SLOTS` (default `4`, at least `2`), read at boot, sets how many meaning slots a
   process has; related-item checks use at most all but one of them, as before. A process whose roles

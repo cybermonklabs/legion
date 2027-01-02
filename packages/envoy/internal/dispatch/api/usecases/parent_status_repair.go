@@ -13,13 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	parentStatusRepairRoute    = "parent-status-repair"
 	parentStatusRepairAttempts = 10
+	parentStatusRepairPause    = time.Second
 )
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
@@ -100,20 +103,26 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
 }
 
 func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (issuekit.IssueWriteResult, error) {
-	for attempt := 1; ; attempt++ {
-		written, err := issuekit.Of(s.Server).WriteIssue(ctx, repair.call(ctx))
-		refusal, refused := errors.AsType[*apicode.Refused](err)
-		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
+	for number := 1; ; number++ {
+		attemptCtx, attempt := store.WithAttempt(ctx)
+		written, err := issuekit.Of(s.Server).WriteIssue(attemptCtx, repair.call(attemptCtx))
+		if number == parentStatusRepairAttempts || !lostToAnotherWrite(attempt, err) {
 			return written, err
 		}
-		delay := s.Clock().NewTimer(time.Duration(refusal.RetryAfter) * time.Second)
-		select {
-		case <-delay.C():
-		case <-ctx.Done():
-			delay.Stop()
-			return written, ctx.Err()
+		if attempt.RefusedWith(err) {
+			s.Log().Warn("dispatch: a write met another in the database", "issue", repair.key, "attempt", number, "error", docs.LoggedFault(err))
+		}
+		if err := s.Clock().Sleep(ctx, parentStatusRepairPause); err != nil {
+			return written, err
 		}
 	}
+}
+
+func lostToAnotherWrite(attempt *store.Attempt, err error) bool {
+	if refusal, refused := errors.AsType[*apicode.Refused](err); refused {
+		return refusal.Code == apicode.WriteConflict
+	}
+	return attempt.RefusedWith(err) && len(attempt.Durable()) == 0
 }
 
 func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {

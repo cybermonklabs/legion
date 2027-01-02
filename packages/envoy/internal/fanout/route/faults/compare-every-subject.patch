@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyrules/topic.go b/packages/envoy/internal/copyrules/topic.go
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -65,7 +65,7 @@
+ 
+ func publishedBySender(subject string) bool {
+ 	agent, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
+-	return ok && strings.Contains(agent, ".") || strings.HasPrefix(subject, teamTopicPrefix)
++	return !ok || strings.Contains(agent, ".")
+ }
+ 
+ func sameSender(storedSubject, envelopeTopic string) bool {

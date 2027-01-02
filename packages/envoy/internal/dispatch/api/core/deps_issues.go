@@ -35,6 +35,5 @@ type IssuesDeps struct {
 	// write that would leave a closed issue with an open issue below it is refused 409
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
-	ParentStatusRule     ParentStatusRule
-	ControllerFeedWrites bool
+	ParentStatusRule ParentStatusRule
 }

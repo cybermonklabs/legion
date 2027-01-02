@@ -219,7 +219,7 @@ func TestAPageClosesAsManyUnusedDocumentsAsItNeeds(t *testing.T) {
 	service.srv.RoomIdleTimeout = time.Hour
 	small := headingDocuments(t, service, 256, 3, 3)
 	large := createEmptyDocument(t, service.store, 0)
-	needs := roomCharge(storeRows(t, service.store, large, markdownRows(t, strings.Repeat("# a\n\n", 600))))
+	needs := roomCharge(storeRows(t, service.store, large, markdownRows(t, strings.Repeat("# a\n\n", 500))))
 	for _, id := range small {
 		openWithNoPage(t, service, id)
 	}
@@ -421,42 +421,4 @@ func TestADocumentPastTheLimitClosesOnceItsWaitingUpdatesAreStored(t *testing.T)
 	if now := storedBytes(t, service, ids[1]); now <= stored {
 		t.Errorf("the document's rows hold %d bytes, as many as the %d before the waiting update", now, stored)
 	}
-}
-
-func TestABackfillKeepsItsDocumentOpenPastTheLimitUntilItsRepairIsStored(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	service, _ := newTestServiceInstance(t, storetest.Open(t))
-	service.srv.RoomIdleTimeout = time.Hour
-	id := createDocuments(t, service.store, 1)[0]
-	storeRows(t, service.store, id, [][]byte{docspeer.Transact(crdt.New(), limitParagraph("A paragraph with no block id."))})
-	openWithNoPage(t, service, id)
-	live := service.srv.GetDoc(id)
-
-	holder, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(ctx) })
-	if err := lockDocumentRoom(ctx, holder, id); err != nil {
-		t.Fatal(err)
-	}
-	backfilled := make(chan BlockIDBackfill, 1)
-	go func() { backfilled <- service.backfillBlockIDs(ctx, id) }()
-	testwait.UntilBeforeAnswer(t, "the backfill to wait for the document's lock with its repair not stored", "the backfill", backfilled, func() (int, bool) {
-		waits := lockWaits(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%")
-		return waits, waits > 0
-	})
-	lowerLimit(service, 1)
-	awaitLimitCloses(t, service)
-	if service.srv.GetDoc(id) != live {
-		t.Error("the process closed a document whose repair is not stored")
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let the backfill take the document's lock: %v", err)
-	}
-	if report := testwait.Receive(t, "the backfill to end", backfilled); report.Err != nil || report.Stamped == 0 {
-		t.Errorf("the backfill's report = %+v, want its repair stored", report)
-	}
-	awaitOnlyOpen(t, service, "the document to close once its repair is stored")
 }

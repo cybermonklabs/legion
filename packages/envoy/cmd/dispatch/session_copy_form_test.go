@@ -93,7 +93,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			startup := &startupState{
 				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
 				boot: bootConfig{MachineID: "session-form.example", Roles: dispatchroles.Set(dispatchroles.Worker), ControllerDeliveryGate: boot.ControllerDeliveryGate, SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
-				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving,
+				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving, natsLog: envoybustest.Logger(t),
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
 			}
 			closeNATS := startup.connectMessageBus()
@@ -125,7 +125,7 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			if !boot.ControllerDeliveryGate {
 				testwait.Until(t, "both events backed off by the refusal of their routine copies", func() (int, bool) {
 					var refused int
-					if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where id = any($1) and published_at is null
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where id = any($1) and published_at is null
 						and attempt_count > 0 and publish_error like '%' || $2 || ' is off%'`,
 						[]int64{written[0].ID, written[1].ID}, envoybustest.ControllerDeliveryGateEnvVar).Scan(&refused); err != nil {
 						t.Fatalf("read the events' back-off: %v", err)

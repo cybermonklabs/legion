@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,19 +51,88 @@ const (
 var benchScope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"ALPHA"}, BindingGeneration: 1, OnBehalfOf: "person:alex@example.com"}
 
 type fakeCalls struct {
-	list   func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
-	stands func(session string) (native.HeartbeatMail, error)
-	asked  atomic.Int64
+	queue   func(waiting context.Context, session string) (awaitGroup func(context.Context) error, err error)
+	list    func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
+	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
+	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
+	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	stands  func(session string) (native.HeartbeatMail, error)
+	follows func()
+	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
+	report  func(session string, stopped lists.Case) (calls.Report, error)
+	again   func(request calls.GiveAgainRequest) (calls.Given, error)
+	place   func(session string) (calls.PlaceSet, error)
+	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
+	asked   atomic.Int64
 }
 
-func (f *fakeCalls) List(ctx context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
+func (f *fakeCalls) Queue(waiting context.Context, _ stores.Conns, session string) (awaitGroup func(context.Context) error, err error) {
+	if f.queue == nil {
+		return nil, nil
+	}
+	return f.queue(waiting, session)
+}
+
+func (f *fakeCalls) List(ctx context.Context, _ stores.Conns, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	f.asked.Add(1)
 	return f.list(caller, request, func() error { return writePresence(ctx) })
 }
 
-func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
+func (f *fakeCalls) Mail(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	f.asked.Add(1)
-	return f.stands(session)
+	return f.mail(caller, request)
+}
+
+func (f *fakeCalls) Receipt(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
+	f.asked.Add(1)
+	return f.receipt(caller, request)
+}
+
+func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+	f.asked.Add(1)
+	return f.refuse(caller, request)
+}
+
+func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {
+	f.asked.Add(1)
+	mail, err := f.stands(session)
+	if f.follows == nil {
+		return mail, nil, err
+	}
+	return mail, &calls.Followed{}, err
+}
+
+func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) error {
+	f.follows()
+	return nil
+}
+
+func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
+
+func (f *fakeCalls) OldestOwed(_ context.Context, _ stores.Conns, session string, programs []map[string]uint64) (*calls.Owed, error) {
+	return f.owed(session, programs)
+}
+
+func (f *fakeCalls) Report(_ context.Context, _ stores.Conns, session string, stopped lists.Case) (calls.Report, error) {
+	f.asked.Add(1)
+	return f.report(session, stopped)
+}
+
+func (f *fakeCalls) GiveAgain(_ context.Context, _ stores.Conns, request calls.GiveAgainRequest) (calls.Given, error) {
+	f.asked.Add(1)
+	return f.again(request)
+}
+
+func (f *fakeCalls) SetPlace(_ context.Context, _ stores.Conns, session string) (calls.PlaceSet, error) {
+	f.asked.Add(1)
+	return f.place(session)
+}
+
+func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
+	f.asked.Add(1)
+	return f.ends(session, request)
 }
 
 type waveClock struct{ *clocktest.Fake }
@@ -71,11 +141,17 @@ func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
+const benchOldMailBytes = 2 << 30
+
 type benchWith struct {
-	calls    *fakeCalls
-	grant    *natsgrant.Permissions
-	prepare  func(*catchup.Service)
-	notReady string
+	calls     *fakeCalls
+	grant     *natsgrant.Permissions
+	prepare   func(*catchup.Service)
+	notReady  string
+	asksEnd   bool
+	noOldMail bool
+	twoSets   bool
+	dials     func(set topology.ServerSet, url string) string
 }
 
 type bench struct {
@@ -102,18 +178,35 @@ func startBench(t *testing.T, with benchWith) *bench {
 		return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }",
 			user, benchToken, list(grant.Publish), list(grant.Subscribe))
 	}
-	_, url := testnats.StartConfig(t, fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
-		entry(natsgrant.KindCatchupAnswer, answer), entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore())), []string{"-js"}, true)
+	config := fmt.Sprintf("authorization { users = [\n{ user: admin, password: admin }\n%s\n%s\n] }\nno_auth_user: admin\n",
+		entry(natsgrant.KindCatchupAnswer, answer), entry(natsgrant.KindCatchupStore, natsgrant.CatchupStore()))
+	start := func(set topology.ServerSet) (string, *natsgo.Conn) {
+		_, url := testnats.StartConfig(t, config, []string{"-js"}, true)
+		conn := testnats.Connect(t, url)
+		if with.dials != nil {
+			url = with.dials(set, url)
+		}
+		return url, conn
+	}
+	url, stored := start(topology.LogServers)
+	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken), OldMailBytes: benchOldMailBytes}
+	if with.noOldMail {
+		values.OldMailBytes = 0
+	}
 	b := &bench{
 		clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, calls: cmp.Or(with.calls, &fakeCalls{}),
-		conn: testnats.Connect(t, url), answers: make(chan *natsgo.Msg, 64),
+		conn: stored, answers: make(chan *natsgo.Msg, 64),
 	}
-	testnats.CreateStreamOn(t, b.conn, natsgo.StreamConfig{
+	if with.twoSets {
+		url, b.conn = start(topology.NativeServers)
+		values.NativeNATSURLs = []string{url}
+	}
+	testnats.CreateStreamOn(t, stored, natsgo.StreamConfig{
 		Name: "KV_" + native.PresenceBucket, Subjects: []string{"$KV." + native.PresenceBucket + ".>"}, Storage: natsgo.FileStorage, Replicas: 1,
 		MaxMsgsPerSubject: 1, MaxAge: time.Hour, Discard: natsgo.DiscardNew, DenyDelete: true, AllowDirect: true,
 	})
 	var err error
-	b.js, err = jetstream.New(b.conn, testnats.RequestTimeout(t))
+	b.js, err = jetstream.New(stored, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	b.contextID, err = benchScope.ContextID(benchSession)
 	require.NoError(t, err)
@@ -122,8 +215,12 @@ func startBench(t *testing.T, with benchWith) *bench {
 	_, err = b.conn.ChanSubscribe(b.replies+".>", b.answers)
 	require.NoError(t, err)
 
-	b.service = catchup.New(catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
+	b.service = catchup.New(values, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
+	b.service.ListPrivateBy(clocktest.New(time.Now()))
+	if !with.asksEnd {
+		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
+	}
 	b.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	if with.prepare != nil {
 		with.prepare(b.service)
@@ -235,9 +332,14 @@ func requireWait(t *testing.T, ms uint64, least, most time.Duration) {
 }
 
 var (
-	endsItsList = native.SessionListRequest{End: strings.Repeat("e", 32)}
-	listEnded   = native.SessionListResult{Status: native.SessionListStatusEnded}
+	endsItsList    = native.SessionListRequest{End: strings.Repeat("e", 32)}
+	changesItsList = native.SessionListRequest{Base: &native.SessionListBase{LogID: "log-1", ListSeq: 7, Write: strings.Repeat("a", 32)}, Add: []string{"notifications.agent.x"}}
+	listEnded      = native.SessionListResult{Status: native.SessionListStatusEnded}
 )
+
+func signsIn(session string) native.SessionListRequest {
+	return native.SessionListRequest{Start: true, NewSession: true, Presence: &native.Presence{SessionID: session, ClientInstanceID: "c1", Host: "devbox"}}
+}
 
 func TestTheRightsOfACallMustFitItsSubject(t *testing.T) {
 	t.Parallel()
@@ -267,7 +369,7 @@ func TestTheRightsOfACallMustFitItsSubject(t *testing.T) {
 		require.Equal(t, &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 60_000}, answer.Refusal, name)
 	}
 	require.EqualValues(t, 1, b.calls.asked.Load(), "a call whose rights do not fit was carried out")
-	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="unavailable"}`, 6)
+	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="end_unavailable"}`, 6)
 	require.Equal(t, 1, strings.Count(b.logs.String(), "cannot go by the rights that a call states"), "lines within one minute")
 	require.NotContains(t, b.logs.String(), "example.com")
 }
@@ -330,23 +432,29 @@ func TestEachOutcomeOfAListIsAnsweredAndCounted(t *testing.T) {
 	require.Equal(t, &native.SessionCallRefusal{Code: native.SessionCallRefusalListTooLarge}, b.list(t, endsItsList, own).Refusal)
 	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="list_too_large"}`, 1)
 
+	fault, gapsFull := errors.New("a fault"), &lists.TryAgain{Why: "a test", GapsFull: true}
 	for name, row := range map[string]struct {
+		request     native.SessionListRequest
 		err         error
 		gapsFull    bool
 		least, most time.Duration
 	}{
-		"a fault":           {errors.New("a fault"), false, calls.RetryMin, calls.RetryMax},
-		"no room for a gap": {&lists.TryAgain{Why: "a test", GapsFull: true}, true, calls.RetryMin, calls.RetryMax},
-		"a crowded sign-in": {&lists.TryAgain{Why: "a test", Crowded: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
+		"a fault in an end":                {endsItsList, fault, false, calls.RetryMin, calls.RetryMax},
+		"a fault in a change":              {changesItsList, gapsFull, true, calls.RetryMin, calls.RetryMax},
+		"a fault in a sign-in":             {signsIn(benchSession), &lists.TryAgain{Why: "a test", Group: true}, false, calls.RetryMin, calls.RetryMax},
+		"a sign-in behind others":          {signsIn(benchSession), &lists.TryAgain{Why: "a test", Crowded: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
+		"a sign-in that waits for a group": {signsIn(benchSession), &lists.TryAgain{Why: "a test", Crowded: true, Group: true}, false, calls.SignInRetryMin, calls.SignInRetryMax},
 	} {
 		next <- outcome{err: row.err}
-		refusal := b.list(t, endsItsList, own).Refusal
+		refusal := b.list(t, row.request, own).Refusal
 		require.NotNil(t, refusal, name)
 		require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code, name)
 		require.Equal(t, row.gapsFull, refusal.GapsFull, name)
 		requireWait(t, refusal.RetryAfterMs, row.least, row.most)
 	}
-	b.awaitMetric(t, `envoy_catchup_calls_total{call="list",outcome="unavailable"}`, 3)
+	for counted, times := range map[string]float64{"end_unavailable": 1, "unavailable": 2, "no_place": 1, "no_group": 1} {
+		b.awaitMetric(t, calledWith(native.SessionCallVerbList, counted), times)
+	}
 
 	next <- outcome{result: native.SessionListResult{Status: native.SessionListStatusEnded, CameBy: 1}}
 	b.callList(t, endsItsList, own)
@@ -359,12 +467,9 @@ func TestTheSignInOfAListWritesItsPresence(t *testing.T) {
 		return listEnded, writePresence()
 	}}})
 	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	signIn := func(session string) native.SessionListRequest {
-		return native.SessionListRequest{Start: true, NewSession: true, Presence: &native.Presence{SessionID: session, ClientInstanceID: "c1", Host: "devbox"}}
-	}
-	require.Equal(t, native.SessionCallRefusalBadRequest, b.list(t, signIn("ses_other"), own).Refusal.Code)
+	require.Equal(t, native.SessionCallRefusalBadRequest, b.list(t, signsIn("ses_other"), own).Refusal.Code)
 	require.Zero(t, b.calls.asked.Load())
-	require.NotNil(t, b.list(t, signIn(benchSession), own).Result)
+	require.NotNil(t, b.list(t, signsIn(benchSession), own).Result)
 	require.Equal(t, "devbox", b.presence(t, "c1").Host)
 	require.EqualValues(t, 1, b.metric(t, "envoy_catchup_write_seconds_count"))
 }
@@ -384,8 +489,9 @@ func (b *bench) presence(t *testing.T, instance string) native.Presence {
 
 func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 	t.Parallel()
-	hung := make(chan struct{})
+	entered, hung := make(chan struct{}), make(chan struct{})
 	b := startBench(t, benchWith{calls: &fakeCalls{list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
+		close(entered)
 		<-hung
 		return listEnded, nil
 	}}})
@@ -393,6 +499,7 @@ func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 	until := b.clock.Now().Add(callLimit)
 	id := b.callList(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope}))
 	b.clock.AwaitArmedAt(t, "the call's limit", until)
+	testwait.Receive(t, "the call to be carried out", entered)
 	b.clock.Advance(callLimit)
 	answer, err := native.DecodeSessionListAnswer(b.answer(t, id))
 	require.NoError(t, err)
@@ -404,24 +511,31 @@ func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 
 func TestCallsThatTheClientDropsAreCounted(t *testing.T) {
 	t.Parallel()
-	b := startBench(t, benchWith{calls: &fakeCalls{list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
-		return listEnded, nil
+	const verb, atOnce, sent = native.SessionCallVerbRefuse, 256, 8
+	hung := make(chan struct{})
+	b := startBench(t, benchWith{calls: &fakeCalls{refuse: func(calls.Caller, native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+		<-hung
+		return benchRefused, nil
 	}}})
-	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	release := b.service.FillCalls()
-	dropped, err := b.service.CallsPending(1)
+	for range atOnce {
+		b.call(t, verb, "ses_hangs")
+	}
+	testwait.Until(t, "each place of the calls to be taken", func() (int64, bool) {
+		taken := b.calls.asked.Load()
+		return taken, taken == atOnce
+	})
+	dropped, err := b.service.CallsPending(verb, 1)
 	require.NoError(t, err)
-	const sent = 8
 	for range sent {
-		b.callList(t, endsItsList, own)
+		b.call(t, verb, "ses_hangs")
 	}
 	testwait.Until(t, "the client to drop calls", func() (int, bool) {
 		n := dropped()
 		return n, n >= sent-2
 	})
-	release()
+	close(hung)
 	testwait.Until(t, "the dropped calls to be counted", func() (string, bool) {
-		b.callList(t, endsItsList, own)
+		b.call(t, verb, "ses_hangs")
 		return "", b.metric(t, "envoy_catchup_calls_dropped_total") >= sent-2
 	})
 	require.Equal(t, 1, strings.Count(b.logs.String(), "could not take calls as fast as they came"), "lines within one minute")
@@ -467,6 +581,8 @@ func TestEachCaseIsCountedAndWritesOneLineAMinute(t *testing.T) {
 	require.EqualValues(t, 4, counted(lists.StoreSettings))
 	require.EqualValues(t, 2, counted(lists.NumberWentBack))
 	require.EqualValues(t, 1, counted(lists.ListOld))
+	finds(lists.HandoverOld, "ses_a", line{Case: "handover_old", Session: "ses_a"})
+	require.EqualValues(t, 1, counted(lists.HandoverOld))
 }
 
 func TestARecordsStoreWithOtherSettingsIsNotReady(t *testing.T) {
@@ -510,14 +626,20 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 		})
 	}})
 	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists"}, []string{first.name, second.name})
+	third, fourth := testwait.Receive(t, "the third duty", begun), testwait.Receive(t, "the fourth duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks", "backlog"}, []string{first.name, second.name, third.name, fourth.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
+	require.Equal(t, first.settings.Holder, third.settings.Holder)
+	require.Equal(t, first.settings.Holder, fourth.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
+	require.NotNil(t, third.work)
+	require.NotNil(t, fourth.work)
 
-	conn, release := first.settings.Hold()
-	require.Same(t, b.service.StorageLogin(), conn)
+	conns, release := first.settings.Hold()
+	require.Same(t, b.service.StorageLogin(), conns.Log)
+	require.Same(t, b.service.StorageLogin(), conns.Native)
 	release()
 	first.settings.Holds("lists", true)
 	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_duty_held{duty="lists"}`))
@@ -530,11 +652,33 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Zero(t, b.metric(t, "envoy_catchup_lists_uncompared"), "a replica that lost the duty still tells of open lists")
 	first.settings.Ran("renewal")
 	require.EqualValues(t, b.clock.Now().Unix(), b.metric(t, `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`))
+	first.settings.Holds("looks", true)
+	require.EqualValues(t, 1, b.metric(t, `envoy_catchup_duty_held{duty="looks"}`))
+	require.Zero(t, b.metric(t, `envoy_catchup_lists_total{what="handed_over"}`))
 
 	require.NoError(t, b.stop())
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
+	require.Error(t, third.ctx.Err())
+	require.Error(t, fourth.ctx.Err())
 	require.Empty(t, begun)
+	require.NotContains(t, b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB")
+}
+
+func TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers(t *testing.T) {
+	t.Parallel()
+	begun := make(chan string, 4)
+	b := startBench(t, benchWith{noOldMail: true, prepare: func(s *catchup.Service) {
+		s.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, name string, _ duties.Work) {
+			begun <- name
+			<-ctx.Done()
+		})
+	}})
+	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first, second, third})
+	require.NoError(t, b.stop())
+	require.Empty(t, begun)
+	require.Equal(t, 1, strings.Count(b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB is not set"))
 }
 
 func TestASessionCountsAsPresentUntilItsAbsenceIsKnown(t *testing.T) {

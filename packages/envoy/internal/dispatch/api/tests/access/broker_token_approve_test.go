@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -56,7 +56,6 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	for _, want := range []string{
 		"POST /api/v1/credential-requests/{id}/approve",
 		"PUT /api/v2/credential-requests/{id}/state",
-		"POST /api/v1/machine-logins/{id}/revoke",
 		"DELETE /api/v2/machine-logins/{id}",
 		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",

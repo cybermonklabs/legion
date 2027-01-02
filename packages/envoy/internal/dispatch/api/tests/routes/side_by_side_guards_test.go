@@ -195,14 +195,13 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
 	t.Parallel()
 	const (
-		plans, plansV1     = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
-		deploys, deploysV1 = "POST /api/v2/deploys", "POST /api/v1/deploys"
-		prepared           = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+		plans, plansV1 = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
+		deploys        = "POST /api/v2/deploys"
+		prepared       = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
 	)
-	requireWriteGuards(t, []string{plans, plansV1, deploys, deploysV1, prepared}, map[string]string{
+	requireWriteGuards(t, []string{plans, plansV1, deploys, prepared}, map[string]string{
 		plans + ": previous_version": "RUN_REPORT_CONFLICT",
 		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
-		deploysV1 + ": generation":   "DEPLOY_NOT_NEWEST",
 	}, map[string]standing{
 		plans + ": generation":            {"source", "owner"},
 		plansV1 + ": generation":          {"source", "owner"},
@@ -214,23 +213,31 @@ func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
 	})
 }
 
-func TestTheRecorderReadsTheGuardsOfARunAndItsReviews(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfARunAndItsTasks(t *testing.T) {
 	t.Parallel()
 	const (
-		close, review            = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
-		launch, take             = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
-		assignments, waits       = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/waits/{id}"
-		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
+		launch, take              = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
+		assignments, continuation = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/import/continuation"
 	)
-	requireWriteGuards(t, []string{close, review, launch, take, assignments, waits, continuations, approvals}, map[string]string{
-		close + ": expected_revision":   "CLOSE_REVISION_STALE",
-		review + ": version":            "GOING_PLAN_CHANGED",
+	requireWriteGuards(t, []string{launch, take, assignments, continuation}, map[string]string{
 		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
 		launch + ": revision":           "RUN_REPORT_CONFLICT",
 		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
-		continuations + ": generation":  "RUN_REPORT_CONFLICT",
+		continuation + ": generation":   "RUN_REPORT_CONFLICT",
 		assignments + ": generation":    "ALREADY_ACTIONED",
-		waits + ": ask_revision":        "ASK_EDITED",
+	}, nil)
+}
+
+func TestTheRecorderReadsTheGuardsOfTheReviewsOfARun(t *testing.T) {
+	t.Parallel()
+	const (
+		close, review    = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
+		waits, approvals = "PUT /api/v2/issues/{key}/workflow/waits/{id}", "POST /api/v2/issues/{key}/parent-approvals"
+	)
+	requireWriteGuards(t, []string{close, review, waits, approvals}, map[string]string{
+		close + ": expected_revision": "CLOSE_REVISION_STALE",
+		review + ": version":          "GOING_PLAN_CHANGED",
+		waits + ": ask_revision":      "ASK_EDITED",
 	}, map[string]standing{
 		approvals + ": spec_version":         {"reviews", "[]"},
 		approvals + ": verification_version": {"reviews", "[]"},

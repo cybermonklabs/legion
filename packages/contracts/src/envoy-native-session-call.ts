@@ -1,7 +1,16 @@
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isOriginProject, isOriginSubject, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
-import { compareUtf8, isRandomId, number, objectText, quoted } from "./envoy-native-text";
+import {
+  compareUtf8,
+  DIGEST_HEX_LENGTH,
+  isDigestHex,
+  isRandomId,
+  number,
+  objectText,
+  quoted,
+} from "./envoy-native-text";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -38,6 +47,16 @@ export type SessionCallAnswer<Result> =
   | { readonly request_id: string; readonly result: Result }
   | { readonly request_id: string; readonly refusal: SessionCallRefusal };
 
+/** An answer to the request `request_id` that cannot be read beyond that id. */
+export class UnreadableSessionAnswer extends Error {
+  constructor(
+    readonly request_id: string,
+    reason: string
+  ) {
+    super(reason);
+  }
+}
+
 /** A gap that the host saved, named in a receipt by its session and id alone. */
 export interface SessionGapId {
   readonly session: string;
@@ -64,7 +83,19 @@ export interface SessionMailPageGap {
   readonly open_start?: true;
 }
 
+/** A message of the log. `body` is the text of its envelope, and `first_at` is in milliseconds. */
+export interface SessionMessageContent {
+  readonly first_at: number;
+  readonly publication_digest: string;
+  readonly publisher: string;
+  readonly mention_dedupe_keys: ReadonlyMap<string, string>;
+  readonly origin_subject: string;
+  readonly origin_project: string;
+  readonly body: string;
+}
+
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
+const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 const WORD = `one lowercase word of at most ${SESSION_WORD_MAX_BYTES} bytes`;
 
 export const list = (texts: readonly string[]): string => `[${texts.join(",")}]`;
@@ -106,6 +137,38 @@ export function storeId(reader: RecordReader, key: string): string {
 
 export function hexId(reader: RecordReader, key: string): string {
   return reader.matching(key, isRandomId, "32 lowercase hexadecimal characters");
+}
+
+export function messageId(reader: RecordReader): string {
+  return reader.matching("message_id", isDigestHex, DIGEST);
+}
+
+export function readMessageContent(reader: RecordReader): SessionMessageContent {
+  const first_at = milliseconds(reader, "first_at");
+  const publication_digest = reader.matching("publication_digest", isDigestHex, DIGEST);
+  const publisher = reader.text("publisher", SUBJECT_MAX_BYTES, true);
+  const mentions = reader.object("mention_dedupe_keys");
+  return {
+    first_at,
+    publication_digest,
+    publisher,
+    mention_dedupe_keys: new Map(mentions.names().map((key) => [key, mentions.string(key)])),
+    origin_subject: reader.matching("origin_subject", isOriginSubject, "a subject"),
+    origin_project: reader.matching("origin_project", isOriginProject, "a project key or empty"),
+    body: reader.string("body"),
+  };
+}
+
+export function messageContentText(message: SessionMessageContent): Field[] {
+  return [
+    ["first_at", number(message.first_at)],
+    ["publication_digest", quoted(message.publication_digest)],
+    ["publisher", quoted(message.publisher)],
+    ["mention_dedupe_keys", mapText(message.mention_dedupe_keys, quoted)],
+    ["origin_subject", quoted(message.origin_subject)],
+    ["origin_project", quoted(message.origin_project)],
+    ["body", quoted(message.body)],
+  ];
 }
 
 export function gapsFull(reader: RecordReader): { readonly gaps_full?: true } {
@@ -196,9 +259,13 @@ export function readAnswer<Result>(
 ): SessionCallAnswer<Result> {
   const reader = RecordReader.parse(what, body);
   const request_id = requestId(reader);
-  return oneForm(reader, ["result", "refusal"], "an answer") === "refusal"
-    ? { request_id, refusal: readRefusal(reader.object("refusal")) }
-    : { request_id, result: read(reader.object("result")) };
+  try {
+    return oneForm(reader, ["result", "refusal"], "an answer") === "refusal"
+      ? { request_id, refusal: readRefusal(reader.object("refusal")) }
+      : { request_id, result: read(reader.object("result")) };
+  } catch (error) {
+    throw new UnreadableSessionAnswer(request_id, (error as Error).message);
+  }
 }
 
 export function answerText<Result>(

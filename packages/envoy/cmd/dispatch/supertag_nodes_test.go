@@ -53,7 +53,7 @@ var closedSupertags = []string{
 	"issue", "document", "document version", "block", "callout", "ask", "requirement",
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supertag", "attribute",
+	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
 }
 
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
@@ -393,8 +393,8 @@ func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Po
 	var names []string
 	for _, node := range nodes {
 		names = append(names, node.ID)
-		if node.Supertag != schemanodes.KindSupertag {
-			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindSupertag)
+		if node.Type.Supertag() != schemanodes.KindSupertag {
+			t.Errorf("supertag node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindSupertag)
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
@@ -415,20 +415,20 @@ func requireBaseAttributes(t *testing.T, ctx context.Context, pool *store.Pool, 
 	t.Helper()
 	if node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
 		t.Errorf("node %s/%s is %s/%s, want %s/%s",
-			node.Kind, node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
+			node.Type.Kind(), node.ID, node.Visibility, node.State, graphstore.VisibilityProject, graphstore.StateLive)
 	}
 	if node.SourceEvent != graphstore.NoEvent {
 		t.Errorf("node %s/%s records event %d, want the sentinel %d: the seed records no event",
-			node.Kind, node.ID, node.SourceEvent, graphstore.NoEvent)
+			node.Type.Kind(), node.ID, node.SourceEvent, graphstore.NoEvent)
 	}
 	for attribute, want := range map[string]string{"visibility": node.Visibility, "state": node.State} {
-		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Kind, node.ID, attribute)
+		value, held, err := graphstoretest.CurrentValue(ctx, pool, node.Type.Kind(), node.ID, attribute)
 		if err != nil {
-			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Kind, node.ID, err)
+			t.Fatalf("read %s of node %s/%s: %v", attribute, node.Type.Kind(), node.ID, err)
 		}
 		if !held || value != want {
 			t.Errorf("node %s/%s carries %s as the tuple %q (held %t), want %q",
-				node.Kind, node.ID, attribute, value, held, want)
+				node.Type.Kind(), node.ID, attribute, value, held, want)
 		}
 	}
 }
@@ -542,8 +542,8 @@ func requireAttributeNodesMatchTheFile(t *testing.T, ctx context.Context, pool *
 	for _, node := range nodes {
 		held[node.ID] = node
 		requireBaseAttributes(t, ctx, pool, node)
-		if node.Supertag != schemanodes.KindAttribute {
-			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Supertag, schemanodes.KindAttribute)
+		if node.Type.Supertag() != schemanodes.KindAttribute {
+			t.Errorf("attribute node %q carries supertag %q, want %q", node.ID, node.Type.Supertag(), schemanodes.KindAttribute)
 		}
 	}
 	wanted := map[string]struct{}{}
@@ -656,7 +656,7 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 		var keys []string
 		if err := pool.QueryRow(ctx, `
 			select array(select jsonb_object_keys(attributes) order by 1) from graph_nodes where kind = $1 and id = $2
-		`, node.Kind, node.ID).Scan(&keys); err != nil {
+		`, node.Type.Kind(), node.ID).Scan(&keys); err != nil {
 			t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 		}
 		if carried.Name != want.name || carried.StoreName != want.name || string(carried.Kind) != want.kind ||
@@ -692,7 +692,7 @@ func requireAttributeNodeCarries(t *testing.T, ctx context.Context, pool *store.
 		from graph_nodes
 		cross join lateral (select attributes - array['name', 'store_name', 'position'] as schema) as shape
 		where kind = $1 and id = $2
-	`, node.Kind, node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
+	`, node.Type.Kind(), node.ID, wanted).Scan(&hasPosition, &matchesSchema, &stored); err != nil {
 		t.Fatalf("read the stored keys of %s: %v", node.ID, err)
 	}
 	if !hasPosition || carried.Position != position {

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -136,7 +137,7 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
-	rule, err := apiMoveIssues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	rule, err := apiissues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
@@ -514,10 +515,59 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	}
 }
 
+func TestTheRepairRunsAgainAfterADeadlock(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `
+		create sequence updates_of_acme_921;
+		create function deadlock_acme_921_once() returns trigger language plpgsql as $$
+		begin
+			if new.key = 'ACME-921' then
+				if nextval('updates_of_acme_921') = 1 then raise exception 'planted deadlock' using errcode = '40P01'; end if;
+			end if;
+			return new;
+		end $$;
+		create trigger deadlock_acme_921_once before update on issues for each row execute function deadlock_acme_921_once();
+	`); err != nil {
+		t.Fatalf("end the first update of ACME-921 as a deadlock: %v", err)
+	}
+	began := time.Now()
+	records := rig.repair(t, "ACME", "ZETA")
+	if took := time.Since(began); took < time.Second {
+		t.Errorf("the repair ended after %s, want a pause of one second before the write runs again", took)
+	}
+	rig.requireIssues(t, rig.repaired("ACME", "ZETA"))
+	requireLoggedReopened(t, records, len(repairMoved))
+	var met []string
+	for _, record := range records {
+		if record.Message != "dispatch: a write met another in the database" {
+			continue
+		}
+		line := record.Level.String()
+		record.Attrs(func(attribute slog.Attr) bool {
+			if attribute.Key != "error" {
+				line += " " + attribute.String()
+			}
+			return true
+		})
+		met = append(met, line)
+	}
+	if want := []string{"WARN issue=ACME-922 attempt=1"}; !slices.Equal(met, want) {
+		t.Errorf("the repair logged the deadlock as %q, want %q: the reopen of ACME-922 reopens ACME-921 above it", met, want)
+	}
+	var updates int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select last_value from updates_of_acme_921`).Scan(&updates); err != nil {
+		t.Fatalf("read the updates of ACME-921: %v", err)
+	}
+	if updates < 2 {
+		t.Errorf("ACME-921 was updated %d times, want the planted deadlock and an update after it", updates)
+	}
+}
+
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
-	rule, err := apiMoveIssues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
+	rule, err := apiissues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
 	if err != nil {
 		t.Fatalf("make the rule: %v", err)
 	}

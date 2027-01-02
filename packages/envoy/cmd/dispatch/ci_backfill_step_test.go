@@ -71,9 +71,8 @@ func countsOf(line backfillLastLine) stepCounts {
 	}
 }
 
-// The backfill step of c-one-writer (5), INFRA-7179 Verification v22: `envoy-dispatch ci-backfill`
-// on a database and a fake GitHub of its own, the lane's activations recorded through the CI intake,
-// over thirteen heads.
+// `envoy-dispatch ci-backfill` on a database and a fake GitHub of its own, the lane's activations
+// recorded through the CI intake, over thirteen heads.
 //
 //   - B1, an open head with no row, whose status list holds no status; B2, an open head with rows
 //     and one gap (a completed suite with one run of two), whose list holds a status of a context
@@ -155,7 +154,7 @@ func TestTheBackfillStep(t *testing.T) {
 	rig.openPR(3, b3)
 	rig.storeRunAt(b3, 301, 31, "build", at(5, 30))
 	rig.storeStatusAt(b3, "ci/b3", "success", 3001, at(5, 40))
-	rig.recordLaneGap()
+	rig.clock.Advance(rig.recordLaneGap(time.Now().UTC()).Sub(rig.clock.Now()))
 	rig.deliverStatus(b6, b6Before, "success", 6002, at(-20, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b8, "ci/b8", "success", 8100, at(-40, 0), "legion-bot[bot]", 77)
 	rig.deliverStatus(b9, "ci/b9", "success", 9100, at(-40, 0), "legion-bot[bot]", 77)
@@ -277,7 +276,7 @@ func TestTheBackfillStep(t *testing.T) {
 		recorder := newBackfillCallerTransport(t, rig.github.url)
 		rig.network = recorder
 		seen, held, started := len(rig.github.seen()), rig.deliveries(), rig.clock.Now().UTC()
-		code, out := rig.run(append(args, "--steady-hour", "acme=5400")...)
+		code, out := rig.run(args...)
 		if code != 0 {
 			t.Fatalf("%s exited %d:\n%s", name, code, out)
 		}
@@ -290,14 +289,12 @@ func TestTheBackfillStep(t *testing.T) {
 				if caller != ciBackfillCaller {
 					t.Errorf("%s: %s counted under %q, want %q", name, request, caller, ciBackfillCaller)
 				}
-				if request != "GET /rate_limit" {
-					counted++
-				}
+				counted++
 			}
 		}
 		recorder.mu.Unlock()
 		if run.line.calls != counted || counted == 0 {
-			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", name, run.line.calls, counted)
+			t.Errorf("%s: the last line counts %d GitHub calls, want the %d the transport saw", name, run.line.calls, counted)
 		}
 		own := ":" + strconv.FormatInt(started.UnixNano(), 10)
 		for key, delivery := range rig.deliveries() {
@@ -364,7 +361,7 @@ func TestTheBackfillStep(t *testing.T) {
 		t.Errorf("the --statuses-only run's last line counts %+v, want %+v", got, want)
 	}
 
-	rig.recordLaneGap()
+	rig.recordLaneGap(time.Now().UTC())
 	if gap, ok := rig.touched(b7, "ci/b7"); !ok || gap.Reason != cievents.GapStatusBeforeLaneGap {
 		t.Fatalf("after the second lane gap B7's context reads %+v (touched %t), want %s", gap, ok, cievents.GapStatusBeforeLaneGap)
 	}
@@ -411,7 +408,7 @@ func TestTheBackfillStep(t *testing.T) {
 			t.Errorf("after the full run %s's %s is held as %+v, want %+v", c.sha, c.name, got, c.want)
 		}
 	}
-	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 5, held: 1, published: 30, notWhole: 1, capped: 1}); got != want {
+	if got, want := countsOf(full.line), (stepCounts{listed: 11, read: 10, covered: 9, held: 1, published: 34, notWhole: 1, capped: 1}); got != want {
 		t.Errorf("the full run's last line counts %+v, want %+v", got, want)
 	}
 	for _, name := range []string{b6Gapped, b6Before} {

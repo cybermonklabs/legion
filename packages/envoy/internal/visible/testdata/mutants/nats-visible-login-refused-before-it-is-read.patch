@@ -1,0 +1,20 @@
+# nats-visible-login-refused-before-it-is-read: a message that asks for a login is dropped while nobody can say which projects the login names.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/login-not-read
+# must fail: TestRecordedVisibility/login-not-read
+# package: ./cmd/listener/
+# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/a_login_that_is_not_known
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -557,10 +557,8 @@
+ 	switch {
+ 	case asked.FulfilledBy(r.names):
+ 		return seen
+-	case r.RightsKnown || !asked.Fulfillable():
+-		return hidden
+ 	}
+-	return unread
++	return hidden
+ }
+ 
+ func (r Reader) seesEvery(private PrivateList) sight {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -434,10 +435,6 @@ func awaitHealthy(ctx context.Context, direct http.RoundTripper, address func(co
 	}
 }
 
-type answers func(*http.Request) (*http.Response, error)
-
-func (a answers) RoundTrip(request *http.Request) (*http.Response, error) { return a(request) }
-
 func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 	answer := func(code int, status string) (*http.Response, error) {
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(`{"status":"` + status + `"}`))}, nil
@@ -473,7 +470,7 @@ func TestTheListenersReadinessWaitIsBounded(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
 				asked, began := 0, time.Now()
-				baseURL, err := awaitHealthy(t.Context(), answers(func(request *http.Request) (*http.Response, error) {
+				baseURL, err := awaitHealthy(t.Context(), roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 					asked++
 					return c.answer(asked, request)
 				}), c.address, func(context.Context) (*container.State, error) {

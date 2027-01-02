@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 //nolint:paralleltest // it swaps the default logger (recordLogs, logtest.SetDefault).
@@ -51,9 +52,9 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 				ctx = apirefusal.WithHandlerScope(ctx)
 			}
 			got := serve(func(w http.ResponseWriter, _ *http.Request) {
-				apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, row.code, "m")
+				apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, row.code, "m")
 			})
-			name, status, _, _ := apirefusal.RenderCode(apirefusal.V2, row.code, 0)
+			name, status, _, _ := apirefusal.RenderCode(refusalform.V2, row.code, 0)
 			requireAnswer(t, got, status, plainBody(name, "m"))
 			if !row.violation {
 				if len(violations) != 0 {
@@ -88,7 +89,7 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
 		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
 		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.InvalidFrame, "m")
+			apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, apicode.InvalidFrame, "m")
 		})
 		requireAnswer(t, got, http.StatusInternalServerError, plainBody("INTERNAL", "m"))
 		if len(violations) != 1 || violations[0].Code != apicode.InternalError {
@@ -110,9 +111,9 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 			ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
 			ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { heard[code] = append(heard[code], v) })
 			got := serve(func(w http.ResponseWriter, _ *http.Request) {
-				apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, code, "m")
+				apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, code, "m")
 			})
-			name, status, _, _ := apirefusal.RenderCode(apirefusal.V2, code, 0)
+			name, status, _, _ := apirefusal.RenderCode(refusalform.V2, code, 0)
 			requireAnswer(t, got, status, plainBody(name, "m"))
 		}
 		want := []apirefusal.Violation{{Route: "GET /api/v2/scratch", Scope: apirefusal.ScopeHandler, Code: apicode.IssueNotFound, Detail: "the code is not declared by its route"}}
@@ -138,13 +139,39 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
 		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
 		serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.IssueNotFound, "m")
+			apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, apicode.IssueNotFound, "m")
 		})
 		if len(received) != 1 || received[0].Code != apicode.IssueNotFound || received[0].Scope != apirefusal.ScopeHandler {
 			t.Errorf("the request's receiver heard %+v, want the one violation of %s by the handler", received, apicode.IssueNotFound)
 		}
 		if logged := records.Records(); len(logged) != 1 || logged[0].Message != notDeclared {
 			t.Errorf("the writer logged %d records, want the one %q", len(logged), notDeclared)
+		}
+	})
+
+	t.Run("the undeclared code of a buffered answer is reported only where its caller sends it", func(t *testing.T) {
+		recordLogs(t)
+		var reported []apicode.Code
+		policy := &apirefusal.RoutePolicy{
+			Route:        "GET /api/v2/scratch",
+			HandlerCodes: handlerCodes,
+			Hooks:        apirefusal.PolicyHooks{Report: func(v apirefusal.Violation) { reported = append(reported, v.Code) }},
+		}
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
+		outer, reportOuter := apirefusal.HoldViolations(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
+		write := func(code apicode.Code) func() {
+			ctx, report := apirefusal.HoldViolations(outer)
+			apirefusal.Write(httptest.NewRecorder(), request.WithContext(ctx), refusalform.V2, code, "m")
+			return report
+		}
+		write(apicode.OriginRefused)
+		write(apicode.IssueNotFound)()
+		if len(reported) != 0 {
+			t.Fatalf("reported %v while the answer was held, want nothing", reported)
+		}
+		reportOuter()
+		if want := []apicode.Code{apicode.IssueNotFound}; !slices.Equal(reported, want) {
+			t.Errorf("reported %v, want %v, the code of the answer that was sent", reported, want)
 		}
 	})
 
@@ -155,7 +182,7 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), nil))
 		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
 		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.Write(w, request.WithContext(ctx), apirefusal.V2, apicode.IssueNotFound, "m")
+			apirefusal.Write(w, request.WithContext(ctx), refusalform.V2, apicode.IssueNotFound, "m")
 		})
 		requireAnswer(t, got, http.StatusNotFound, plainBody(apicode.IssueNotFound.Name(), "m"))
 		if logged := records.Records(); len(logged) != 0 {

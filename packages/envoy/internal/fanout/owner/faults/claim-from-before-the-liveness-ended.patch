@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/owner/owner.go
++++ b/packages/envoy/internal/fanout/owner/owner.go
+@@ -321,7 +321,7 @@
+ func (p *Process) begin(run context.Context, slice int, owner state.Owner, ended uint64) {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+-	if p.claims[slice] != nil || p.ended != ended || !time.Now().Before(p.provenUntil) {
++	if p.claims[slice] != nil || !time.Now().Before(p.provenUntil) {
+ 		return
+ 	}
+ 	c := &claim{slice: slice, owner: owner, asks: make(chan ask)}

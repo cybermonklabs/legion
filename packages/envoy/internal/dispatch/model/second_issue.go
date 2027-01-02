@@ -8,9 +8,9 @@ import (
 )
 
 // SecondIssue is the key of the issue that an event tells its owner of, and whether it tells of one: a
-// child, or the issue that recorded a result for a check of the owner. An event of a step or a plan
-// names its owner there. An event that does not decode may tell of one, so it does, with the key that its
-// stored JSON holds in the member where its type names that issue.
+// child, or the issue that recorded a result for a check of the owner. An event of a step, a plan or a
+// check-in reminder names its owner there. An event that does not decode may tell of one, so it does,
+// with the key that its stored JSON holds in the member where its type names that issue.
 func SecondIssue(event Event) (key string, told bool) {
 	switch payload := DecodedEventPayload(event).(type) {
 	case ChildEventPayload:
@@ -26,6 +26,8 @@ func SecondIssue(event Event) (key string, told bool) {
 	case StepRecordedEventPayload:
 		return payload.Issue, true
 	case PlanRecordedEventPayload:
+		return payload.Issue, true
+	case CheckInRemindedPayload:
 		return payload.Issue, true
 	case UndecodedEventPayload:
 		field := cmp.Or(contracts.DispatchSecondIssueField(event.Type), "issue")

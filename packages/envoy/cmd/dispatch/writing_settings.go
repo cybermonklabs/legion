@@ -284,13 +284,13 @@ func signInHasNoReader(env settingValues, embedderPlace string, problems *settin
 	var unread string
 	switch {
 	case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
-		unread = "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"
+		unread = "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group, and by DISPATCH_RERANKER=azure"
 	case embedderPlace == "":
 		if _, keySet := azureEmbedKey(env); keySet {
-			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
+			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place but DISPATCH_RERANKER=azure reads it"
 		}
 	}
-	if unread == "" || modelGroupsReadSignIn(env, problems.firstOnly) {
+	if unread == "" || strings.TrimSpace(env.get(rerankerSetting)) == "azure" || modelGroupsReadSignIn(env, problems.firstOnly) {
 		return
 	}
 	if set := readAzureSignIn(env).set; len(set) > 0 {
@@ -350,14 +350,11 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		}
 	}
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
-	switch {
-	case standIn.takesEndpoint():
-		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
-	case cmp.Or(group.Kind, soleKind) == modelKindAnthropic:
+	if cmp.Or(group.Kind, soleKind) == modelKindAnthropic {
 		needed = append(needed, "KEY_FILE")
 	}
 	var missing []string
-	for _, field := range needed {
+	for _, field := range standIn.afterNeeded(needed) {
 		if value(field) == "" {
 			missing = append(missing, prefix+field)
 		}
@@ -395,9 +392,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		}
 		return nil
 	}
-	if standIn.takesEndpoint() {
-		standIn.giveEndpoint(&group, prefix, value, endpointRefusal, problems)
-	} else {
+	readEndpoint := func() {
 		group.Endpoint = value("ENDPOINT")
 		if group.Endpoint != "" {
 			problems.invalid(prefix+"ENDPOINT", endpointRefusal(group.Endpoint))
@@ -417,6 +412,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			}
 		}
 	}
+	standIn.aroundEndpoint(&group, prefix, value, endpointRefusal, problems, readEndpoint)()
 	if len(problems.found) != before || standIn.unknown() {
 		return refusedGroup()
 	}

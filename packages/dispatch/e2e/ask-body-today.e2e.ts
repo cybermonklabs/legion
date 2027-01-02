@@ -1217,6 +1217,12 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
     name: `Decision: ${data.decisions.first.heading}`,
   });
   await expect(first).toHaveCount(2);
+  const [stated] = data.decisionCases[0]?.ties ?? [];
+  if (stated === undefined) throw new Error("the first decision shapes no statement");
+  await expect(
+    first.first().getByRole("link", { name: new RegExp(`^${literal(stated)}`) }),
+    "the words that the margin's cards refer to are not drawn, so its cards still grow"
+  ).toHaveCount(2);
   const keep = button(first.first(), "Keep");
   await expect(keep).toBeVisible();
   await keep.click();
@@ -1402,6 +1408,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const api = "/api/v1";
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
+  const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
@@ -1428,7 +1435,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     picture,
     specArtifact,
     `${specArtifact}/text`,
-    `${specArtifact}/blocks`,
+    `${specDocument}?include=blocks`,
     `${issue}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,
   ]);
@@ -1471,7 +1478,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+    if (path === `${specDocument}?include=text&include=blocks` || path === picture) return true;
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -63,34 +65,99 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestABatchAnInstallOvertakesIsNotCommittedAndTheNextPassRespellsTheOneBefore(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "batches-across-an-install", calloutsDocument)
+	service.blockBatchSize = 1
+	byBlockID := func(a, b indexedBlock) int { return strings.Compare(a.id, b.id) }
+	var before []indexedBlock
+	indexed := func() []indexedBlock {
+		blocks, err := indexedBlocks(ctx, database.Pool, d.id)
+		if err != nil {
+			t.Fatalf("read the indexed blocks: %v", err)
+		}
+		slices.SortFunc(blocks, byBlockID)
+		return blocks
+	}
+	d.between = func() error {
+		before = indexed()
+		if len(before) == 0 {
+			t.Fatal("the first batch wrote no block: this test proves nothing")
+		}
+		installRespellingSchema(t)
+		return nil
+	}
+	if ended, err := d.run(ctx, time.Minute); err != nil || ended || d.batches != 1 {
+		t.Fatalf("the pass an install overtook answered indexed=%t (%v) after %d batches, want it to end after the first with no failure", ended, err, d.batches)
+	}
+	if after := indexed(); !slices.Equal(after, before) {
+		t.Fatalf("the batch an install overtook left the blocks %v, want those of the batch before it, %v", after, before)
+	}
+	if at := blockIndexAt(t, database, d.id); at != nil {
+		t.Fatalf("the pass an install overtook left the index at version %d, want the document still owed", *at)
+	}
+
+	d.between = nil
+	if ended, err := d.run(ctx, time.Minute); err != nil || !ended {
+		t.Fatalf("the next pass answered indexed=%t (%v), want the document indexed", ended, err)
+	}
+	d.requireIndexed(t, "after the next pass")
+	markdown, blocks, err := service.TextWithBlocks(ctx, d.id)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	if !strings.Contains(markdown, calloutKindDefault) {
+		t.Fatalf("the install respells nothing in %q: this test proves nothing", markdown)
+	}
+	var want []indexedBlock
+	for _, block := range blocks {
+		want = append(want, indexedBlock{id: block.ID, typ: block.Type, sum: refs.BlockTextSum(markdown[block.From:block.To])})
+	}
+	slices.SortFunc(want, byBlockID)
+	if after := indexed(); !slices.Equal(after, want) {
+		t.Errorf("the index holds the blocks %v, want those of the installed schema, %v", after, want)
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
-	builds := 0
-	service.OnResidentBuildForTest(func(string) {
-		builds++
-		since := 1
-		if builds%2 == 0 {
-			since = pmdoc.BuiltSchemaVersion() + 1
+	for _, pass := range []struct {
+		name string
+		read func() (bool, error)
+	}{
+		{"a window pass", func() (bool, error) { return service.windowDocument(context.Background(), id) }},
+		{"a window repair", func() (bool, error) { return service.repairWindowOwner(context.Background(), "document", id) }},
+		{"a document index", func() (bool, error) {
+			indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil)
+			return indexed || ahead, err
+		}},
+	} {
+		installEarlierSchemaAgain(t)
+		installRespellingSchema(t)
+		builds := 0
+		service.OnResidentBuildForTest(func(string) {
+			builds++
+			switch builds {
+			case 1:
+				installEarlierSchemaAgain(t)
+			case 2:
+				installRespellingSchema(t)
+			}
+		})
+		testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+		if wrote, err := pass.read(); err != nil || wrote {
+			t.Errorf("%s whose read two installs overtook wrote %t (%v), want nothing written and no failure", pass.name, wrote, err)
 		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of build %d: %v", builds, err)
+		if builds != 3 {
+			t.Errorf("the read of %s two installs overtook built %d resident entries, want 3", pass.name, builds)
 		}
-	})
-	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
-	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
-		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
-	}
-	if settled, err := service.repairWindowOwner(context.Background(), "document", id); err != nil || settled {
-		t.Errorf("a window repair whose read two installs overtook = %v (%v), want nothing settled and no failure", settled, err)
-	}
-	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
-		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
-	}
-	if builds < 6 {
-		t.Errorf("the three reads built %d resident entries, want each read built twice", builds)
+		service.OnResidentBuildForTest(nil)
 	}
 }
 
@@ -250,11 +317,20 @@ func insertStoredVersion(ctx context.Context, t *testing.T, tx pgx.Tx, id string
 func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	edit := model.EditOp{Op: "replace", Find: "Last paragraph.", With: "Last paragraph, edited by an agent."}
+	const plainDocument = "Outside paragraph.\n\nLast paragraph.\n"
+	upload := func(t *testing.T, service *Service, id string) error {
+		base := liveDocumentToken(t, service, id)
+		return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+			_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, base)
+			return err
+		})
+	}
 	for _, kind := range []struct {
-		name string
-		run  func(t *testing.T, service *Service, id string) error
+		name     string
+		document string
+		run      func(t *testing.T, service *Service, id string) error
 	}{
-		{"live edit and its version", func(t *testing.T, service *Service, id string) error {
+		{"live edit and its version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				if _, err := service.ApplyOps(ctx, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
 					return err
@@ -263,32 +339,13 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return err
 			})
 		}},
-		{"live edit under a sealed queue", func(t *testing.T, service *Service, id string) error {
-			ctx := context.Background()
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.joinAtOnce(ctx, tx)
-			defer ledger.Discard()
-			if _, err := service.ApplyOps(joined, id, []model.EditOp{edit}, reuseAgent, nil); err != nil {
-				return err
-			}
-			return ledger.Commit(ctx)
-		}},
-		{"upload", func(t *testing.T, service *Service, id string) error {
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
-		}},
-		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+		{"upload", plainDocument, upload},
+		{"live edit that takes a comment's words out", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
 			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
-		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+		{"live edit that takes a comment's mark off a copy", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
 			editLiveTree(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
 				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
@@ -297,37 +354,34 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
 			return err
 		}},
-		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+		{"upload that loses a comment's words", plainDocument, func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
-			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
-				return err
-			})
+			return upload(t, service, id)
 		}},
-		{"margin", func(t *testing.T, service *Service, id string) error {
+		{"margin", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedProjectMark(service, id, "c-step", MarkRecord{Kind: "comment", By: "user:alice", CreatedAt: "2026-12-02T00:00:00Z", Text: "note"}, reuseAlice)
 		}},
-		{"seed", func(t *testing.T, service *Service, _ string) error {
+		{"seed", calloutsDocument, func(t *testing.T, service *Service, _ string) error {
 			second := createIssueDocument(t, service.store, 2, "# Second")
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.SeedText(ctx, second, calloutsDocument, model.Actor{Kind: "user", ID: "seed"})
 				return err
 			})
 		}},
-		{"named version", func(t *testing.T, service *Service, id string) error {
+		{"named version", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.NamedVersion(ctx, id, "Named across installs", reuseAgent)
 				return err
 			})
 		}},
-		{"rebuild", func(t *testing.T, service *Service, id string) error {
+		{"rebuild", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			closeDocumentRoom(t, service, id)
 			corruptStoredHistory(t, service.store, id)
 			markdown := calloutsDocument
 			_, _, err := rebuildDocument(t, service, id, &markdown)
 			return err
 		}},
-		{"approval move", func(t *testing.T, service *Service, id string) error {
+		{"approval move", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			openStoredApprovalAsk(t, service.store, id, 1)
 			const moved = "# First\n\nA second paragraph.\n"
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
@@ -335,22 +389,22 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 				return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, reuseAlice, true)
 			})
 		}},
-		{"approval carry", func(t *testing.T, service *Service, id string) error {
+		{"approval carry", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			service.SetFormGate(formKept)
 			approved := storedVersionMarkdown(t, service.store, id, 1)
 			approveStoredVersion(t, service.store, id, 1, "alice")
 			return joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				insertStoredVersion(ctx, t, tx, id, 2, approved)
-				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, 2, approved, nil)
+				return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 			})
 		}},
-		{"issue close", func(t *testing.T, service *Service, id string) error {
+		{"issue close", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), askTypedOnAPage)
 			waitForLandedAppends(t, service, id)
 			_, err := closeIssue(t, service, id)
 			return err
 		}},
-		{"settlement", func(t *testing.T, service *Service, id string) error {
+		{"settlement", calloutsDocument, func(t *testing.T, service *Service, id string) error {
 			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 			outside := peer.text("Outside paragraph")
 			peer.send(func(tx *crdt.Transaction) { outside.Insert(tx, len("Outside paragraph"), ", typed on a page", nil) })
@@ -360,7 +414,7 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 		}},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
-			service, id := newResidentReadService(t, calloutsDocument)
+			service, id := newResidentReadService(t, kind.document)
 			watch := watchWriteSteps(t, service)
 			if err := kind.run(t, service, id); err != nil {
 				t.Fatalf("the %s across installs answered %v, want it taken", kind.name, err)
@@ -400,20 +454,19 @@ func TestAnExcerptReadTwoInstallsOvertakeStaysOwedWithoutBackoffAndItsNextPassSu
 			return
 		}
 		builds++
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if builds == 2 {
-			since = 1
-		}
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
-			t.Errorf("install the schema of excerpt read %d: %v", builds, err)
+		switch builds {
+		case 1:
+			installEarlierSchemaAgain(t)
+		case 2:
+			installRespellingSchema(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	if documents, full, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 0 || full {
 		t.Fatalf("the excerpt pass two installs overtook = %d documents, full %t (%v), want no record and no failure", documents, full, err)
 	}
-	if builds != 2 {
-		t.Fatalf("the excerpt read built %d times, want the read and its one retry", builds)
+	if builds != 3 {
+		t.Fatalf("the excerpt read built %d times, want the read and one more after each of two installs", builds)
 	}
 	if !isOwed(t, service.store, id) || excerptFreshnessOf(t, service.store, id) != nil {
 		t.Error("the excerpt pass two installs overtook cleared its owed mention or recorded freshness")

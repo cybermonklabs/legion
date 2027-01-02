@@ -17,13 +17,13 @@ go_test(
             "test_membership/sight_walk_*/*",
         ],
         allow_empty = True,
-    ) + API_DATA,  # keep
+    ) + API_DATA + ["//packages/envoy/cmd/listener:testdata/dispatch-frames.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -33,6 +33,11 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -40,11 +45,6 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going/agentwire",
-        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/credentialform",
@@ -91,6 +91,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -103,8 +104,10 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
@@ -112,7 +115,7 @@ go_test(
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -125,6 +128,7 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -137,6 +141,8 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleresolution",
+        "//packages/envoy/roundtrip",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -149,5 +155,8 @@ go_test(
 )
 
 test_parts(
-    long_parts = ["access_cases_test"],
+    long_parts = [
+        "access_cases_test",
+        "hidden_targets_test",
+    ],
 )

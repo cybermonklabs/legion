@@ -1,0 +1,4 @@
+CHECK_IN_INPUT a check-in request that is not valid
+CHECK_IN_NOT_OWNER a change of another person's check-in
+CHECK_IN_THREAD_KIND a check-in on an ask's thread
+CHECK_IN_THREAD_KIND a check-in on no comment thread of the issue

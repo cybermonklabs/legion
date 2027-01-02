@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
@@ -65,7 +66,7 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 		}
 		applyCut = QueueCommentsAtTheCut(ctx, &sides, replies.All, completing.At, completing.Trees)
 	}
-	routes := &askRoutes{server: s.Server}
+	routes := &askRoutes{server: s.Server, viewer: completing.Viewer}
 	if completing.Routed {
 		routes.queued = s.QueueRouteRoster(&sides)
 	}
@@ -94,6 +95,7 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 
 type askRoutes struct {
 	server *core.Server
+	viewer *model.Viewer
 	queued *core.QueuedRouteRoster
 	known  *core.RouteRoster
 }
@@ -105,8 +107,18 @@ func (routes *askRoutes) GiveReach(ctx context.Context, reach *displaymodel.AskR
 		return
 	}
 	if routes.known == nil {
-		roster, err := routes.queued.Finish(ctx, routes.server, false)
+		roster, err := routes.roster(ctx)
 		routes.known = new(core.RouteRosterOrUnknown(ctx, roster, err))
 	}
 	reach.IssueRouteReach = routes.known.Reach(reach.Route)
+}
+
+func (routes *askRoutes) roster(ctx context.Context) (core.RouteRoster, error) {
+	if routes.viewer != nil {
+		var err error
+		if ctx, _, err = core.WithSnapshotViewer(ctx, *routes.viewer); err != nil {
+			return core.RouteRoster{}, err
+		}
+	}
+	return routes.queued.Finish(ctx, routes.server, false)
 }

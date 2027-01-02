@@ -475,7 +475,6 @@
 ["TestTheChangeSetNamesAnAddedAndARemovedRequirement"]	300
 ["TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands"]	300
 ["TestTheChangeSetRefusesFromNotBelowTo"]	300
-["TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk"]	300
 ["TestTheCoverageReadCarriesARequirementsContentWhole"]	300
 ["TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds"]	300
 ["TestTheCredentialRelayRefusesANulBeforeTheBroker"]	300
@@ -547,7 +546,7 @@
 ["TestUploadRefusesAMarkdownDocumentOverOneMiB"]	300
 ["TestUploadRejectsMarkdownOutsideProofSchema"]	300
 ["TestUploadReplacingADocumentTakesTheBaseItNames"]	300
-["TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged"]	300
+["TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged"]	300
 ["TestUploadReplacingAProjectDocumentHoldsTheBaseItNames"]	300
 ["TestUploadTooLargeSaysWhatToDo"]	300
 ["TestUploadsGoToTheFileStoreAndAreServedFromIt"]	300

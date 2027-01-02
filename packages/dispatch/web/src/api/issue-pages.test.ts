@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import { turn } from "@legion/test-fixtures/fake-clock";
-
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import { everyIssue } from "./issue-pages";
-import type { IssueSummary, IssueSummaryPage } from "./types";
 
 const rank = (place: number) => String(place).padStart(4, "0");
 const rankAfter = (place: number) => `${rank(place)}V`;

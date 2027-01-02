@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -51,7 +50,6 @@ type specs struct {
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
-	productionCheck         claim.Role
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
@@ -225,7 +223,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
 		}
-		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
+		if task.usesTaskWorktree() {
 			worktree := task.taskWorktree(c.Issue)
 			spec.TaskWorktree = &worktree
 		}
@@ -334,7 +332,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 		}
 	}
-	architect, err := s.ownerOf(ctx, c)
+	retro := exact && task.generatedRetro(c.Role)
+	architect, err := s.ownerOf(ctx, c, retro)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
@@ -342,16 +341,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if s.runtimeName != "kubernetes" {
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
+	addressing := addressingFragment(s.project, c, architect, retro, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + DesignGateFragment(s.designSteps)
-	}
-	if c.Role == claim.RoleArchitect {
-		addressing += " " + ProductionCheckFragment(s.productionCheck)
 	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
@@ -489,8 +485,8 @@ func (s specs) otherAppIdentity(ctx context.Context, app appauth.AppRole, role c
 	return s.identity(ctx, app, role, repository)
 }
 
-func (s specs) ownerOf(ctx context.Context, c supervise.Claim) (claim.Token, error) {
-	if s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
+func (s specs) ownerOf(ctx context.Context, c supervise.Claim, rootArchitect bool) (claim.Token, error) {
+	if rootArchitect || s.owner == nil || claim.IsTreeRoot(c.Issue, c.Tree) {
 		return claim.NewToken(s.project, c.Tree, claim.RoleArchitect)
 	}
 	return s.owner(ctx, s.project, c)
@@ -626,13 +622,15 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, RepositoriesClause(owners), nil), nil
+	return addressingFragment(project, c, architect, false, repo, defaultBranch, RepositoriesClause(owners), nil), nil
 }
 
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, reach string,
-	corrected *RepositoryCorrection) string {
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, rootArchitect bool,
+	repo ghrepo.Repository, defaultBranch string, reach string, corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
-	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
+	if rootArchitect {
+		owner = "the root architect of your tree is"
+	} else if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
 		owner = "the architect above you is"
 	}
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
@@ -755,10 +753,6 @@ func DesignGateFragment(steps []record.DesignStep) string {
 		line += " A root that registers its Verification document as `criteria` is held on that step too."
 	}
 	return line
-}
-
-func ProductionCheckFragment(check claim.Role) string {
-	return "Production check: " + config.Project{ProductionCheck: check}.ProductionCheckWord() + "."
 }
 
 func (s specs) ownersRepositoryRoles(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) []stepplan.PlanRole {

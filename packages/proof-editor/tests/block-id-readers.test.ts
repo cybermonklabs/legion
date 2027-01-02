@@ -318,17 +318,45 @@ describe("a block a peer gave an id that is no id", () => {
 });
 
 describe("focus by a block's id", () => {
-  test("focusBlock finds a code block, which its node view draws with no id attribute, and scrolls it into view", async () => {
+  test("focusBlock finds a code block, which its node view draws with its id, and scrolls it into view", async () => {
     await withEditor(`${Q}\n\n\`\`\`\nsource\n\`\`\`\n`, ({ handle, view }) => {
       const { pos } = blockOf(view.state.doc, "source");
       const id = idOf(view.state.doc, "source");
       const drawn = view.nodeDOM(pos) as HTMLElement;
-      expect(drawn.getAttribute("data-block-id")).toBeNull();
+      expect(drawn.getAttribute("data-block-id")).toBe(id);
       const scrolled = spyOn(drawn, "scrollIntoView").mockImplementation(() => {});
       try {
         expect(handle.focusBlock(id)).toBe(true);
         expect(scrolled).toHaveBeenCalledTimes(1);
       } finally {
+        scrolled.mockRestore();
+      }
+    });
+  });
+
+  test("focusBlock puts a block taller than the window at its start, and a shorter one in the middle", async () => {
+    await withEditor(`${Q}\n\n${P}\n`, ({ handle, view }) => {
+      const { pos } = blockOf(view.state.doc, Q);
+      const id = idOf(view.state.doc, Q);
+      const drawn = view.nodeDOM(pos) as HTMLElement;
+      const room = drawn.ownerDocument.defaultView?.innerHeight ?? 0;
+      expect(room).toBeGreaterThan(0);
+      const scrolled = spyOn(drawn, "scrollIntoView").mockImplementation(() => {});
+      const size = spyOn(drawn, "getBoundingClientRect");
+      try {
+        for (const [height, block] of [
+          [room + 1, "start"],
+          [room, "center"],
+        ] as const) {
+          size.mockReturnValue({ height } as DOMRect);
+          scrolled.mockClear();
+          expect(handle.focusBlock(id)).toBe(true);
+          expect(scrolled.mock.calls, `a block ${height} px tall in ${room} px`).toEqual([
+            [{ behavior: "auto", block }],
+          ]);
+        }
+      } finally {
+        size.mockRestore();
         scrolled.mockRestore();
       }
     });

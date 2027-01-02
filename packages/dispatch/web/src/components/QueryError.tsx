@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
+import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
 
@@ -14,6 +14,7 @@ export interface QueryErrorProps {
   retryLabel?: string;
   retryName?: string;
   retrying?: boolean;
+  tone?: string;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -34,12 +35,17 @@ export function QueryError({
   retryLabel = "Retry",
   retryName,
   retrying = false,
+  tone = dangerText,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  const helps = canReadAgain(error);
+  const [helped, setHelped] = useState(helps);
+  if (!retrying && helped !== helps) setHelped(helps);
+  const offersRetry = onRetry !== undefined && helped;
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
@@ -48,9 +54,9 @@ export function QueryError({
       ) : (
         <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
-      {onRetry === undefined && children == null ? null : (
+      {!offersRetry && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
-          {onRetry === undefined ? null : (
+          {!offersRetry ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
               aria-label={retryName}

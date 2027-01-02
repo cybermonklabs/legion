@@ -51,10 +51,8 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	if passed <= span {
 		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
 	}
-	var ahead atomic.Int64
-	start := time.Now()
-	still := clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(ahead.Load())) })
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still})
+	var still clockAhead
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still.clock()})
 	issue := apitest.CreateInteractionIssue(t, handler, "HELD", "Lighthouse keeper roster", "The keeper logs the tide.")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse lamp needs a new wick.")
 	query := apitest.Keywords("wick").Encode()
@@ -73,7 +71,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 		hold, err := holdTableOutsideThePool(ctx, database, table)
 		if err == nil {
 			held.Store(hold)
-			ahead.Store(int64(passed))
+			still.ahead.Store(int64(passed))
 		}
 		return err
 	}
@@ -125,13 +123,11 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	if passed <= span {
 		t.Fatalf("the clock moves %s, want past the search's %s deadline", passed, span)
 	}
-	var ahead atomic.Int64
-	start := time.Now()
-	still := clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(ahead.Load())) })
+	var still clockAhead
 	const treeRead = "the display trees"
 	bounds := &readBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}, reads: map[string]string{treeRead: texttrees.ReadStatement}}
 	bounds.forget()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still, Tracer: bounds})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still.clock(), Tracer: bounds})
 	issue := apitest.CreateInteractionIssue(t, handler, "TREES", "Lighthouse keeper roster", "The keeper logs the tide.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Does the lighthouse lamp need a new wick?")
 	apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": "It needs a **new** wick."})
@@ -159,7 +155,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 		hold, err := holdTableOutsideThePool(ctx, database, "text_trees")
 		if err == nil {
 			held.Store(hold)
-			ahead.Store(int64(passed))
+			still.ahead.Store(int64(passed))
 			bounds.forget()
 		}
 		return err
@@ -260,6 +256,16 @@ func (p *pageEndsPastTheDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Co
 	return context.WithValue(ctx, pageStatementKey{}, p.armed.Load() && strings.Contains(data.SQL, searchkit.SearchHeadlineSelectSQLForTest))
 }
 
+func (*pageEndsPastTheDeadline) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (p *pageEndsPastTheDeadline) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.TraceQueryEnd(p.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL}), conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (*pageEndsPastTheDeadline) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (p *pageEndsPastTheDeadline) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	if page, _ := ctx.Value(pageStatementKey{}).(bool); page && data.Err == nil {
 		p.ahead.Store(int64(time.Minute))
@@ -318,7 +324,8 @@ func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
-func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	p.pageEndsPastTheDeadline.TraceBatchQuery(ctx, conn, data)
 	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
 	if timeout == nil {
 		return

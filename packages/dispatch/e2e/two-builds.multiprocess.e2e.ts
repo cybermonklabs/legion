@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
+import { type AnswerAgentStream, agentStreamTest } from "./agent-stream-test";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
@@ -57,7 +58,6 @@ import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { recordTabReloads, tabReloads } from "./shell";
-import { answerAgentStream } from "./stack-bus";
 import {
   type Browser,
   type BrowserContext,
@@ -68,6 +68,13 @@ import {
   test,
 } from "./test";
 import { PNG_RED } from "./tiny-pictures";
+import {
+  type ErrorAnswers,
+  endedCodeNames,
+  noErrorAnswers,
+  recordErrorAnswer,
+  refusalsOf,
+} from "./two-builds-answers";
 import {
   type Dist,
   distCommit,
@@ -115,13 +122,6 @@ test.beforeAll(() => {
 
 test.beforeEach(async () => {
   expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
-});
-
-let stopAgentStream: (() => Promise<void>) | undefined;
-
-test.afterEach(async () => {
-  await stopAgentStream?.();
-  stopAgentStream = undefined;
 });
 
 const machine = "two-builds-host";
@@ -232,7 +232,7 @@ async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "tree
   };
 }
 
-async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
@@ -294,7 +294,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n`,
+    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -309,7 +309,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     delivery: "steer",
     session_ids: [session.session_id],
   });
-  stopAgentStream = await answerAgentStream(session.session_id, {
+  await answerAgent(session.session_id, {
     history: {
       "picture-1": {
         frames: [],
@@ -477,6 +477,7 @@ const conversationTreeChunk = /^\/assets\/ConversationTreeTab-[A-Za-z0-9_-]+\.js
 const treeViewChunk = /^\/assets\/TreeViewTab-[A-Za-z0-9_-]+\.js$/;
 
 const datePickerChunk = /^\/assets\/DateMentionPicker-[A-Za-z0-9_-]+\.js$/;
+const issueQueryTableChunk = /^\/assets\/IssueQueryTable-[A-Za-z0-9_-]+\.js$/;
 
 function treeRow(page: Page, row: string): Locator {
   return page.locator(`[data-conversation-tree] [data-tree-row="${row}"]`);
@@ -519,6 +520,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -528,6 +530,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
+  const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
   return [
     {
       after: async (page) => {
@@ -653,10 +656,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/machines",
-      shows: (page) => [
-        heading(page, "Machines"),
-        page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
-      ],
+      shows: (page) =>
+        machinesPage
+          ? [
+              heading(page, "Machines"),
+              page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
+            ]
+          : [
+              heading(page, "Agents"),
+              page
+                .getByTestId("agents-machine-heading")
+                .getByRole("link", { exact: true, name: machine }),
+            ],
       url: "/machines",
     },
     {
@@ -696,6 +707,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
         if (!drawsDatePicker) return;
         const field = commentField(page);
         await field.pressSequentially("@date");
@@ -862,7 +883,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
-      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -875,8 +895,10 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       addsNoAsset: true,
       route: "/projects/:key/finished",
       shows: (page) => {
+        const done = page.getByRole("table", { exact: true, name: "Done issues table" });
+        if (dist === given.dists.a) return [done];
         const finished = page.getByRole("table", { exact: true, name: "Finished issues" });
-        return dist === given.dists.a ? [finished] : [finished.or(heading(page, "Page not found"))];
+        return [done.or(finished).or(heading(page, "Page not found"))];
       },
       url: "/projects/CORE/finished",
     },
@@ -915,9 +937,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor"],
+      loads: ["editor", "issue-query-table"],
       route: "/projects/:key/documents/:slug",
-      shows: (page) => openDocument(page, shown.document),
+      shows: (page) => {
+        const content = openDocument(page, shown.document);
+        if (!drawsIssueQueries) return content;
+        return [
+          ...content,
+          page
+            .getByRole("table", { name: "Issues: Project CORE table" })
+            .getByText(shown.issue, { exact: true }),
+        ];
+      },
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
@@ -928,7 +959,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/credentials/machine",
-      shows: (page) => [heading(page, "Enter machine login code")],
+      shows: (page) => [
+        heading(page, "Machine logins").or(heading(page, "Enter machine login code")),
+      ],
       url: "/credentials/machine",
     },
     {
@@ -1037,16 +1070,14 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-interface VisitReads {
-  readonly ended: { readonly route: string; readonly said: string }[];
-  readonly refused: string[];
+interface VisitReads extends ErrorAnswers {
   readonly unanswered: Set<Request>;
 }
 
 function watchReads(page: Page, dist: Dist) {
   const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
-  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  const nextVisit = (): VisitReads => ({ ...noErrorAnswers(), unanswered: new Set() });
   let visit = nextVisit();
   let leaving = false;
   page.on("framenavigated", (frame) => {
@@ -1075,23 +1106,16 @@ function watchReads(page: Page, dist: Dist) {
     const reads = visitOf.get(request);
     if (reads === undefined) return;
     if (response.status() >= 400) {
-      const { pathname } = new URL(request.url());
-      const route = `${request.method()} ${pathname}`;
-      const body: { readonly code?: string; readonly error?: string } | null = await response
-        .json()
-        .catch(() => null);
-      if (
-        releasePage &&
-        response.status() === 410 &&
-        body?.code === "API_V1_ENDED" &&
-        pathname.startsWith("/api/v1/")
-      ) {
-        reads.ended.push({ route, said: body.error ?? "" });
-      } else {
-        reads.refused.push(
-          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
-        );
-      }
+      recordErrorAnswer(
+        reads,
+        {
+          body: await response.text().catch(() => null),
+          method: request.method(),
+          pathname: new URL(request.url()).pathname,
+          status: response.status(),
+        },
+        releasePage
+      );
     }
     reads.unanswered.delete(request);
   });
@@ -1125,7 +1149,7 @@ async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly st
   await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
   await expect(page.locator("#root")).not.toBeEmpty();
   await expect(page.getByTestId("error-boundary")).toHaveCount(0);
-  return reads.refused;
+  return refusalsOf(reads);
 }
 
 interface ExcusedVisit {
@@ -1139,7 +1163,7 @@ function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
 
 function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   const said = [
-    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodeNames}`,
     ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
   ].join("\n");
   test.info().annotations.push({ description: said, type: "excused visits" });
@@ -1246,10 +1270,11 @@ async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess,
-  part: WalkPart
+  part: WalkPart,
+  answerAgent: AnswerAgentStream
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+  const planned = walkOf(await seedEveryRoute(dist, answerAgent), dist).filter(
     (visit) => partOf(visit) === part
   );
 
@@ -1456,16 +1481,17 @@ for (const [pageProcess, assetProcess] of [
 ] as const) {
   for (const part of walkParts) {
     // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
-    test(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
-      browser,
-    }) => {
-      test.setTimeout(walkTimeout);
-      await walk(browser, pageProcess, assetProcess, part);
-    });
+    agentStreamTest(
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`,
+      async ({ answerAgent, browser }) => {
+        test.setTimeout(walkTimeout);
+        await walk(browser, pageProcess, assetProcess, part, answerAgent);
+      }
+    );
   }
 }
 
-test("a Finished page reads the same issue across Dispatch builds", async ({ browser }) => {
+test("Done lists a done issue from either Dispatch build while both serve", async ({ browser }) => {
   await createProject({ key: "CLOSED", name: "Closed work" });
   const issue = await createIssue({
     project: "CLOSED",
@@ -1477,36 +1503,30 @@ test("a Finished page reads the same issue across Dispatch builds", async ({ bro
     await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     await signIn(context, "alice");
     const page = await context.newPage();
-    const plans = (url: URL) => url.pathname === "/api/v2/projects/CLOSED/plans";
+    const newParts: string[] = [];
+    page.on("request", (request) => {
+      if (/[?&](?:include=plan_facts|sort=-closed_at)/u.test(request.url()))
+        newParts.push(request.url());
+    });
+    const doneList = (url: URL) =>
+      url.pathname === "/api/v1/issues" && url.searchParams.get("status") === "done";
     const attribution = responseAttributionHeader.toLowerCase();
     for (const process of ["a", "b"] as const) {
-      await page.route(plans, (route) =>
+      await page.route(doneList, (route) =>
         route.continue({ headers: { ...route.request().headers(), ...pinnedTo(process) } })
       );
-      const answered = page.waitForResponse((response) => plans(new URL(response.url())));
+      const answered = page.waitForResponse((response) => doneList(new URL(response.url())));
       const document = await page.goto("/projects/CLOSED/finished");
       expect(JSON.parse(document?.headers()[attribution] ?? "{}")).toMatchObject({ process: "a" });
       const response = await answered;
       expect(response.status()).toBe(200);
       expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
-      const payload = (await response.json()) as { items: Record<string, unknown>[] };
-      expect(payload.items).toHaveLength(1);
-      const record = payload.items[0];
-      expect(record).toMatchObject({ issue: issue.key, title: issue.title, failed_steps: 0 });
-      if (process === "a" || record?.attempts !== undefined) {
-        expect(record).toMatchObject({ attempts: 0, failures: 0, plans: [] });
-        console.log(`Finished plans from ${process}: current fields`);
-      } else {
-        expect(record).not.toHaveProperty("attempts");
-        expect(record).not.toHaveProperty("failures");
-        expect(record).not.toHaveProperty("plans");
-        console.log(`Finished plans from ${process}: legacy fields`);
-      }
-      const table = page.getByRole("table", { exact: true, name: "Finished issues" });
+      const table = page.getByRole("table", { exact: true, name: "Done issues table" });
       const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
       await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
-      await page.unroute(plans);
+      await page.unroute(doneList);
     }
+    expect(newParts, "a page of two served builds asks neither for what one may lack").toEqual([]);
   } finally {
     await context.close();
   }
@@ -1644,7 +1664,8 @@ async function roll(
   browser: Browser,
   served: Record<DispatchProcess, Served>,
   outgoing: DispatchProcess,
-  witnesses: readonly string[]
+  witnesses: readonly string[],
+  answerAgent: AnswerAgentStream
 ): Promise<void> {
   const survivor: DispatchProcess = outgoing === "a" ? "b" : "a";
   const from = served[outgoing];
@@ -1657,7 +1678,8 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
+  const seed = await seedEveryRoute(from.dist, answerAgent);
+  const planned = walkOf(seed, from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1667,6 +1689,16 @@ async function roll(
   const page = await context.newPage();
   const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
+  const inboxRow = page.locator(`[data-inbox-row="${seed.inheritedAsk}"]`);
+  const releaseInboxList = Promise.withResolvers<void>();
+  const heldInboxLists = new Set<Request>();
+  let firstHeldInboxListAt: number | undefined;
+  let heldInboxListAnswered = false;
+
+  const assetQuietMs = 200;
+  const inboxListHoldMs = 2 * assetQuietMs;
+  let lastAssetFinishedAt = performance.now();
+
   const stale = from.name === "A" ? await context.newPage() : undefined;
   const tips = stale ? [await context.newPage(), await context.newPage()] : [];
   let accountRequests = 0;
@@ -1689,6 +1721,11 @@ async function roll(
   let walking = false;
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
+  const assetsQuietSince = (since: number) =>
+    pending.size === 0 && performance.now() - Math.max(since, lastAssetFinishedAt) >= assetQuietMs;
+  const assetFinished = (request: Request) => {
+    if (pending.delete(request)) lastAssetFinishedAt = performance.now();
+  };
   const refused: string[] = [];
   const uncaught: Error[] = [];
   let documents = 0;
@@ -1696,15 +1733,18 @@ async function roll(
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
     if (isAsset(new URL(request.url()))) pending.add(request);
   });
-  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfinished", assetFinished);
   page.on("requestfailed", (request) => {
-    pending.delete(request);
+    assetFinished(request);
     const url = new URL(request.url());
     if (stopped && isAsset(url)) {
       refused.push(`${url.pathname} failed: ${request.failure()?.errorText}`);
     }
   });
   page.on("response", (response) => {
+    if (heldInboxLists.has(response.request()) && response.status() === 200) {
+      heldInboxListAnswered = true;
+    }
     const url = new URL(response.url());
     if (!isAsset(url)) return;
     if (!stopped) loaded.beforeTheStop.add(url.pathname);
@@ -1716,13 +1756,51 @@ async function roll(
   page.on("pageerror", (error) => uncaught.push(error));
 
   try {
+    if (outgoing === "a") {
+      await page.route(new URL("/api/v2/me/inbox", baseUrl).href, async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          firstHeldInboxListAt ??= performance.now();
+          heldInboxLists.add(request);
+          await releaseInboxList.promise;
+        }
+        await route.fallback();
+      });
+    }
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
       page.goto("/")
     );
     await expect(heading(page, "Inbox")).toBeVisible();
     const entry = await entryScript.getAttribute("src");
     expect(entry, `the tab runs ${from.name}'s page`).toBe(from.dist.entry);
-    await expect.poll(() => pending.size, "the first load's assets have all arrived").toBe(0);
+    if (outgoing === "a") {
+      await expect
+        .poll(
+          () =>
+            firstHeldInboxListAt !== undefined &&
+            performance.now() - firstHeldInboxListAt >= inboxListHoldMs &&
+            assetsQuietSince(firstHeldInboxListAt),
+          { message: "the Inbox shell is asset-quiet while its initial list request is held" }
+        )
+        .toBe(true);
+      await expect(inboxRow, "the seeded Inbox row is absent while the list is held").toHaveCount(
+        0
+      );
+      releaseInboxList.resolve();
+    }
+    await expect(inboxRow, "the outgoing tab draws its seeded Inbox row").toBeVisible();
+    if (outgoing === "a") {
+      expect(
+        heldInboxListAnswered,
+        "the held Inbox list answered 200 before asset quiescence"
+      ).toBe(true);
+    }
+    const inboxReadyAt = performance.now();
+    await expect
+      .poll(() => assetsQuietSince(inboxReadyAt), {
+        message: "the first load's assets have all arrived after the Inbox row drew",
+      })
+      .toBe(true);
 
     if (stale) {
       for (const tab of tips) {
@@ -1945,43 +2023,48 @@ async function roll(
       await expect(stale.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     }
   } finally {
+    releaseInboxList.resolve();
     await context.close();
   }
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "a",
-      given.verdict.aToB
-    );
-  } finally {
-    await startProcess("a");
+agentStreamTest(
+  "a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A",
+  async ({ answerAgent, browser }) => {
+    test.setTimeout(walkTimeout);
+    try {
+      await roll(
+        browser,
+        { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+        "a",
+        given.verdict.aToB,
+        answerAgent
+      );
+    } finally {
+      await startProcess("a");
+    }
   }
-});
+);
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "b",
-      given.verdict.bToA
-    );
-  } finally {
-    await startProcess("b");
+agentStreamTest(
+  "a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B",
+  async ({ answerAgent, browser }) => {
+    test.setTimeout(walkTimeout);
+    try {
+      await roll(
+        browser,
+        { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+        "b",
+        given.verdict.bToA,
+        answerAgent
+      );
+    } finally {
+      await startProcess("b");
+    }
   }
-});
+);
 
 test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
   page,
@@ -2131,7 +2214,11 @@ test.describe(() => {
     if (out !== undefined) rmSync(out, { force: true, recursive: true });
   });
 
-  async function rollBesideRetention(browser: Browser, outgoing: DispatchProcess): Promise<void> {
+  async function rollBesideRetention(
+    browser: Browser,
+    outgoing: DispatchProcess,
+    answerAgent: AnswerAgentStream
+  ): Promise<void> {
     test.skip(
       !given.verdict.needsRetention,
       `${given.line}: the given pair holds witnesses both ways, so its own roll rows show both`
@@ -2150,7 +2237,8 @@ test.describe(() => {
         browser,
         { a: { dist: given.dists.a, name: "A" }, b: { dist: pair.dist, name: "R" } },
         outgoing,
-        outgoing === "a" ? pair.verdict.aToB : pair.verdict.bToA
+        outgoing === "a" ? pair.verdict.aToB : pair.verdict.bToA,
+        answerAgent
       );
     } finally {
       await restoreProcesses();
@@ -2158,16 +2246,18 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
-    browser,
-  }) => {
-    await rollBesideRetention(browser, "a");
-  });
+  agentStreamTest(
+    "a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair",
+    async ({ answerAgent, browser }) => {
+      await rollBesideRetention(browser, "a", answerAgent);
+    }
+  );
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
-    browser,
-  }) => {
-    await rollBesideRetention(browser, "b");
-  });
+  agentStreamTest(
+    "a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair",
+    async ({ answerAgent, browser }) => {
+      await rollBesideRetention(browser, "b", answerAgent);
+    }
+  );
 });

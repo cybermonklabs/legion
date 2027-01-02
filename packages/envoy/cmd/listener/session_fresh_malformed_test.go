@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -98,7 +100,7 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		}, store.InterestPlan{Topics: []string{contracts.LegacyAgentSubject(sessionID)}}, nil, sessionAsked{})
 		unlock()
 		return refusal, outcome
 	}
@@ -133,11 +135,11 @@ func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 
 func requireRefusedForKeyAlone(t *testing.T, admin *natsgo.Conn, delivery *sessionDelivery, register func(string) (*deliveryRefusal, sessionDeliveryOutcome), key, other string) {
 	t.Helper()
-	refusal, outcome := register(key)
-	if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError ||
-		!strings.Contains(refusal.Error, key) || !strings.Contains(refusal.Error, consumernames.SessionBucket) {
+	refused, outcome := register(key)
+	if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.ConsumerError ||
+		!strings.Contains(refused.Error, key) || !strings.Contains(refused.Error, consumernames.SessionBucket) {
 		t.Fatalf("the registration of %s, whose key holds no record of its own, answered %+v (outcome %+v); want 503 %s naming the key %s of %s",
-			key, refusal, outcome.answer, refusedConsumerError, key, consumernames.SessionBucket)
+			key, refused, outcome.answer, refusal.ConsumerError, key, consumernames.SessionBucket)
 	}
 	if names := consumersOf(t, admin, key); len(names) != 0 {
 		t.Fatalf("the stream holds %v for %s after the refusal, want no consumer", names, key)
@@ -146,9 +148,9 @@ func requireRefusedForKeyAlone(t *testing.T, admin *natsgo.Conn, delivery *sessi
 	if health := delivery.consumers.SelectionHealth(ctx); !errors.Is(health, consumernames.ErrMalformedRecord) || !strings.Contains(health.Error(), key) {
 		t.Fatalf("the selection health after the refusal = %v, want %v naming the key %s", health, consumernames.ErrMalformedRecord, key)
 	}
-	refusal, outcome = register(other)
-	if refusal != nil || outcome.answer == nil || outcome.answer.Mode != deliveryModeConsumer {
-		t.Fatalf("the registration of another session answered %+v (refusal %+v), want consumer delivery", outcome.answer, refusal)
+	refused, outcome = register(other)
+	if refused != nil || outcome.answer == nil || outcome.answer.Mode != deliveryModeConsumer {
+		t.Fatalf("the registration of another session answered %+v (refusal %+v), want consumer delivery", outcome.answer, refused)
 	}
 	if health := delivery.consumers.SelectionHealth(ctx); health == nil || !strings.Contains(health.Error(), key) {
 		t.Fatalf("after another session was served, the selection health = %v, want it still to name %s", health, key)
@@ -230,9 +232,9 @@ func TestAFreshSentinelKeyHoldingAStreamInfoAnswerIsAMalformedSentinel(t *testin
 	}
 	delivery, register := freshDelivery(t, uri)
 	const sessionID = "ses_after_the_stream_info_sentinel"
-	refusal, outcome := register(sessionID)
-	if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-		t.Fatalf("a registration over a sentinel holding a STREAM.INFO answer answered %+v (outcome %+v), want 503 %s", refusal, outcome.answer, refusedConsumerError)
+	refused, outcome := register(sessionID)
+	if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.ConsumerError {
+		t.Fatalf("a registration over a sentinel holding a STREAM.INFO answer answered %+v (outcome %+v), want 503 %s", refused, outcome.answer, refusal.ConsumerError)
 	}
 	if names := consumersOf(t, admin, sessionID); len(names) != 0 {
 		t.Fatalf("the stream holds %v for %s after the refusal, want no consumer", names, sessionID)

@@ -67,7 +67,7 @@ func TestRoleServiceDoesNotStoreARoutineNoticeForAController(t *testing.T) {
 			deps.confirmed = newConfirmedRecord(t)
 			cfg := *deps.delivery
 			cfg.client, cfg.registry = writer, registry
-			cfg.forwardRole = startRoleForward(writer, cfg.clk())
+			cfg.forwardRole = startRoleForward(writer, cfg.clk(), servesEachRole)
 			cfg.controllerDeliveryGate = true
 			deps.delivery = &cfg
 			adapter := &testRoleServiceListener{deps: &deps}
@@ -138,6 +138,6 @@ func (s *testRoleServiceListener) send(ctx context.Context, role string, item co
 	record, w := beginMessageRoute(s.response, r, s.deps.delivery.logger, publishRoute)
 	record.item = &item
 	keep := false
-	sendToRole(ctx, w, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, role, s.deps.clk().Now(), nil, bus.Keep{}, "", nil)
+	sendToRole(ctx, w, nil, nil, nil, record, s.deps, item, senderOf(r, item), listenerwire.PublishRequest{Keep: &keep}, role, s.deps.clk().Now(), nil, bus.Keep{}, "", nil)
 	return s.response.Code
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const legionFenceRaiseMessage = "dispatch: a raise of a Legion fence"
@@ -26,15 +27,6 @@ func (s *Server) JudgedRaise(project, outcome string, attrs ...any) {
 	slog.Info(legionFenceRaiseMessage, append([]any{"project", project, "outcome", outcome}, attrs...)...)
 }
 
-// DaemonSessionProject is the project whose Legion daemon actor's credential proves the session
-// of, and whether it proves one.
-func DaemonSessionProject(actor model.Actor) (string, bool) {
-	if !CredentialProvesSession(actor) {
-		return "", false
-	}
-	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
-}
-
 // DaemonWriteProject is the project whose Legion daemon writes with actor's credential, and whether
 // a daemon does: one whose session the credential proves, or one that its act names, which acts for
 // the session that the credential proves.
@@ -42,7 +34,10 @@ func DaemonWriteProject(actor model.Actor) (string, bool) {
 	if actor.Credential != nil && actor.Credential.Delegated {
 		return strings.CutPrefix(actor.Credential.ActingSession, LegionDaemonSessionPrefix)
 	}
-	return DaemonSessionProject(actor)
+	if !CredentialProvesSession(actor) {
+		return "", false
+	}
+	return strings.CutPrefix(actor.ID, LegionDaemonSessionPrefix)
 }
 
 type FencedWriteKey struct{}
@@ -88,9 +83,8 @@ func FenceRefusal(ctx context.Context) error {
 }
 
 // WithFenceRefusalSoFar returns ctx, whose FenceRefusal stays what it is now. A handler answers
-// under it where the outcome of its write stands before a record that follows the write, such as
-// the sweep of a closed issue's asks: the fence still refuses that record, and the refusal does not
-// change the answer.
+// under it where the outcome of its write stands before a record that follows the write: the fence
+// still refuses that record, and the refusal does not change the answer.
 func WithFenceRefusalSoFar(ctx context.Context) context.Context {
 	write, ok := ctx.Value(FencedWriteKey{}).(*FencedWrite)
 	if !ok {
@@ -141,11 +135,11 @@ func staleTransactionMessage(stale error) string {
 }
 
 func refusesFenceRaiser(_ *Server, r *http.Request, actor model.Actor, _ bool) bool {
-	daemon := LegionDaemonSessionPrefix + r.PathValue(CallerKindFactsOf(CallerFenceRaiserForAPI).Path)
+	daemon := LegionDaemonSessionPrefix + r.PathValue(CallerKindFactsOf(routing.CallerFenceRaiser).Path)
 	return !CredentialProvesSession(actor) || !OwnDaemonCaller(actor, daemon)
 }
 
-func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule CallerRule) {
+func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

@@ -12,8 +12,6 @@ import (
 
 const acpRolesKey = "acp_roles"
 
-var acpRolesFirstVersion = []claim.Role{claim.RoleImplementer}
-
 // ACPRole reports whether this role's agent runs the way in which the launcher speaks to its
 // program and the agent reads its task from Dispatch.
 func (c Config) ACPRole(role claim.Role) bool {
@@ -45,11 +43,14 @@ func readACPRoles(value *yaml.Node, key string) ([]claim.Role, error) {
 func checkACPRoles(cfg Config) error {
 	for _, role := range cfg.ACPRoles {
 		switch {
-		case !slices.Contains(acpRolesFirstVersion, role):
-			return fmt.Errorf("%s names %s, and the launcher runs only the implementer this way so far: take %s out of %s",
-				acpRolesKey, role, role, acpRolesKey)
+		case !claim.ByCommand(role):
+			return fmt.Errorf("%s names %s, and the launcher runs only these roles this way so far: %s. Take %s out of %s",
+				acpRolesKey, role, runtime.JoinRoles(claim.RolesByCommand), role, acpRolesKey)
 		case cfg.BackendFor(role) != runtime.BackendClaude:
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be claude (it is %s)", acpRolesKey, role, role, cfg.BackendFor(role))
+		case cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.Sandbox.selectsVirtual():
+			return fmt.Errorf("%s names %s, and %s selects issues or repositories: the launcher runs no agent program in a virtual workspace so far. Empty %s or the selection",
+				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
 	}
 	return nil

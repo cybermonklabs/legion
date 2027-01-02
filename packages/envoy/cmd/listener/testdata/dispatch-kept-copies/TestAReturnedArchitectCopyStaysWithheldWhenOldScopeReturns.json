@@ -1,0 +1,16 @@
+{
+  "copies": [
+    {
+      "event_id": "dispatch-1",
+      "source": "dispatch",
+      "source_event_id": "1",
+      "topic": "notifications.agent.ses_return_scope_restored",
+      "dedupe_key": "dispatch-1",
+      "issued_at": 0,
+      "controller_delivery": "architect",
+      "payload_summary": "TT-1 comment created: Work sent before read scope changed",
+      "payload": "{\"id\":1,\"issue_key\":\"TT-1\",\"artifact_id\":null,\"project\":\"TT\",\"seq\":1,\"type\":\"comment.created\",\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"notify\":true,\"created_at\":\"2026-01-01T00:00:00Z\",\"payload\":{\"anchor\":null,\"answers\":null,\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":null,\"author\":{\"id\":\"alice\",\"kind\":\"user\"},\"body\":\"Work sent before read scope changed\",\"created_at\":\"2026-01-01T00:00:00Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":null,\"edited_at\":null,\"id\":\"00000000-0000-4000-8000-000000000001\",\"issue_key\":\"TT-1\",\"mentions\":null,\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":false,\"turn\":null},\"quiet\":false}",
+      "trace_id": "dispatch-1"
+    }
+  ]
+}

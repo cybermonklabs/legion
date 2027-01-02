@@ -4,7 +4,12 @@ go_library(
     name = "conversationnodes",
     srcs = [
         "move_post.go",
+        "operation_addresses.go",
+        "operation_fields.go",
+        "operation_links.go",
+        "operation_places.go",
         "operations.go",
+        "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes",
     visibility = ["//packages/envoy:__subpackages__"],

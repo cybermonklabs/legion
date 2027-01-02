@@ -1711,11 +1711,16 @@ describe("over NATS", () => {
     const sends = async (what: string): Promise<void> => {
       await until("Claude Code's queue to be empty", async () => !(await isQueued(setup)))
       const before = watcher.said("written").length
+      let refusals = relay.refusals()
       await frame.release()
-      await until(
-        what,
-        async () => watcher.said("written").length > before || (await isQueued(setup)),
-      )
+      await until(what, async () => {
+        if (watcher.said("written").length > before || (await isQueued(setup))) return true
+        if (relay.refusals() > refusals) {
+          refusals += 1
+          await frame.release()
+        }
+        return false
+      })
     }
     await sends("the message to wait for the turn")
 

@@ -37,7 +37,7 @@ func TestSocketSaysNotOpenUntilTheConversationIsOpen(t *testing.T) {
 		if !ok || open.Conversation == "" || open.Conversation != r.daemon.last().Conversation || open.Cwd != r.settings.Directory {
 			t.Fatalf("got the line %+v, want the open conversation %+v", open, r.daemon.last())
 		}
-		if identity := r.identity(); identity.Session != open.Conversation || identity.Issue != "LEG-7" || identity.Role != "leg-7-implementer" || identity.Saved != r.settings.Saved {
+		if identity := r.identity(); identity.Session != open.Conversation || identity.Issue != "LEG-7" || identity.Role != "architect" || identity.Saved != r.settings.Saved {
 			t.Fatalf("got the identity %+v", identity)
 		}
 	})
@@ -203,7 +203,7 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 	}
 	defer func() { _ = kept.Close() }()
 
-	if err := agentrun.Run(t.Context(), r.settings, r.program(), r.host, r.daemon); !errors.Is(err, journal.ErrInUse) {
+	if err := agentrun.Run(t.Context(), r.settings, r.program(), r.host, r.daemon, r.daemon); !errors.Is(err, journal.ErrInUse) {
 		t.Fatalf("a second launcher of the agent returned %v, want ErrInUse", err)
 	}
 	if len(r.host.commands) != 0 || len(r.daemon.states) != 0 {
@@ -232,7 +232,7 @@ func TestARunIsRefusedWhereTheDirectoryOfItsSocketIsASymlink(t *testing.T) {
 	r.settings.Socket = filepath.Join(link, "agent.sock")
 	ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
 	defer end()
-	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
 		t.Errorf("the run returned %v, want a refusal that names the symlink %s", err, link)
 	}
 	if info, err := os.Lstat(there); err != nil || !info.Mode().IsRegular() {
@@ -263,7 +263,6 @@ func TestChangeWithoutTheSyncOfItsDirectoryIsDoneOnce(t *testing.T) {
 		r := newRig(t)
 		var log logged
 		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			if turn.Text() == "m1" {
@@ -280,9 +279,6 @@ func TestChangeWithoutTheSyncOfItsDirectoryIsDoneOnce(t *testing.T) {
 		}
 		if r.opened == "" {
 			t.Fatalf("the runner took a change that is on the disk for a failed one, and the agent does not start: %v", r.over())
-		}
-		if answer, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatalf("the launch is on the disk, and the agent got the answer %+v", answer)
 		}
 		r.turn("m1", "m1").next()
 		if answer, busy := r.turn("m2", "m2").next().(launcherwire.TurnBusy); !busy {

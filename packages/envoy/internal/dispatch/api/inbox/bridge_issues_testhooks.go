@@ -6,5 +6,3 @@ package inbox
 // names has a package of its own.
 
 const MyReplyKindAgentForTest = myReplyKindAgent
-
-var ServerMoveThreadReadInForTest = (*Server).moveThreadReadIn

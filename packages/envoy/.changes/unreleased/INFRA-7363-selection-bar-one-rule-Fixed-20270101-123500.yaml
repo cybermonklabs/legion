@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On a low screen, such as a phone held sideways, the bar over selected words no longer covers the button that closes the review panel.
+time: 2027-01-01T12:35:00Z
+custom:
+  Issue: INFRA-7363

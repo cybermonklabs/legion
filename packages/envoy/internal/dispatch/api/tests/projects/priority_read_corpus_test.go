@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -197,7 +197,7 @@ func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *s
 	}
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, projectRows)
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issueRows)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, eventRows)
+	apitest.CopySeededEvents(t, database, eventRows)
 
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -490,8 +490,8 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 		{"priorities with no newest event", undated, 0},
 		{"issues in flight under no priority by project", sumCounts(body.WorkUnderNoPriority.ByProject), multiple * readCorpusUnplaced},
 		{"pairs in backlog or icebox by priority", sumCounts(body.PriorityWorkParked.ByPriority), multiple * readCorpusBacklogPairs},
-		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), apiMoveIssues.PriorityFaultRowsForTest},
-		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), apiMoveIssues.PriorityFaultRowsForTest},
+		{"rows of work in flight under no priority", len(body.WorkUnderNoPriority.Issues), issues.PriorityFaultRowsForTest},
+		{"rows of work in backlog or icebox", len(body.PriorityWorkParked.Issues), issues.PriorityFaultRowsForTest},
 	} {
 		if count.got != count.want {
 			faults = append(faults, fmt.Sprintf("%d %s, want %d", count.got, count.what, count.want))

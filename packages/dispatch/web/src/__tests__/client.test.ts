@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -8,8 +8,10 @@ import {
   ApiError,
   apiErrorMessage,
   askSnoozeRequest,
+  canReadAgain,
   commentBodyRequest,
   createApiClient,
+  errorWorthRetry,
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
@@ -23,11 +25,13 @@ import {
   isSearchTimeout,
   isUnauthorized,
   NetworkError,
+  notOfferedYetError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
   type WriteBounds,
+  type WriteRequest,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
@@ -438,7 +442,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -485,6 +489,7 @@ test("an upload whose progress events stop lands while Dispatch reports more of 
     for (const ask of asks) {
       expect(ask.init?.method ?? "GET").toBe("GET");
       expect(ask.init?.credentials).toBe("same-origin");
+      expect(new Headers(ask.init?.headers).get("Dispatch-Web-Read")).toBe("write");
     }
   });
 });
@@ -522,18 +527,30 @@ test("an upload whose count stops growing is given up 15 s after the ask before 
   });
 });
 
+function notFoundProblem(refusal: { code: string; error: string; received?: number }): Response {
+  return Response.json(
+    { detail: refusal.error, status: 404, title: "Not Found", type: "about:blank", ...refusal },
+    { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+  );
+}
+
 for (const [how, answer] of [
   [
     "answered 404 for no route",
-    () =>
-      Response.json(
-        { code: "NOT_FOUND", error: `no route for GET ${RECEIVED_PATH}` },
-        { status: 404 }
-      ),
+    () => notFoundProblem({ code: "NO_ROUTE", error: `no route for GET ${RECEIVED_PATH}` }),
   ],
   [
     "answered 404 KEY_NOT_RECEIVING",
-    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
+    () => notFoundProblem({ code: "KEY_NOT_RECEIVING", error: "not receiving" }),
+  ],
+  [
+    "answered 404 with a growing count in the refusal",
+    () =>
+      notFoundProblem({
+        code: "KEY_NOT_RECEIVING",
+        error: "not receiving",
+        received: performance.now(),
+      }),
   ],
   [
     "failed at the connection",
@@ -608,6 +625,26 @@ test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server
   const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
   expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
   expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a second try can help after a lost answer, a busy server, a sign-in that ended and a release in progress", () => {
+  const helps = (status: number) => canReadAgain(new ApiError(status, { error: "no" }));
+  expect([400, 401, 403, 404, 408, 409, 422, 429, 500, 503].filter(helps)).toEqual([
+    401, 408, 429, 500, 503,
+  ]);
+  expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
+  expect(canReadAgain(notOfferedYetError())).toBe(true);
+});
+
+test("of several failed reads, one that a second try can help decides", () => {
+  const missing = new ApiError(404, { error: "no" });
+  const forbidden = new ApiError(403, { error: "no" });
+  const busy = new ApiError(503, { error: "no" });
+  expect(errorWorthRetry([missing, busy])).toBe(busy);
+  expect(errorWorthRetry([missing, forbidden])).toBe(missing);
+  const rolling = notOfferedYetError();
+  expect(errorWorthRetry([missing, rolling])).toBe(rolling);
+  expect(errorWorthRetry([])).toBeUndefined();
 });
 
 test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
@@ -915,6 +952,7 @@ test("a stream read carries every read's headers and its last id, and no deadlin
     const sent = stub.requests[0];
     expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
     expect(sent?.init?.credentials).toBe("same-origin");
+    expect(sent?.init?.cache).toBe("no-store");
     const headers = new Headers(sent?.init?.headers);
     expect(headers.get("Dispatch-Trees")).toBe("1");
     expect(headers.get("Accept")).toBe("text/event-stream");
@@ -1316,7 +1354,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
-test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
+test("API client puts a Rewrite with its instructions, and a Rewrite without them with no body", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
 
@@ -1324,8 +1362,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v2/asks/ask-1/rewrites"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1416,6 +1454,16 @@ test("API client patches a project's default repository and default assignee und
       path: "/api/v2/projects/CORE",
     },
   ]);
+});
+
+test("a sign-out reports its request before it goes out, so that a lost one counts as sent", async () => {
+  const stub = stubFetch(() => Response.json({ ok: true }));
+  const sent = mock((_request: WriteRequest) => expect(stub.requests).toEqual([]));
+
+  await createApiClient(stub.fetch).logout({ sent });
+
+  expect(sent.mock.calls).toEqual([[{ method: "POST", path: "/auth/logout" }]]);
+  expect(stub.requests).toHaveLength(1);
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -1599,6 +1647,12 @@ test("API client reads a project's architecture and a person's nodes from their 
   ]);
 });
 
+function headersBesideThePages(init: RequestInit | undefined): [string, string][] {
+  return [...((init?.headers ?? []) as [string, string][])].filter(
+    ([name]) => !/^Dispatch-Web-(?:Browser|Tab|Read)$/.test(name)
+  );
+}
+
 test("API client sends inline artifacts as JSON", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1616,7 +1670,7 @@ test("API client sends inline artifacts as JSON", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
-  expect(stub.requests[0]?.init?.headers).toEqual([
+  expect(headersBesideThePages(stub.requests[0]?.init)).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
@@ -1647,11 +1701,11 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
     ["Dispatch-Trees", "1"],
     capabilities,
   ];
-  expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
+  expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
+    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
   ]);
 });
 
@@ -1762,7 +1816,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   const stub = stubFetch((request) =>
     request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
       ? Response.json([])
-      : Response.json({})
+      : Response.json(request.path.endsWith("?include=blocks") ? { blocks: [] } : {})
   );
   const api = createApiClient(stub.fetch);
 
@@ -1801,7 +1855,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
-    ["GET", "/api/v1/artifacts/artifact-1/blocks"],
+    ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
   expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
@@ -1821,10 +1875,72 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
-    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["DELETE", "/api/v2/artifacts/artifact-1"],
   ]);
-  expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
+  expect(new Headers(stub.requests[2]?.init?.headers).get("Idempotency-Key")).toBe("delete-1");
 });
+
+test("API client corrects a document's title with one keyed write", async () => {
+  const stub = stubFetch(() => Response.json({ id: "artifact-1", name: "Launch notes" }));
+  const api = createApiClient(stub.fetch);
+
+  await api.renameArtifact("artifact-1", { name: "Launch notes" }, keyed("rename-1"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["PATCH", "/api/v2/artifacts/artifact-1"],
+  ]);
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ name: "Launch notes" });
+  expect(new Headers(stub.requests[0]?.init?.headers).get("Idempotency-Key")).toBe("rename-1");
+});
+
+test("API client reads a document's text and its blocks in one request", async () => {
+  const block = {
+    from: 0,
+    id: "b1",
+    references: { asks: 0, comments: 0 },
+    to: 6,
+    token: "sha256:heading",
+    type: "heading",
+  };
+  const text = { markdown: "# Note\n", token: "sha256:note", unsettled: true };
+  const stub = stubFetch(() =>
+    Response.json({ blocks: [block], id: "artifact-1", latest_version: 3, ...text })
+  );
+  const api = createApiClient(stub.fetch);
+
+  const read = await api.getArtifactTextWithBlocks("artifact-1");
+
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/artifacts/artifact-1?include=text&include=blocks",
+  ]);
+  expect(read).toMatchObject({ blocks: [block], ...text, version: null });
+});
+
+test("API client fails a read of the text or the blocks of an artifact that holds neither", async () => {
+  const stub = stubFetch(() => Response.json({ id: "artifact-1", kind: "image", unsettled: null }));
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.getArtifactTextWithBlocks("artifact-1")).rejects.toThrow(
+    "the document answered no text"
+  );
+  await expect(api.getArtifactBlocks("artifact-1")).rejects.toThrow(
+    "the document answered no blocks"
+  );
+});
+
+test("API client fails a read of blocks when one lacks its id, token or references", async () => {
+  const whole = { id: "b1", references: { asks: 0, comments: 0 }, token: "sha256:heading" };
+  for (const missing of ["id", "token", "references"] as const) {
+    const block = { from: 0, to: 6, type: "heading", ...whole, [missing]: undefined };
+    const stub = stubFetch(() => Response.json({ blocks: [block], id: "artifact-1" }));
+
+    await expect(
+      createApiClient(stub.fetch).getArtifactBlocks("artifact-1"),
+      `a block without its ${missing}`
+    ).rejects.toThrow("the document answered a block without its id, token or references");
+  }
+});
+
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
@@ -2224,6 +2340,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     keyed("upload-1")
   );
   await api.getArtifact("artifact-1");
+  await api.getArtifactWithVersions("artifact-1");
   await api.getArtifactText("artifact-1");
   await api.getArtifactVersion("artifact-1", 3);
   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
@@ -2244,18 +2361,6 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.whoAmI();
   await api.logout();
   await api.githubRest("repos/acme/dispatch");
-  await api.getDeliverySettings();
-  await api.putDeliverySettings(
-    {
-      deploy_repo: "acme/widgets",
-      deploy_workflow_path: ".github/workflows/deploy.yml",
-      excluded_repos: [],
-      population_authors: ["octocat"],
-      pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
-      production_job_names: ["widgets-release"],
-    },
-    keyed("put-4")
-  );
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
@@ -2291,6 +2396,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
@@ -2304,8 +2410,6 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/auth/whoami"],
     ["POST", "/auth/logout"],
     ["GET", "/api/github/rest/repos/acme/dispatch"],
-    ["GET", "/api/v2/settings/delivery"],
-    ["PUT", "/api/v2/settings/delivery"],
   ]);
 });
 
@@ -2343,6 +2447,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["btw"],
       dir: "/work/review",
+      from_record: true,
       host: "box-r",
       last_activity: "2026-12-01T00:00:00Z",
       last_seen: 1_700_000_000_900,
@@ -2414,6 +2519,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["btw"],
       dir: "/work/review",
+      from_record: true,
       host: "box-r",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
@@ -2703,7 +2809,7 @@ test("API client sends each DELETE to v2 under its key, and one to v1 without on
       keepalive: true,
       key: "press-5",
       method: "DELETE",
-      path: "/api/v2/me/agent-tokens/token-1",
+      path: "/api/v2/tokens/token-1",
     },
   ]);
 });

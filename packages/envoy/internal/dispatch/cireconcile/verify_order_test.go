@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func ciHeadOf(pull fakePull) contracts.CIHead {
@@ -171,16 +173,19 @@ func (h *harness) startVerifyOf(r *Reconciler) <-chan time.Time {
 	return due
 }
 
-func heldAtItsBound(held *heldRuns, armed []time.Time) bool {
-	waiting := held.waiting()
-	return waiting > 0 && len(armed) == waiting+1
+func (r *heldRuns) drain(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "GitHub to let go of every answer that ended", func() (int, bool) {
+		waiting := r.waiting()
+		return waiting, waiting == 0
+	})
 }
 
-func endPassAtItsBound(t *testing.T, bound *clocktest.Fake, held *heldRuns, passEnd time.Time) {
+func endPassAtItsBound(t *testing.T, bound *clocktest.Fake, held *heldRuns, answers int, passEnd time.Time) {
 	t.Helper()
-	armed := testwait.Until(t, "every answer of the verify pass held back at GitHub", func() ([]time.Time, bool) {
+	armed := testwait.Until(t, fmt.Sprintf("all %d answers of the verify pass held back at GitHub", answers), func() ([]time.Time, bool) {
 		return bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if !heldAtItsBound(held, armed) {
+			if held.waiting() != answers || len(armed) != answers+1 {
 				return now, false
 			}
 			return armed[len(armed)-1], true
@@ -364,7 +369,7 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		t.Fatalf("the lease pool: %v", err)
 	}
 	calls := &fakeGitHubLatency{
-		base: inProcess{handler: http.HandlerFunc(h.github.serve)}, clock: paced.Fake,
+		base: roundtrip.Handler(http.HandlerFunc(h.github.serve)), clock: paced.Fake,
 		paths: map[string]bool{}, latency: 20 * time.Second,
 	}
 	for i, r := range []*Reconciler{h.reconciler, other} {
@@ -739,8 +744,9 @@ func TestReadRequestsAreAnsweredWhileEveryVerifyPassEndsAtItsBound(t *testing.T)
 		passEnd := bound.Now().Add(30 * time.Second)
 		taken.admitNext(bound.Now().Add(6 * time.Second))
 		pass := h.startVerify()
-		endPassAtItsBound(t, bound, held, passEnd)
+		endPassAtItsBound(t, bound, held, verifyAnswerConcurrency, passEnd)
 		testwait.Receive(t, "the verify pass whose bound fell", pass)
+		held.drain(t)
 	}
 	if lines := h.lines("ci verify reached its pass deadline; unfinished requests stay queued"); len(lines) != passes {
 		t.Fatalf("%d of the %d verify passes reached their bound; want every one", len(lines), passes)

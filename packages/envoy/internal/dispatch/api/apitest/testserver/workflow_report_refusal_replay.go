@@ -373,7 +373,7 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 	pull := f.facts.PullRequest
 	owner, name, _ := strings.Cut(pull.Repository, "/")
 	_, natsURL := testnats.Start(t)
-	publisher, err := envoybustest.ConnectOwningStream([]string{natsURL}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{natsURL}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -390,9 +390,10 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 	}
 	deps := api.ServerDepsForTest(f.Served)
 	ctx, cancel := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool: f.Database.Pool, Leases: leases, GitHub: github, Broker: deps.Events, Attributor: deps.Attributor,
 	}, delivery.WithIntakeRepository(pull.Repository))

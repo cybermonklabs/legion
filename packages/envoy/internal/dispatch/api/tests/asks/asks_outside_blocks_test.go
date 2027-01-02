@@ -408,10 +408,12 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 			{"/issues/" + issue.Key + "/asks", "notes-md"},
 			{"/artifacts/" + design.ID + "/asks", design.Slug},
 		} {
-			requireAgreementRefusal(t, version+" ask anchored in the retired "+row.artifact,
-				apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
-					"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
-				}), http.StatusConflict, "DOCUMENT_RETIRED")
+			response := apitest.OutsideSession("session-asks-the-retired").Send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
+				"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
+			})
+			t.Run(version+" ask anchored in the retired "+row.artifact, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusConflict, "DOCUMENT_RETIRED")
+			})
 		}
 	}
 
@@ -468,6 +470,7 @@ func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T
 				alice.Must(t, rig.handler, route.method, route.path(issue.Key), map[string]any{route.member: status}, http.StatusOK)
 			}
 			move("done")
+			rig.Settle(t, copied)
 			if closed := shown(); strings.Contains(closed, "copied_from=") {
 				t.Errorf("the copy reads %s while its issue is closed, want no closed question named as its source", closed)
 			}

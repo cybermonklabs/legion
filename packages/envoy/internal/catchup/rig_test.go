@@ -88,11 +88,12 @@ func usersText(answer, store natsgrant.Permissions, others ...string) string {
 }
 
 type hub struct {
-	url   string
-	admin *natsgo.Conn
-	js    jetstream.JetStream
-	kv    jetstream.KeyValue
-	store *testnats.Cluster
+	url    string
+	admin  *natsgo.Conn
+	js     jetstream.JetStream
+	stored natsgo.JetStreamContext
+	kv     jetstream.KeyValue
+	store  *testnats.Cluster
 }
 
 func startHub(t *testing.T) *hub {
@@ -102,7 +103,21 @@ func startHub(t *testing.T) *hub {
 
 func startHubFor(t *testing.T, users string) *hub {
 	t.Helper()
-	cluster := testnats.StartClusterConfig(t, 3, users)
+	return hubWithPresences(t, testnats.StartClusterConfig(t, 3, users))
+}
+
+func startHubOnDisk(t *testing.T, users string) *hub {
+	t.Helper()
+	cluster := testnats.StartClusterPart(t, 3, 3)
+	for i := range cluster.Servers {
+		cluster.RestartMember(t, i, users)
+	}
+	cluster.AwaitReady(t)
+	return hubWithPresences(t, cluster)
+}
+
+func hubWithPresences(t *testing.T, cluster *testnats.Cluster) *hub {
+	t.Helper()
 	admin := testnats.Connect(t, cluster.URL())
 	cluster.CreateStream(t, bucketStream(3))
 	cluster.AwaitBucket(t, native.PresenceBucket)
@@ -118,11 +133,20 @@ func bucketStream(replicas int) natsgo.StreamConfig {
 
 func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 	t.Helper()
+	h := hubWithoutPresences(t, cluster, admin)
+	var err error
+	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	require.NoError(t, err)
+	return h
+}
+
+func hubWithoutPresences(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
+	t.Helper()
 	h := &hub{url: cluster.URL(), admin: admin, store: cluster}
 	var err error
 	h.js, err = jetstream.New(h.admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	h.stored, err = h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	return h
 }
@@ -247,6 +271,7 @@ func (w *waits) count(holds func(begun *wait, due time.Time) bool) (waits int) {
 type replica struct {
 	service *catchup.Service
 	clock   *clocktest.Fake
+	list    *clocktest.Fake
 	waits   *waits
 	logs    *logtest.Buffer
 	token   string
@@ -271,8 +296,9 @@ func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *
 
 func runReplicaSet(t *testing.T, c *clocktest.Fake, settings catchup.Values) *replica {
 	t.Helper()
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
 	go func() { r.ended <- r.service.Run(ctx) }()

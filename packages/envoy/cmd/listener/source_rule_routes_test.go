@@ -334,7 +334,7 @@ func TestSourceRuleChecksCopiesFromASessionWithPublicationGrants(t *testing.T) {
 				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 			}})
 			rig := newRelayRigUnownedOn(t, sourceRuleClient(t, server.AdminURL, on), server.AdminURL, relayPauseFirst, relayPauseMax)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			const sid, role = "ses_source_granted", "PP.source-granted"
 			standIn := startSessionStandIn(t, rig.url, sid, answerDone)
 			rig.register(t, sid, nil)

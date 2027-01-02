@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// GrantRequest asks for a grant of a claim (all four fields), of the controller's registered session
+// (SessionID and Secret), of the controller by the secret that it was started with (Secret alone), or of
+// the operator, whose bearer is in the header (none).
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
@@ -69,6 +72,8 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"tree", req.Tree}, field{"issue", req.Issue}) {
 			s.claimGrant(w, r, req)
 		}
+	case req.SessionID == "" && req.Secret != "":
+		s.controllerStartGrant(w, r, req.Secret)
 	case req.SessionID != "" || req.Secret != "":
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}) {
 			s.controllerSessionGrant(w, r, req)

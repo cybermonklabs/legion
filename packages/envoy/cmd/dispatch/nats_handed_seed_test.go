@@ -48,7 +48,7 @@ var serverConnections = map[string]dialServerConnection{
 		return dialedConnection{client.Connected, client.Close}, nil
 	},
 	"agent stream": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
-		conn, err := dialAgentStream(urls, lookup, credential, logger)
+		conn, err := dialAgentStream("dispatch-agent-stream", urls, lookup, credential, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}

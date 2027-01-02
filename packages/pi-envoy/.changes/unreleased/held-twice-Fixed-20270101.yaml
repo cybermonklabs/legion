@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Oh My Pi: a message that waits twice at once for the session's records stays in the number of held
+  messages that Dispatch shows until both waits end.
+time: 2027-01-01T17:04:45Z
+custom:
+  Issue: LINUX-2471

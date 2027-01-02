@@ -160,15 +160,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{setting: invalid}, setting)
 		}
 	},
-	"DISPATCH_CONTROLLER_FEED_WRITES": func(t *testing.T) {
-		if resolveWith(t, nil).ControllerFeedWrites || resolveWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "off"}).ControllerFeedWrites {
-			t.Fatal("the controller feed writer is enabled without the on setting")
-		}
-		if !resolveWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "on"}).ControllerFeedWrites {
-			t.Fatal("the controller feed writer is disabled with the on setting")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "true"}, "DISPATCH_CONTROLLER_FEED_WRITES")
-	},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": func(t *testing.T) {
 		t.Parallel()
 		const reader, other = "system:serviceaccount:cipher:cipherd", "system:serviceaccount:legion:legion-worker"

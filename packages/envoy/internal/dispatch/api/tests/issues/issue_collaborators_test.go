@@ -498,7 +498,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
 			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+			insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {
 			t.Fatalf("store %s's implementer ses-b: %v", key, err)
 		}

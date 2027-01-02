@@ -81,27 +81,14 @@ func (r PremortemRig) PremortemMap() []documents.PremortemEntry {
 	return entries
 }
 
-func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) (documents.PremortemReport, error) {
+func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) documents.PremortemReport {
 	r.t.Helper()
-	ctx := context.Background()
-	tx, err := r.Database.Pool.Begin(ctx)
-	if err != nil {
-		r.t.Fatalf("begin the conversion: %v", err)
+	response := apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/artifacts/"+r.Slug+"/premortem-convert",
+		map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+	if response.Code != http.StatusOK {
+		r.t.Fatalf("the conversion with dry_run %t: status=%d body=%s", dryRun, response.Code, response.Body.String())
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
-	if err != nil {
-		return documents.PremortemReport{}, err
-	}
-	retired := report.Lens.Address != nil && !report.AlreadyConverted
-	if (!retired && len(events) != 0) || (retired && (len(events) != 1 || events[0].Type != model.DocumentRetiredEventType)) {
-		r.t.Fatalf("the conversion answers the events %+v beside %+v, want the one document.retired of its retirement, and none where it retired nothing",
-			events, report)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		r.t.Fatalf("commit the conversion: %v", err)
-	}
-	return report, nil
+	return apitest.DecodeBody[documents.PremortemReport](r.t, response)
 }
 
 func (r PremortemRig) StoreCounts() [2]int {

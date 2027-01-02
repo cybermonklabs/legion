@@ -52,6 +52,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":seed"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/fixtureenv",
         "//packages/envoy/infra/core",

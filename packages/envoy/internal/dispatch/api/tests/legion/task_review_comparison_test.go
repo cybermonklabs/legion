@@ -189,7 +189,6 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				close(releaseSlow)
 				server.Close()
 			}()
-			expectedReadCount := int64(1)
 			if scenario != "no_worker" {
 				api.ServerDepsForTest(f.Served).ConflictWorker = conflicts.NewClient(server.URL, server.Client())
 			}
@@ -210,7 +209,14 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			if scenario == "both_replace_original_pull" {
 				h.Exec(`update pull_request_heads set pull_request_id=$3, issue_key=null, attribution_complete=false
 					where repo=$1 and number=$2`, repo, number, mergewindowtest.PullRequestID(number)+1)
-				expectedReadCount = 0
+				apitest.WantStatus(t, "refuse the launch after the recorded original is replaced",
+					f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict)
+				if launches := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches
+					where issue_key = $1 and run_id = $2`, f.Issue.Key, attempt); launches != 0 || githubReads.Load() != 0 || comparisons.Load() != 0 {
+					t.Fatalf("replacement refusal stored %d launches, read GitHub %d times and invoked the comparison worker %d times",
+						launches, githubReads.Load(), comparisons.Load())
+				}
+				return
 			}
 			switch scenario {
 			case "legacy_assignment_without_original_ids", "legacy_assignment_provider_replaced_pull", "legacy_assignment_observation_replaced_pull":
@@ -269,15 +275,15 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			}
 			wantRepositoryID, wantPullID := repositoryID, mergewindowtest.PullRequestID(number)
 			switch scenario {
-			case "wrong_identity", "wrong_pull_identity", "wrong_head", "both_replace_original_pull",
+			case "wrong_identity", "wrong_pull_identity", "wrong_head",
 				"legacy_assignment_without_original_ids", "legacy_assignment_provider_replaced_pull":
 				wantRepositoryID, wantPullID = 0, 0
 			}
 			if p := first.Placement; p.RepositoryID != wantRepositoryID || p.PullID != wantPullID {
 				t.Fatalf("first reviewer placement identity = (%d, %d), want (%d, %d)", p.RepositoryID, p.PullID, wantRepositoryID, wantPullID)
 			}
-			if githubReads.Load() != expectedReadCount {
-				t.Fatalf("first launch read GitHub %d times, want %d", githubReads.Load(), expectedReadCount)
+			if githubReads.Load() != 1 {
+				t.Fatalf("first launch read GitHub %d times, want one", githubReads.Load())
 			}
 			if time.Since(started) >= 9*time.Second {
 				t.Fatal("the comparison exhausted the launch confirmation window")
@@ -309,7 +315,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					c.Previous != previousHead || c.MergeBase != "" || c.PreviousAncestor != nil {
 					t.Fatalf("comparison survived a change to the preceding receipt: %+v", c)
 				}
-			case "wrong_identity", "wrong_pull_identity", "wrong_head", "both_replace_original_pull", "provider_base_advanced",
+			case "wrong_identity", "wrong_pull_identity", "wrong_head", "provider_base_advanced",
 				"legacy_assignment_provider_replaced_pull":
 				if comparisons.Load() != 0 || c.State != "unavailable" || c.MergeBase != "" {
 					t.Fatalf("comparison used a different pull identity, head or base: %+v, worker reads=%d", c, comparisons.Load())
@@ -350,7 +356,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			if replay.Placement == nil || *replay.Placement != *first.Placement {
 				t.Fatalf("replay changed the original review placement from %+v to %+v", first.Placement, replay.Placement)
 			}
-			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != expectedReadCount {
+			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
 				t.Fatalf("retry did not replay the original comparison, got %+v; provider reads=%d", replay.ReviewComparison, githubReads.Load())
 			}
 			if first.PrecedingReview != nil && (replay.PrecedingReview == nil ||
@@ -360,7 +366,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			}
 			h.Exec(`update workflow_run_launches set review_comparison=null where issue_key=$1 and run_id=$2 and launch=1`, f.Issue.Key, attempt)
 			_, retained := confirm()
-			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != expectedReadCount {
+			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
 				t.Fatalf("previously bound launch changed after upgrade: %+v, provider reads=%d", retained, githubReads.Load())
 			}
 		})

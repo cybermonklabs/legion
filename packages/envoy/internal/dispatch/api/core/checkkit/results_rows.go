@@ -89,7 +89,7 @@ func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.CheckVersion, &result.CheckSHA256, &result.Role, &result.Surface, &result.Run,
 		&result.Observed, &result.CommitSHA, &result.NegativeControl, &result.Failed, &result.Skipped,
 		&result.Excluded, &result.Verdict, &result.Screenshots, &result.Session, &actorJSON,
-		&result.CreatedAt, &result.EventSeq, &result.CommitRepo,
+		&result.CreatedAt, &result.EventSeq, &result.CommitRepo, &result.CommitRepoID,
 		&recordedAt, &result.RunBranch, &result.CheckSubject, &result.CheckProgram,
 		&result.CarriedFrom, &result.CIAbsent, &result.CISuperseded, &result.CISupersedingRunID,
 		&result.RequestID, &result.AttemptID, &result.Ran,

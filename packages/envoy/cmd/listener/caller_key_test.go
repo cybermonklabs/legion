@@ -1002,7 +1002,8 @@ func TestAMessageOnAProgramsTopicThatNamesAnotherTopicReachesNobody(t *testing.T
 				t.Errorf("the listener judged %v for the sessions that follow a program's topic, want %v", judged, want)
 			}
 			for _, sessionID := range []string{holder, follower, other} {
-				if seen := harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID); seen != (row.reaches && sessionID == follower) {
+				key := bus.MsgIDKey(item).String()
+				if seen := ledgerAttempted(t, harness.config, key, sessionID) || ledgerDelivered(t, harness.config, key, sessionID); seen != (row.reaches && sessionID == follower) {
 					t.Errorf("the listener's records hold the message for %s: %t", sessionID, seen)
 				}
 			}

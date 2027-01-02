@@ -60,7 +60,7 @@ export async function claimLegionRole(deps: {
       })
       if (result.claimed) {
         logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
-        await deps.session.rememberRole(role, claiming)
+        await deps.session.rememberRole(role, claiming, result.holderEpoch)
         return true
       }
       if (!claiming()) return false

@@ -53,7 +53,7 @@ func aCloseRepeatsWhileItsTreeIsHeld(t *testing.T) {
 
 	held := holding()
 	refused := start(t, rig.Handler, closes(), nil).answers(t)
-	apitest.CloseCheckRefusal(t, refused, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
+	apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED", "Retry the close")
 	apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 	if attempts := asked.Load() / askedByAnAttempt; attempts < 2 {
 		t.Errorf("the close gave up after %d attempts, want one repeat at least", attempts)

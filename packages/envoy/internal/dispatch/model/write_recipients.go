@@ -1,5 +1,7 @@
 package model
 
+import "github.com/sjawhar/envoy/listenerwire/native"
+
 type WriteRecipients struct {
 	Known    bool             `json:"known"`
 	Items    []WriteRecipient `json:"items"`
@@ -29,4 +31,6 @@ type WriteEventDestinations struct {
 	Subjects          []string
 	Items             []WriteRecipient
 	AwaitingArchitect bool
+	// Login is the event's access.ProtectedProjects.LoginEntry.
+	Login native.LoginEntry
 }

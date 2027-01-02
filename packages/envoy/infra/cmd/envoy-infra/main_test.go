@@ -5,13 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -70,12 +67,25 @@ func noCluster(t *testing.T) accountgate.Opener {
 	}
 }
 
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	open := func() (kubernetes.Interface, error) { return nil, errors.New("no cluster here") }
 	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), open); code != 1 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t, func(o *openers) { o.cluster = open })); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra accounts-compare: no cluster here\n"; stderr.String() != want || stdout.Len() != 0 {
@@ -98,6 +108,14 @@ func noStore(t *testing.T) seed.Stores {
 	}}}
 }
 
+func closed(t *testing.T, opened ...func(o *openers)) openers {
+	o := openers{stores: noStore(t), routes: noHub(t), stack: noStack(t), cluster: noCluster(t)}
+	for _, open := range opened {
+		open(&o)
+	}
+	return o
+}
+
 type brokenStdout struct{}
 
 func (brokenStdout) Write([]byte) (int, error) {
@@ -107,7 +125,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 // If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, closed(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -118,7 +136,7 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 2 {
+	if code := run(context.Background(), []string{"--version", canary}, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
@@ -134,7 +152,7 @@ func TestVersionStandsAlone(t *testing.T) {
 
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
@@ -144,7 +162,6 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra waiting-items-metrics --monitor <http URL> --account <account> --listen <address>",
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
 		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
@@ -163,7 +180,7 @@ func TestHelpNamesVersion(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t), noStack(t), noCluster(t))
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, closed(t, func(o *openers) { o.stores = stores }))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -180,7 +197,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 		return nil, errors.New("no kubeconfig here")
 	}
 	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
-		&stdout, &stderr, noStore(t), open, noStack(t), noCluster(t))
+		&stdout, &stderr, closed(t, func(o *openers) { o.routes = open }))
 	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
 		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
 	}
@@ -194,7 +211,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -236,7 +253,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		code := run(context.Background(), args, &stdout, &stderr, closed(t))
 		return stdout.String(), stderr.String(), code
 	}
 
@@ -377,45 +394,5 @@ func TestGenerateRefusesANullStdout(t *testing.T) {
 				t.Errorf("stderr %q, want %q", stderr.String(), want)
 			}
 		})
-	}
-}
-
-func TestWaitingItemsMetricsCommandServesMetadataOnly(t *testing.T) {
-	monitor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/jsz" || r.URL.Query().Get("streams") != "true" || r.URL.Query().Get("consumers") != "" {
-			t.Errorf("unexpected metadata request: %s", r.URL)
-		}
-		_, _ = io.WriteString(w, `{"now":"2026-12-29T12:00:00Z","account_details":[{"id":"STORE","stream_detail":[{"name":"KV_envoy_waiting_items","config":{"max_bytes":1000},"state":{"messages":1,"bytes":100,"first_ts":"2026-12-29T10:00:00Z"}}]}]}`)
-	}))
-	defer monitor.Close()
-	host, ports, err := testport.LoopbackPorts(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := net.JoinHostPort(host, strconv.Itoa(ports[0]))
-	binary := buildCLI(t, "envoy-infra")
-	process := cmdtest.Start(t, "waiting-items metrics", exec.Command(binary, "waiting-items-metrics", "--monitor", monitor.URL, "--account", "STORE", "--listen", address))
-	text := testwait.Until(t, "the metrics command to serve", func() (string, bool) {
-		response, err := http.Get("http://" + address + "/metrics")
-		if err != nil {
-			return err.Error(), false
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		return string(body), err == nil && response.StatusCode == http.StatusOK
-	})
-	for _, line := range []string{"envoy_waiting_items_messages 1\n", "envoy_waiting_items_bytes 100\n", "envoy_waiting_items_oldest_age_seconds 7200\n"} {
-		if !strings.Contains(text, line) {
-			t.Errorf("metrics lack %q:\n%s", line, text)
-		}
-	}
-	process.Terminate(t)
-	process.WaitExit(t, "SIGTERM")
-	var stderr bytes.Buffer
-	wrong := exec.Command(binary, "waiting-items-metrics", "--monitor", monitor.URL, "--listen", address)
-	wrong.Stderr = &stderr
-	var exit *exec.ExitError
-	if err := wrong.Run(); !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(stderr.String(), "--account") {
-		t.Fatalf("wrong input: %v; stderr %q", err, stderr.String())
 	}
 }

@@ -122,6 +122,7 @@ export function NewIssueSaid({ state }: NewIssueSaidProps): ReactNode {
       <p className={barNoteClassName} data-testid="search-new-issue-said" role="alert">
         {stoppedWriteNote("the new issue", "made", {
           anew: "Pressing Make a new issue again sends it as a new create.",
+          stopped: state.stopped,
         })}
       </p>
     );
@@ -141,6 +142,7 @@ export function NewIssueSaid({ state }: NewIssueSaidProps): ReactNode {
         {refused.kind === "stopped"
           ? `${filed.issue.key} is made. ${stoppedWriteNote(refused.what, "made", {
               anew: `Nothing here makes it again: open ${filed.issue.key} to see whether it was.`,
+              stopped: refused.stopped,
             })}`
           : `${filed.issue.key} is made; ${refused.what} was refused: ${refused.refusal}`}
       </p>

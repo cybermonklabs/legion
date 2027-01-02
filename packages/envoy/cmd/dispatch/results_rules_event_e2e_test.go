@@ -82,7 +82,7 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	process.waitHealthy(t)
 	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

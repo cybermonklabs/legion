@@ -517,7 +517,7 @@ func TestSearchIntakeRequiresAReasonCapablePublisher(t *testing.T) {
 	startRelay := func(t *testing.T) func() {
 		t.Helper()
 		var stop func()
-		testserver.RunRelayBesideUntil(rig.served, &apitest.RecordingOutboxPublisher{}, func(f func()) { stop = sync.OnceFunc(f) })
+		testserver.RunRelayBesideUntil(t, rig.served, &apitest.RecordingOutboxPublisher{}, func(f func()) { stop = sync.OnceFunc(f) })
 		testcleanup.Add(t, stop)
 		awaitSearchIntakeReader(t, rig)
 		return stop
@@ -866,7 +866,7 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 	}
 	publisher := &apitest.RecordingOutboxPublisher{}
 	var stop func()
-	testserver.RunRelayBesideUntil(rig.served, publisher, func(f func()) { stop = sync.OnceFunc(f) })
+	testserver.RunRelayBesideUntil(t, rig.served, publisher, func(f func()) { stop = sync.OnceFunc(f) })
 	defer stop()
 	awaitSearchIntakeReader(t, rig)
 	send := func(body, state string) string {

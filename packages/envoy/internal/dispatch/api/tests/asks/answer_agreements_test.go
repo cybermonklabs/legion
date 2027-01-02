@@ -294,13 +294,6 @@ func agreementsOf(t *testing.T, handler http.Handler, login, query string) agree
 	return apitest.DecodeBody[agreementsPage](t, response)
 }
 
-func requireAgreementRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status || apitest.DecodeBody[apitest.RefusedAnswer](t, response).Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-}
-
 func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -357,8 +350,7 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	if narrowed := agreementsOf(t, handler, "alice", "?ask="+otherAsk); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
 		t.Fatalf("alice's agreements on the other ask = %+v, want none", narrowed)
 	}
-	requireAgreementRefusal(t, "an ask list holding no ask id", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"),
-		http.StatusBadRequest, "INVALID_QUERY")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask=not-an-ask", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 
 	agreeWith(t, handler, "alice", askID, event, false)
 	if cleared := agreementsOf(t, handler, "alice", ""); cleared.Total != 0 || len(cleared.Rows) != 0 {
@@ -366,14 +358,11 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	}
 
 	missing := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", map[string]any{"agreed": true}, "alice")
-	requireAgreementRefusal(t, "a mark naming no answer", missing, http.StatusBadRequest, "INVALID_BODY")
-	requireAgreementRefusal(t, "a mark on another ask's answer", putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
-	requireAgreementRefusal(t, "a mark on an event nothing records", putAgreement(t, handler, "alice", askID, event+1_000_000, true),
-		http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, missing, http.StatusBadRequest, "INVALID_BODY")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, apitest.AnswerEventIDsOf(t, database, otherAsk)[0], true), http.StatusConflict, "ANSWER_NOT_FOUND")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event+1_000_000, true), http.StatusConflict, "ANSWER_NOT_FOUND")
 	browserAnswer(t, handler, askID, "alice", "No", &row.Answer.At)
-	requireAgreementRefusal(t, "a mark on the replaced answer", putAgreement(t, handler, "alice", askID, event, true),
-		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	apitest.RequireRefused(t, putAgreement(t, handler, "alice", askID, event, true), http.StatusConflict, "ANSWER_NOT_CURRENT")
 	if refused := agreementsOf(t, handler, "alice", ""); len(refused.Rows) != 0 {
 		t.Fatalf("after the refused marks alice's agreements = %+v, want none", refused)
 	}

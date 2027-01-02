@@ -324,12 +324,12 @@
   },
   {
     "pattern": "notifications.legion.wake",
-    "writers": ["listener", "webhook-listener", "dispatch-listener", "role-storage"],
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
     "except": [],
     "class": "may-join",
     "writer_accounts": {
-      "first-hold": ["CLIENTS", "ROLE"],
-      "containment": ["CLIENTS", "ROLE"]
+      "first-hold": ["CLIENTS", "FANOUT", "ROLE"],
+      "containment": ["CLIENTS", "FANOUT", "ROLE"]
     },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
@@ -394,14 +394,6 @@
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"], "containment": ["CLIENTS", "CATCHUP_STORE", "PRESENCE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "PRESENCE" }
-  },
-  {
-    "pattern": "$KV.envoy_waiting_items.>",
-    "writers": ["listener", "webhook-listener", "held-operator"],
-    "except": [],
-    "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
     "pattern": "$KV.envoy_session_records.>",
@@ -490,14 +482,6 @@
     "class": "may-join",
     "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "CISTATE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "CISTATE" }
-  },
-  {
-    "pattern": "$KV.envoy_privacy_answer.>",
-    "writers": ["dispatch-outbox", "topology", "held-operator"],
-    "except": [],
-    "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
   },
   {
     "pattern": "$O.envoy_intake_bodies.>",

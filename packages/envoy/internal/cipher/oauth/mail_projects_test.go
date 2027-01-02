@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -127,7 +126,7 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	var partial atomic.Bool
 	var unanswered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if partial.Load() && (r.URL.Path == "/api/v1/projects/BBB/membership" || r.URL.Path == "/api/v1/projects/NEW/membership") {
+		if partial.Load() && (r.URL.Path == "/api/v2/projects/BBB/membership" || r.URL.Path == "/api/v2/projects/NEW/membership") {
 			unanswered.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"the project read is unavailable"}`))
@@ -204,7 +203,7 @@ func TestHungDispatchReadsKeepEveryProjectsOriginalMailVerdict(t *testing.T) {
 	var started atomic.Int64
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hangs.Load() && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") {
+		if hangs.Load() && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 			started.Add(1)
 			select {
 			case <-r.Context().Done():
@@ -562,7 +561,7 @@ func mailSetRequestedAt(t *testing.T, f *fixture, token string, at time.Time) {
 	}
 }
 
-func mailSameSecondUnkeptAllow(t *testing.T, renewal, batch bool) {
+func mailSameSecondUnkeptAllow(t *testing.T, batch bool) {
 	t.Helper()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
 		project: {Visibility: "private", Owner: person},
@@ -570,33 +569,12 @@ func mailSameSecondUnkeptAllow(t *testing.T, renewal, batch bool) {
 	at := time.Now().Truncate(time.Second)
 	checked := at.Add(-2 * time.Minute)
 	d.access.UseClock(func() time.Time { return checked })
-	var f *exchangeFixture
-	var issue func() string
-	if renewal {
-		moving := clocktest.Held()
-		moving.Set(checked)
-		pilot := pilotFixtureWith(t, func(c *oauth.Config) {
-			d.configure(c)
-			c.Exchange.Clock = moving
-		}, nil)
-		key := newKey(t)
-		binding := registerPilot(t, pilot, key, 1)
-		pilot.exchanged(t, exchangeForm(pilot.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-		f = pilot.exchangeFixture
-		f.config.MachineCredentials, f.config.PersonSignIns = recordCredential, pilot.record
-		issue = func() string {
-			moving.Set(checked)
-			status, _, body := pilot.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-			return accessTokenOf(t, status, body)
-		}
-	} else {
-		f = newExchangeFixture(t, d.configure)
-		f.registers(t, account, "same-second-pod", "same-second-mail")
-		issue = func() string {
-			token := f.exchanged(t, exchangeForm(f.podToken(t, "same-second-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "same-second-mail"), newKey(t))
-			mailSetRequestedAt(t, f.fixture, token, at)
-			return token
-		}
+	f := newExchangeFixture(t, d.configure)
+	f.registers(t, account, "same-second-pod", "same-second-mail")
+	issue := func() string {
+		token := f.exchanged(t, exchangeForm(f.podToken(t, "same-second-pod", nil), oauthwire.SubjectTokenTypeKubernetes, "same-second-mail"), newKey(t))
+		mailSetRequestedAt(t, f.fixture, token, at)
+		return token
 	}
 	d.standIn.SetRow(project, projectaccesstest.Row{Visibility: "private", Owner: otherPerson})
 	refusedAt := at.Add(100 * time.Millisecond)
@@ -646,12 +624,10 @@ func mailSameSecondUnkeptAllow(t *testing.T, renewal, batch bool) {
 
 func TestMailKeepsANewTokensProjectWhenAnOlderRefusalOutlivesAFailedAllowWrite(t *testing.T) {
 	t.Parallel()
-	for _, renewal := range []bool{false, true} {
-		for _, batch := range []bool{false, true} {
-			t.Run(fmt.Sprintf("same_second/renewal_%t/batch_%t", renewal, batch), func(t *testing.T) {
-				mailSameSecondUnkeptAllow(t, renewal, batch)
-			})
-		}
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same_second/batch_%t", batch), func(t *testing.T) {
+			mailSameSecondUnkeptAllow(t, batch)
+		})
 	}
 	for _, persisted := range []bool{false, true} {
 		for _, batch := range []bool{false, true} {

@@ -3,12 +3,17 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -44,8 +49,8 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 	})
 	docs.OnTransactionSchemaCheckForTest(nil)
 	selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the plan that an install overtook", response, http.StatusOK))
-	if *checks < 2 {
-		t.Fatalf("the selection reached %d commits, want a repeat after the first", *checks)
+	if checks.Load() < 2 {
+		t.Fatalf("the selection reached %d commits, want a repeat after the first", checks.Load())
 	}
 	stored := testserver.ReadOriginalPullWorkflow(t, rig).Plan
 	if stored == nil || stored.ID != selected.ID {
@@ -58,6 +63,76 @@ func TestAPlanSelectionAnInstallOvertakesReadsItsBlocksAgain(t *testing.T) {
 	}
 	if reads := pulls.Load(); reads != 1 {
 		t.Fatalf("the selection read the pull request from GitHub %d times, want 1", reads)
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestATaskLaunchAnInstallOvertakesKeepsTheHeadItRead(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ended bool
+	}{
+		{name: "the daemon's credential stands"},
+		{name: "the broker ends the daemon's credential before the repeat", ended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			rig := testserver.NewTaskWorkflowRig(t)
+			repo := rig.ArchitectureRepo(t)
+			rig.Github.Answer(http.MethodGet, "/repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"trunk"}`, repo)
+			})
+			var reads atomic.Int32
+			rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/trunk", func(w http.ResponseWriter, _ *http.Request) {
+				if reads.Add(1) > 1 {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/trunk","object":{"type":"commit","sha":%q}}`, apitest.TaskWorkflowHead)
+			})
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			const task = "check"
+			rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"})
+			team := uuid.NewString()
+			attempt := rig.Take(t, task, team)
+			body := map[string]any{"binding_id": uuid.NewString(), "team_run": team, "readiness_revision": rig.LaunchRevision(t, attempt)}
+			quietTour(t, rig.RouteTour)
+			reads.Store(0)
+			installed := pmdoctest.CalloutKindCreatableSince(t, 1)
+			var checks atomic.Int32
+			docs.OnTransactionSchemaCheckForTest(func() {
+				if checks.Add(1) > 1 {
+					return
+				}
+				if tc.ended {
+					rig.BrokerSays(rig.Daemon.Token, ciphertoken.Introspection{})
+				}
+				if err := pmdoc.Install(installed); err != nil {
+					t.Errorf("install a schema at the launch's commit: %v", err)
+				}
+			})
+			defer docs.OnTransactionSchemaCheckForTest(nil)
+			response := rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, body)
+			if reads.Load() != 1 {
+				t.Errorf("the launch read its default branch %d times, want once", reads.Load())
+			}
+			stored := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1`, rig.Issue.Key)
+			if tc.ended {
+				apitest.WantStatus(t, "refuse the launch whose daemon lost its credential", response, http.StatusUnauthorized)
+				apitest.WantCode(t, response, apicode.BrokerTokenNotActive.Name())
+				if checks.Load() != 1 || stored != 0 {
+					t.Fatalf("the launch reached %d commits and stored %d launches, want one commit and none stored", checks.Load(), stored)
+				}
+				return
+			}
+			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the launch that an install overtook", response, http.StatusOK))
+			if checks.Load() < 2 || stored != 1 {
+				t.Fatalf("the launch reached %d commits and stored %d launches, want a repeat after the first and one stored", checks.Load(), stored)
+			}
+			if confirmed.Placement == nil || confirmed.Placement.Revision != apitest.TaskWorkflowHead {
+				t.Fatalf("the launch is placed at %+v, want %s", confirmed.Placement, apitest.TaskWorkflowHead)
+			}
+		})
 	}
 }
 
@@ -99,8 +174,8 @@ func TestATaskTakeAnInstallOvertakesJudgesItsSourceApprovalAgain(t *testing.T) {
 					t.Fatalf("the refusal is %s %s, want the source's missing approval", code, reason)
 				}
 			}
-			if *checks < 1+tc.takes {
-				t.Fatalf("the take reached %d commits, want at least %d", *checks, 1+tc.takes)
+			if int(checks.Load()) < 1+tc.takes {
+				t.Fatalf("the take reached %d commits, want at least %d", checks.Load(), 1+tc.takes)
 			}
 			if attempts := rig.Snapshot(t).Attempts; len(attempts) != tc.takes {
 				t.Fatalf("the take stored %d attempts, want %d", len(attempts), tc.takes)

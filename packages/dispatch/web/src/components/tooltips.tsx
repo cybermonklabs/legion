@@ -1,4 +1,4 @@
-import { TooltipsOff } from "@legion/design/ui";
+import { PaletteScope, TooltipsOff } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
 type Words<Key extends string> = { readonly [key in Key]: string };
@@ -81,6 +81,10 @@ export function PageWordsProvider({
 
 export function useTooltips(): boolean {
   return useContext(SurfaceContext) === null;
+}
+
+export function PagePalette({ children }: { readonly children: ReactNode }): ReactNode {
+  return <PaletteScope name={useTooltips() ? null : "page"}>{children}</PaletteScope>;
 }
 
 export function usePageWords(): PageWords | null {

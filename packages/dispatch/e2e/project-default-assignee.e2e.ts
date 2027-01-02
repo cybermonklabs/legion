@@ -38,7 +38,7 @@ async function nameDefaultFromSettings(settings: Page, from: string, login: stri
 async function conversationCard(page: Page, issueKey: string, askId: string): Promise<Locator> {
   await page.goto(`/issues/${issueKey}`);
   await page.getByRole("tab", { name: "Conversation" }).click();
-  return viewPanel(page, "All").getByTestId(`ask-${askId}`);
+  return viewPanel(page, "Conversation").getByTestId(`ask-${askId}`);
 }
 
 // SLOW(>=2s): two browser contexts and three pages, then two live moves, each of which both open

@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -442,7 +442,7 @@
+@@ -617,7 +617,7 @@
  	switch {
  	case unanswered.Is(failed):
- 		return Unknown, w.pause(wait, session)
+ 		return Unknown, NoAnswer, w.pause(wait, session)
 -	case wrongLast(failed):
-+	case wrongLast(failed) || errors.As(failed, &refusal):
++	case wrongLast(failed) || classify(nil, failed).Outcome == Refused:
  		select {
  		case <-w.ctx.Done():
- 			return Unknown, w.ctx.Err()
+ 			return Unknown, NoAnswer, w.ctx.Err()

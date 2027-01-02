@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
+import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
@@ -16,9 +17,8 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
+import { readContext } from "./api/read-purpose";
 import { AuthGate } from "./app";
-import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import {
   actionWriteBegins,
   endPressOnLeaving,
@@ -27,6 +27,7 @@ import {
   pressWriteOut,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -38,9 +39,9 @@ import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
-import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
@@ -187,11 +188,11 @@ test("a sign-in from another tab drops every write of the person before, stops i
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
   let login = "alice";
-  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => ({
-    event_head: "0",
-    kind: "user",
-    login,
-  }));
+  const purposes: string[] = [];
+  const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => {
+    purposes.push(readContext().purpose);
+    return { event_head: "0", kind: "user", login };
+  });
   const spies = [
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -235,8 +236,10 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(await refused).toBeInstanceOf(ApiError);
 
     login = "bob";
+    purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
     await screen.findByText(wholeText("Signed in as bob"));
+    expect(purposes[0]).not.toBe("background");
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
@@ -245,6 +248,14 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
     expect(whoAmI.mock.calls.length).toBeGreaterThan(1);
+
+    purposes.splice(0);
+    act(() => {
+      otherTab.postMessage({ signingOut: "alice", tab: "closing" });
+      otherTab.postMessage({ gone: true, tab: "closing" });
+    });
+    await waitFor(() => expect(purposes).toHaveLength(2));
+    expect(purposes).not.toContain("background");
   } finally {
     realClock();
     otherTab.close();
@@ -658,7 +669,7 @@ test("project routes render the project page and a project document route", asyn
     versions: [],
   };
   const documentReads = [
-    spyOn(api, "getArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "",
       token: "sha256:design-notes",
@@ -674,12 +685,7 @@ test("project routes render the project page and a project document route", asyn
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     }),
   ];
-  const listProjectPlans = spyOn(api, "listProjectPlans").mockResolvedValue({
-    items: [],
-    limit: 50,
-    offset: 0,
-    total: 0,
-  });
+  const done = answerDoneReads({ issues: [doneIssue(1)] });
   const renderRoute = (path: string) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -705,9 +711,12 @@ test("project routes render the project page and a project document route", asyn
     const finished = renderRoute("/projects/CORE/finished");
     const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
     expect(heading).toHaveTextContent("Core");
-    await screen.findByRole("table", { name: "Finished issues" });
-    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
-    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0, expect.any(AbortSignal));
+    await screen.findByRole("table", { name: "Done issues table" });
+    expect(await screen.findByRole("tab", { name: "Done 1" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(pagesWithFacts(done)).toHaveLength(1);
     finished.unmount();
 
     const document = renderRoute("/projects/CORE/documents/design-notes");
@@ -718,7 +727,6 @@ test("project routes render the project page and a project document route", asyn
     );
     document.unmount();
   } finally {
-    listProjectPlans.mockRestore();
     for (const read of documentReads) read.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();
@@ -813,7 +821,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
       )
     ).toBeTruthy();
     expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
-    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 });
+    expect(listMyAnswers).toHaveBeenCalledWith({ limit: 50, offset: 0 }, expect.any(AbortSignal));
     answers.unmount();
 
     const machinePath = "/credentials/machine";
@@ -1367,7 +1375,6 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
     }),
     spyOn(api, "getCredentialGrants").mockResolvedValue([]),
     spyOn(api, "getSignIns").mockResolvedValue([]),
-    spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     spyOn(api, "getPushPublicKey").mockResolvedValue({ public_key: null }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),

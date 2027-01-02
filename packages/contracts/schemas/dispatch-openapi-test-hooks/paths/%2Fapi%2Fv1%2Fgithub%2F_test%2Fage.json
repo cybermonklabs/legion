@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: change only the durable timestamp of GitHub visibility, proof, denial, token, pending_link or read_claim state. Times are relative to PostgreSQL now(). No matching record answers 404 NOTHING_TO_AGE.",
+    "description": "Test hook: change only the durable timestamp of GitHub visibility, proof, denial, token, pending_link or read_claim state; read_claim ends the lease of every read of GitHub. Times are relative to PostgreSQL now(). No matching record answers 404 NOTHING_TO_AGE.",
     "operationId": "postApiV1GithubTestAge",
     "parameters": [
       {

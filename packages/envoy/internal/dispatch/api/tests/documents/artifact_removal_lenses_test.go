@@ -97,21 +97,21 @@ func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes 
 	ld := rig.Invoke(address, graphstore.LensKindPreMortem, "alice", nil)
 	lb := rig.Invoke(refs.BlockRef(address, testserver.FirstBlockOf(t, rig.Handler, d.ID)), "trade-off", "alice", nil)
 	writes := []struct {
-		name, path string
-		body       map[string]any
+		name, target string
+		body         map[string]any
 	}{
-		{"a lens on D", "/lenses", map[string]any{"on": address, "kind": "trade-off"}},
-		{"a finding under LD", apitest.NodePath(ld.Address, "findings"), map[string]any{"text": "The import holds a lock."}},
-		{"a risk under LD", "/risks", map[string]any{
+		{"a lens on D", routes.Lenses(rig.Issue), map[string]any{"on": address, "kind": "trade-off"}},
+		{"a finding under LD", routes.Under(rig.Issue, apitest.NodePath(ld.Address, "findings")), map[string]any{"text": "The import holds a lock."}},
+		{"a risk under LD", routes.Under(rig.Issue, "/risks"), map[string]any{
 			"lens": ld.Address, "heading": "The import stalls.", "early_warning": "Rows stop.", "prevention": "Batch it.",
 		}},
-		{"a finding under LB, on D's block", apitest.NodePath(lb.Address, "findings"), map[string]any{"text": "The paragraph says too little."}},
+		{"a finding under LB, on D's block", routes.Under(rig.Issue, apitest.NodePath(lb.Address, "findings")), map[string]any{"text": "The paragraph says too little."}},
 	}
 
 	apitest.MarkDeleted(t, rig.Database, d.ID, 1)
 	for _, write := range writes {
 		nodes, tuples := reasoningWrites(t, rig.Database)
-		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 		if afterNodes, afterTuples := reasoningWrites(t, rig.Database); afterNodes != nodes || afterTuples != tuples {
 			t.Errorf("while D is deleted, the refused %s moved the lenses, findings and risks from %d to %d and the tuples out of them from %d to %d",
 				write.name, nodes, afterNodes, tuples, afterTuples)
@@ -125,7 +125,7 @@ func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes 
 
 	apitest.UnmarkDeleted(t, rig.Database, d.ID)
 	for _, write := range writes {
-		apitest.Created(t, "once D is restored, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.Created(t, "once D is restored, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 	}
 }
 

@@ -459,7 +459,9 @@ func TestHistoricalKeptMailQuarantinePrecedesCursorAndReleasesToNextHolder(t *te
 	replacement, err := client.StoredCopyAt(ctx, first.Sequence)
 	require.NoError(t, err)
 	require.Equal(t, bus.KeptRoleSubject(role), replacement.Subject)
-	expiredAt := func() time.Time { return replacement.Time.Add(keptCopyWindow(replacement) + time.Second) }
+	expiredAt := func() time.Time {
+		return replacement.Time.Add(bus.KeptCopyWindow(replacement, listenerRoleKeepWindow) + time.Second)
+	}
 	expired := func(copy bus.StoredMessage) keptCopyStep {
 		return judgeKeptRoleCopy(*rig.deps.delivery, role, "", session.SessionEntry{}, copy,
 			keptCopyClaim{}, expiredAt, nil).step
@@ -543,8 +545,7 @@ func TestAnUnconfirmedHistoricalKeptClaimDoesNotHoldLaterCustody(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, cursor.Cursor.Finished(firstAck.Sequence))
 	require.True(t, cursor.Cursor.Finished(secondAck.Sequence))
-	require.NotNil(t, cursor.Cursor.Progress)
-	require.Equal(t, []bus.KeptRoleOwedCopy{{Sequence: firstAck.Sequence, ForwardUnconfirmed: true}}, cursor.Cursor.Progress.Owed)
+	require.Equal(t, []bus.KeptGap{{From: firstAck.Sequence, Through: firstAck.Sequence, Deferred: true, Unconfirmed: firstAck.Sequence}}, cursor.Cursor.Gaps)
 	for sequence, expected := range map[uint64]bool{firstAck.Sequence: false, secondAck.Sequence: true} {
 		var quarantined bool
 		require.NoError(t, db.Pool.QueryRow(ctx, `

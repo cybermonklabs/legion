@@ -1,21 +1,12 @@
-diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
---- a/packages/envoy/internal/fanout/route/body.go
-+++ b/packages/envoy/internal/fanout/route/body.go
-@@ -107,13 +107,16 @@
- 	if b.err != nil {
- 		return Copy{}, false
- 	}
-+	digest, _ := native.ParsePublicationDigest(msg.id)
-+	mailbox := native.SessionMailboxPrefix + id + "." + judge.Rights.Context()
-+	perMailbox, _ := native.CopyID(digest, mailbox)
- 	return Copy{
- 		Session:   id,
- 		Context:   judge.Rights.Context(),
- 		Kind:      b.kind,
- 		ListSeq:   firstSeq(judge),
- 		Change:    judge.Change,
--		MessageID: msg.id,
-+		MessageID: perMailbox,
- 		Body:      b.body,
- 	}, true
- }
+diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
+--- a/packages/envoy/internal/fanout/route/copy.go
++++ b/packages/envoy/internal/fanout/route/copy.go
+@@ -79,7 +79,7 @@
+ 		Kind:         b.copy.Kind,
+ 		ListSeq:      firstSeq(r.judge),
+ 		Change:       r.judge.Change,
+-		MessageID:    msg.form.ID(),
++		MessageID:    projectRemovedID(id, msg.form.ID(), ""),
+ 		FirstSubject: msg.firstName(),
+ 		Body:         b.copy.Encoded,
+ 	}, nil

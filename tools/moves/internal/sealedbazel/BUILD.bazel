@@ -1,4 +1,6 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load(":scratch_command_test.bzl", "scratch_command_file")
 
 go_library(
     name = "sealedbazel",
@@ -13,4 +15,17 @@ go_test(
     srcs = ["sealedbazel_test.go"],
     deadline = 30,  # keep
     embed = [":sealedbazel"],
+)
+
+scratch_command_file(
+    name = "scratch_command",
+    testonly = True,
+)
+
+sh_test(
+    name = "scratch_command_test",
+    size = "small",
+    srcs = ["scratch-command.test.sh"],
+    args = ["$(rootpaths :scratch_command)"],
+    data = [":scratch_command"],
 )

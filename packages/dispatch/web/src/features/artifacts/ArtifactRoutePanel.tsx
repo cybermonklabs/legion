@@ -2,13 +2,13 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { KeptPanel } from "../../components/KeptPanel";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
-import { KeptPanel } from "../shell/KeptPanel";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
@@ -24,6 +24,7 @@ export function ArtifactRoutePanel({
   documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
+  listSearch,
   mounted,
   onShowDiffChange,
   route,
@@ -41,12 +42,14 @@ export function ArtifactRoutePanel({
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
+  listSearch: string;
   mounted: boolean;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
   return (
     <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
@@ -74,7 +77,7 @@ export function ArtifactRoutePanel({
                 </p>
                 <Link
                   className={`font-medium underline ${linkText} ${linkHoverText}`}
-                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                  to={listOf(artifactRoute.key)}
                 >
                   View artifacts
                 </Link>
@@ -85,6 +88,7 @@ export function ArtifactRoutePanel({
             <div className="space-y-4">
               <ArtifactHeader
                 artifact={artifact}
+                artifactsList={listOf(artifactRoute.key)}
                 highlight
                 isClosed={isClosed}
                 nameTiming={

@@ -2,7 +2,7 @@ import type { HeartbeatMail, SessionLiveCopy } from "@legion/contracts/envoy-nat
 import { beatSent, heartbeatFacts, regularSent } from "./beats";
 import { sentFacts } from "./calls";
 import { connectedFacts, disconnectedFacts } from "./connection";
-import { deliveryFacts, losses, mailMissing } from "./delivery";
+import { deliveryFacts, isOnlyLive, losses, mailMissing, turnsAwayFacts } from "./delivery";
 import { claimDemands, demandFaults, owedMail } from "./demands";
 import { hearsElsewhere } from "./elsewhere";
 import { endAnswered, presenceEnds } from "./ending";
@@ -14,7 +14,7 @@ import { liveFacts, liveHeard } from "./live";
 import { forgets } from "./mailbox";
 import { NOTHING } from "./nothing";
 import { mayEndRow, restsFrom } from "./overtaken";
-import { putOffDemands } from "./put-off";
+import { neverGiven, putOffDemands } from "./put-off";
 import { addsBack, matches } from "./restoration";
 import { savedFacts, untold } from "./saved-facts";
 import {
@@ -154,7 +154,7 @@ export class Judge extends Sides {
       const goes = (heard: Facts): Facts => {
         const after = hearsElsewhere(before, heard, call, answer, seen.now);
         const next = forgets(movedBy(before, after, call, answer, seen.now), seen);
-        return mayEndRow(next, seen);
+        return mayEndRow(before, next, seen);
       };
       const [plain, ...rest] = heardIn(before, call, answer, reads, seen);
       return [goes(plain), ...rest.map(goes)];
@@ -214,9 +214,17 @@ export class Judge extends Sides {
       this.fail(fault);
   }
 
-  /** @internal Whether an answer that counts has called this kind of call malformed. */
+  /** @internal Whether an answer has called this kind of call malformed. */
   isUnfit(verb: string): boolean {
-    return this.ways.some(({ bad }) => [...bad.keys()].some((key) => key.split("/")[0] === verb));
+    return this.ways.some(
+      ({ bad, isListMalformed }) =>
+        (verb === "list" && isListMalformed) ||
+        [...bad.keys()].some((key) => key.split("/")[0] === verb)
+    );
+  }
+
+  tellsUnfit(verb: string): void {
+    if (verb === "list") this.turns((facts) => ({ ...facts, isListMalformed: false }));
   }
 
   standsStill(since: number, now: number): void {
@@ -247,18 +255,25 @@ export class Judge extends Sides {
     this.parts((facts) => saidIn(facts, name, word, isGap, now));
   }
 
+  turnsAway(id: string, seen: Seen): void {
+    this.plays((facts) => turnsAwayFacts(facts, id, seen));
+  }
+
+  isOnlyLive(id: string): boolean {
+    return isOnlyLive(this.plain, id);
+  }
+
   placed(seq: bigint, level: number, seen: Seen): void {
     this.plays((facts) => placedFacts(facts, seq, level, seen));
   }
 
-  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. `isListWithHost` says
-   * that the host has not answered a save or the question for its whole list. */
-  silent(isSilent: boolean, seen: Seen, isConnected = true, isListWithHost = false): void {
+  /** @internal With a connection, the host hears of a standstill only for a reason that shows from outside. */
+  silent(isSilent: boolean, seen: Seen, isConnected = true): void {
     if (isSilent === this.plain.isSilent)
       this.fail("silence: the host hears twice that its mail stands still, or that it moves again");
     this.plays((facts) => ({
       facts: { ...facts, isSilent },
-      faults: isSilent && isConnected ? toldFaults(facts, seen, isListWithHost) : [],
+      faults: isSilent && isConnected ? toldFaults(facts, seen) : [],
     }));
   }
 
@@ -279,7 +294,11 @@ export class Judge extends Sides {
   }
 
   mailMissing(seen: Seen, gaps: number): readonly string[] {
-    return this.least((facts) => [...mailMissing(facts, seen, gaps), ...listLosses(facts, seen)]);
+    return this.least((facts) => [
+      ...mailMissing(facts, seen, gaps),
+      ...neverGiven(facts, seen),
+      ...listLosses(facts, seen),
+    ]);
   }
   /** @internal Whether the list of this news is one that the host's own topics are added to again. */
   addsBack(news: SessionNews): boolean {

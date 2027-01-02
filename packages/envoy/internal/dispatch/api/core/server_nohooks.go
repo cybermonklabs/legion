@@ -4,6 +4,8 @@ package core
 
 import (
 	"context"
+	"net/http"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,9 +38,9 @@ func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
 
-func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
-func (*serverTestHooks) RunBeforeCloseOwnerLocks(context.Context, string) {}
+func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
 
 func (*serverTestHooks) RunBeforeUpgradeWait() {}
 

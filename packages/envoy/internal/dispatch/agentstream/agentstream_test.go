@@ -334,7 +334,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	source := agentstream.NewNATS(conn)
-	lost := source.Disconnected()
+	lost := source.Disconnected("")
 	select {
 	case <-lost:
 		t.Fatal("the loss signal closed while the connection was up")
@@ -343,7 +343,7 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 
 	proxy.Cut()
 	testwait.Receive(t, "the loss signal to close once the connection was cut", lost)
-	fresh := source.Disconnected()
+	fresh := source.Disconnected("")
 	select {
 	case <-fresh:
 		t.Fatal("the loss signal handed out after the loss is closed, want a fresh one the loss leaves open")
@@ -351,11 +351,11 @@ func TestANATSSourceSignalsEachLossOfItsConnection(t *testing.T) {
 	}
 
 	direct := testnats.Connect(t, url)
-	closing := agentstream.NewNATS(direct).Disconnected()
+	closing := agentstream.NewNATS(direct).Disconnected("")
 	direct.Close()
 	testwait.Receive(t, "the loss signal to close once the connection closed while it was up", closing)
 	select {
-	case <-agentstream.NewNATS(direct).Disconnected():
+	case <-agentstream.NewNATS(direct).Disconnected(""):
 	default:
 		t.Fatal("the loss signal of a source over a closed connection is open, want it closed: the connection has no life left")
 	}

@@ -33,7 +33,11 @@ export const NOT_LATE: Late = {
   failed: undefined,
 };
 
-/** @internal What the library gives the host. Where the host knows the end of it already, its word comes at once. */
+const isUnfitNow = ({ copies, host }: World, name: string): boolean =>
+  copies.some((copy) => copy.id === name && isUnfit(copy, host));
+
+/** @internal What the library gives the host. Where the host knows the end of it already, or does not take its mode, its word comes
+ * at once. */
 export function gives(world: World, call: number, item: SessionItem): SessionEvent | undefined {
   const name = nameOf(item);
   world.outward?.push({ gives: name, slept: item.kind === "gap" && item.followsSlept });
@@ -43,28 +47,30 @@ export function gives(world: World, call: number, item: SessionItem): SessionEve
     if (!isRefused) world.judge.said(name, "done", false, world.now);
     return { kind: "word", call, word: isRefused ? "never" : "handled-before" };
   }
+  if (isUnfitNow(world, name)) {
+    world.host = { ...world.host, refused: withOne(world.host.refused, name) };
+    return { kind: "word", call, word: "never" };
+  }
   world.host = { ...world.host, open: [...world.host.open, { call, name, item }] };
   return undefined;
 }
 
-/** @internal `isListInStep` says that the host gets a save or the question for its whole list in the same step. */
-export function tells(world: World, notice: SessionMailNotice, isListInStep: boolean): void {
+export function tells(world: World, notice: SessionMailNotice): void {
   const { judge, host } = world;
   world.outward?.push(notice);
   if ("since" in notice) judge.standsStill(notice.since, world.now);
   if (notice.kind === "changes-silent")
     judge.waitsFor(notice.topics, host, world.now, world.askedAt);
-  if (notice.kind === "mail-silent") {
-    const { isAsked, save } = world.late;
-    const isListWithHost = isListInStep || isAsked || save !== undefined;
-    judge.silent(true, world, world.link !== undefined, isListWithHost);
-  }
+  if (notice.kind === "mail-silent") judge.silent(true, world, world.link !== undefined);
   if (notice.kind === "mail-answers") judge.silent(false, world);
   if (notice.kind === "receipts-silent")
     judge.receiptsSilent(true, world, world.link !== undefined);
   if (notice.kind === "receipts-answered") judge.receiptsSilent(false, world);
-  if (notice.kind === "call-unfit" && !judge.isUnfit(notice.call))
-    judge.fail(`service: a ${notice.call} is refused as malformed`);
+  if (notice.kind === "call-unfit") {
+    if (!judge.isUnfit(notice.call))
+      judge.fail(`service: a ${notice.call} is refused as malformed`);
+    judge.tellsUnfit(notice.call);
+  }
   if (notice.kind === "last-handled" && !host.handled.has(notice.messageId))
     judge.fail("4: the host hears that it handled a copy that it never handled");
 }
@@ -113,7 +119,10 @@ export function hostAnswers(
 ): boolean {
   const { save, isAsked } = world.late;
   if (what === "save" ? save === undefined : !isAsked) return false;
-  world.late = { ...world.late, ...(what === "save" ? { save: undefined } : { isAsked: false }) };
+  world.late = {
+    ...world.late,
+    ...(what === "save" ? { save: undefined } : { isAsked: false }),
+  };
   if (save !== undefined && what === "save") {
     if (how !== "well") world.late = { ...world.late, failed: { id: save.id, asked: save.asked } };
     world.take(how === "well" ? savesNews(world, save) : { kind: "save-failed", id: save.id });
@@ -134,8 +143,9 @@ export function says(
   const open = world.host.open[at];
   if (open === undefined) throw new Error("no such call is open at the host");
   const { call, name, item } = open;
-  const isUnfitNow = world.copies.some((copy) => copy.id === name && isUnfit(copy, world.host));
-  const isRefused = word === "never" || (word === "not-now" && isUnfitNow);
+  const isRefused =
+    word === "never" ||
+    (word === "not-now" && isUnfitNow(world, name) && world.judge.isOnlyLive(name));
   let { handled, refused, gaps, gapStores } = world.host;
   if (isRefused) refused = withOne(refused, name);
   else if (word === "handled" && item.kind === "gap") {
@@ -159,22 +169,14 @@ export function says(
   if (settles) world.settle();
 }
 
-/** @internal The library refuses by itself what is for a mode that the host does not take, but for what the host has open. */
-export function refusesUnfit(world: World): void {
-  const { handled, open } = world.host;
-  const unfit = world.copies.filter(
-    (copy) =>
-      isUnfit(copy, world.host) &&
-      !handled.has(copy.id) &&
-      !open.some(({ name }) => name === copy.id)
-  );
-  const refused = new Set([...world.host.refused, ...unfit.map(({ id }) => id)]);
-  world.host = { ...world.host, refused };
+/** @internal The library refuses a message by itself. */
+export function turnsAway(world: World, id: string): void {
+  world.judge.turnsAway(id, world);
+  world.host = { ...world.host, refused: withOne(world.host.refused, id) };
 }
 
 export function takesModes(world: World, modes: readonly string[]): void {
   world.host = { ...world.host, modes };
-  refusesUnfit(world);
   world.take({ kind: "capabilities", capabilities: modes });
   world.settle();
 }

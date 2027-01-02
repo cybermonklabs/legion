@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -111,7 +112,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	cfg := *rig.deps.delivery
 	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
 		t.Helper()
@@ -185,9 +186,20 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
 	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
-		for line, record := range map[string]func(bus.MsgKey, string) uint64{"listener dedupe skip": cfg.dedupeCache.Record, "listener attempt-dedupe skip": cfg.attemptCache.Record} {
+		for line, settle := range map[string]func(dedupe.Attempt, ...dedupe.Forward) error{"listener dedupe skip": cfg.ledger.Record, "listener attempt-dedupe skip": nil} {
 			repeated := logTextMessage(topic)
-			record(bus.MsgIDKey(repeated), sessionID)
+			if topic == followed {
+				repeated.Payload = badMode.Payload
+			}
+			attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(repeated).String(), sessionID)
+			if err != nil || attempt.Verdict != dedupe.Proceed {
+				t.Fatalf("UNKNOWN: the delivery ledger's attempt of %s to %s = %v, %v; want it to proceed", repeated.EventID, sessionID, attempt.Verdict, err)
+			}
+			if settle != nil {
+				if err := settle(attempt); err != nil {
+					t.Fatalf("UNKNOWN: record the delivery of %s to %s: %v", repeated.EventID, sessionID, err)
+				}
+			}
 			lane(&natsgo.Msg{Subject: topic, Data: marshalListenerEnvelope(t, repeated)})
 			awaitLines(line, map[string]any{"event_id": repeated.EventID, "session_id": sessionID}, 1)
 		}
@@ -211,8 +223,14 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	if _, err := keepRoleMessage(cfg, walked, waiting, bus.Keep{}); err != nil {
 		t.Fatalf("keep a message for role %s: %v", walked, err)
 	}
-	cfg.dedupeCache.Record(bus.MsgIDKey(waiting), earlier)
-	cfg.dedupeCache.RecordForward(forwardDigest(earlier, waiting.SourceSession, waiting.DedupeKey, waiting), earlier, unread.Sequence)
+	attempt, err := cfg.ledger.Attempt(bus.MsgIDKey(waiting).String(), earlier)
+	if err == nil {
+		err = cfg.ledger.Record(attempt)
+	}
+	if err != nil {
+		t.Fatalf("UNKNOWN: record the delivery of %s to %s in the delivery ledger: %v", waiting.EventID, earlier, err)
+	}
+	recordTestForward(t, cfg.ledger, waiting, waiting, earlier, unread.Sequence)
 	claimRoleWith(t, harness, earlier, walked, liveRoleActEntry)
 	if err := drainKeptRole(testwait.Context(t), cfg, walked, time.Now); err != nil {
 		t.Fatalf("drain past the copy that nobody can read: %v", err)
@@ -503,7 +521,7 @@ func TestNoLineOfASourceRefusalHoldsTheTextOfAMessage(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, client)
 	harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, url, holder, answerDone)
 	rig.register(t, holder, nil)
 	cfg := *rig.deps.delivery

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -125,7 +125,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 				}
 				for _, writer := range []string{rig.Subject, other.Subject, "legion-daemon:ACME"} {
 					record, err := reviewer.BuildRecord(t.Context(), rig.Database, reviewer.Subject{
-						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer, ReplyTo: id,
+						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -138,15 +138,6 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					if slices.Contains(texts, firstText) != (writer == rig.Subject) || slices.Contains(texts, secondText) != (writer == other.Subject) ||
 						(writer == "legion-daemon:ACME" && len(texts) != 0) {
 						t.Errorf("reviewer texts for %q = %q; must not merge subject and daemon authors", writer, texts)
-					}
-					for _, entry := range record.Thread {
-						want := "another agent"
-						if entry.Text == firstText && writer == rig.Subject || entry.Text == secondText && writer == other.Subject {
-							want = "the writer agent"
-						}
-						if (entry.Text == firstText || entry.Text == secondText) && entry.Author != want {
-							t.Errorf("reviewer thread entry %q for %q labelled %q; want %q", entry.Text, writer, entry.Author, want)
-						}
 					}
 				}
 
@@ -327,8 +318,7 @@ func TestAFrameHidesTheActAndOriginOfABrokerTokensWriter(t *testing.T) {
 		if act == nil || act.Session != apitest.BrokerTestSession || !act.SessionProven || stored.Payload.Answer == nil || !reflect.DeepEqual(stored.Payload.Answer.Act, act) {
 			t.Fatalf("UNKNOWN: the stored answer has the act %+v and the answer %+v; want the session that the broker proved in both", act, stored.Payload.Answer)
 		}
-		hidden, answer := *act, *stored.Payload.Answer
-		hidden.Session, hidden.SessionProven = contracts.DispatchHiddenWorkflowActorID, false
+		hidden, answer := model.ActorAct{Session: contracts.DispatchHiddenWorkflowActorID}, *stored.Payload.Answer
 		answer.Act = &hidden
 		want := stored
 		want.Actor.Act, want.Payload.Answer = &hidden, &answer

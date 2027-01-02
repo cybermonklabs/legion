@@ -642,7 +642,7 @@ func TestAMergedParentPullRequestIsReadAgainOnceItsRepositoryIDIsRecorded(t *tes
 				t.Fatal(err)
 			}
 			for _, want := range []int{0, 1} {
-				due, err := listDueParentPullRequests(ctx, pool, checked, 100)
+				due, err := listDueParentPullRequests(ctx, pool, checked.Add(ParentPullRequestReadEvery), ParentPullRequestReadEvery, 100)
 				if err != nil || len(due) != want {
 					t.Errorf("the parent pass offers %+v, %v, want %d", due, err, want)
 				}

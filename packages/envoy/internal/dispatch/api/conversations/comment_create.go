@@ -22,6 +22,6 @@ func loadStoredSuggestion(ctx context.Context, tx pgx.Tx, id string) (string, er
 
 const maxCommentMentions = contracts.MaxCommentMentions
 
-func (s *Server) createComment(w http.ResponseWriter, r *http.Request) {
-	conversationkit.Of(s.Server).CreateCommentFor(w, r, core.IssueOwner(r.PathValue("key")))
+func (s *Server) createComment(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	conversationkit.Of(s.Server).CreateCommentFor(w, r, core.IssueOwner(r.PathValue("key")), recovery)
 }

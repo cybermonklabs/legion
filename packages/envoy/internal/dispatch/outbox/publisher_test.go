@@ -50,6 +50,8 @@ func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ st
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
+func (publishOnly) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (publishOnly) Probe(time.Duration) error { return nil }
 
 func (publishOnly) Connected() bool { return true }
@@ -346,7 +348,7 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "ask answer publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	if asker := publisher.all()[1]; asker.Topic != "notifications.agent.session-asker" || asker.InReplyTo != askID {
 		t.Fatalf("asker route = (%q, %q)", asker.Topic, asker.InReplyTo)
@@ -355,7 +357,7 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || item.SourceEventID != fmt.Sprint(event.ID) {
 		t.Fatalf("event identity = (%q, %q)", item.EventID, item.SourceEventID)
 	}
-	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.T-1.ask.answered" {
+	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.TT.T-1.ask.answered" {
 		t.Fatalf("source/topic = (%q, %q)", item.Source, item.Topic)
 	}
 	if item.InReplyTo != askID || item.Urgency != "blocking" {
@@ -401,12 +403,12 @@ func TestRunPublishesTheDeployedEventOnTheIssueSubject(t *testing.T) {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if len(items) != 2 {
-		t.Fatalf("published %d envelopes, want only the two issue subjects: %#v", len(items), items)
+	if len(items) != 1 {
+		t.Fatalf("published %d envelopes, want the issue subject alone: %#v", len(items), items)
 	}
 	item := items[0]
-	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.T-1.issue.deployed" {
-		t.Fatalf("source/topic = (%q, %q), want dispatch on notifications.dispatch.issue.T-1.issue.deployed", item.Source, item.Topic)
+	if item.Source != "dispatch" || item.Topic != "notifications.dispatch.issue.TT.T-1.issue.deployed" {
+		t.Fatalf("source/topic = (%q, %q), want dispatch on notifications.dispatch.issue.TT.T-1.issue.deployed", item.Source, item.Topic)
 	}
 	if item.PayloadSummary != "T-1 issue deployed" {
 		t.Fatalf("payload summary = %q", item.PayloadSummary)
@@ -451,7 +453,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 				return answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"})
 			},
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-replier",
 			},
@@ -466,7 +468,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 				}}
 			},
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.comment.created",
+				"notifications.dispatch.issue.TT.T-1.comment.created",
 				"notifications.agent.session-asker",
 			},
 		},
@@ -478,7 +480,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 				return model.AskEditEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it now?", State: "open"}}
 			},
 			wantTopics: []string{
-				"notifications.dispatch.issue.T-1.ask.edited",
+				"notifications.dispatch.issue.TT.T-1.ask.edited",
 				"notifications.agent.session-replier",
 			},
 		},
@@ -500,12 +502,11 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 			stop := runGuarded(t, database, publisher, broker)
 			defer stop()
 
-			wantTopics := append(tc.wantTopics, contracts.DispatchIssueSubject("TT", "T-1", event.Type))
 			waitFor(t, "follower publication", func() bool {
-				return len(publisher.all()) == len(wantTopics) && publishedAt(t, database, event.ID) != nil
+				return len(publisher.all()) == len(tc.wantTopics) && publishedAt(t, database, event.ID) != nil
 			})
-			if got := topicsOf(publisher.all()); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(wantTopics))) {
-				t.Fatalf("publications = %q, want one to each of %q", got, wantTopics)
+			if got := topicsOf(publisher.all()); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(tc.wantTopics))) {
+				t.Fatalf("publications = %q, want one to each of %q", got, tc.wantTopics)
 			}
 		})
 	}
@@ -537,9 +538,8 @@ func TestRunSkipsAnUnfollowedSession(t *testing.T) {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	if got, want := topicsOf(publisher.all()), []string{
-		"notifications.dispatch.issue.T-1.comment.created",
-		"notifications.agent.session-replier",
 		"notifications.dispatch.issue.TT.T-1.comment.created",
+		"notifications.agent.session-replier",
 	}; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("publications after the asker unfollowed = %v, want one to each of %v", got, want)
 	}
@@ -561,6 +561,97 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
 			}
 		})
+	}
+}
+
+func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	named := model.Actor{Kind: "session", ID: "s-new"}
+	change := func(actor model.Actor, kind, previous string) model.Event {
+		return model.Event{IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor, Payload: model.CheckInChangedPayload{
+			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22",
+			SessionID: named.ID, PreviousSessionID: previous, State: "active", Change: kind,
+		}}
+	}
+	moved := func(previous string) model.Event {
+		event := change(alice, model.CheckInChangeMoved, previous)
+		payload := event.Payload.(model.CheckInChangedPayload)
+		payload.PreviousThreadID = "9e4a1b2c-3d5f-4a6b-8c7d-0e1f2a3b4c5d"
+		event.Payload = payload
+		return event
+	}
+	for _, tc := range []struct {
+		name    string
+		route   *string
+		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
+	}{
+		{
+			name: "a person's move reaches the named session, and the former session too where the move changed it",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				same := appendEvent(t, database, broker, moved(""))
+				other := appendEvent(t, database, broker, moved("s-old"))
+				return []recipientCheck{{event: same, want: []string{"s-new"}}, {event: other, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name: "a claim takeover that the new session wrote reaches it and the session that lost the check-in",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				takeover := appendEvent(t, database, broker, change(named, "claim_takeover", "s-old"))
+				return []recipientCheck{{event: takeover, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name:  "a person's change on a routed issue reaches the named session and not the issue's route",
+			route: new("session:s-route"),
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				paused := appendEvent(t, database, broker, change(alice, "paused", ""))
+				control := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "thread.follower_added", Actor: alice,
+					Payload: model.ThreadFollowerEventPayload{CommentID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22", SessionID: named.ID, By: alice}})
+				return []recipientCheck{{event: paused, want: []string{"s-new"}}, {event: control, want: []string{"s-route", "s-new"}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", tc.route)
+			checks := tc.arrange(t, database, broker)
+			checkSessionRecipients(t, database, checks)
+			for _, check := range checks {
+				topics := readEventRow(t, database, check.event.ID).destinations
+				others := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, contracts.AgentTopicPrefix) })
+				switch {
+				case check.event.Type == model.CheckInChanged && len(others) != 0:
+					t.Fatalf("the check-in change was published to %v beside its sessions' topics, want its sessions' topics alone", others)
+				case check.event.Type != model.CheckInChanged && len(others) == 0:
+					t.Fatalf("the %s event was published to %v, want its issue's topics too", check.event.Type, topics)
+				}
+			}
+		})
+	}
+}
+
+func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
+	t.Parallel()
+	person := model.Actor{Kind: "user", ID: "p@example.com"}
+	follower := model.Actor{Kind: "session", ID: "s-b"}
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	root := seedThreadComment(t, database, "T-1", "", person, nil)
+	chooseThread(t, database, root, follower.ID, true)
+	reminder := appendEvent(t, database, broker, model.Event{Type: model.CheckInReminded,
+		Actor: model.Actor{Kind: "session", ID: "s-a"}, Payload: model.CheckInRemindedPayload{
+			Issue: "T-1", CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
+			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
+		}})
+	reply := seedThreadComment(t, database, "T-1", "", person, &root)
+	control := appendCommentEvent(t, database, broker, "comment.created", person, model.Comment{ID: reply, ReplyTo: &root})
+	checkSessionRecipients(t, database, []recipientCheck{{event: reminder}, {event: control, want: []string{follower.ID}}})
+	if topics := readEventRow(t, database, reminder.ID).destinations; len(topics) != 0 {
+		t.Fatalf("the reminder was published to %v, want no topic at all", topics)
 	}
 }
 
@@ -728,7 +819,7 @@ func TestRunSummarizesCommentBody(t *testing.T) {
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
-	waitFor(t, "comment publication", func() bool { return len(publisher.all()) == 2 })
+	waitFor(t, "comment publication", func() bool { return len(publisher.all()) == 1 })
 	if summary := publisher.all()[0].PayloadSummary; summary != "T-1 comment created: Tighten this paragraph" {
 		t.Fatalf("payload summary = %q", summary)
 	}
@@ -768,13 +859,9 @@ func TestRunSummarizesAnEditByItsNewBodyAndADeleteByNoText(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "the corrections' publication", func() bool {
-		return len(publisher.all()) == 2*len(written) && publishedAt(t, database, written[len(written)-1].ID) != nil
+		return len(publisher.all()) == len(written) && publishedAt(t, database, written[len(written)-1].ID) != nil
 	})
 	want := map[string]string{
-		"notifications.dispatch.issue.T-1.comment.edited":     "T-1 comment edited: Tighten the second paragraph instead",
-		"notifications.dispatch.issue.T-1.comment.deleted":    "T-1 comment deleted",
-		"notifications.dispatch.issue.T-1.message.edited":     "T-1 message edited: The staging run is green again",
-		"notifications.dispatch.issue.T-1.message.deleted":    "T-1 message deleted",
 		"notifications.dispatch.issue.TT.T-1.comment.edited":  "T-1 comment edited: Tighten the second paragraph instead",
 		"notifications.dispatch.issue.TT.T-1.comment.deleted": "T-1 comment deleted",
 		"notifications.dispatch.issue.TT.T-1.message.edited":  "T-1 message edited: The staging run is green again",
@@ -835,15 +922,13 @@ func TestRunPublishesADeletedCommentsCreateAsRecordedAndItsDeleteAfterIt(t *test
 				item.Topic, event.Payload.Body, event.Payload.DeletedAt)
 		}
 		destination := item.Topic
-		if strings.HasPrefix(destination, "notifications.dispatch.issue.T-1.") {
-			destination = "notifications.dispatch.issue.T-1"
-		} else if strings.HasPrefix(destination, "notifications.dispatch.issue.TT.T-1.") {
+		if strings.HasPrefix(destination, "notifications.dispatch.issue.TT.T-1.") {
 			destination = "notifications.dispatch.issue.TT.T-1"
 		}
 		reached[event.ID] = append(reached[event.ID], destination)
 		order[destination] = append(order[destination], event.ID)
 	}
-	destinations := []string{contracts.LegacyAgentSubject(strings.TrimPrefix(route, "session:")), "notifications.dispatch.issue.T-1", "notifications.dispatch.issue.TT.T-1"}
+	destinations := []string{contracts.LegacyAgentSubject(strings.TrimPrefix(route, "session:")), "notifications.dispatch.issue.TT.T-1"}
 	for _, event := range []model.Event{created, deleted} {
 		got := append([]string(nil), reached[event.ID]...)
 		slices.Sort(got)
@@ -885,7 +970,7 @@ func TestRunCorrelatesAskReplyCommentToItsAsk(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "ask reply publication", func() bool {
-		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) != nil
 	})
 	item := publisher.all()[0]
 	if !event.Notify {
@@ -926,10 +1011,10 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "ask author route publication", func() bool {
-		return len(publisher.all()) == 4 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
 	itemOn(t, items, subjectnamestest.RoleTopic("legion-controller-x"))
@@ -961,10 +1046,10 @@ func TestRunRoutesHumanReplyToCommentAuthor(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "comment author route publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
 	if items[1].Topic != "notifications.agent.session-writer" {
@@ -993,7 +1078,7 @@ func TestRunRoutesHumanReplyToMessageAuthor(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "message author route publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
 	if items[0].InReplyTo != rootID {
@@ -1029,14 +1114,13 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "answered reply publication", func() bool {
-		return len(publisher.all()) == 4 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
 	wantTopics := []string{
-		"notifications.dispatch.issue.T-1.message.answered",
+		"notifications.dispatch.issue.TT.T-1.message.answered",
 		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-writer",
-		"notifications.dispatch.issue.TT.T-1.message.answered",
 	}
 	for _, want := range wantTopics {
 		item := itemOn(t, items, want)
@@ -1060,11 +1144,10 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	if quiet.Notify {
 		t.Fatalf("a targeted answer must not notify")
 	}
-	broker.Publish(quiet)
 	waitFor(t, "targeted answer publication", func() bool {
-		return len(publisher.all()) == 6 && publishedAt(t, database, quiet.ID) != nil
+		return len(publisher.all()) == 4 && publishedAt(t, database, quiet.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()[4:]), []string{"notifications.dispatch.issue.T-1.message.answered", "notifications.dispatch.issue.TT.T-1.message.answered"}; !slices.Equal(got, want) {
+	if got, want := topicsOf(publisher.all()[3:]), []string{"notifications.dispatch.issue.TT.T-1.message.answered"}; !slices.Equal(got, want) {
 		t.Fatalf("targeted answer reached %v, want only %v", got, want)
 	}
 }
@@ -1093,7 +1176,7 @@ func TestRunRoutesReplyToReplyToBothTheRootAndParentAuthors(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "nested reply author route publication", func() bool {
-		return len(publisher.all()) == 4 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
 	itemOn(t, items, "notifications.agent.session-writer")
@@ -1122,7 +1205,7 @@ func TestRunRoutesCommentResolutionToRootAuthor(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "comment resolution author route publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	itemOn(t, publisher.all(), "notifications.agent.session-writer")
 }
@@ -1176,10 +1259,10 @@ func TestRunPublishesSubscriptionRemovedAndRoutesItDirectlyToTheUnsubscribedSess
 	defer stop()
 
 	waitFor(t, "subscription.removed publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if items[0].Topic != "notifications.dispatch.issue.T-1.subscription.removed" {
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.subscription.removed" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
 	itemOn(t, items, "notifications.agent.planner")
@@ -1205,7 +1288,7 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 	defer stop()
 
 	waitFor(t, "issue-topic publication despite the failing author route", func() bool {
-		return len(publisher.all()) == 2
+		return len(publisher.all()) == 1
 	})
 	if publishedAt(t, database, event.ID) != nil {
 		t.Fatal("event was marked published while its author-route notice failed")
@@ -1217,14 +1300,14 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 		return publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if len(items) != 3 {
-		t.Fatalf("published items after retry = %#v, want both issue subjects and the author route once each", items)
+	if len(items) != 2 {
+		t.Fatalf("published items after retry = %#v, want the issue subject and the author route once each", items)
 	}
-	if items[0].Topic != "notifications.dispatch.issue.T-1.subscription.removed" {
-		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.subscription.removed", items[0].Topic)
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.subscription.removed" {
+		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.TT.T-1.subscription.removed", items[0].Topic)
 	}
-	if items[2].Topic != "notifications.agent.planner" {
-		t.Fatalf("retried author route topic = %q, want notifications.agent.planner", items[2].Topic)
+	if items[1].Topic != "notifications.agent.planner" {
+		t.Fatalf("retried author route topic = %q, want notifications.agent.planner", items[1].Topic)
 	}
 }
 
@@ -1254,7 +1337,7 @@ func TestRunStillPublishesWhenTheRootWalkHitsAReplyToCycle(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "cyclic reply_to publication", func() bool {
-		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	itemOn(t, publisher.all(), "notifications.agent.session-writer")
 }
@@ -1270,13 +1353,13 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 		{
 			name:            "human resolution",
 			actor:           model.Actor{Kind: "user", ID: "alice"},
-			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", subjectnamestest.RoleTopic("legion-controller-x"), "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
+			wantTopics:      []string{"notifications.dispatch.issue.TT.T-1.ask.resolved", subjectnamestest.RoleTopic("legion-controller-x"), "notifications.agent.session-asker"},
 			wantRouteNotify: true,
 		},
 		{
 			name:            "session resolution",
 			actor:           model.Actor{Kind: "session", ID: "session-closer"},
-			wantTopics:      []string{"notifications.dispatch.issue.T-1.ask.resolved", "notifications.agent.session-asker", "notifications.dispatch.issue.TT.T-1.ask.resolved"},
+			wantTopics:      []string{"notifications.dispatch.issue.TT.T-1.ask.resolved", "notifications.agent.session-asker"},
 			wantRouteNotify: false,
 		},
 	} {
@@ -1317,7 +1400,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 	t.Parallel()
 	const (
-		issueTopic    = "notifications.dispatch.issue.T-1.ask.resolved"
+		issueTopic    = "notifications.dispatch.issue.TT.T-1.ask.resolved"
 		routeTopic    = "notifications.agent.session-routed"
 		claimantTopic = "notifications.agent.session-claimant"
 		askerTopic    = "notifications.agent.session-asker"
@@ -1344,7 +1427,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			}, model.ReferenceChanges{}, "")
 			payload.Quiet = tc.quiet
 			payload.ThreadLogins = []string{}
-			event := model.Event{ID: 100, IssueKey: new("T-1"), Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}
+			event := model.Event{ID: 100, IssueKey: new("T-1"), Project: "TT", Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}
 			event.Notify = events.NewBroker().Notify(event)
 			raw, err := json.Marshal(event.Payload)
 			if err != nil {
@@ -1401,11 +1484,10 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 		}},
 	})
 	wantTopics := []string{
-		"notifications.dispatch.issue.T-1.ask.resolved",
+		"notifications.dispatch.issue.TT.T-1.ask.resolved",
 		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-asker",
 		"notifications.agent.session-replier",
-		"notifications.dispatch.issue.TT.T-1.ask.resolved",
 	}
 	publisher := &recordingPublisher{}
 	stop := runGuarded(t, database, publisher, broker)
@@ -1462,10 +1544,10 @@ func TestRunAddsBoundRoutePublication(t *testing.T) {
 			defer stop()
 
 			waitFor(t, "route publication", func() bool {
-				return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
+				return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 			})
 			items := publisher.all()
-			if items[0].Topic != "notifications.dispatch.issue.T-1.message.created" {
+			if items[0].Topic != "notifications.dispatch.issue.TT.T-1.message.created" {
 				t.Fatalf("issue topic = %q", items[0].Topic)
 			}
 			itemOn(t, items, tc.wantTopic)
@@ -1493,9 +1575,9 @@ func TestRunPublishesTargetedMessageToIssueSubscribersOnly(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "targeted issue publication", func() bool {
-		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.TT.T-1.message.created"}; !slices.Equal(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{"notifications.dispatch.issue.TT.T-1.message.created"}; !slices.Equal(got, want) {
 		t.Fatalf("targeted message reached %v, want only %v", got, want)
 	}
 }
@@ -1521,26 +1603,20 @@ func TestRunPublishesQuietAnchorRefreshEventsOnlyToTheIssueTopic(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "anchor refresh issue publications", func() bool {
-		return len(publisher.all()) == 2*len(eventsToPublish) && publishedAt(t, database, eventsToPublish[1].ID) != nil
+		return len(publisher.all()) == len(eventsToPublish) && publishedAt(t, database, eventsToPublish[1].ID) != nil
 	})
 	items := publisher.all()
 	for index, event := range eventsToPublish {
-		want := []string{
-			contracts.LegacyDispatchIssueSubject("T-1", event.Type),
-			contracts.DispatchIssueSubject("TT", "T-1", event.Type),
+		item, topic := items[index], contracts.DispatchIssueSubject("TT", "T-1", event.Type)
+		if item.Topic != topic || sourceEventID(t, item) != event.ID {
+			t.Fatalf("%s publication = %s (event %s), want %s (event %d)", event.Type, item.Topic, item.SourceEventID, topic, event.ID)
 		}
-		for form, topic := range want {
-			item := items[2*index+form]
-			if item.Topic != topic || sourceEventID(t, item) != event.ID {
-				t.Fatalf("%s publication = %s (event %s), want %s (event %d)", event.Type, item.Topic, item.SourceEventID, topic, event.ID)
-			}
-			var payload model.Event
-			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
-				t.Fatalf("decode %s payload: %v", event.Type, err)
-			}
-			if payload.Notify {
-				t.Fatalf("%s notify = true, want false", event.Type)
-			}
+		var payload model.Event
+		if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil {
+			t.Fatalf("decode %s payload: %v", event.Type, err)
+		}
+		if payload.Notify {
+			t.Fatalf("%s notify = true, want false", event.Type)
 		}
 	}
 }
@@ -1565,23 +1641,19 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "all event publication", func() bool {
-		return len(publisher.all()) == 5 && publishedAt(t, database, silent.ID) != nil && publishedAt(t, database, notifying.ID) != nil
+		return len(publisher.all()) == 3 && publishedAt(t, database, silent.ID) != nil && publishedAt(t, database, notifying.ID) != nil
 	})
-	var issueTopic, projectTopic, roleRoute []contracts.Envelope
+	var issueTopic, roleRoute []contracts.Envelope
 	for _, item := range publisher.all() {
 		switch item.Topic {
-		case "notifications.dispatch.issue.T-1.message.created":
-			issueTopic = append(issueTopic, item)
 		case "notifications.dispatch.issue.TT.T-1.message.created":
-			projectTopic = append(projectTopic, item)
+			issueTopic = append(issueTopic, item)
 		case subjectnamestest.RoleTopic("legion-controller-x"):
 			roleRoute = append(roleRoute, item)
 		}
 	}
-	for _, items := range [][]contracts.Envelope{issueTopic, projectTopic} {
-		if len(items) != 2 || items[0].SourceEventID != fmt.Sprint(silent.ID) || items[1].SourceEventID != fmt.Sprint(notifying.ID) {
-			t.Fatalf("issue subject copies = %+v, want the silent event and then the notifying one", items)
-		}
+	if len(issueTopic) != 2 || issueTopic[0].SourceEventID != fmt.Sprint(silent.ID) || issueTopic[1].SourceEventID != fmt.Sprint(notifying.ID) {
+		t.Fatalf("issue subject copies = %+v, want the silent event and then the notifying one", issueTopic)
 	}
 	if len(roleRoute) != 1 || roleRoute[0].SourceEventID != fmt.Sprint(notifying.ID) {
 		t.Fatalf("the role route carried %d envelopes, want the notifying event's alone", len(roleRoute))
@@ -1593,8 +1665,6 @@ func TestRunPublishesEveryEventButRoutesOnlyNotifyingEvents(t *testing.T) {
 	}{
 		{name: "silent issue event", item: issueTopic[0], want: false},
 		{name: "notifying issue event", item: issueTopic[1], want: true},
-		{name: "silent project-keyed issue event", item: projectTopic[0], want: false},
-		{name: "notifying project-keyed issue event", item: projectTopic[1], want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var payload model.Event
@@ -1620,7 +1690,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "an agent's comment on an issue",
 			event: model.Event{
-				ID: 1, IssueKey: new("T-1"), Type: "comment.created", Actor: agent,
+				ID: 1, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: agent,
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: "comment-9", Body: "Slice 3 is pushed."}},
 			},
 			quiet: false,
@@ -1628,7 +1698,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "the delivery receipt of that comment",
 			event: model.Event{
-				ID: 2, IssueKey: new("T-1"), Type: "comment.delivery", Actor: agent,
+				ID: 2, IssueKey: new("T-1"), Project: "TT", Type: "comment.delivery", Actor: agent,
 				Payload: model.CommentDeliveryEventPayload{CommentID: "comment-9", State: model.DeliveryStateSent},
 			},
 			quiet: true,
@@ -1636,7 +1706,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		{
 			name: "a person's write to T-1 moving the resolved priority of T-2, as the outbox scanned it",
 			event: model.Event{
-				ID: 3, IssueKey: new("T-2"), Type: "issue.updated", Actor: person,
+				ID: 3, IssueKey: new("T-2"), Project: "TT", Type: "issue.updated", Actor: person,
 				Payload: readBack(t, "issue.updated",
 					`{"key":"T-2","priority":null,"resolved_priority":0,"priority_from":"T-1","changed":["resolved_priority","priority_from"]}`),
 			},
@@ -1689,8 +1759,8 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 		}
 
 		items := publisher.all()
-		if len(items) != 2 {
-			t.Fatalf("published %#v, want only the two issue subjects", topicsOf(items))
+		if len(items) != 1 {
+			t.Fatalf("published %#v, want the issue subject alone", topicsOf(items))
 		}
 		var payload struct {
 			Quiet bool `json:"quiet"`
@@ -1719,7 +1789,7 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing role route", func() bool {
-		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) == nil
+		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) == nil
 	})
 	publisher.setFailTopic("")
 	retryNow(event.ID)
@@ -1727,14 +1797,14 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if len(items) != 3 {
-		t.Fatalf("published items after retry = %#v, want both issue subjects and the role route once each", items)
+	if len(items) != 2 {
+		t.Fatalf("published items after retry = %#v, want the issue subject and the role route once each", items)
 	}
-	if items[0].Topic != "notifications.dispatch.issue.T-1.message.created" {
-		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.message.created", items[0].Topic)
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.message.created" {
+		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.TT.T-1.message.created", items[0].Topic)
 	}
-	if items[2].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
-		t.Fatalf("retried route topic = %q, want %s", items[2].Topic, subjectnamestest.RoleTopic("legion-controller-x"))
+	if items[1].Topic != subjectnamestest.RoleTopic("legion-controller-x") {
+		t.Fatalf("retried route topic = %q, want %s", items[1].Topic, subjectnamestest.RoleTopic("legion-controller-x"))
 	}
 }
 
@@ -1757,7 +1827,7 @@ func TestRunRetriesEventWhenRequiredAuthorRouteFails(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing author route", func() bool {
-		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) == nil
+		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) == nil
 	})
 	publisher.setFailTopic("")
 	retryNow(event.ID)
@@ -1765,14 +1835,14 @@ func TestRunRetriesEventWhenRequiredAuthorRouteFails(t *testing.T) {
 		return publishedAt(t, database, event.ID) != nil
 	})
 	items := publisher.all()
-	if len(items) != 3 {
-		t.Fatalf("published items after retry = %#v, want both issue subjects and the author route once each", items)
+	if len(items) != 2 {
+		t.Fatalf("published items after retry = %#v, want the issue subject and the author route once each", items)
 	}
-	if items[0].Topic != "notifications.dispatch.issue.T-1.comment.created" {
-		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.T-1.comment.created", items[0].Topic)
+	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.comment.created" {
+		t.Fatalf("issue topic = %q, want notifications.dispatch.issue.TT.T-1.comment.created", items[0].Topic)
 	}
-	if items[2].Topic != "notifications.agent.writer" {
-		t.Fatalf("retried author route = %q, want notifications.agent.writer", items[2].Topic)
+	if items[1].Topic != "notifications.agent.writer" {
+		t.Fatalf("retried author route = %q, want notifications.agent.writer", items[1].Topic)
 	}
 }
 
@@ -1795,7 +1865,7 @@ func TestRunRetriesFailedIssuePublication(t *testing.T) {
 	}
 	retryNow(event.ID)
 	waitFor(t, "the back-off's retry publication", func() bool {
-		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) != nil
 	})
 	if publishedAt(t, database, event.ID) == nil {
 		t.Fatal("event remained unpublished after successful retry")
@@ -1840,13 +1910,13 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	if publishedAt(t, database, valid.ID) == nil {
 		t.Fatal("the other issue's event was not published")
 	}
-	if items := publisher.all(); len(items) != 2 || items[0].SourceEventID != fmt.Sprint(valid.ID) || items[1].SourceEventID != fmt.Sprint(valid.ID) {
+	if items := publisher.all(); len(items) != 1 || items[0].SourceEventID != fmt.Sprint(valid.ID) {
 		t.Fatalf("published items = %#v, want only the other issue's event %d", items, valid.ID)
 	}
 	var first time.Time
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count from events where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
+		`select next_attempt_at, attempt_count from event_delivery where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
 		t.Fatalf("read the first failing event: %v", err)
 	}
 	if attempts != 1 {
@@ -1858,7 +1928,7 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	var held, heldAttempts int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) filter (where next_attempt_at = $2), count(*) filter (where attempt_count <> 0)
-		from events where id = any($1)
+		from event_delivery where id = any($1)
 	`, idsOf(poison[1:]), first).Scan(&held, &heldAttempts); err != nil {
 		t.Fatalf("read the held events: %v", err)
 	}
@@ -1894,14 +1964,14 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 		Payload:  model.MessageEventPayload{Message: model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"}},
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array[null]::text[] where id = $1
+		update event_delivery_state set published_destinations = array[null]::text[] where id = $1
 	`, unreadable.ID); err != nil {
 		t.Fatalf("make the row unreadable: %v", err)
 	}
 
 	publisher := &recordingPublisher{}
 	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(context.Background(), unfenced{})
-	if items := publisher.all(); len(items) != 2 || items[0].SourceEventID != fmt.Sprint(behind.ID) || items[1].SourceEventID != fmt.Sprint(behind.ID) {
+	if items := publisher.all(); len(items) != 1 || items[0].SourceEventID != fmt.Sprint(behind.ID) {
 		t.Fatalf("published items = %#v, want only event %d", items, behind.ID)
 	}
 	if publishedAt(t, database, behind.ID) == nil {
@@ -1914,7 +1984,7 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 	var attempts int
 	var failure *string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count, publish_error from events where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
+		`select next_attempt_at, attempt_count, publish_error from event_delivery where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
 		t.Fatalf("read the unreadable row's retry state: %v", err)
 	}
 	if nextAttempt == nil || attempts != 1 || failure == nil || !strings.Contains(*failure, "read event") {
@@ -2124,6 +2194,9 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	for _, event := range appended {
+		broker.Publish(event)
+	}
 	return appended
 }
 
@@ -2230,7 +2303,7 @@ func seedMessage(t *testing.T, database *store.Store, issueKey string, author mo
 func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time {
 	t.Helper()
 	var value *time.Time
-	if err := database.Pool.QueryRow(context.Background(), `select published_at from events where id = $1`, eventID).Scan(&value); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_at from event_delivery where id = $1`, eventID).Scan(&value); err != nil {
 		t.Fatalf("read publication timestamp: %v", err)
 	}
 	return value
@@ -2242,7 +2315,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(holdKeptCopiesFixture(storetest.Run(func() int { return cmdtest.Main(m) })))
+	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
 }
 
 func waitFor(t testing.TB, what string, condition func() bool) {

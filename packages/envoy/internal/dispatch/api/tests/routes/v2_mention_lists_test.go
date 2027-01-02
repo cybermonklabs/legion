@@ -101,4 +101,9 @@ func TestAMentionListIsReadAlone(t *testing.T) {
 	if summary.Code != http.StatusOK || !strings.Contains(summary.Body.String(), `"kinds"`) || strings.Contains(summary.Body.String(), `"relation"`) {
 		t.Errorf("the summary answers %d %s, want rows that name no relation", summary.Code, summary.Body.String())
 	}
+	alone := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/reference-summary?mentions=false", nil, "alice")
+	const unread = `{"links":{"deliberate":[],"mentions":null},"linked_from":{"deliberate":[],"mentions":null}}`
+	if got := strings.TrimSpace(alone.Body.String()); alone.Code != http.StatusOK || got != unread {
+		t.Errorf("mentions=false answers %d %s, want %s", alone.Code, got, unread)
+	}
 }

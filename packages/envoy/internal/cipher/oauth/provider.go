@@ -110,7 +110,7 @@ var ErrMachineKeyTaken = errors.New("another live machine login holds this key")
 var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this key")
 
 var (
-	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
+	ErrSignInRevoked         = errors.New("the person's sign-in on this machine was revoked")
 	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
 	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
 	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")
@@ -516,8 +516,18 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 	p.oauth.WriteRevocationResponse(ctx, w, err)
 }
 
+// Instances are the verifiers of the registration tokens of the OIDC issuers the provider's
+// identity registry lists (identity.Registry.Instances), whose workloads RegisterPodSession
+// registers by their providers' rule.
+func (p *Provider) Instances() []identity.InstanceVerifier {
+	return p.exchange.Registry.Instances()
+}
+
+// RegisterPodSession runs the registration rule of the pod provider whose issuer signed the
+// verified token (podsOf, by the issuer URL the evidence records), the first pod provider's, the
+// Kubernetes one, for a URL no pod provider names, and then writes the registration.
 func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
-	pods := p.exchange.Registry.Pods()
+	pods := podsOf(p.exchange.Registry, verified.Issuer)
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
 	}

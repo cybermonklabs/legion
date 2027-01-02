@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch can send a project controller one copy of a new issue, a closed issue, or a priority change. If the role is empty, the copy waits for its next holder. Global event logs and WebSocket traffic omit the copies. Writing the copies stays off until the readers are ready and old automatic Search senders are retired.
+body: If a project's controller role is empty, its controller feed copy waits for the role's next holder. Global event logs and WebSocket traffic omit the copies.
 time: 2026-12-22T07:18:55Z
 custom:
   Issue: INFRA-9487

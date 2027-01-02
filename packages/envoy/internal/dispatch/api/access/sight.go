@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func HoldListedProject(ctx context.Context, token *model.Credential, viewer model.Viewer, listed string) {
@@ -22,31 +24,31 @@ func HoldListedProject(ctx context.Context, token *model.Credential, viewer mode
 }
 
 func HoldsEveryCaller(route core.ApiRoute) bool {
-	return route.Method == http.MethodGet || route.Scope != core.ScopeProjectForAPI || SightHoldsNoRow(route.Sight)
+	return route.Method == http.MethodGet || route.Scope != routing.ScopeProject || SightHoldsNoRow(route.Sight)
 }
 
-func SightHoldsNoRow(sight core.SightClassForAPI) bool {
-	return sight == core.SightOwnForAPI || sight == core.SightDeploymentForAPI
+func SightHoldsNoRow(sight routing.SightClass) bool {
+	return sight == routing.SightOwn || sight == routing.SightDeployment
 }
 
 func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
-	case core.SightOwnForAPI, core.SightDeploymentForAPI:
+	case routing.SightOwn, routing.SightDeployment:
 		return next
-	case core.SightFilteredForAPI:
+	case routing.SightFiltered:
 		return s.carryViewer(next)
-	case core.SightUntilPrivateForAPI, core.SightOpenOnlyForAPI:
+	case routing.SightUntilPrivate, routing.SightOpenOnly:
 		message, _ := SightClassMessage(route)
 		return s.HoldOpenViewer(message, next)
-	case core.SightPathForAPI, core.SightProjectSettingsForAPI:
+	case routing.SightPath, routing.SightProjectSettings:
 		if s.HeldByTheHiddenTargetCheck(route) {
 			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
-				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, core.SightPathForAPI))
+				s.WriteHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, routing.SightPath))
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +86,7 @@ func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 
 func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
-		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && s.ReadsExclusionRoster(caller, key) ||
+		route.Caller.Kind == routing.CallerExclusionRosterReader && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
@@ -123,11 +125,12 @@ func (s *Server) HoldUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 }
 
 func SightClassMessage(route core.ApiRoute) (string, bool) {
-	name := route.Method + " " + route.Pattern
+	method, pattern := route.CalledAddress()
+	name := method + " " + pattern
 	switch route.Sight {
-	case core.SightUntilPrivateForAPI:
+	case routing.SightUntilPrivate:
 		return sightUntilPrivateMessage(name), true
-	case core.SightOpenOnlyForAPI:
+	case routing.SightOpenOnly:
 		return name + " is served to no restricted member", true
 	}
 	return "", false
@@ -141,7 +144,7 @@ var (
 	sightDefinitionQuery = `select ` + core.DefinitionVisible("d", "$2") + ` from definitions d where d.id = $1`
 )
 
-func SightNotFound(of core.ProjectPath, ids *core.IDRoute) (apicode.Code, string) {
+func SightNotFound(of routing.ProjectPath, ids *routing.IDRoute) (apicode.Code, string) {
 	row, held := core.SightRows[of]
 	if !held {
 		return apicode.NotFound, "row not found"

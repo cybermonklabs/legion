@@ -1,6 +1,6 @@
 /** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Dialog, Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
 import {
@@ -183,10 +183,18 @@ test("the Inbox restores its chosen view on reload and navigation until Clear fi
   }
 });
 
+const OTHER_TAB_SILENT = "Sign out and discard any unsent changes in your other Dispatch tabs?";
+
+function answerForSilentTab(dialog: Dialog): void {
+  void (dialog.message() === OTHER_TAB_SILENT ? dialog.accept() : dialog.dismiss());
+}
+
 async function switchLogin(page: Page, login: string, next: string): Promise<void> {
   const signIn = page.getByRole("link", { name: "Sign in with Google" });
+  page.on("dialog", answerForSilentTab);
   await (await openSignOut(page)).click();
   await expect(signIn).toBeVisible();
+  page.off("dialog", answerForSilentTab);
   const destination = await signIn.getAttribute("href");
   expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
   await page.route(
@@ -391,7 +399,7 @@ test("Clear filters preserves the group and sort displayed by a shared Inbox lin
 });
 
 // SLOW(>=2s): below the split no row is picked, so only the filter keeps the shared address.
-test("removing a shared Inbox link's last chip does not bring the saved view back", async ({
+test("clearing a shared Inbox link's only narrowing does not bring the saved view back", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -425,9 +433,9 @@ test("removing a shared Inbox link's last chip does not bring the saved view bac
       await page.goto(link);
       await expect(inboxRow(page, mine.id)).toHaveAttribute("data-inbox-group", "P0");
       const panel = await openFilterFields(page);
-      const chip = panel.getByRole("button", { name: /^Remove .* filter$/ });
-      await chip.click();
-      await expect(chip).toHaveCount(0);
+      const clear = panel.getByRole("button", { exact: true, name: "Clear filters" });
+      await clear.click();
+      await expect(clear).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(panel).toHaveCount(0);
       await hidePhoneOptions(page);
@@ -585,15 +593,15 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    let refuse = true;
+    let fail = true;
     await page.route("**/api/v1/me/answers**", (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+      fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
     );
     await page.goto("/?show=done");
     const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
     const retry = failure.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
-    refuse = false;
+    fail = false;
     const reread = page.waitForResponse(
       (response) => response.url().includes("/api/v1/me/answers") && response.ok()
     );

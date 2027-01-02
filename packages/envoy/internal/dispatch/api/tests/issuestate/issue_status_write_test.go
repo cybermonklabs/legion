@@ -36,9 +36,9 @@ func markedStatusWriteBody(status string, sequence int, writeID string) map[stri
 	}
 }
 
-func sendMarkedStatusWrite(t *testing.T, handler http.Handler, version, key string, body map[string]any, requestKey string) *httptest.ResponseRecorder {
+func sendMarkedStatusWrite(t *testing.T, handler http.Handler, key string, body map[string]any, requestKey string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.MarkedStatusWritePath(version, key), body, "")
+	request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.MarkedStatusWritePath(key), body, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	if requestKey != "" {
 		request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
@@ -48,9 +48,9 @@ func sendMarkedStatusWrite(t *testing.T, handler http.Handler, version, key stri
 	return response
 }
 
-func sendIssuePatch(t *testing.T, handler http.Handler, version, key string, body map[string]any) *httptest.ResponseRecorder {
+func sendIssuePatch(t *testing.T, handler http.Handler, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/"+version+"/issues/"+key, body, "")
+	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+key, body, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -191,7 +191,7 @@ func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 		published, unsubscribe := deps.Events.Subscribe()
 		defer unsubscribe()
 
-		response := sendMarkedStatusWrite(t, handler, "v2", issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), requestKey)
+		response := sendMarkedStatusWrite(t, handler, issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), requestKey)
 		if response.Code != http.StatusOK {
 			t.Fatalf("the marked write: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
@@ -205,7 +205,7 @@ func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 		}
 		requirePublishedMarkedEvent(t, published, issue.Key, marked.ID, writeID)
 
-		again := sendMarkedStatusWrite(t, handler, "v2", issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), requestKey)
+		again := sendMarkedStatusWrite(t, handler, issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), requestKey)
 		if again.Code != http.StatusOK || !apitest.Replayed(again) || again.Body.String() != response.Body.String() {
 			t.Fatalf("the repeat under the key answered %d %s (replayed %v), want the first answer replayed", again.Code, again.Body.String(), apitest.Replayed(again))
 		}
@@ -226,7 +226,7 @@ func TestAMarkedStatusWriteStoresItsUUIDOnItsEventAndPublishesIt(t *testing.T) {
 		published, unsubscribe := deps.Events.Subscribe()
 		defer unsubscribe()
 
-		response := sendMarkedStatusWrite(t, handler, "v1", issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), apitest.MarkedStatusWriteKey(writeID, before.LastSeq, 0))
+		response := sendMarkedStatusWrite(t, handler, issue.Key, markedStatusWriteBody("todo", before.LastSeq, writeID), apitest.MarkedStatusWriteKey(writeID, before.LastSeq, 0))
 		if response.Code != http.StatusOK {
 			t.Fatalf("the marked reopen: status=%d body=%s, want 200", response.Code, response.Body.String())
 		}
@@ -287,18 +287,12 @@ func TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing(t *testing.T) {
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			for _, body := range refused.bodies {
-				for _, version := range []string{"v1", "v2"} {
-					response := sendMarkedStatusWrite(t, handler, version, issue.Key, body, "")
-					wantStatus, wantCode := code.Status(), code.Name()
-					if version == "v1" {
-						wantStatus, wantCode = code.V1Status(), code.V1Name()
-					}
-					if got, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || response.Code != wantStatus || got != wantCode {
-						t.Errorf("/api/%s with %v: status=%d body=%s, want 400 %s", version, body, response.Code, response.Body.String(), wantCode)
-					}
-					if after := apitest.ReadMarkedIssueState(t, database, issue.Key); after != before {
-						t.Fatalf("/api/%s with %v left %s %+v, want it as it was, %+v", version, body, issue.Key, after, before)
-					}
+				response := sendMarkedStatusWrite(t, handler, issue.Key, body, "")
+				if got, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || response.Code != code.Status() || got != code.Name() {
+					t.Errorf("%v: status=%d body=%s, want 400 %s", body, response.Code, response.Body.String(), code.Name())
+				}
+				if after := apitest.ReadMarkedIssueState(t, database, issue.Key); after != before {
+					t.Fatalf("%v left %s %+v, want it as it was, %+v", body, issue.Key, after, before)
 				}
 			}
 		})
@@ -315,23 +309,21 @@ func TestAMarkedStatusWriteAtAStaleSequenceAnswersAsPatchAndWritesNoEvent(t *tes
 		t.Fatalf("move %s past its read: status=%d body=%s", issue.Key, moved.Code, moved.Body.String())
 	}
 	before := apitest.ReadMarkedIssueState(t, database, issue.Key)
-	for _, version := range []string{"v1", "v2"} {
-		marked := sendMarkedStatusWrite(t, handler, version, issue.Key, markedStatusWriteBody("todo", stale, uuid.NewString()), "")
-		if after := apitest.ReadMarkedIssueState(t, database, issue.Key); after != before {
-			t.Fatalf("the stale marked write at /api/%s left %s %+v, want it as it was, %+v", version, issue.Key, after, before)
-		}
-		patch := sendIssuePatch(t, handler, version, issue.Key, map[string]any{
-			"status": "todo", "expected_sequence": stale, "actor": apitest.DaemonSessionOf(markedStatusWriteProject),
-		})
-		markedCode, _ := testserver.RefusalOf(t, marked)
-		patchCode, _ := testserver.RefusalOf(t, patch)
-		if marked.Code != patch.Code || markedCode != patchCode {
-			t.Errorf("at /api/%s the stale marked write answered %d %s and the stale PATCH %d %s, want one answer",
-				version, marked.Code, marked.Body.String(), patch.Code, patch.Body.String())
-		}
-		if marked.Code != http.StatusConflict || markedCode != apicode.IssueChanged.Name() {
-			t.Errorf("at /api/%s the stale marked write answered %d %s, want 409 %s", version, marked.Code, marked.Body.String(), apicode.IssueChanged.Name())
-		}
+	marked := sendMarkedStatusWrite(t, handler, issue.Key, markedStatusWriteBody("todo", stale, uuid.NewString()), "")
+	if after := apitest.ReadMarkedIssueState(t, database, issue.Key); after != before {
+		t.Fatalf("the stale marked write left %s %+v, want it as it was, %+v", issue.Key, after, before)
+	}
+	patch := sendIssuePatch(t, handler, issue.Key, map[string]any{
+		"status": "todo", "expected_sequence": stale, "actor": apitest.DaemonSessionOf(markedStatusWriteProject),
+	})
+	markedCode, _ := testserver.RefusalOf(t, marked)
+	patchCode, _ := testserver.RefusalOf(t, patch)
+	if marked.Code != patch.Code || markedCode != patchCode {
+		t.Errorf("the stale marked write answered %d %s and the stale PATCH %d %s, want one answer",
+			marked.Code, marked.Body.String(), patch.Code, patch.Body.String())
+	}
+	if marked.Code != http.StatusConflict || markedCode != apicode.IssueChanged.Name() {
+		t.Errorf("the stale marked write answered %d %s, want 409 %s", marked.Code, marked.Body.String(), apicode.IssueChanged.Name())
 	}
 }
 
@@ -343,32 +335,30 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 		private := rig.Issue(t, apitest.PrivateTestProject, "A private project's issue", nil)
 		rig.MakePrivate(t)
-		for _, version := range []string{"v1", "v2"} {
-			sequence := apitest.ReadMarkedIssueState(t, rig.Database, private).LastSeq
-			before := rig.Written(t, private)
-			marked := rig.Send(t, apitest.ScopedToken, http.MethodPost, apitest.MarkedStatusWritePath(version, private),
-				map[string]any{"status": "todo", "expected_sequence": sequence, "write_id": uuid.NewString()})
-			if after := rig.Written(t, private); after != before {
-				t.Errorf("at /api/%s the refused marked write changed %s to %s, want nothing written", version, before, after)
-			}
-			patch := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+private,
-				map[string]any{"status": "todo", "expected_sequence": sequence})
-			if after := rig.Written(t, private); after != before {
-				t.Errorf("at /api/%s the refused PATCH changed %s to %s, want nothing written", version, before, after)
-			}
-			markedCode, _ := testserver.RefusalOf(t, marked)
-			patchCode, _ := testserver.RefusalOf(t, patch)
-			if marked.Code != patch.Code || markedCode != patchCode {
-				t.Errorf("at /api/%s the scoped token's marked write answered %d %s and its PATCH %d %s, want one answer",
-					version, marked.Code, marked.Body.String(), patch.Code, patch.Body.String())
-			}
-			if marked.Code != http.StatusForbidden || markedCode != apicode.ProjectScope.Name() {
-				t.Errorf("at /api/%s the scoped token's marked write answered %d %s, want 403 %s", version, marked.Code, marked.Body.String(), apicode.ProjectScope.Name())
-			}
-			taken := rig.Send(t, apitest.NamingToken, http.MethodPost, apitest.MarkedStatusWritePath(version, private),
-				map[string]any{"status": "todo", "expected_sequence": sequence, "write_id": uuid.NewString()})
-			apitest.RequireTaken(t, "at /api/"+version+" the marked write of the token that names the private project", taken, http.StatusOK)
+		sequence := apitest.ReadMarkedIssueState(t, rig.Database, private).LastSeq
+		before := rig.Written(t, private)
+		marked := rig.Send(t, apitest.ScopedToken, http.MethodPost, apitest.MarkedStatusWritePath(private),
+			map[string]any{"status": "todo", "expected_sequence": sequence, "write_id": uuid.NewString()})
+		if after := rig.Written(t, private); after != before {
+			t.Errorf("the refused marked write changed %s to %s, want nothing written", before, after)
 		}
+		patch := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/v2/issues/"+private,
+			map[string]any{"status": "todo", "expected_sequence": sequence})
+		if after := rig.Written(t, private); after != before {
+			t.Errorf("the refused PATCH changed %s to %s, want nothing written", before, after)
+		}
+		markedCode, _ := testserver.RefusalOf(t, marked)
+		patchCode, _ := testserver.RefusalOf(t, patch)
+		if marked.Code != patch.Code || markedCode != patchCode {
+			t.Errorf("the scoped token's marked write answered %d %s and its PATCH %d %s, want one answer",
+				marked.Code, marked.Body.String(), patch.Code, patch.Body.String())
+		}
+		if marked.Code != http.StatusForbidden || markedCode != apicode.ProjectScope.Name() {
+			t.Errorf("the scoped token's marked write answered %d %s, want 403 %s", marked.Code, marked.Body.String(), apicode.ProjectScope.Name())
+		}
+		taken := rig.Send(t, apitest.NamingToken, http.MethodPost, apitest.MarkedStatusWritePath(private),
+			map[string]any{"status": "todo", "expected_sequence": sequence, "write_id": uuid.NewString()})
+		apitest.RequireTaken(t, "the marked write of the token that names the private project", taken, http.StatusOK)
 	})
 }
 
@@ -420,7 +410,7 @@ func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Sto
 		issue: markedIssue(t, handler, title), writeID: uuid.NewString()}
 	r.before = apitest.ReadMarkedIssueState(t, database, r.issue.Key)
 	r.firstKey = apitest.MarkedStatusWriteKey(r.writeID, r.before.LastSeq, 0)
-	r.first = sendMarkedStatusWrite(t, handler, "v2", r.issue.Key, markedStatusWriteBody("todo", r.before.LastSeq, r.writeID), r.firstKey)
+	r.first = sendMarkedStatusWrite(t, handler, r.issue.Key, markedStatusWriteBody("todo", r.before.LastSeq, r.writeID), r.firstKey)
 	if r.first.Code != http.StatusOK {
 		t.Fatalf("the first marked write: status=%d body=%s, want 200", r.first.Code, r.first.Body.String())
 	}
@@ -430,22 +420,16 @@ func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Sto
 
 func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
 	t.Helper()
-	for _, version := range []string{"v1", "v2"} {
-		was := apitest.ReadMarkedIssueState(t, r.database, key)
-		r.round++
-		response := sendMarkedStatusWrite(t, r.handler, version, key, markedStatusWriteBody("backlog", was.LastSeq, id),
-			apitest.MarkedStatusWriteKey(id, was.LastSeq, r.round))
-		wantStatus, wantCode := r.code.Status(), r.code.Name()
-		if version == "v1" {
-			wantStatus, wantCode = r.code.V1Status(), r.code.V1Name()
-		}
-		if got, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || response.Code != wantStatus || got != wantCode {
-			t.Fatalf("/api/%s: the marked write of %s with the UUID %s, which an event of %s carries, answered %d %s, want 409 %s",
-				version, key, id, r.issue.Key, response.Code, response.Body.String(), wantCode)
-		}
-		if after := apitest.ReadMarkedIssueState(t, r.database, key); after != was {
-			t.Fatalf("/api/%s: the refused marked write left %s %+v, want it as it was, %+v", version, key, after, was)
-		}
+	was := apitest.ReadMarkedIssueState(t, r.database, key)
+	r.round++
+	response := sendMarkedStatusWrite(t, r.handler, key, markedStatusWriteBody("backlog", was.LastSeq, id),
+		apitest.MarkedStatusWriteKey(id, was.LastSeq, r.round))
+	if got, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || response.Code != r.code.Status() || got != r.code.Name() {
+		t.Fatalf("the marked write of %s with the UUID %s, which an event of %s carries, answered %d %s, want 409 %s",
+			key, id, r.issue.Key, response.Code, response.Body.String(), r.code.Name())
+	}
+	if after := apitest.ReadMarkedIssueState(t, r.database, key); after != was {
+		t.Fatalf("the refused marked write left %s %+v, want it as it was, %+v", key, after, was)
 	}
 }
 
@@ -476,7 +460,7 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 	})
 	t.Run("a repeat of the first write under its own key", func(t *testing.T) {
 		was := apitest.ReadMarkedIssueState(t, database, r.issue.Key)
-		again := sendMarkedStatusWrite(t, handler, "v2", r.issue.Key, markedStatusWriteBody("todo", r.before.LastSeq, r.writeID), r.firstKey)
+		again := sendMarkedStatusWrite(t, handler, r.issue.Key, markedStatusWriteBody("todo", r.before.LastSeq, r.writeID), r.firstKey)
 		if again.Code != http.StatusOK || !apitest.Replayed(again) || again.Body.String() != r.first.Body.String() {
 			t.Fatalf("the repeat under the first key answered %d %s (replayed %v), want the first answer replayed", again.Code, again.Body.String(), apitest.Replayed(again))
 		}
@@ -485,6 +469,68 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 		}
 	})
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
+}
+
+func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, index string }{
+		{"event_write_ids refuses the second", ""},
+		{"a unique index on the events refuses the second",
+			`create unique index events_write_id on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
+			if row.index != "" {
+				apitest.SeedExec(t, database, "build the index on the events", row.index)
+			}
+			id := uuid.NewString()
+			type write struct {
+				key, sent string
+				sequence  int
+			}
+			var writes []write
+			for _, sent := range []string{id, strings.ToUpper(id)} {
+				issue := markedIssue(t, handler, "An issue whose write brings "+sent)
+				writes = append(writes, write{issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
+			}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(ctx, `lock table event_write_ids in share mode`); err != nil {
+				t.Fatalf("hold both writes before either stores its UUID: %v", err)
+			}
+			answers := make(chan *httptest.ResponseRecorder, len(writes))
+			for _, write := range writes {
+				go func() {
+					answers <- sendMarkedStatusWrite(t, handler, write.key, markedStatusWriteBody("todo", write.sequence, write.sent),
+						apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
+				}()
+			}
+			apitest.WaitForDatabaseLocks(t, holder, len(writes))
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let both writes go on: %v", err)
+			}
+			taken, refused := apitest.AwaitResponse(t, answers), apitest.AwaitResponse(t, answers)
+			if taken.Code != http.StatusOK {
+				taken, refused = refused, taken
+			}
+			if taken.Code != http.StatusOK {
+				t.Errorf("neither write of one UUID is taken: %d %s and %d %s", taken.Code, taken.Body.String(), refused.Code, refused.Body.String())
+			}
+			apitest.RequireRefused(t, refused, http.StatusConflict, apicode.WriteIDTaken.Name())
+			if carrying := apitest.CountRows(t, database, `select count(*) from events where lower(payload->>'write_id') = $1`, id); carrying != 1 {
+				t.Errorf("%d events carry the UUID of both writes, want 1", carrying)
+			}
+			if rows := readWriteIDRows(t, database); len(rows) != 1 || rows[0].writeID != id {
+				t.Errorf("event_write_ids holds %+v, want the UUID's one row", rows)
+			}
+		})
+	}
 }
 
 func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {

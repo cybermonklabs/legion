@@ -85,7 +85,7 @@ func TestOutboxPathsApplyRetryExpiry(t *testing.T) {
 				if path == "intent pass" {
 					// A fresh first attempt is eligible for the pass only after its event is published.
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update events set published_at = now()
+						update event_delivery_state set published_at = now()
 						where id = any($1::bigint[])
 					`, []int64{eventOfPost(t, rig.database, "comment.created", expiredPost), eventOfPost(t, rig.database, "comment.created", freshPost)}); err != nil {
 						t.Fatalf("publish the events for the intent pass: %v", err)
@@ -451,6 +451,60 @@ func TestVacantRoleKeepsDeliberateMailThroughItsOriginalWindow(t *testing.T) {
 	}
 }
 
+// Deliberate mail to a project's controller role first tried 30 hours after its write keeps the key window
+// from its write, and mail to any other role ends RoleMaxTryAge after that first try: in the relay's
+// deadline (RetryDeadline) and in the pass's SQL bound (IntentPastBoundSQL) alike, 80 hours after the write.
+func TestOnlyAControllerRoleKeepsItsWindowAfterALateFirstTry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		role        string
+		keepsWindow bool
+	}{
+		{name: "a project's controller role", role: contracts.ControllerRoleToken("window"), keepsWindow: true},
+		{name: "another role", role: "reviewer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const holder = "s-role-holder"
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{row.role: holder}))
+			message := createdID(t, "the message addressed to the role", dispatchAs(t, rig.handler, http.MethodPost,
+				"/api/v1/issues/"+relayIssue+"/messages", map[string]any{
+					"body": "Read this after a late first try.", "target": "role:" + row.role, "delivery": "steer",
+				}))
+			intent := requireCommittedIntents(t, rig.database, message, 1)[0]
+			execOne(t, rig, "write the message 80 hours back and first try it 30 hours after its write", `
+				update delivery_intents set created_at = now() - interval '80 hours', first_tried_at = now() - interval '50 hours'
+				where id = $1
+			`, intent.ID)
+			execOne(t, rig, "move the attempt's creation along with the write", `
+				update message_deliveries set created_at = now() - interval '80 hours' where message_id = $1 and attempt = 1
+			`, message)
+			aged := intentByID(t, rig.database, intent.ID)
+			if aged.ControllerDelivery != contracts.ControllerDeliveryDeliberate || aged.FirstTriedAt == nil {
+				t.Fatalf("UNKNOWN: the message to %s reads the class %q and the first try %v, want %q and a first try",
+					row.role, aged.ControllerDelivery, aged.FirstTriedAt, contracts.ControllerDeliveryDeliberate)
+			}
+			want := aged.FirstTriedAt.Add(model.RoleMaxTryAge)
+			if row.keepsWindow {
+				want = aged.WindowBound(aged.CreatedAt)
+			}
+			if got := aged.RetryDeadline(aged.CreatedAt, time.Now()); !got.Equal(want) {
+				t.Errorf("the relay's deadline for the message to %s is %v, want %v", row.role, got, want)
+			}
+			var pastBound bool
+			if err := rig.database.Pool.QueryRow(t.Context(),
+				`select `+model.IntentPastBoundSQL("d")+` from delivery_intents d where id = $1`, intent.ID).Scan(&pastBound); err != nil {
+				t.Fatalf("read the pass's bound of the message to %s: %v", row.role, err)
+			}
+			if pastBound != row.keepsWindow {
+				t.Errorf("80 hours after its write and 50 after its first try, the pass reads the message to %s past its bound: %t, want %t",
+					row.role, pastBound, row.keepsWindow)
+			}
+		})
+	}
+}
+
 func TestDeliberateRoleRetryKeepsTheOriginalKeyAndAttemptHistory(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -648,7 +702,7 @@ func TestExpiredPreviouslyTriedMessageRetainsUncertainOutcome(t *testing.T) {
 		t.Fatalf("the prior try left intent %+v, want pending with its first-try time", held)
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		update events set published_at = now() where id = any($1::bigint[])
+		update event_delivery_state set published_at = now() where id = any($1::bigint[])
 	`, []int64{eventOfPost(t, rig.database, "message.created", expiredPost), eventOfPost(t, rig.database, "message.created", freshPost)}); err != nil {
 		t.Fatalf("publish the messages' events: %v", err)
 	}
@@ -735,7 +789,7 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 					t.Fatalf("age message %s's intent: %v", post, err)
 				}
 				if published {
-					if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
+					if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where id = $1`,
 						eventOfPost(t, rig.database, "message.created", post)); err != nil {
 						t.Fatalf("publish message %s's event: %v", post, err)
 					}

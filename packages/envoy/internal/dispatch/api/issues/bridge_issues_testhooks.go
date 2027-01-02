@@ -25,6 +25,12 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+func EncodeIssuesForTest(ctx apicontext.Context, origins *core.StreamOrigins, issues []displaymodel.IssueSummary) ([]byte, error) {
+	stream := &IssueStream{origins: origins}
+	err := stream.encode(ctx, nil, issues, true)
+	return stream.encoder.out, err
+}
+
 type DecisionReadingForTest = decisionReading
 
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
@@ -43,11 +49,13 @@ func IssueBlockActorsForTest(v *IssueBlock) issuekit.ActorDecodeCache { return v
 
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
-var IssueBlocksStatementForTest = issueBlocksStatement
+var IssueBlocksStatementForTest = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
 
 var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
+
+var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
 
 type IssueCollaboratorsForTest = issueCollaborators
 
@@ -300,8 +308,6 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 
 var ReadIssueKeysForTest = readIssueKeys
 
-const RecoveryPointReadForTest = RecoveryPointRead
-
 var ServerConfiguredNewIssueForTest = (*Server).configuredNewIssue
 
 func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +315,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 }
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+
+var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
 
 var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 
@@ -417,6 +425,10 @@ type V2IssueListTextKeyForTest = v2IssueListTextKey
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
+
+const V2OrderClosedForTest = v2OrderClosed
+
+const V2OrderClosedReversedForTest = v2OrderClosedReversed
 
 var V2OrderNameForTest = v2Order.name
 

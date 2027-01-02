@@ -20,6 +20,7 @@ type heldRelayAnswer struct {
 	waitsUntil time.Time
 	settling   *relayFrame
 	frame      *relayFrame
+	lastTried  bool
 }
 
 func (f *relayFrame) expiryKey() session.ExpiryKey {
@@ -84,7 +85,7 @@ func (m *sessionRelays) acknowledgeAnswered(frame *relayFrame) {
 			slog.String("session_id", frame.run.sessionID), slog.Uint64("stream_seq", frame.streamSeq))
 		return
 	}
-	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+	m.ackFrame(frame)
 }
 
 func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *relayFrame) time.Time {
@@ -98,7 +99,7 @@ func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *r
 		m.logger.Warn("could not return an architect notice withheld by the relay socket",
 			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
 		m.framesMu.Lock()
-		m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyNak, true, withheldProjectNotHeld)
+		m.replyCountedLocked(frame.whole, frame.relay, frame.identity, bus.RelayReplyNak, true, true, true, withheldProjectNotHeld)
 		m.framesMu.Unlock()
 		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
@@ -107,7 +108,7 @@ func (m *sessionRelays) settleArchitectWithheld(parent context.Context, frame *r
 	settled := m.settleWithheld(request.SessionID, request.StreamID,
 		bus.SessionMessage{StreamSeq: frame.streamSeq, ConsumerSeq: frame.delivery.Number, StoredAt: frame.storedAt})
 	m.framesMu.Lock()
-	m.replyCountedLocked(frame.receiptOf(false), bus.RelayReplyDone, true, withheldProjectNotHeld)
+	m.replyCountedLocked(frame.whole, frame.relay, frame.identity, bus.RelayReplyDone, true, true, true, withheldProjectNotHeld)
 	m.framesMu.Unlock()
 	if settled {
 		m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
@@ -130,6 +131,9 @@ func (m *sessionRelays) holdsAnswer(frame *relayFrame) bool {
 	if frame.recordedFirst && frame.write.err != nil {
 		if held := m.reserveAnswerLocked(frame); held != nil {
 			held.settling, held.frame = nil, frame
+			if m.lastTries != nil && m.lastTries.Err() == nil && !held.lastTried {
+				m.tryLastLocked(held)
+			}
 			if frame.withheld != nil {
 				m.withheldLocked(frame.relay, frame.streamID, frame.streamSeq)
 			}
@@ -148,9 +152,9 @@ func (m *sessionRelays) keepAnswer(frame *relayFrame) {
 	}
 }
 
-func (m *sessionRelays) answersRepeat(run *relayRun, streamID string, msg bus.SessionMessage) bool {
-	repeat := &relayFrame{run: run, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
-		streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
+func (m *sessionRelays) answersRepeat(run *relayRun, held relayHeldMessage, msg bus.SessionMessage) bool {
+	repeat := &relayFrame{run: run, relay: held.record, identity: held.identity, acker: msg.SessionAcker, subject: msg.Subject, delivered: msg.Delivered,
+		streamID: held.key.streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt}
 	if !m.answerHeld(repeat) {
 		return false
 	}
@@ -200,18 +204,27 @@ func (m *sessionRelays) answerAgainLocked(frame *relayFrame) {
 	m.lines.Go(func() { m.acknowledgeAnswered(frame) })
 }
 
-func (m *sessionRelays) retryHeldAnswers() {
+func (m *sessionRelays) retryHeldAnswers(stop context.Context) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	m.lastTries = stop
+	if stop.Err() != nil {
+		return
+	}
 	for _, answers := range m.heldAnswers {
 		for _, held := range answers {
-			if held.frame != nil {
-				again := *held.frame
-				held.frame = nil
-				m.answerAgainLocked(&again)
+			if held.frame != nil && held.frame.write.over() {
+				m.tryLastLocked(held)
 			}
 		}
 	}
+}
+
+func (m *sessionRelays) tryLastLocked(held *heldRelayAnswer) {
+	held.lastTried = true
+	again := *held.frame
+	held.frame = nil
+	m.answerAgainLocked(&again)
 }
 
 func (m *sessionRelays) judgeAfterAnswer(sessionID string) {
@@ -252,52 +265,53 @@ func (m *sessionRelays) judgeAnswered(sessionID string) {
 	}
 }
 
-// markedElsewhere reports whether another listener can have shown the message of receipt and marked it on the session's
+// markedElsewhere reports whether another listener can have shown the message of sent and marked it on the session's
 // record, a mark that the copy of the record here can still be without. So it is with a message that can have been
 // handed out before, and with one that the consumer can have handed out again since its frame went out.
-func (m *sessionRelays) markedElsewhere(receipt relayReceipt) bool {
-	return receipt.mail.StreamID != "" &&
-		(receipt.handedOut || receipt.sending > 1 || m.clk().Now().Sub(receipt.sentAt) >= bus.SessionConsumerAckWait)
+func (m *sessionRelays) markedElsewhere(sent relaySending) bool {
+	return sent.mail.StreamID != "" &&
+		(sent.handedOut || sent.number > 1 || m.clk().Now().Sub(sent.at) >= bus.SessionConsumerAckWait)
 }
 
 // keepWithheldLocked keeps the token of a sending that a socket withheld for as long as a socket takes a host's word
 // under it. Another socket of the session can have passed the same sending on, and the host's word outranks the
 // withheld answer.
-func (m *sessionRelays) keepWithheldLocked(token string, receipt relayReceipt) {
-	record := receipt.relay
-	if record == nil || record.ended || receipt.mail.StreamID == "" {
+func (m *sessionRelays) keepWithheldLocked(token *relayToken, sessionID string, record *relayRecord, identity *relayIdentity, sent relaySending) {
+	if record == nil || record.ended || sent.mail.StreamID == "" {
 		return
 	}
 	now := m.clk().Now()
 	for len(record.withheld) > 0 && (now.Sub(record.withheld[0].at) > relaySocketReplyWindow || len(record.withheld) >= relaySocketMaxReplies) {
-		delete(m.forgotten, record.withheld[0].subject)
+		delete(m.withheldTokens, record.withheld[0].subject)
 		record.withheld = record.withheld[1:]
 	}
-	if m.forgotten == nil {
-		m.forgotten = map[string]relayReceipt{}
+	if m.withheldTokens == nil {
+		m.withheldTokens = map[string]*relayToken{}
 	}
-	receipt.withheld = true
-	m.forgotten[token] = receipt
-	record.withheld = append(record.withheld, forwardedReply{subject: token, at: now})
+	sent.withheld = true
+	token.sessionID, token.relay, token.identity, token.sending = sessionID, record, identity, sent
+	m.withheldTokens[token.name] = token
+	record.withheld = append(record.withheld, forwardedReply{subject: token.name, at: now})
 }
 
 // hostAfterWithheldLocked takes the host's word under a token whose message a socket's withheld answer has settled. The
 // consumer waits for that message no more, so from the host's first word to its done the session's record alone says
 // that the message is owed.
-func (m *sessionRelays) hostAfterWithheldLocked(token string, receipt relayReceipt, reply string) {
-	record, key := receipt.relay, receipt.mail.Key()
+func (m *sessionRelays) hostAfterWithheldLocked(token *relayToken, reply string) {
+	record, sent := token.relay, token.sending
+	key := sent.mail.Key()
 	switch {
 	case reply == bus.RelayReplyDone:
-		delete(m.forgotten, token)
+		delete(m.withheldTokens, token.name)
+		token.sending.withheld, token.sending.heard = false, true
 		m.expiryAnsweredLocked(record, key, nil)
-		m.writeAnswerLocked(receipt.sessionID, key, nil)
-	case !receipt.heard:
-		receipt.heard = true
-		m.forgotten[token] = receipt
+		m.writeAnswerLocked(token.sessionID, key, nil)
+	case !sent.heard:
+		token.sending.heard = true
 		delete(record.expiry.unshown, key.Sequence)
-		m.dropHeldAnswerLocked(receipt.sessionID, key)
-		shown := receipt.mail
-		shown.Shown = &receipt.delivery
-		m.queueAnswerLocked(receipt.sessionID, owedAnswer{key: key, shown: &shown})
+		m.dropHeldAnswerLocked(token.sessionID, key)
+		shown := sent.mail
+		shown.Shown = &sent.delivery
+		m.queueAnswerLocked(token.sessionID, owedAnswer{key: key, shown: &shown})
 	}
 }

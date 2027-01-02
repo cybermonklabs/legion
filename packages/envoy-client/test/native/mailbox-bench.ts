@@ -24,7 +24,6 @@ import {
   type ReadCall,
   type ReceiptCall,
   readSent,
-  readWanted,
   reread,
   type Spot,
   saveGap,
@@ -32,6 +31,7 @@ import {
   standingPlace,
   takePage,
 } from "../../src/native/mailbox";
+import { NO_OTHERS, readOfAll } from "../../src/native/other-mailboxes";
 import { hexId } from "./hex-id";
 
 export const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
@@ -98,10 +98,12 @@ export const gate = {
   hasWaiting: false,
 };
 export const free = { now: 0, isFree: true };
-type Wanted = Parameters<typeof readWanted>[1];
+type Wanted = Parameters<typeof readOfAll>[1];
+const readOf = (mailbox: Mailbox, wish: Wanted): ReadCall | undefined =>
+  readOfAll({ mailbox, others: NO_OTHERS }, wish);
 
 export function wanted(state: Mailbox, options: Wanted) {
-  const call = readWanted(state, options);
+  const call = readOf(state, options);
   if (call === undefined) return undefined;
   const { moment, ...seen } = call;
   return seen;
@@ -113,13 +115,13 @@ export interface Asked {
 }
 
 export function ask(state: Mailbox, options: Wanted = free): Asked {
-  const call = readWanted(state, options);
+  const call = readOf(state, options);
   if (call === undefined) throw new Error("no read is due");
   return { state: readSent(state, call, options.now), call };
 }
 
 export function askNow(state: Mailbox): Asked {
-  const call = readWanted(state, { now: Infinity, isFree: true, gaps: true });
+  const call = readOf(state, { now: Infinity, isFree: true, gaps: true });
   if (call === undefined) throw new Error("no read is due");
   return { state: readSent(state, call, 0), call };
 }
@@ -196,7 +198,7 @@ export const numberOf = (state: Mailbox, id: string): bigint | undefined =>
   state.identities.get(id)?.numbers.get(state.store ?? "");
 
 export function mailOf(state: Mailbox) {
-  const { reads, readsFrom, tries, pages, storeFrom, ...rest } = state;
+  const { reads, readsFrom, doubted, tries, pages, storeFrom, ...rest } = state;
   return rest;
 }
 
@@ -204,7 +206,9 @@ export const withMore = (state: Mailbox): Mailbox => ({ ...state, hasMore: true 
 export const withWait = (state: Mailbox, until: number): Mailbox => ({
   ...state,
   hasMore: true,
-  waits: [{ store: state.store ?? "m1", until, read: state.reads, page: state.pages }],
+  waits: [
+    { store: state.store ?? "m1", until, read: state.reads, page: state.pages, saysMore: true },
+  ],
 });
 
 interface Receipt extends ReceiptCall {
@@ -225,11 +229,11 @@ export class MailboxRun {
   }
 
   isReadDue(options: Partial<Wanted> = {}): boolean {
-    return readWanted(this.#state, { now: this.now, isFree: true, ...options }) !== undefined;
+    return readOf(this.#state, { now: this.now, isFree: true, ...options }) !== undefined;
   }
 
   asks(options: Partial<Wanted> = {}): ReadCall {
-    const call = readWanted(this.#state, { now: this.now, isFree: true, ...options });
+    const call = readOf(this.#state, { now: this.now, isFree: true, ...options });
     if (call === undefined) throw new Error("no read is due");
     this.#state = readSent(this.#state, call, this.now);
     return call;
@@ -303,8 +307,8 @@ export class MailboxRun {
     const { store, savedGaps: gaps } = this.#state;
     if (place(this.#state) === undefined && gaps.length === 0) return undefined;
     const spot = standingPlace(this.#state);
-    if (store === undefined || !isSafe(this.#state, [...this.#host.values()], new Map(), spot))
-      return undefined;
+    const row = [...this.#host].map(([id, one]) => ({ id, ...one }));
+    if (store === undefined || !isSafe(this.#state, row, new Map(), spot)) return undefined;
     this.#state = sendPlace(this.#state, spot);
     const receipt: Receipt = {
       mailbox_id: store,

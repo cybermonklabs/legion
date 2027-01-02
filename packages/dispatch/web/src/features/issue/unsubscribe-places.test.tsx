@@ -230,7 +230,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",
@@ -335,24 +335,6 @@ const LISTS: ListPlace[] = [
     saved: "this document",
   },
 ];
-
-test.each(LISTS)(
-  "$name draws an agent that its reader may not see by its id, with no title and no time",
-  async ({ open }) => {
-    listed = [{ ...PLANNER, last_seen: 0, live: false, title: "" }];
-    const place = await open();
-    try {
-      const row = place.container.querySelector<HTMLElement>(
-        `[data-details-property="subscriber:${AGENT}"]`
-      );
-      expect(row?.querySelector("time")).toBeNull();
-      expect(row?.querySelector(`[href*="${AGENT}"]`)).not.toBeNull();
-      expect(within(row as HTMLElement).getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
-    } finally {
-      place.close();
-    }
-  }
-);
 
 const LINES = [
   {

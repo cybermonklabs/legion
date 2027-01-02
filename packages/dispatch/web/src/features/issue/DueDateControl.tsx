@@ -1,10 +1,10 @@
-import { CONTROL_GAP, Field, IconButton, Input, PaletteScope } from "@legion/design/ui";
+import { CONTROL_GAP, Field, IconButton, Input } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { refusedFor } from "../../components/held-press";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { type PageWords, usePageWords } from "../../components/tooltips";
+import { PagePalette, type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageInkText, pageQuietText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
@@ -55,7 +55,7 @@ export function dueDateTextControlName(
 export type DueDateControlFailure = {
   readonly message: string;
   readonly retry: (() => void) | undefined;
-  readonly stopped: boolean;
+  readonly stopped: Error | undefined;
   readonly words: DueDateRefusalWords | undefined;
 };
 
@@ -78,15 +78,15 @@ export function DueDateControl({
   const [opened, setOpened] = useState(false);
   const write = useIssueDueDate(issueKey, hostDueDate);
   const dueDate = write.shown ?? null;
-  const stopped = write.stopped !== undefined;
+  const { stopped } = write;
   const words: DueDateRefusalWords | undefined =
-    write.failed && !stopped && write.code === "DUE_DATE_INPUT" ? "input" : undefined;
+    write.failed && stopped === undefined && write.code === "DUE_DATE_INPUT" ? "input" : undefined;
   const message =
     words === undefined
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed && !stopped ? message : null);
+  useDetailsRefusal(write.failed ? message : null, stopped);
   const box = useRef<HTMLInputElement>(null);
   const commit = () => {
     if (draft === null) return;
@@ -163,7 +163,7 @@ export function DueDateControl({
             {text}
           </ValueTextControl>
         ) : (
-          <PaletteScope name={page === null ? null : "page"}>
+          <PagePalette>
             <div className={layout.box}>
               <Field label={dueDateControlName(issueKey)} labelHidden>
                 <Input
@@ -228,7 +228,7 @@ export function DueDateControl({
                 )}
               />
             )}
-          </PaletteScope>
+          </PagePalette>
         )}
       </span>
       {sayFailure === undefined && write.failed ? (

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste cannot carry
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -29,7 +30,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
-import { ConversationPin, useThreadActions } from "./ThreadActions";
+import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";
 const READ = commentBody as unknown as CommentRead;
@@ -757,7 +758,7 @@ test.each([
   { answer: "the thread is gone", status: 404 },
   { answer: "the thread is not theirs any more", status: 403 },
 ])(
-  "a read that answers that $answer leaves the words of the thread's row and a Retry, takes its actions and its reply box away, and keeps the reply being written",
+  "a read that answers that $answer leaves the words of the thread's row and no Retry, takes its actions and its reply box away, and keeps the reply being written",
   async ({ status }) => {
     const user = userEvent.setup();
     const client = seeded(ROOT, { closed_at: null });
@@ -768,17 +769,16 @@ test.each([
     expect(await screen.findByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText(ROOT.body)).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
-    for (const name of ["Resolve", "Pin", RETRY_READ]) {
+    for (const name of ["Resolve", "Pin", RETRY_READ, "Retry"]) {
       expect(screen.queryByRole("button", { name }), name).toBeNull();
     }
     const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
     if (turn === null) throw new Error("the thread has no turn");
     expect(within(turn).getByText(PANE_THREAD.subject, { ignore: ".sr-only" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
 
     read.mockRejectedValue(new ApiError(503, { error: "down" }));
     await readAgain(client);
-    await act(afterFrameAndTasks);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText(ROOT.body)).toBeNull();
@@ -790,18 +790,26 @@ test.each([
 );
 
 const NOT_LOADED = [
-  { status: 403, why: "is not theirs any more" },
-  { status: 503, why: "was never read" },
+  { refused: true, why: "was refused before the server failed" },
+  { refused: false, why: "was never read" },
 ];
 
-async function drawNotLoaded(status: number) {
+async function drawNotLoaded(refused: boolean) {
   const client = seeded(ROOT, { closed_at: null });
-  if (status === 503) client.removeQueries({ queryKey: commentQuery(ROOT.id).queryKey });
-  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(status, { error: "no" }));
+  if (!refused) client.removeQueries({ queryKey: commentQuery(ROOT.id).queryKey });
+  const down = new ApiError(503, { error: "down" });
+  const read = spyOn(api, "getComment").mockRejectedValue(
+    refused ? new ApiError(403, { error: "no" }) : down
+  );
   drawPane(client);
-  if (status === 403) await readAgain(client);
-  await screen.findByText("Could not load this thread.");
-  const retry = screen.getByRole("button", { name: "Retry" });
+  if (refused) {
+    await readAgain(client);
+    await screen.findByText("Could not load this thread.");
+    read.mockRejectedValue(down);
+    await readAgain(client);
+  }
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByText("Could not load this thread.")).toBeVisible();
   act(() => retry.focus());
   read.mockClear();
   read.mockResolvedValue(READ);
@@ -810,10 +818,10 @@ async function drawNotLoaded(status: number) {
 
 test.each(NOT_LOADED)(
   "when a read brings a thread that $why, a focus on its Retry that nobody pressed goes to the turn",
-  async ({ status }) => {
+  async ({ refused }) => {
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
-      const { client, retry } = await drawNotLoaded(status);
+      const { client, retry } = await drawNotLoaded(refused);
       const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
       await readAgain(client);
       expect(await screen.findByRole("textbox", { name: "Reply" })).toBeVisible();
@@ -833,11 +841,11 @@ test.each(
   ])
 )(
   "Enter $connection on the Retry of a thread that $why puts the focus on the first control after it once the thread is there",
-  async ({ online, status }) => {
+  async ({ online, refused }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
-      const { read, retry } = await drawNotLoaded(status);
+      const { read, retry } = await drawNotLoaded(refused);
       act(() => onlineManager.setOnline(online));
       await user.keyboard("{Enter}");
       if (!online) {
@@ -1026,4 +1034,106 @@ test("a suggestion whose text the pane cannot place in its document shows its re
   expect(root.querySelector("del")?.textContent).toBe("Mirror 1");
   expect(root.querySelector("ins")?.textContent).toBe("Mirror 2");
   expect(diff.getByRole("button", { name: "Reject suggestion" })).toBeTruthy();
+});
+
+function drawNewThread(onClose: () => void): void {
+  spyOn(api, "getIssueCollaborators").mockResolvedValue({
+    agents: [],
+    issue_key: ISSUE,
+    legion_registry: "ok",
+    people: [],
+  });
+  render(
+    <QueryClientProvider client={seeded(ROOT, { closed_at: null })}>
+      <MemoryRouter>
+        <NewThreadPane issueKey={ISSUE} onClose={onClose} onSent={() => undefined} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+test("New thread opens on Comment, Message draws the agent chooser and the message box, and Close shuts it", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  expect(screen.getByRole("button", { name: "Comment" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByRole("listbox", { name: "Agent" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(screen.getByRole("listbox", { name: "Agent" })).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("Close on New thread with an empty comment shuts it at once", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+});
+
+test("Close on New thread with a started comment asks first, as Escape in the comment box does: Keep leaves the words, Discard shuts it", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  const box = screen.getByRole("textbox", { name: /comment/i });
+  await user.type(box, "The mirror's clock needs a better name.");
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(await screen.findByText("Discard draft?")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Keep" }));
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+  expect(screen.getByRole("textbox", { name: /comment/i })).toHaveValue(
+    "The mirror's clock needs a better name."
+  );
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await user.click(await screen.findByRole("button", { name: "Discard" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+const commentField = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: /comment/i });
+
+test("a file pasted into Comment keeps its reference when the reader switches to Message while it uploads and comes back", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+  drawNewThread(() => undefined);
+  const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+  fireEvent.paste(commentField(), { clipboardData: { files: [file] } });
+  await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  await act(async () => {
+    answer.resolve({ artifact: { slug: "notes-md" }, version: {} } as never);
+    await answer.promise;
+  });
+  await user.click(screen.getByRole("button", { name: "Comment" }));
+  await waitFor(() => expect(commentField().value).toContain("/artifact/notes-md"));
+});
+
+test("words typed into the agent filter of Message stay when the reader switches to Comment and back", async () => {
+  const user = userEvent.setup();
+  drawNewThread(() => undefined);
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  await user.type(screen.getByPlaceholderText("Filter agents"), "release");
+  await user.click(screen.getByRole("button", { name: "Comment" }));
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(screen.getByPlaceholderText("Filter agents")).toHaveValue("release");
+});
+
+test("with Message chosen, the comment box kept behind it is hidden, Escape raises no question of its own, and Close shuts New thread", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  await user.type(commentField(), "The mirror's clock needs a better name.");
+  const kept = commentField();
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(kept.closest("[hidden]")).not.toBeNull();
+  await user.click(screen.getByRole("textbox", { name: "Message" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

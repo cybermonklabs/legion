@@ -1,12 +1,11 @@
+import type { SearchOperator } from "@legion/contracts";
 import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
+import { Badge } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { SearchOperator } from "../../api/types";
-import { badgeLow } from "../../theme/classes";
 import { surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
 
 const operatorForms: readonly { form: string; name: SearchOperator; what: string }[] = [
@@ -35,14 +34,7 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
               {form}
             </code>
             <span>{what}</span>
-            {used ? (
-              <span
-                className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                data-testid={`search-operator-in-use-${name}`}
-              >
-                in use
-              </span>
-            ) : null}
+            {used ? <Badge>in use</Badge> : null}
           </li>
         );
       })}

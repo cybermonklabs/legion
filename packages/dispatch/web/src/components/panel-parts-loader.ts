@@ -9,6 +9,7 @@ import type {
 import type { ComponentType } from "react";
 
 import type { DisplayChoicesProps } from "./DisplayChoices";
+import type { FieldMenuProps } from "./FieldMenu";
 import type { MoreMenuBodyProps, MoreMenuItemProps } from "./MoreMenuBody";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import type { PanelItemProps } from "./PanelTrigger";
@@ -18,6 +19,7 @@ export interface PanelParts {
   readonly Dialog: typeof Dialog;
   readonly DialogPopup: typeof DialogPopup;
   readonly DisplayChoices: ComponentType<DisplayChoicesProps>;
+  readonly FieldMenu: ComponentType<FieldMenuProps>;
   readonly MoreMenuBody: ComponentType<MoreMenuBodyProps>;
   readonly MoreMenuItem: ComponentType<MoreMenuItemProps>;
   readonly MorePanelItem: ComponentType<PanelItemProps>;

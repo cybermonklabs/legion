@@ -13,17 +13,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const internalBody = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
 
 type transportWrite struct {
 	size int
@@ -602,23 +606,35 @@ func TestAnAbortSetsAReadDeadlineOfNowOnABodyNotReadToItsEnd(t *testing.T) {
 func TestProductionAnswerBounds(t *testing.T) {
 	t.Parallel()
 	bounds := (Bounds{}).defaults()
-	if bounds.Whole != 25*time.Second || bounds.Download != 20*time.Second || bounds.EventFrame != 10*time.Second {
-		t.Fatalf("production bounds = %+v, want whole 25s, download write 20s, event frame 10s", bounds)
+	if bounds.Whole != 25*time.Second || bounds.Download != 20*time.Second || bounds.EventFrame != 10*time.Second || bounds.Read != 20*time.Second {
+		t.Fatalf("production bounds = %+v, want whole 25s, download write 20s, event frame 10s, read 20s", bounds)
 	}
 }
 
 func TestInvalidAnswerKindReturnsFixedInternalError(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewServer(Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { Declare(w, Kind(255)) }), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
+	server := httptest.NewServer(Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000")
+		Declare(w, Kind(255))
+	}), Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
 	defer server.Close()
-	response, err := server.Client().Get(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
-		t.Fatalf("invalid kind = %d %q %v", response.StatusCode, body, err)
+	for method, policy := range map[string]string{http.MethodGet: "no-store", http.MethodPost: "private, no-cache"} {
+		request, err := http.NewRequestWithContext(t.Context(), method, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+			t.Errorf("%s of an invalid kind = %d %q %v", method, response.StatusCode, body, err)
+		}
+		if got := response.Header.Get("Cache-Control"); got != policy {
+			t.Errorf("the fixed 500 of a %s carries Cache-Control %q, want %q", method, got, policy)
+		}
 	}
 }
 
@@ -707,6 +723,58 @@ func awaitClosed(t *testing.T, served *transportConn, within time.Duration, what
 	case <-served.closed:
 	case <-timer.C:
 		t.Fatalf("%s: the connection is still open after %s", what, within)
+	}
+}
+
+func TestTheFixedRefusalsTakeTheFormOfTheirPath(t *testing.T) {
+	t.Parallel()
+	const (
+		internal        = `"code":"INTERNAL","error":"internal server error"}` + "\n"
+		timeout         = `"code":"REQUEST_TIMEOUT","error":"the read ran past its 20s bound; send it again"}` + "\n"
+		internalProblem = `{"type":"` + dispatchwire.ProblemTypeBase + `#internal","title":"Internal Server Error","status":500,"detail":"internal server error",` + internal
+		timeoutProblem  = `{"type":"` + dispatchwire.ProblemTypeBase + `#request_timeout","title":"Service Unavailable","status":503,"detail":"the read ran past its 20s bound; send it again",` + timeout
+	)
+	for path, problem := range map[string]bool{
+		"/api/v2/answer":       true,
+		"/api/v2":              true,
+		"/api/internal/answer": true,
+		"/api/v2/_test/answer": true,
+		"/api/v1/answer":       false,
+		"/api/v20/answer":      false,
+		"/healthz":             false,
+	} {
+		contentType, wantInternal, wantTimeout := "application/json", "{"+internal, "{"+timeout
+		if problem {
+			contentType, wantInternal, wantTimeout = "application/problem+json", internalProblem, timeoutProblem
+		}
+		fake := clocktest.New(time.Now())
+		for code, row := range map[string]struct {
+			want  string
+			fault func(*http.Request)
+		}{
+			"INTERNAL": {wantInternal, func(*http.Request) { panic("the handler broke") }},
+			"REQUEST_TIMEOUT": {wantTimeout, func(r *http.Request) {
+				fake.Advance(readBound)
+				<-r.Context().Done()
+			}},
+		} {
+			want := row.want
+			recorder, logged := httptest.NewRecorder(), &logtest.Buffer{}
+			handler := accesslog.HandlerOn(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				accesslog.NoteRefusal(w, "EARLIER_REFUSAL")
+				row.fault(r)
+			}), fake, slog.New(slog.NewTextHandler(logged, nil)), nil)
+			Wrap(handler, Options{Clock: fake, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			if got := recorder.Header().Get("Content-Type"); got != contentType || recorder.Body.String() != want {
+				t.Errorf("GET %s answered %q as %q, want %q as %q", path, recorder.Body, got, want, contentType)
+			}
+			if line := logged.String(); !strings.Contains(line, " code="+code) || strings.Contains(line, "EARLIER_REFUSAL") {
+				t.Errorf("GET %s logged %q, want code=%s alone", path, line, code)
+			}
+			if got := recorder.Header().Get("Content-Length"); got != strconv.Itoa(len(want)) {
+				t.Errorf("GET %s answered Content-Length %q, want %d", path, got, len(want))
+			}
+		}
 	}
 }
 

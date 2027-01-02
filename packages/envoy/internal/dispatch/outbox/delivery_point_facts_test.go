@@ -54,7 +54,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	publisher.mu.Lock()
 	publisher.failSummary = ""
 	publisher.mu.Unlock()
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
 		t.Fatalf("end event %d's back-off: %v", earlier.ID, err)
 	}
 	outbox.scan(ctx, unfenced{})
@@ -66,7 +66,7 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(ctx, `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
 		where id = $1
 	`, earlier.ID); err != nil {
 		t.Fatalf("put event %d back as it was before its send: %v", earlier.ID, err)
@@ -123,7 +123,7 @@ func requirePublished(t *testing.T, database *store.Store, event model.Event, wa
 	t.Helper()
 	var published bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", event.ID, err)
 	}
 	if published != want {

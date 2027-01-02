@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -172,6 +173,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 					t.Fatalf("Push.key = %v, want the file's key to win over the bare one", boot.Push.key)
 				}
 			},
+		},
+		"DISPATCH_MERGE_BOT_BUILD_TESTER_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{"DISPATCH_MERGE_BOT_NEW_STAGING_TESTER": "build"}, o))
+			},
+			outOfMode:  signInEnvironment,
+			alwaysRead: true,
 		},
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": {
 			inMode: func(o map[string]string) map[string]string {
@@ -478,18 +486,18 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 		type result struct {
 			code   int
 			stdout string
-			stderr string
 		}
 		done := make(chan result, 1)
+		natsLog := envoybustest.Logger(t)
 		go func() {
-			var stdout, stderr bytes.Buffer
-			code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, baseEnv(fifoPath), &stdout, &stderr)
-			done <- result{code: code, stdout: stdout.String(), stderr: stderr.String()}
+			var stdout bytes.Buffer
+			code := redeliverWebhooks(context.Background(), []string{"--since", "1h"}, baseEnv(fifoPath), &stdout, natsLog)
+			done <- result{code: code, stdout: stdout.String()}
 		}()
 		res := testwait.Receive(t, "redeliver-webhooks to read the FIFO once and finish the sweep", done)
 		written()
 		if res.code != 0 {
-			t.Fatalf("redeliver-webhooks over FIFO: exit %d, stdout %q, stderr %q; want 0", res.code, res.stdout, res.stderr)
+			t.Fatalf("redeliver-webhooks over FIFO: exit %d, output %q; want 0", res.code, res.stdout)
 		}
 		const redelivered = "webhook redelivered"
 		if !strings.Contains(res.stdout, "redeliver-webhooks: since=") || strings.Contains(res.stdout, redelivered) {

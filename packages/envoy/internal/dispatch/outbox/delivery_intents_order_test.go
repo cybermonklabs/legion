@@ -63,7 +63,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	waitFor(t, "the comment's event on the issue's topic family", func() bool {
-		return rig.published.tookOn(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), created)
+		return rig.published.tookOn(contracts.DispatchIssueSubject("TT", relayIssue, "comment.created"), created)
 	})
 	atRest("the holder resting after reading the comment against the earlier event's back-off")
 	key := model.CommentMentionIdempotencyKey(comment, "session:s-order", "steer", 1)
@@ -75,7 +75,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	}
 
 	holding.Store(false)
-	if _, err := rig.database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = any($1) and published_at is null`,
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = any($1) and published_at is null`,
 		[]int64{earlier.ID, created}); err != nil {
 		t.Fatalf("make the earlier event and the comment due: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestPostIntentCopyRefusesAnInvalidStoredClaimant(t *testing.T) {
 	}
 	var reason *string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select refused_destinations ->> $2 from events where id = $1
+		select refused_destinations ->> $2 from event_delivery where id = $1
 	`, eventID, dottedSubject).Scan(&reason); err != nil {
 		t.Fatal(err)
 	}

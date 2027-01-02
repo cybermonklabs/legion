@@ -43,7 +43,7 @@ func newCheckedAdmissionRig(t *testing.T) checkedAdmissionRig {
 
 // check sends the daemon's checked admission through a handler of one connection, and answers
 // the channel of its answer and its backend's pid.
-func (rig checkedAdmissionRig) Check(t *testing.T) (<-chan *httptest.ResponseRecorder, uint32) {
+func (rig checkedAdmissionRig) Check(t *testing.T) (<-chan *httptest.ResponseRecorder, storetest.CurrentPID) {
 	t.Helper()
 	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
 	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.key}}),
@@ -85,7 +85,7 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 	checked, pid := rig.Check(t)
 	testwait.UntilBeforeAnswer(t, "the checked admission to wait for a lock the reopen holds", "the checked admission", checked, func() (int, bool) {
 		var waits int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks where pid = $1 and not granted`, int(pid)).Scan(&waits); err != nil {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks where pid = $1 and not granted`, int(pid())).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
 		return waits, waits > 0
@@ -102,8 +102,8 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 	}
 }
 
-// A checked admission write that Postgres ends as a deadlock (40P01) runs again, at most
-// admissionDeadlockAttempts times. The test's transaction holds the blocker's owner lock; the
+// A checked admission write that Postgres ends as a deadlock (40P01) runs again as any write
+// does (writeAttempts). The test's transaction holds the blocker's owner lock; the
 // checked write queues behind it while it holds the tree of its issue; the test's transaction then
 // asks for that tree. Postgres breaks the cycle in the backend whose
 // deadlock_timeout ends first, the one that waited first: the checked write. Its next run waits
@@ -111,6 +111,7 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 // transaction instead proves nothing and runs again.
 // If this test fails because it is brittle, delete it.
 func TestACheckedAdmissionRunsAgainAfterADeadlock(t *testing.T) {
+	apitest.ExpectConflict(t)
 	rig := newCheckedAdmissionRig(t)
 	ctx := context.Background()
 	for round := 1; round <= 3; round++ {

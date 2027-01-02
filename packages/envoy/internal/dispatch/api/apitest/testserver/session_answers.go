@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type AnswersFixture struct {
@@ -32,7 +33,7 @@ type AnswersFixture struct {
 	Served    *api.ServerForTest
 	Listener  *apitest.BroadcastListener
 	Issue     string
-	title     string
+	Title     string
 	admission *envoybustest.Client
 }
 
@@ -48,17 +49,19 @@ func NewAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *Answers
 
 func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
 	t.Helper()
-	return newAnswersFixture(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, intercepts...)
+	return NewAnswersFixtureServing(t, TestServerOptions{Clock: c, OutboxPublisher: publisher}, intercepts...)
 }
 
 // NewAnswersFixtureStoringUpTo is NewAnswersFixtureThrough whose controller delivery admission
-// stores no automatic copy past maxPayload bytes (ControllerDeliveryAdmissionUpTo).
+// stores no first copy of Dispatch's on a session's subject past maxPayload bytes: such a copy leaves
+// native.OriginHeaderRoomBytes free under the server's max_payload for a later copy's headers, so the
+// admission's server (ControllerDeliveryAdmissionUpTo) takes maxPayload and that room.
 func NewAnswersFixtureStoringUpTo(t *testing.T, publisher outbox.Publisher, maxPayload int) *AnswersFixture {
 	t.Helper()
-	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload})
+	return NewAnswersFixtureServing(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload + native.OriginHeaderRoomBytes})
 }
 
-func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
+func NewAnswersFixtureServing(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
 	t.Helper()
 	listener, sends := apitest.NewBroadcastListener(t, `[
 		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
@@ -68,7 +71,7 @@ func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...fu
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Listener: sends, Issue: issue.Key, title: title}
+	return &AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Listener: sends, Issue: issue.Key, Title: title}
 }
 
 func (f *AnswersFixture) Request(t *testing.T, method, target string, body map[string]any, actor string) *httptest.ResponseRecorder {
@@ -185,7 +188,7 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
 		var unpublished int
 		if err := f.Database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
+			select count(*) from event_delivery
 			where published_at is null
 			  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered',
 			               'ask.resolved')
@@ -194,6 +197,17 @@ func (f *AnswersFixture) PublishOutbox(t *testing.T) {
 		}
 		return unpublished, unpublished == 0
 	})
+}
+
+func (f *AnswersFixture) Destinations(t *testing.T, eventType, id string) []string {
+	t.Helper()
+	var topics []string
+	if err := f.Database.Pool.QueryRow(context.Background(), `
+		select published_destinations from event_delivery where type = $1 and payload->>'id' = $2
+	`, eventType, id).Scan(&topics); err != nil {
+		t.Fatalf("read %s destinations for %s: %v", eventType, id, err)
+	}
+	return topics
 }
 
 func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
@@ -220,15 +234,16 @@ func (f *AnswersFixture) PublishOutboxItself(t *testing.T) {
 	f.PublishOutbox(t)
 }
 
-func (f *AnswersFixture) Destinations(t *testing.T, eventType, id string) []string {
+func (f *AnswersFixture) PublishedRecipient(t *testing.T, eventType, id, session string) {
 	t.Helper()
-	var topics []string
-	if err := f.Database.Pool.QueryRow(context.Background(), `
-		select published_destinations from events where type = $1 and payload->>'id' = $2
-	`, eventType, id).Scan(&topics); err != nil {
-		t.Fatalf("read %s destinations for %s: %v", eventType, id, err)
+	tag, err := f.Database.Pool.Exec(context.Background(), `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select e.id, $3, $4, $5, 1, true, false, e.created_at
+		from events e where e.type = $1 and e.payload->>'id' = $2
+	`, eventType, id, model.RecipientKindSession, session, model.RecipientReasonPublished)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the published row of %s on the %s of %s: %v %v", session, eventType, id, tag, err)
 	}
-	return topics
 }
 
 func (f *AnswersFixture) SentCommentDelivery(t *testing.T, commentID, session string) bool {
@@ -288,8 +303,8 @@ func (f *AnswersFixture) Empty(t *testing.T, session string) {
 
 func (f *AnswersFixture) IssuePlace(t *testing.T, item displaymodel.SessionAnswerWithTrees, segment string) {
 	t.Helper()
-	if item.Owner == nil || item.Owner.Issue == nil || item.Owner.Issue.Key != f.Issue || item.Owner.Issue.Title != f.title || item.Owner.Document != nil {
-		t.Fatalf("item owner = %+v, want issue %s %q", item.Owner, f.Issue, f.title)
+	if item.Owner == nil || item.Owner.Issue == nil || item.Owner.Issue.Key != f.Issue || item.Owner.Issue.Title != f.Title || item.Owner.Document != nil {
+		t.Fatalf("item owner = %+v, want issue %s %q", item.Owner, f.Issue, f.Title)
 	}
 	if want := "dispatch://" + f.Issue + "/" + segment + "/" + item.ID; item.Ref == nil || *item.Ref != want {
 		t.Fatalf("item ref = %v, want %s", item.Ref, want)

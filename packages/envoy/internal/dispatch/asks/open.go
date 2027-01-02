@@ -192,7 +192,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		return Ask{}, nil, fmt.Errorf("index the new ask %s: %w", ask.ID, err)
 	}
 	scope := refs.AskScopeOf(ask.Wire(), new.Spec)
-	u.open(ask, scope, marked)
+	u.open(ask, scope, project, marked)
 	payload := model.NewAskEventPayload(ask.Wire(), changes, scope)
 	if new.Under != nil {
 		payload.Under = new.Under.Address
@@ -224,7 +224,7 @@ func newAskRow(ask Ask, clearedBlockID string) ([]any, error) {
 	}
 	var anchor, approval any
 	if ask.Anchor != nil {
-		if anchor, err = json.Marshal(storedAnchor{Anchor: *ask.Anchor, ClearedBlockID: clearedBlockID}); err != nil {
+		if anchor, err = json.Marshal(storedAnchor{Anchor: *ask.Anchor, ClearedBlockID: clearedBlockID, TornParts: json.RawMessage(ask.Anchor.TornParts)}); err != nil {
 			return nil, fmt.Errorf("encode an ask's anchor: %w", err)
 		}
 	}

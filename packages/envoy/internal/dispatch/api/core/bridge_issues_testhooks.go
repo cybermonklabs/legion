@@ -4,7 +4,7 @@ package core
 
 import (
 	"context"
-
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -59,10 +59,6 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 
 const ControllerRoleNameForTest = ControllerRoleName
 
-var DeliveryComponentKeyForTest = deliveryComponentKey
-
-func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
-
 var ErrListenerSilenceForTest = errListenerSilence
 
 var EventPayloadJSONForTest = eventPayloadJSON
@@ -104,6 +100,8 @@ type IssueWriterFieldsForTest struct {
 
 const KeptRefusalTextForTest = keptRefusalText
 
+func KeyedRouteReplayForTest(v *KeyedRoute) KeyedReplay { return v.Replay }
+
 type LegionBoardIssueFieldsForTest struct {
 	Key   string
 	State legion.IssueState
@@ -135,12 +133,20 @@ func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIss
 	return &legionBoardIssue{key: f.Key, state: f.State}
 }
 
+func NewRecoverableWriteForTest(f RecoverableWriteFieldsForTest) *RecoverableWrite[StatusChangeRecovery] {
+	return &RecoverableWrite[StatusChangeRecovery]{Replay: f.Replay}
+}
+
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
 	return &RouteRoster{Reason: f.Reason}
 }
 
 func NewServiceSubjectListForTest(f ServiceSubjectListFieldsForTest) *serviceSubjectList {
 	return &serviceSubjectList{entries: f.Entries}
+}
+
+func NewStreamOriginsForTest(viewer model.Viewer, seen map[string]bool) *StreamOrigins {
+	return &StreamOrigins{viewer: viewer, seen: seen}
 }
 
 func PageOfForTest[T any](items []T, query PageQuery) Page[T] { return PageOf[T](items, query) }
@@ -165,6 +171,16 @@ func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sen
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
+
+type RecoverableWriteFieldsForTest struct {
+	Replay func(http.ResponseWriter, *http.Request, StatusChangeRecovery, []byte)
+}
+
+var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
+
+const RecoveryPointReadForTest = RecoveryPointRead
+
+func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 
 type RepoScanForTest = RepoScan
 
@@ -202,7 +218,7 @@ func RosterCacheStorageForTest(v *RosterCache) (storing, pending *rosterStorage)
 	return v.storing, v.pending
 }
 
-func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.waiting }
+func RosterCacheWaitingForTest(v *RosterCache) *atomic.Int32 { return &v.Hooks.waiting }
 
 func RosterFetchAheadForTest(v *rosterFetch) time.Time { return v.ahead }
 

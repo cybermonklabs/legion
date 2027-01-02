@@ -96,7 +96,7 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 	// epoch is written out, not computed with the StreamEpoch the code under test calls.
 	const created = 1798493808123456
 	info := func(copies int, cluster string) []byte {
-		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","config":{"num_replicas":%d},"cluster":%s}`, copies, cluster)
+		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","config":{"name":"ENVOY_CI_COPIES","num_replicas":%d},"cluster":%s}`, copies, cluster)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -112,7 +112,7 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		{name: "a member naming another peer as the leader", answer: info(3, `{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true, notLeader: true},
 		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), fails: true},
 		{name: "another error", answer: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), fails: true},
-		{name: "no creation time", answer: []byte(`{"cluster":{"leader":"n1"}}`), fails: true},
+		{name: "no creation time", answer: []byte(`{"config":{"name":"ENVOY_CI_COPIES"},"cluster":{"leader":"n1"}}`), fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

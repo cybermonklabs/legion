@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -28,7 +29,6 @@ type ciIntakeTuning struct {
 	retryLaterDelay, failureBackoff time.Duration
 	replayRetryPause                time.Duration
 	log                             *slog.Logger
-	offset                          atomic.Int64
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {
@@ -39,11 +39,11 @@ func newCIIntakeTuning() *ciIntakeTuning {
 	}
 }
 
-func (t *ciIntakeTuning) now() time.Time { return time.Now().Add(time.Duration(t.offset.Load())) }
+func (t *ciIntakeTuning) now() time.Time { return t.afterClockRead(time.Now()) }
 
 type ciIntakeMetrics struct {
 	applySeconds  *metrics.Histogram
-	lag           *metrics.Gauge
+	lag           *ciLag
 	oldestPending *metrics.Gauge
 	bound         *metrics.Gauge
 	gapMessages   *metrics.Counter
@@ -52,6 +52,16 @@ type ciIntakeMetrics struct {
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
 	repairAnswers *metrics.Counter
+}
+
+type ciLag struct {
+	messages atomic.Int64
+	counting atomic.Bool
+}
+
+func (l *ciLag) set(consumer bus.CIConsumerState) {
+	l.counting.Store(consumer.Counting)
+	l.messages.Store(int64(consumer.NumPending))
 }
 
 var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
@@ -66,11 +76,14 @@ func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[str
 			}
 			return samples
 		})
+	lag := &ciLag{}
+	registry.NewOptionalGaugeFunc("envoy_dispatch_ci_intake_lag_messages",
+		"CI-lane messages the dispatch-ci durable has not delivered yet (its num_pending); no value while the server still counts them",
+		func() (int64, bool) { return lag.messages.Load(), !lag.counting.Load() })
 	return &ciIntakeMetrics{
+		lag: lag,
 		applySeconds: registry.NewHistogram("envoy_dispatch_ci_intake_apply_seconds",
 			"Seconds one batch of CI-lane messages took to apply and commit, by the batch's size", ciApplyBuckets),
-		lag: registry.NewGauge("envoy_dispatch_ci_intake_lag_messages",
-			"CI-lane messages the dispatch-ci durable has not delivered yet (its num_pending)"),
 		oldestPending: registry.NewGauge("envoy_dispatch_ci_intake_oldest_pending_seconds",
 			"Age in seconds of the oldest uncommitted CI message; 0 while the intake is quiet"),
 		bound: registry.NewGauge("envoy_dispatch_ci_intake_bound",

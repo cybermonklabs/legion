@@ -32,7 +32,7 @@ type Client interface {
 	PostNoticeComment(ctx context.Context, key, rawBody, idempotencyKey string, refusal *dispatchbody.ArtifactRefusal) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	UploadArtifact(ctx context.Context, key, name, content, idempotencyKey string) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -69,6 +69,20 @@ type RoleHolder struct {
 	Session   string `json:"session"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
+}
+
+// StepEnd identifies an original step record and its stored time boundary.
+type StepEnd struct {
+	ID         string     `json:"id"`
+	Task       string     `json:"task"`
+	Step       int        `json:"step"`
+	Kind       string     `json:"kind"`
+	Role       string     `json:"role"`
+	Type       string     `json:"type"`
+	Agent      string     `json:"agent"`
+	Generation uint64     `json:"generation"`
+	StartedAt  *time.Time `json:"started_at"`
+	EndedAt    *time.Time `json:"ended_at"`
 }
 
 type PlanDocument struct {
@@ -574,6 +588,14 @@ const reportMissing = "RUN_REPORT_NOT_FOUND"
 func ReportMissing(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == reportMissing
+}
+
+const reportConflict = "RUN_REPORT_CONFLICT"
+
+// ReportConflict reports Dispatch's answer that a run or a launch is not current, or does not fit the request.
+func ReportConflict(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == reportConflict
 }
 
 func Claimed(err error) bool {

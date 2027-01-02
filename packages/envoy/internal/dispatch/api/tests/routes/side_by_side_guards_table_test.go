@@ -28,7 +28,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 	"precondition.blocks": {{at: guardedEdits, ready: guardedPassage, read: blockTokensRead, later: editedSince}},
 	"delete_count": {
 		{at: guardedEdits, ready: deletedOnce(guardedDocument), read: deleteCountRead, later: deletedSince},
-		{at: []string{"POST /issues/{key}/artifacts", "POST /projects/{key}/artifacts"}, ready: deletedOnce(guardedUpload), read: deleteCountRead, later: deletedSince},
+		{at: []string{"POST /issues/{key}/artifacts", "POST /projects/{key}/artifacts"}, ready: deletedOnce(guardedUpload), read: uploadDeleteCountRead, later: deletedSince},
 		{at: []string{"POST /artifacts/{id}/rebuild", "POST /artifacts/{id}/rebuilds"}, ready: deletedOnce(guardedRebuild), read: deleteCountRead, later: deletedSince},
 		{at: []string{"PATCH /asks/{id}"}, ready: deletedOnce(guardedBlockAsk), read: deleteCountRead, later: deletedSince},
 	},

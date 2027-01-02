@@ -136,6 +136,8 @@ func (s *heldSender) Request(subject string, _ contracts.Envelope, _ envoybustes
 	return s.take(subject)
 }
 
+func (*heldSender) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (s *heldSender) Probe(time.Duration) error { return nil }
 
 func awaitObserved(t testing.TB, rig timedRig, destination string, want float64) {
@@ -152,7 +154,7 @@ func runChains(deps Deps, sender envoybustest.Sender, chains []*chain) <-chan st
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func([]string) {})
 	}()
 	return done
 }
@@ -170,7 +172,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
 	rig := newTimedRig(fake)
 	event := eventCreated(1, rig.clock.Now())
-	const topic, first, second, failing = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1", "notifications.agent.s2", "notifications.agent.s3"
+	const topic, first, second, failing = "notifications.dispatch.issue.TT.T-1.message.created", "notifications.agent.s1", "notifications.agent.s2", "notifications.agent.s3"
 	wake := laneWakeSubject()
 	holder := contracts.LegacyAgentSubject(roleHolder)
 	sender := newHeldSender()
@@ -311,6 +313,7 @@ var sessionLabels = []string{
 	"publish follower route to",
 	"publish answer party route to",
 	"publish claim change to",
+	"publish check-in change to",
 	"publish unsubscribe request to",
 }
 
@@ -376,7 +379,9 @@ func (distinctLookup) reofferArchitect(string, string, []architectReoffer, []str
 	return architectRoute{}, nil
 }
 
-func (distinctLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -475,7 +480,6 @@ func walkEveryTypeOnEveryOwner(t *testing.T) {
 		record *recordIssue
 	}{
 		{name: "an issue", event: model.Event{IssueKey: new("T-1"), Project: "TT"}},
-		{name: "an issue with no stored project", event: model.Event{IssueKey: new("T-1")}},
 		{name: "a document", event: model.Event{ArtifactID: new("00000000-0000-0000-0000-00000000e003"), Project: "TT"}, slug: "guide"},
 		{name: "a project", event: model.Event{ProjectKey: new("TT"), Project: "TT"}},
 		{name: "no owner, as a record of an issue", record: &recordIssue{key: "T-1", project: "TT"}},
@@ -587,7 +591,6 @@ func timeAPassOverStoredEvents(t *testing.T) {
 		}
 	}
 	want := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 		"notifications.dispatch.document.TT.guide.artifact.version",
 		"notifications.dispatch.project.TT.project.updated",
@@ -625,7 +628,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 	t.Parallel()
 	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
-	const topic, prompt = "notifications.dispatch.issue.T-1.message.created", "notifications.dispatch.issue.T-2.message.created"
+	const topic, prompt = "notifications.dispatch.issue.TT.T-1.message.created", "notifications.dispatch.issue.TT.T-2.message.created"
 	for _, row := range []struct {
 		name, subject, kind string
 		dest                destination
@@ -682,6 +685,8 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
+			fake.Set(begin.Add(3 * time.Second))
 			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 				fake.Set(begin.Add(8 * time.Second))
 				return rolesend.Answer{Outcome: outcome}
@@ -695,6 +700,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
 					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+				label := `{destination="` + series + `"}`
+				if count, sum := metricValue(t, rig.registry, RoundTripMetric+"_count"+label), metricValue(t, rig.registry, RoundTripMetric+"_sum"+label); count != want || sum != want*5 {
+					t.Errorf("%s took %v round trips summing %v s, want %v of 5 s", series, count, sum, want)
 				}
 			}
 		})
@@ -712,7 +721,7 @@ func (f sendsRoles) Send(_ context.Context, request rolesend.Request) rolesend.A
 func TestOutboxSendTimeIsNeverBelowZero(t *testing.T) {
 	t.Parallel()
 	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
-	const topic = "notifications.dispatch.issue.T-1.message.created"
+	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
 	for _, row := range []struct {
 		name    string
 		created time.Time
@@ -745,6 +754,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(begin)
 				rig := newTimedRig(fake)
+				rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
 				event := eventCreated(1, begin)
 				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1)), EventCreatedAt: &begin}
 				sent, release := make(chan struct{}), make(chan struct{})
@@ -760,6 +770,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
+					fence.Acknowledged(250 * time.Millisecond)
 					fence.RunAfterAnswered()
 					close(sent)
 					<-release
@@ -781,6 +792,9 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != 1 || sum != 1 {
 					t.Fatalf("after settlement %s observed %v sends summing %v s, want once at 1 s", kind, count, sum)
+				}
+				if count := metricValue(t, rig.registry, RoundTripMetric+`_count{destination="delivery_intent"}`); count != 1 {
+					t.Fatalf("the intent's round trip was observed %v times, want once however it settled", count)
 				}
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
@@ -871,9 +885,12 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		update events set created_at = now() - interval '1 hour', published_at = now() where id = $1 returning created_at
+		update events set created_at = now() - interval '1 hour' where id = $1 returning created_at
 	`, event.ID).Scan(&created); err != nil {
 		t.Fatalf("age the event: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, event.ID); err != nil {
+		t.Fatalf("publish the event: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
@@ -967,7 +984,7 @@ func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
 	if got := publishedTotal(t, registry); got != 2 {
 		t.Fatalf("a batch that published two events counted %v, want 2", got)
 	}
-	publisher.setFailTopic("notifications.dispatch.issue.T-1.message.created")
+	publisher.setFailTopic("notifications.dispatch.issue.TT.T-1.message.created")
 	third := message("third")
 	outbox.scan(ctx, unfenced{})
 	if publishedAt(t, database, third.ID) != nil {
@@ -1062,7 +1079,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	deps := Deps{Store: database, EventsPublished: counter}
 	former := holding(t, deps).instance
 	current := holding(t, deps).instance
-	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
+	const topic, session = "notifications.dispatch.issue.TT.T-1.message.created", "notifications.agent.s1"
 	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
 
 	if held, _, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
@@ -1112,7 +1129,6 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"}},
 	})
-	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	gauge := float64(0)
 	for {

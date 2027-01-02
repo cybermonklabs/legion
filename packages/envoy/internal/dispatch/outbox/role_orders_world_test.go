@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -122,7 +124,7 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
 	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
 	deps := w.deps(t)
-	deps.Publisher = orderStream{w.published, w}
+	deps.Publisher, deps.ControllerDeliveryGate = orderStream{w.published, w}, true
 	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
 	w.atWay[false] = deps
 	deps.Intents, deps.Undelivered, deps.RoleSender = relaysAtService.RelayIntent, relaysAtService.Undelivered, w
@@ -140,7 +142,7 @@ type orderHolders struct {
 func (h orderHolders) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
 	h.world.mu.Lock()
 	defer h.world.mu.Unlock()
-	return roleresolution.RoleClaim{HolderSessionID: h.world.holders[role]}, nil
+	return roleresolution.RoleClaim{HolderSessionID: h.world.holders[role], BoundEpoch: h.world.listener.epochOf(role)}, nil
 }
 
 func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
@@ -151,7 +153,9 @@ func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.
 	return entry, nil
 }
 
-func (orderHolders) LastSeen(string) int64 { return 0 }
+func (orderHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (w *orderWorld) faultOf() string {
 	w.mu.Lock()
@@ -210,6 +214,21 @@ func (s orderStream) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(s.world.publish(session, envoybustest.StoredMsgID(item), item))
 }
 
+// PublishAutomaticEnvelope stores a copy that the controller delivery gate admitted, as PublishAsync does.
+func (s orderStream) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep,
+) (envoybustest.StoredAck, error) {
+	return s.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+// PublishAutomaticEnvelopeUntil is PublishAutomaticEnvelope within the outbox's hold of its lease.
+func (s orderStream) PublishAutomaticEnvelopeUntil(
+	_ context.Context, _, subject string, item contracts.Envelope, _ string, _ envoybustest.Keep, deadline func() time.Time,
+) (envoybustest.StoredAck, error) {
+	item.Topic = subject
+	return envoybustest.StoredAck{}, <-s.WindowUntil(deadline).PublishAsync(item)
+}
+
 // Request forwards a role's copy to the role's holder, as the outbox does it at listener.
 func (s orderStream) Request(subject string, item contracts.Envelope, options envoybustest.RequestOptions) <-chan error {
 	session, _ := subjectnames.AgentSession(subject)
@@ -245,8 +264,8 @@ func (w *orderWorld) publish(session, streamID string, item contracts.Envelope) 
 }
 
 // awaitCopies holds a send of the post until each copy that waits for no answer to it has gone, so that
-// those copies are decided while the try is on its way. The copies of the role's holder and of the
-// session that the attempt names wait for the answer.
+// those copies are decided while the try is on its way. The copies of the role's holder, of the session that
+// the attempt names, and of each that can have the post by an earlier try wait for the answer.
 func (w *orderWorld) awaitCopies(ctx context.Context) {
 	for {
 		w.mu.Lock()
@@ -254,7 +273,7 @@ func (w *orderWorld) awaitCopies(ctx context.Context) {
 		if w.owes && !w.held && w.order.reader != noCopies {
 			for _, session := range []string{w.a, w.f} {
 				follows := session == w.f || w.order.reader == aFollows
-				waits = waits || follows && !w.copied[session] && w.holders[w.role] != session && w.named != session
+				waits = waits || follows && !w.copied[session] && w.holders[w.role] != session && w.named != session && !w.mayHave(session)
 			}
 		}
 		changed := w.changed
@@ -273,6 +292,12 @@ func (w *orderWorld) awaitCopies(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// mayHave is whether session can have the post by the first try, as far as Dispatch can tell, once that try's answer
+// is lost. The caller holds w.mu.
+func (w *orderWorld) mayHave(session string) bool {
+	return w.lost && (w.order.read == readsNoAnswer || w.order.read != readsNobody && session == w.a)
 }
 
 // takes is whether the role service hands a message to a role's holder now, and does not keep it.
@@ -453,7 +478,7 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
 	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
-		update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+		update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, _, owes := w.open(t)
@@ -533,7 +558,7 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	}
 	w.mu.Unlock()
 
-	w.exec(t, `update events set published_at = now() where published_at is null`)
+	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
 	w.exec(t, `delete from comment_thread_follows`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
@@ -565,7 +590,7 @@ func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from delivery_intents where post_id = $1 and state = 'pending'),
 		       (select state = 'pending' from delivery_intents where post_id = $1 order by attempt desc limit 1),
-		       exists (select 1 from events where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
+		       exists (select 1 from event_delivery where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
 		t.Fatalf("%s: read what is still owed: %v", w.order, err)
 	}
 	return post, last, event
@@ -576,6 +601,30 @@ func (w *orderWorld) age(t *testing.T) {
 	t.Helper()
 	w.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, w.post)
 	w.exec(t, `update `+w.order.kind()+`_deliveries set created_at = created_at - interval '73 hours' where `+w.order.kind()+`_id = $1`, w.post)
+}
+
+// expire has Envoy drop the post that it keeps for the role, and Dispatch read the notice of that.
+func (w *orderWorld) expire(t *testing.T) {
+	t.Helper()
+	post := listenerwire.DispatchPost{Kind: w.order.kind(), ID: w.post}
+	w.mu.Lock()
+	kept := len(w.kept)
+	w.kept = slices.DeleteFunc(w.kept, func(request rolesend.Request) bool {
+		return request.Envelope.SourceEventID == envoybustest.DispatchPostEventID(post)
+	})
+	if len(w.kept) == kept {
+		w.unplayed = append(w.unplayed, "nothing of the post was kept that could expire")
+	}
+	deps := w.atWay[w.service]
+	w.mu.Unlock()
+	err := inHolderTransaction(t.Context(), deps, holding(t, deps).instance, "the notice that "+w.order.kind()+" "+post.ID+" expired",
+		func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+			written, _, err := settleKeptDelivery(ctx, deps, tx, post, envoybustest.KeptCopyExpiry{EventID: "kept", Role: w.role})
+			return written, err
+		})
+	if err != nil {
+		t.Fatalf("%s: settle the kept post that expired: %v", w.order, err)
+	}
 }
 
 // run plays o and answers what went wrong in it, or nothing.
@@ -599,6 +648,11 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	case thenReads:
 		w.isBack(w.role, w.route)
 		w.take(w.role, w.f)
+	case thenReturned:
+		w.take(w.role, w.f)
+		w.take(w.role, w.a)
+	case thenBack:
+		w.take(w.role, "")
 	case thenGives, thenReplaced:
 		w.take(w.role, w.f)
 	}
@@ -610,12 +664,15 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		w.disturb(t, "", tryNothing)
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
-	case nextRetry:
+	case nextRetry, nextRetryEnds:
 		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
 		}
 	case nextReply:
+		w.reply(w.a)
+	case nextLateReply:
+		w.pass(t)
 		w.reply(w.a)
 	case nextAge:
 		w.aged = true
@@ -646,6 +703,10 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 		}
 		w.pass(t)
 	}
+	if o.next == nextRetryEnds {
+		w.aged = true
+		w.expire(t)
+	}
 	return w.judge(t)
 }
 
@@ -671,7 +732,10 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	holder := w.holders[w.role]
-	if holder == "" {
+	switch {
+	case holder == "" && w.order.then == thenBack:
+		w.take(w.role, w.a)
+	case holder == "":
 		w.take(w.role, w.f)
 	}
 	w.isBack(w.route, w.role)
@@ -749,6 +813,8 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 		wrong = append(wrong, "its attempt ended taken, and nobody has the post")
 	}
 	switch {
+	case !undelivered && len(told) == 1 && strings.HasPrefix(told[0], "Dispatch does not know"):
+		wrong = append(wrong, "a comment says that Dispatch does not know whether it arrived, and its attempts ended "+ends)
 	case !undelivered && len(told) > 0:
 		wrong = append(wrong, fmt.Sprintf("%d comments say that it was not delivered, and its attempts ended %s", len(told), ends))
 	case undelivered && len(told) != 1:

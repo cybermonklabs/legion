@@ -155,10 +155,6 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 		{"a pane", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Registration = "pane.person@example.com", `["pane","Example-Machine","Example-Pane"]`
 		}, [][2]string{{"registration", `["pane","Example-Machine","Example-Pane"]`}, {"person", "pane.person@example.com"}}},
-		{"an actor", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.ActorUID, answer.Owner = "actor.person@example.com", "actor-uid-1", "example-owner"
-			answer.Records.Binding = "Binding-1"
-		}, [][2]string{{"binding", "Binding-1"}, {"person", "actor.person@example.com"}}},
 		{"a workflow", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example/repo/.github/workflows/Build.yaml@refs/heads/main"
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME"}

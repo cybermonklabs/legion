@@ -13,12 +13,25 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const envoyLane = bus.NotificationTopicPrefix + "envoy."
+const (
+	envoyLane = bus.NotificationTopicPrefix + "envoy."
+	jetStream = "$JS."
+)
 
 // levelOnePrivateWakes are subjects that no program publishes or reads. The record of login level 1
 // denies them, and a release answers at a level only while it keeps each of the level's denies
 // (natslevel.MayOffer).
 var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
+
+// levelFourWaitingItems are subjects that no program publishes or reads. The record of login level 4
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+const levelFourWaitingItems = kvSubjects + "envoy_waiting_items.>"
+
+// levelFourPrivacyAnswer are subjects that no program publishes or reads. The record of login level 4
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+const levelFourPrivacyAnswer = kvSubjects + "envoy_privacy_answer.>"
 
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
@@ -122,7 +135,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.EdgeControllerClaimReplyPrefix + ">"),
 		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", edge...),
 		listenerWritten(bus.ControllerFeedIntakeAnswerPrefix + ">"),
-		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
+		listenerWritten(bus.LegionWakeTopic, writerFanout, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
 		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
@@ -140,7 +153,7 @@ func protectedFamilies() []protectedFamily {
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
-		sessionListenerWritten(kvSubjects+bus.WaitingItemsBucket+".>", writerHeldOperator, writerStoreOperator),
+		sessionListenerWritten(levelFourWaitingItems, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),
 		family(kvSubjects+topology.FanoutLivenessBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator),
@@ -154,7 +167,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+topology.PrivacyAnswerBucket+".>", "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+		family(levelFourPrivacyAnswer, "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
 	}
 	for _, keys := range fanoutServiceKeys() {
 		rows = append(rows, family(kvSubjects+native.FanoutBucket+"."+keys, writerFanout, writerHeldOperator, writerStoreOperator))
@@ -178,37 +191,9 @@ func protectedFamilies() []protectedFamily {
 	return rows
 }
 
-// familyTable is built once, because the auth service reads it at each sign-in. Its readers share the rows and
-// change none: a caller that needs rows of its own calls protectedFamilies. Each row's deny lies in one of
-// roots.
-type familyTable struct {
-	rows  []protectedFamily
-	roots []string
-}
-
-var sharedFamilies = sync.OnceValue(func() familyTable {
-	table := familyTable{rows: protectedFamilies()}
-	for _, row := range table.rows {
-		root, _, more := strings.Cut(row.deny, ".")
-		if more {
-			root += ".>"
-		}
-		if !slices.Contains(table.roots, root) {
-			table.roots = append(table.roots, root)
-		}
-	}
-	return table
-})
-
-func (t familyTable) near(entries []string, overlap subjectOverlap) []string {
-	var near []string
-	for _, entry := range entries {
-		if slices.ContainsFunc(t.roots, func(root string) bool { return overlap(entry, root) }) {
-			near = append(near, entry)
-		}
-	}
-	return near
-}
+// sharedFamilies are built once, because the auth service reads them at each sign-in. Its readers share
+// the rows and change none: a caller that needs rows of its own calls protectedFamilies.
+var sharedFamilies = sync.OnceValue(protectedFamilies)
 
 type subjectOverlap func(a, b string) bool
 
@@ -235,7 +220,7 @@ func ProtectedFamilies() []ProtectedFamily {
 
 // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
 func holdMarkedBuckets() []string {
-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, native.ContextRecordsBucket)
+	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
 }
 
 type FamilyGrant uint8
@@ -289,19 +274,18 @@ func familyDeny(p Permissions, grant FamilyGrant, overlap subjectOverlap) Permis
 	}
 	p.PublishDeny = slices.Clone(p.PublishDeny)
 	p.SubscribeDeny = slices.Clone(p.SubscribeDeny)
-	// Most entries of a sign-in's grant are denies of protected consumers. They meet no family, so they are
-	// left out here once and not compared again for each family.
-	table := sharedFamilies()
-	near := Permissions{Publish: table.near(p.Publish, overlap), PublishDeny: table.near(p.PublishDeny, overlap)}
-	reachesNone := len(p.Publish) != 0 && len(near.Publish) == 0
-	for _, family := range table.rows {
+	// Most denies of a sign-in's grant are those of protected consumers. All of them lie under $JS., where no
+	// family does, so they are left out here once and not compared again for each family.
+	compared := p
+	compared.PublishDeny = slices.DeleteFunc(slices.Clone(p.PublishDeny), func(deny string) bool { return strings.HasPrefix(deny, jetStream) })
+	for _, family := range sharedFamilies() {
 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
 		}
-		if reachesNone || slices.Contains(family.Writers, name) || passesFamily(near, family.deny, overlap) {
+		if slices.Contains(family.Writers, name) || passesFamily(compared, family.deny, overlap) {
 			continue
 		}
-		near.PublishDeny = append(near.PublishDeny, family.deny)
+		compared.PublishDeny = append(compared.PublishDeny, family.deny)
 		p.PublishDeny = append(p.PublishDeny, family.deny)
 	}
 	return p
@@ -315,11 +299,11 @@ func subscribes(p Permissions, subject string) bool {
 }
 
 // Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
-// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, RoleStorage,
-// CatchupStore and SessionMove, so that a family's writer keeps its name when its kind gets a grant. It
-// lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a deployment's own
-// lists. Each phase of Operator is an entry of its own, and so is each grant that a builder makes of
-// another builder's grant, such as HeldAPI(Measure).
+// Envoy, by its builder's name without arguments, or as kind:<kind> for BrokerWake, Fanout,
+// RoleStorage, CatchupStore and SessionMove, so that a family's writer keeps its name when its kind
+// gets a grant. It lacks the protected-consumer denies (ProtectedConsumers.Deny), which come from a
+// deployment's own lists. Each phase of Operator is an entry of its own, and so is each grant that a
+// builder makes of another builder's grant, such as HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions
@@ -339,6 +323,8 @@ func Builders() []Builder {
 			name += "(" + arguments
 		} else if name == "BrokerWake" {
 			name = writerBrokerWake
+		} else if name == "Fanout" {
+			name = writerFanout
 		} else if name == "RoleStorage" {
 			name = writerRoleStorage
 		} else if name == "CatchupStore" {

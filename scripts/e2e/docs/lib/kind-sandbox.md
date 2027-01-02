@@ -138,6 +138,11 @@ Each item below names a function, then what it does.
 
   pulls `IMAGE`, which must be named by digest, into the node's containerd, so a pod's start never waits on a registry
 
+- `kind_sandbox_await_image NODE IMAGE`
+
+  waits until the CRI of `NODE` resolves `IMAGE`, which the caller imported or tagged in the node's containerd: the CRI learns of it from containerd's events, a moment after `ctr` returns.
+  It asks up to 30 times, with a second between two tries, and returns 1 when the last one fails
+
 - `kind_sandbox_internal_kubeconfig FILE`
 
   writes the kubeconfig a container on the kind network reads, whose server is the node's address on that network
@@ -197,6 +202,8 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
   60 for `runsc --version`, and 120 for each other `kubectl` call.
 
 - `kind_sandbox_load_image`: 1800 for `crictl pull`, and 120 for `crictl inspecti`.
+
+- `kind_sandbox_await_image`: 10 for each `crictl inspecti`.
 
 - `kind_sandbox_internal_kubeconfig`: 60.
 

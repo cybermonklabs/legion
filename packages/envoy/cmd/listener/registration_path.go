@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -89,7 +90,7 @@ func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, ses
 	return true
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested []string, projects session.TokenProjects, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested []string, projects session.TokenProjects, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap, asked sessionAsked) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -104,6 +105,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 	kept, generation := m.registrations.get(body.SessionID)
 	if kept == nil || !m.bindingHeld() || !admission.Holds(projects, brokerToken, keyThumbprint) || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !kept.projects.Same(projects) || kept.brokerToken != brokerToken || m.grantRefused() {
+		return registeredSession{}, nil, nil
+	}
+	if m.lastSide(body.SessionID, &asked.told).Side == sessionpath.NotOld {
 		return registeredSession{}, nil, nil
 	}
 	entry, state := d.sessions.Lookup(body.SessionID)
@@ -152,7 +156,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		gap := true
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
-		notice.found()
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.AdmissionToken = session.NewAdmissionToken(principal, keyThumbprint)
@@ -163,7 +166,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Ti
 		if err != nil {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
-		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
 	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
@@ -213,6 +215,11 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 }
 
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects session.TokenProjects, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
+	// The unchanged path looks for no consumer, so the record would go on without the name of the one
+	// that such a registration has not found.
+	if registered.entry.PromisedStart() > 0 {
+		return
+	}
 	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return
 	}

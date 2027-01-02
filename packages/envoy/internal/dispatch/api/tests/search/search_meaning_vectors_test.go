@@ -61,7 +61,7 @@ func buildVectorArmWorld(t *testing.T, project string, options testserver.TestSe
 	return w
 }
 
-func graphs(t *testing.T, database *store.Store) {
+func graphs(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -75,7 +75,7 @@ func graphs(t *testing.T, database *store.Store) {
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
 	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
 	searchkit.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
 	item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
 	statement := searchkit.MeaningQueueStatementForTest(q, item)
@@ -161,6 +161,13 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	t.Helper()
 	api.ServerDetachedForTest(served).Wait()
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
+}
+
+func requireVectorArms(t *testing.T, target, shape string, on bool) {
+	t.Helper()
+	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
+	}
 }
 
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
@@ -396,11 +403,16 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+			t.Fatalf("reserve the document and the comment for alice: %v", err)
+		}
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -661,7 +673,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + hidden, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep the hidden block to alice: %v", err)

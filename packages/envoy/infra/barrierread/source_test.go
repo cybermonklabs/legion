@@ -9,6 +9,7 @@ import (
 )
 
 func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -44,6 +45,7 @@ func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
 	})
 }
 
+// This test runs alone: it closes its server, and no other test may take that port while it reads from there.
 func TestAReadThatNoServerAnswersDoesNotPrintTheAddress(t *testing.T) {
 	server := httptest.NewServer(nil)
 	source, err := OpenKubernetes(kubeconfig(server.URL + "/access/example-token"))

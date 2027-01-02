@@ -115,10 +115,8 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, row := range recorded {
 		versions[row.Version] = true
 	}
-	names := map[int]string{}
 	var baselines []pgmigrate.Migration
 	for _, m := range set {
-		names[m.Version] = m.Name
 		if m.Baseline != nil {
 			baselines = append(baselines, m)
 		}
@@ -132,7 +130,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		}
 		for _, c := range baseline.Baseline.Covers {
 			if !versions[c.Version] {
-				line("MISSING version %d (%s), which baseline %s names", c.Version, names[c.Version], baseline.Name)
+				line("MISSING version %d (%s), which baseline %s names", c.Version, c.Identity.Name, baseline.Name)
 				eligible = false
 			}
 		}

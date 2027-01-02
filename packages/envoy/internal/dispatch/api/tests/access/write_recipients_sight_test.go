@@ -71,7 +71,11 @@ func (w *recipientWorld) listen(response http.ResponseWriter, r *http.Request) {
 	}
 	known := []string{agentOfHidden, agentOfSeen}
 	record := func(session string) map[string]any {
-		return map[string]any{"session_id": session, "title": "The title of " + session, "roles": []string{}, "capabilities": []string{"btw"},
+		capabilities := []string{"btw"}
+		if session == agentOfSeen {
+			capabilities = append(capabilities, "steer")
+		}
+		return map[string]any{"session_id": session, "title": "The title of " + session, "roles": []string{}, "capabilities": capabilities,
 			"state": "live", "last_seen": time.Now().UnixMilli()}
 	}
 	if session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/"); found {
@@ -219,12 +223,18 @@ func TestAWriteNamesEachRecipientOnlyToWhoSeesIt(t *testing.T) {
 			[]model.WriteRecipient{{Kind: "session", ID: agentOfHidden, State: "routed"}, seen}},
 		{"an outsider, by no role", apitest.SightOutsider, "", true, []model.WriteRecipient{seen}},
 		{"a limited member, by a role that the private project's agent holds", apitest.SightRestricted, "role:" + roleHeld, false,
-			[]model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}},
+			[]model.WriteRecipient{role(roleHeld, "will_keep", nil)}},
 	} {
 		got := recipientsOf(t, w.commented(t, row.login, row.route, uuid.NewString()))
 		if got.Known != row.known || !reflect.DeepEqual(got.Items, row.want) {
 			t.Errorf("a comment of %s names %s, want known %t and %s", row.name, asJSON(t, got), row.known, asJSON(t, row.want))
 		}
+	}
+	apitest.SeedExec(t, w.Rig.Database, "the agent in sight used a login that names the project", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2::text])
+		on conflict (id) do update set target_project_keys = excluded.target_project_keys`, agentOfSeen, apitest.SightSeen)
+	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
+	if want := []model.WriteRecipient{role(roleHeld, "will_keep", nil), seen}; got.Known || !reflect.DeepEqual(got.Items, want) {
+		t.Errorf("a comment of a limited member, where an agent's login names the project, names %s, want known false and %s", asJSON(t, got), asJSON(t, want))
 	}
 }
 
@@ -379,5 +389,41 @@ func TestTheRecipientsOfAWriteAreAskedForTogetherAndOnlyWhileAProjectIsPrivate(t
 	w.HiddenNoLonger(t)
 	if asked := questions(apitest.SightOutsider); asked != 0 {
 		t.Errorf("while every project is public, a comment asks %d times which agents its writer sees, want never", asked)
+	}
+}
+
+// TestAWriteTellsAnAgentWhatOfItReachedItself lets an agent that doesn't see the private project, and holds one of its roles, mention
+// that role twice under one key. The second answer names the agent, which the delivery reached.
+func TestAWriteTellsAnAgentWhatOfItReachedItself(t *testing.T) {
+	t.Parallel()
+	w := newRecipientWorld(t)
+	const role = "legion-hidden-planner"
+	w.roles.Hold(role, agentOfSeen)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-token-of-the-agent-that-holds-the-role"
+	says := apitest.LiveNamedToken(caller.Jkt)
+	says.Session, says.Person, says.Projects = agentOfSeen, apitest.SightOutsider, []string{apitest.SightSeen}
+	w.Rig.Broker.Says(token, says)
+	key := uuid.NewString()
+	write := func() *httptest.ResponseRecorder {
+		request := caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/comments", token,
+			map[string]any{"body": "A note to myself.", "mentions": []map[string]any{{"target": "role:" + role}}, "delivery": "steer"})
+		request.Header.Set("Prefer", core.RecipientPreference)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return w.Rig.Serve(request)
+	}
+	first := write()
+	recipientsOf(t, first)
+	testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, first).ID)
+	again := write()
+	told := slices.ContainsFunc(recipientsOf(t, again).Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "role" && slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+			return attempt.SessionID != nil && *attempt.SessionID == agentOfSeen && attempt.State == model.DeliveryStateSent && !attempt.Kept
+		})
+	})
+	if !apitest.Replayed(again) || !told {
+		t.Errorf("the agent's comment sent again: %s, want its delivery to the role named as the one that reached the agent", again.Body)
 	}
 }

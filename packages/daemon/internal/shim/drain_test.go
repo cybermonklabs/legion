@@ -9,7 +9,7 @@ func TestWarmUpDrainIsWhatTheStopGraceLeavesAndNeverUnderTheFloor(t *testing.T) 
 	for name, tc := range map[string]struct {
 		stopGrace, grace, want time.Duration
 	}{
-		"the defaults":                 {DefaultStopGrace, DefaultGrace, 4 * time.Second},
+		"the defaults":                 {DefaultStopGrace, DefaultGrace, 7 * time.Second},
 		"a pod's own":                  {20 * time.Second, 5 * time.Second, 14 * time.Second},
 		"the smallest grace that fits": {MinStopGrace, DefaultGrace, 3 * time.Second},
 		"a grace that leaves nothing":  {6 * time.Second, 5 * time.Second, 3 * time.Second},
@@ -27,7 +27,7 @@ func TestWarmUpDrainIsWhatTheStopGraceLeavesAndNeverUnderTheFloor(t *testing.T) 
 	}
 
 	t.Run("the stop fits inside every grace from MinStopGrace up", func(t *testing.T) {
-		for _, g := range []time.Duration{MinStopGrace, DefaultStopGrace, 20 * time.Second} {
+		for _, g := range []time.Duration{MinStopGrace, DefaultStopGrace, 30 * time.Second} {
 			if sum := DefaultGrace + DrainTimeout + warmUpDrain(g, DefaultGrace); sum > g {
 				t.Fatalf("invariant (ii) broken: a stop under warmUpDrain(%v, DefaultGrace) can take %v, past the stop grace %v", g, sum, g)
 			}

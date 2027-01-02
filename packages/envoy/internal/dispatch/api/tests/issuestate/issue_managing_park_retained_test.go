@@ -30,7 +30,7 @@ func TestReleasedDispatch3522ManagingParentParkAndResume(t *testing.T) {
 	if len(commands) != 2 || len(commands[0]) != 2 || len(commands[1]) != 2 {
 		t.Fatalf("want the two recorded commands with one read and one write each, got %+v", commands)
 	}
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	child := rig.Issue(t, nil, parent, "in_progress")

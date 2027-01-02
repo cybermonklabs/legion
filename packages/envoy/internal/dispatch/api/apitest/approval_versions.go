@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,11 +29,13 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: AcceptingPublisher{}, Broker: events.NewBroker(),
 			Listen:     database.Pool.Listener,
+			Events:     wake,
 			RoleClaims: UnclaimedRoles{}, Sessions: UnclaimedRoles{},
 		}).Run(ctx)
 	}()
@@ -47,7 +50,7 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 // eventType event about id, and reads each one's notify and destinations, in order.
 func PublishedEventDeliveries(t *testing.T, database *store.Store, eventType, id string) []EventDelivery {
 	t.Helper()
-	const about = `from events where type = $1 and payload->>'id' = $2`
+	const about = `from event_delivery where type = $1 and payload->>'id' = $2`
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every %s event for %s (the count unpublished of the count in all)", eventType, id), func() (string, bool) {
 		var unpublished, total int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) filter (where published_at is null), count(*) `+about,
@@ -95,5 +98,7 @@ func (AcceptingPublisher) PublishStoredAsync(string, contracts.Envelope, string,
 	accepted <- nil
 	return accepted
 }
+
+func (AcceptingPublisher) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (AcceptingPublisher) Probe(time.Duration) error { return nil }

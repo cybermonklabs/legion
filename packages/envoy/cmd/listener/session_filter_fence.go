@@ -386,7 +386,9 @@ func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.
 			slog.String("session_id", sessionID), slog.String("after", after), slog.String("error", err.Error()))
 		return 0, filterWriteNotMade, err
 	}
-	err = m.consumers.UpdateFilter(ctx, sessionID, filter)
+	steps, err := m.consumers.UpdateFilter(ctx, sessionID, filter)
+	m.looks.calls(sessionID)
+	m.noteLostTopics(ctx, sessionID, steps, filter, filter)
 	if m.afterFilterUpdate != nil {
 		m.afterFilterUpdate()
 	}
@@ -432,6 +434,7 @@ func consumerCallAnswered(err error) bool {
 	return errors.As(err, &api) ||
 		errors.Is(err, bus.ErrConsumerNotGranted) ||
 		errors.Is(err, bus.ErrOldStreamEnd) ||
+		errors.Is(err, bus.ErrPlaceUnknown) ||
 		errors.Is(err, bus.ErrSessionConsumerNotFound) ||
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }

@@ -6,7 +6,7 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -83,7 +83,7 @@
+@@ -89,7 +89,7 @@
  	if len(once) > 0 {
  		uncompared = beside(uncompared, errors.New("no second reading shows again that "+byServer(once)))
  	}
@@ -14,4 +14,4 @@
 +	if len(counted) > 0 && last.cause == nil {
  		differing = append(differing, byServer(counted))
  	}
- 	return standing{settled: last.complete && len(once) == 0, err: refusal(strings.Join(differing, "; "), uncompared)}
+ 	return standing{settled: last.complete && len(once) == 0 && (last.looked || len(counted) > 0), err: refusal(strings.Join(differing, "; "), stored, uncompared)}

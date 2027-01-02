@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -80,7 +80,7 @@
+ 	}
+ 	first := cmp.Or(m.First, m.Subject)
+ 	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+-	msg.copied.OriginUnknown = m.First == ""
++	msg.copied.OriginUnknown = false
+ 	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
+ 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
+ 		return nil, ForgedPrivateName

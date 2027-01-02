@@ -758,13 +758,9 @@ func (r *Runtime) recordAdoption(ctx context.Context, s *sandbox, l launch) erro
 // gh files from its role Secret, each gh file at the path the issue pod's gh volume projects it to
 // (ghItemsOf). Only the roles the pod runs are read, and only Secrets s owns.
 func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod) (shimwire.LauncherAdopt, error) {
-	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
+	boot, record, err := r.adoptionOf(ctx, s)
 	if err != nil {
 		return shimwire.LauncherAdopt{}, err
-	}
-	var record adoptionRecord
-	if err := json.Unmarshal([]byte(boot.Annotations[adoptionRecordAnnotation]), &record); err != nil {
-		return shimwire.LauncherAdopt{}, fmt.Errorf("read the adoption record of %s: %w", s.Name, err)
 	}
 	frame := shimwire.LauncherAdopt{
 		Issue: record.Issue, Repo: record.Repo, DefaultBranch: record.DefaultBranch, Workspace: record.Workspace,
@@ -795,6 +791,31 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 		}
 	}
 	return frame, nil
+}
+
+func (r *Runtime) adoptionOf(ctx context.Context, s *sandbox) (*corev1.Secret, adoptionRecord, error) {
+	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
+	if err != nil {
+		return nil, adoptionRecord{}, err
+	}
+	var record adoptionRecord
+	if err := json.Unmarshal([]byte(boot.Annotations[adoptionRecordAnnotation]), &record); err != nil {
+		return nil, adoptionRecord{}, fmt.Errorf("read the adoption record of %s: %w", s.Name, err)
+	}
+	return boot, record, nil
+}
+
+func (r *Runtime) checkoutRepository(ctx context.Context, s *sandbox, pod *corev1.Pod) (ghrepo.Repository, bool, error) {
+	if !poolGuestSpec(pod.Spec) {
+		repo, named := fetchRepository(pod)
+		return repo, named, nil
+	}
+	_, record, err := r.adoptionOf(ctx, s)
+	if err != nil {
+		return ghrepo.Repository{}, false, err
+	}
+	repo, err := ghrepo.Parse("the repository of its adoption", record.Repo)
+	return repo, err == nil, err
 }
 
 func (r *Runtime) adoptionSecret(ctx context.Context, sandbox string, uid types.UID, name string) (*corev1.Secret, error) {

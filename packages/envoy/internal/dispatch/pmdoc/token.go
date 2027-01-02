@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -14,9 +15,7 @@ type TokenSpan struct {
 	Start, End int
 }
 
-func (n *Node) TokenJSON() ([]byte, error) {
-	return EncodeTokenJSON(n, nil)
-}
+const tokenPiece = 16 << 10
 
 func EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	if err := n.Validate(); err != nil {
@@ -33,6 +32,7 @@ func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 }
 
 func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
+	countToken()
 	encoder := tokenEncoder{blocks: blocks}
 	encoded, err := encoder.node(nil, n)
 	if err != nil {
@@ -41,7 +41,108 @@ func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	return encoded, nil
 }
 
+// WriteToken writes the JSON that EncodeTokenJSON answers for n to out, in pieces, so that the token
+// of a large document needs no buffer of the document's size.
+func (n *Node) WriteToken(out io.Writer) error {
+	if err := n.Validate(); err != nil {
+		return err
+	}
+	return writeToken(n, out)
+}
+
+// WriteToken is Node.WriteToken for the document.
+func (d ValidDocument) WriteToken(out io.Writer) error {
+	if d.doc == nil {
+		return (*Node)(nil).WriteToken(out)
+	}
+	return writeToken(d.doc, out)
+}
+
+// BlockTokenJSON is ValidDocument.TokenJSON for block, which stands in the document.
+func (ValidDocument) BlockTokenJSON(block *Node, blocks *[]TokenSpan) ([]byte, error) {
+	return encodeTokenJSON(block, blocks)
+}
+
+// BlockTokenWriter answers a Node.WriteToken for blocks that stand in the document. It writes one
+// after another in one buffer, so that many small blocks cost no buffer each.
+func (ValidDocument) BlockTokenWriter() func(block *Node, out io.Writer) error {
+	return new(tokenWriter).write
+}
+
+func writeToken(n *Node, out io.Writer) error {
+	writer := tokenWriter{buffer: make([]byte, 0, 2*tokenPiece)}
+	return writer.write(n, out)
+}
+
+type tokenWriter struct {
+	encoder tokenEncoder
+	buffer  []byte
+}
+
+func (w *tokenWriter) write(n *Node, out io.Writer) error {
+	countToken()
+	w.encoder.out = out
+	rest, err := w.encoder.node(w.buffer[:0], n)
+	if err != nil {
+		return err
+	}
+	w.buffer = rest
+	_, err = out.Write(rest)
+	return err
+}
+
+// SameToken reports whether left and right have one edit token. Blocks that both documents share
+// cost it nothing.
+func SameToken(left, right *Node) (bool, error) {
+	return (&tokenComparison{}).same(left, right)
+}
+
+type tokenComparison struct {
+	encoder     tokenEncoder
+	left, right []byte
+}
+
+func (c *tokenComparison) same(left, right *Node) (bool, error) {
+	if left == right {
+		return true, nil
+	}
+	if left == nil || right == nil || len(left.Children) != len(right.Children) {
+		return false, nil
+	}
+	countTreeWork(1)
+	if !equalOutsideChildren(left, right, func(a, b *Node) bool { return attrsEqualButBlockID(a.Attrs, b.Attrs) }, sameMark) {
+		if same, err := c.sameOutsideChildren(left, right); err != nil || !same {
+			return false, err
+		}
+	}
+	for index := range left.Children {
+		if same, err := c.same(left.Children[index], right.Children[index]); err != nil || !same {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (c *tokenComparison) sameOutsideChildren(left, right *Node) (bool, error) {
+	if left.Text != right.Text && utf8.ValidString(left.Text) && utf8.ValidString(right.Text) {
+		return false, nil
+	}
+	var err error
+	if c.left, err = c.encoder.node(c.left[:0], withoutChildren(left)); err != nil {
+		return false, err
+	}
+	if c.right, err = c.encoder.node(c.right[:0], withoutChildren(right)); err != nil {
+		return false, err
+	}
+	return bytes.Equal(c.left, c.right), nil
+}
+
+func withoutChildren(n *Node) *Node {
+	return &Node{Type: n.Type, Attrs: n.Attrs, Text: n.Text, Marks: n.Marks}
+}
+
 type tokenEncoder struct {
+	out        io.Writer
 	blocks     *[]TokenSpan
 	entries    []attrEntry
 	marks      []byte
@@ -78,12 +179,17 @@ func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 			if dst, err = e.node(dst, child); err != nil {
 				return dst, err
 			}
+			if dst, err = e.flush(dst); err != nil {
+				return dst, err
+			}
 		}
 		dst = append(dst, ']')
 	}
 	if n.Text != "" {
 		dst = append(dst, `,"text":`...)
-		dst = appendTokenString(dst, n.Text)
+		if dst, err = e.text(dst, n.Text); err != nil {
+			return dst, err
+		}
 	}
 	if len(n.Marks) > 0 {
 		if dst, err = e.nodeMarks(dst, n.Marks); err != nil {
@@ -95,6 +201,37 @@ func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 		(*e.blocks)[span].End = len(dst)
 	}
 	return dst, nil
+}
+
+func (e *tokenEncoder) flush(dst []byte) ([]byte, error) {
+	if e.out == nil || len(dst) < tokenPiece {
+		return dst, nil
+	}
+	_, err := e.out.Write(dst)
+	return dst[:0], err
+}
+
+func (e *tokenEncoder) text(dst []byte, s string) ([]byte, error) {
+	dst = append(dst, '"')
+	for e.out != nil && len(s) > tokenPiece {
+		cut := runeStartBefore(s, tokenPiece)
+		dst = appendTokenText(dst, s[:cut])
+		s = s[cut:]
+		var err error
+		if dst, err = e.flush(dst); err != nil {
+			return dst, err
+		}
+	}
+	return append(appendTokenText(dst, s), '"'), nil
+}
+
+func runeStartBefore(s string, cut int) int {
+	for back := range utf8.UTFMax {
+		if utf8.RuneStart(s[cut-back]) {
+			return cut - back
+		}
+	}
+	return cut
 }
 
 func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
@@ -271,8 +408,11 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 }
 
 func appendTokenString(dst []byte, s string) []byte {
+	return append(appendTokenText(append(dst, '"'), s), '"')
+}
+
+func appendTokenText(dst []byte, s string) []byte {
 	const hex = "0123456789abcdef"
-	dst = append(dst, '"')
 	written := 0
 	for index := 0; index < len(s); {
 		if c := s[index]; c < utf8.RuneSelf {
@@ -317,8 +457,7 @@ func appendTokenString(dst []byte, s string) []byte {
 			written = index
 		}
 	}
-	dst = append(dst, s[written:]...)
-	return append(dst, '"')
+	return append(dst, s[written:]...)
 }
 
 func appendTokenFloat(dst []byte, f float64) []byte {

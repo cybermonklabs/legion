@@ -88,6 +88,10 @@ func reportLeakedServices() bool {
 	builtServicesMu.Lock()
 	built := slices.Clone(builtServices)
 	builtServicesMu.Unlock()
+	if len(built) == 0 {
+		fmt.Fprintln(os.Stderr, "docs: no service was counted, as in each build without -tags testhooks, so none was checked for a leak")
+		return false
+	}
 	return leakCheck{built: built, budget: leakWaitBudget, deadline: deadline, bounded: bounded, out: os.Stderr}.fails(start)
 }
 
@@ -227,10 +231,13 @@ func holdNewService(test string, shutDown bool, hold func(*Service) func()) (bui
 	return builtService{service: weak.Make(service), test: test}, hold(service)
 }
 
+func collectTimersEarlierTestsStopped() { runtime.GC() }
+
 func stoppedTimerHolds(service *Service) func() {
 	held := weak.Make(service)
 	procs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(procs)
+	collectTimersEarlierTestsStopped()
 	running := make([]*time.Timer, 100)
 	for i := range running {
 		running[i] = time.AfterFunc(time.Hour, func() {})

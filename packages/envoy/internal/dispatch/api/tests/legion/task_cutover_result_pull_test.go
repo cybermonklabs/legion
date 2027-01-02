@@ -23,6 +23,7 @@ import (
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
+	t.Parallel()
 	const (
 		repo = "acme/widgets"
 		pull = 70
@@ -40,6 +41,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 		{name: "report without a pull request", pullHead: apitest.TaskWorkflowHead, attributed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			if _, err := rig.Database.Pool.Exec(t.Context(), `
@@ -128,6 +130,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 }
 
 func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) {
+	t.Parallel()
 	const repo, number, repositoryID = "acme/widgets", 70, int64(31)
 	pullID := apitest.TestPullID(repositoryID, number)
 	for _, tc := range []struct {
@@ -142,6 +145,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 		{name: "missing original identity", unidentified: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 			rig.ServeRepositoryRead(repo)
@@ -366,11 +370,19 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 					}
 					if row.eventAt == nil && row.state == "merged" {
 						apitest.SeedExec(t, f.Database, "restore the undated observation's recorded GitHub head repository", `
-							insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
-							values ($1, $2, $3, false)
-							on conflict (repo, number) do update set cross_repository = excluded.cross_repository
+							insert into pull_request_window_facts
+								(repo, number, head_sha, cross_repository, verified_cross_repository, verified_pull_repository_id,
+								 verified_pull_request_id, verified_repository_head_sha, verified_repository_received_at)
+							values ($1, $2, $3, false, false, $4, $5, $3, clock_timestamp())
+							on conflict (repo, number) do update set cross_repository = excluded.cross_repository,
+								verified_cross_repository = excluded.verified_cross_repository,
+								verified_pull_repository_id = excluded.verified_pull_repository_id,
+								verified_pull_request_id = excluded.verified_pull_request_id,
+								verified_repository_head_sha = excluded.verified_repository_head_sha,
+								verified_repository_event_at = excluded.verified_repository_event_at,
+								verified_repository_received_at = excluded.verified_repository_received_at
 							where pull_request_window_facts.head_sha = excluded.head_sha and pull_request_window_facts.event_at is null`,
-							strings.ToLower(name), number, row.head)
+							strings.ToLower(name), number, row.head, row.repositoryID, row.pullID)
 					}
 				}
 				record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})
@@ -459,6 +471,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 }
 
 func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		atLaunch bool
@@ -474,6 +487,7 @@ func TestAPlacementReportChecksTheIdentityRecordedAtLaunch(t *testing.T) {
 		{name: "original pull observed under a renamed repository", atLaunch: true, rename: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 				map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
 			apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories

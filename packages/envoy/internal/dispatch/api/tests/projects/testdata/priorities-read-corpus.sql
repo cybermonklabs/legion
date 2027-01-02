@@ -659,75 +659,86 @@ join corpus_issue_terms terms on terms.key = i.key;
 
 create index corpus_event_issues_key on corpus_event_issues (key);
 
-insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations, created_at)
-select e.key, e.k, e.type, e.actor,
-       case when e.type = 'comment.created' then jsonb_build_object(
-         'id', md5('comment.created/' || e.key || '/' || e.k)::uuid::text, 'issue_key', e.key, 'artifact_id', null,
-         'author', e.actor,
-         'body', 'Comment ' || e.k || ' on ' || e.key || '. The step finished and its report is attached. It read the plan, '
-           'ran the checks the plan names and kept the output of each beside its command. Two checks passed at once; the '
-           'third failed on a fixture older than the change and passed once the fixture was rewritten to the shape the '
-           'writer stores today. Nothing outside the files in scope moved. The next step can start from the head this '
-           'comment names, and the reviewer can read the diff, the checks and their output without asking for more.',
-         'anchor', null, 'reply_to', null, 'answers', null, 'ask_id', null, 'turn', null, 'resolved', false,
-         'resolved_by', null, 'resolved_at', null, 'edited_at', null, 'suggestion', null, 'created_at', e.stamp,
-         'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null, 'artifact_name', '',
-         'suppress_route', false, 'thread_logins', '[]'::jsonb)
-       else (select p.payload from corpus_event_issues p where p.key = e.key)
-         || jsonb_build_object('status', e.status, 'updated_at', e.stamp, 'closed_at', e.closed_at, 'last_seq', e.k,
-                               'changed', e.changed)
-         || case when e.k > 1 and e.changed ? 'status' then '{"thread_logins": []}'::jsonb else '{}'::jsonb end
-       end,
-       e.actor->>'kind' = 'user', e.at + interval '1 second',
-       array['notifications.dispatch.issue.' || e.key || '.' || e.type], e.at
-from (
-  select i.key, k, moment.at, step.type, step.actor, step.status, step.changed, step.stamp,
-         case when step.type = 'issue.closed' then p.closed_at end as closed_at
-  from corpus_issues i
-  join issues stored on stored.key = i.key
-  join corpus_event_issues p on p.key = i.key
-  cross join lateral generate_series(1, i.events) k
-  cross join lateral (
-    select case
-             when k = 1 then 'created'
-             when i.status = 'done' and k = i.events then 'closed'
-             when k = i.moved_at or (i.status not in ('todo', 'backlog', 'icebox') and k = 2) then 'moved'
-             when k % 3 = 0 then 'comment'
-             else 'edited'
-           end as kind,
-           i.created_at + (i.updated_at - i.created_at) * ((k - 1)::float8 / greatest(i.events - 1, 1)) as at
-  ) moment
-  cross join lateral (
-    select case moment.kind when 'created' then 'issue.created' when 'closed' then 'issue.closed'
-                            when 'comment' then 'comment.created' else 'issue.updated' end as type,
-           case when k = 1 or k % 4 = 0 then stored.created_by
-                else '{"kind": "session", "id": "session-0123456789abcdef"}'::jsonb end as actor,
-           case
-             when k = 1 then 'todo'
-             when i.moved_at is not null and k < i.moved_at then 'todo'
-             when i.status = 'done' and k < i.events then 'in_progress'
-             else i.status
-           end as status,
-           case moment.kind
-             when 'created' then case when stored.parent_key is null then '["title", "status", "rank", "components"]'::jsonb
-                                      else '["title", "status", "rank", "parent", "components"]'::jsonb end
-             when 'closed' then '["status", "closed_at"]'::jsonb
-             when 'moved' then '["status"]'::jsonb
-             when 'edited' then jsonb_build_array((array['title', 'rank', 'labels', 'priority'])[k % 4 + 1])
-           end as changed,
-           to_char(moment.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as stamp
-  ) step
-  order by moment.at, i.key, k
-) e
-order by e.at, e.key, e.k;
+with written as (
+  insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+  select e.key, e.k, e.type, e.actor,
+         case when e.type = 'comment.created' then jsonb_build_object(
+           'id', md5('comment.created/' || e.key || '/' || e.k)::uuid::text, 'issue_key', e.key, 'artifact_id', null,
+           'author', e.actor,
+           'body', 'Comment ' || e.k || ' on ' || e.key || '. The step finished and its report is attached. It read the plan, '
+             'ran the checks the plan names and kept the output of each beside its command. Two checks passed at once; the '
+             'third failed on a fixture older than the change and passed once the fixture was rewritten to the shape the '
+             'writer stores today. Nothing outside the files in scope moved. The next step can start from the head this '
+             'comment names, and the reviewer can read the diff, the checks and their output without asking for more.',
+           'anchor', null, 'reply_to', null, 'answers', null, 'ask_id', null, 'turn', null, 'resolved', false,
+           'resolved_by', null, 'resolved_at', null, 'edited_at', null, 'suggestion', null, 'created_at', e.stamp,
+           'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null, 'artifact_name', '',
+           'suppress_route', false, 'thread_logins', '[]'::jsonb)
+         else (select p.payload from corpus_event_issues p where p.key = e.key)
+           || jsonb_build_object('status', e.status, 'updated_at', e.stamp, 'closed_at', e.closed_at, 'last_seq', e.k,
+                                 'changed', e.changed)
+           || case when e.k > 1 and e.changed ? 'status' then '{"thread_logins": []}'::jsonb else '{}'::jsonb end
+         end,
+         e.actor->>'kind' = 'user', e.at
+  from (
+    select i.key, k, moment.at, step.type, step.actor, step.status, step.changed, step.stamp,
+           case when step.type = 'issue.closed' then p.closed_at end as closed_at
+    from corpus_issues i
+    join issues stored on stored.key = i.key
+    join corpus_event_issues p on p.key = i.key
+    cross join lateral generate_series(1, i.events) k
+    cross join lateral (
+      select case
+               when k = 1 then 'created'
+               when i.status = 'done' and k = i.events then 'closed'
+               when k = i.moved_at or (i.status not in ('todo', 'backlog', 'icebox') and k = 2) then 'moved'
+               when k % 3 = 0 then 'comment'
+               else 'edited'
+             end as kind,
+             i.created_at + (i.updated_at - i.created_at) * ((k - 1)::float8 / greatest(i.events - 1, 1)) as at
+    ) moment
+    cross join lateral (
+      select case moment.kind when 'created' then 'issue.created' when 'closed' then 'issue.closed'
+                              when 'comment' then 'comment.created' else 'issue.updated' end as type,
+             case when k = 1 or k % 4 = 0 then stored.created_by
+                  else '{"kind": "session", "id": "session-0123456789abcdef"}'::jsonb end as actor,
+             case
+               when k = 1 then 'todo'
+               when i.moved_at is not null and k < i.moved_at then 'todo'
+               when i.status = 'done' and k < i.events then 'in_progress'
+               else i.status
+             end as status,
+             case moment.kind
+               when 'created' then case when stored.parent_key is null then '["title", "status", "rank", "components"]'::jsonb
+                                        else '["title", "status", "rank", "parent", "components"]'::jsonb end
+               when 'closed' then '["status", "closed_at"]'::jsonb
+               when 'moved' then '["status"]'::jsonb
+               when 'edited' then jsonb_build_array((array['title', 'rank', 'labels', 'priority'])[k % 4 + 1])
+             end as changed,
+             to_char(moment.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as stamp
+    ) step
+    order by moment.at, i.key, k
+  ) e
+  order by e.at, e.key, e.k
+  returning id, issue_key, type, created_at
+)
+insert into event_delivery_state (id, published_at, published_destinations)
+select id, created_at + interval '1 second', array['notifications.dispatch.issue.' || issue_key || '.' || type]
+from written;
 
 -- The copied first issues' creation events come after every other event: the statement trigger
 -- events_issue_last_event_insert keeps the plan of its first run in this session, and one made for
 -- these few rows (none at multiple 1) runs the write above several times slower.
-insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at, published_destinations)
-select copy.key, e.seq, e.type, e.actor, e.payload || jsonb_build_object('key', copy.key, 'number', copy.number),
-       e.notify, e.published_at, e.created_at, array['notifications.dispatch.issue.' || copy.key || '.' || e.type]
-from corpus_first_issue_copies copy join events e on e.issue_key = copy.source_key and e.seq = 1;
+with written as (
+  insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+  select copy.key, e.seq, e.type, e.actor, e.payload || jsonb_build_object('key', copy.key, 'number', copy.number),
+         e.notify, e.created_at
+  from corpus_first_issue_copies copy join events e on e.issue_key = copy.source_key and e.seq = 1
+  returning id, issue_key, type, created_at
+)
+insert into event_delivery_state (id, published_at, published_destinations)
+select id, created_at, array['notifications.dispatch.issue.' || issue_key || '.' || type]
+from written;
 
 -- The open asks, one on each issue drawn for one (the ask writer's row: its author the issue's
 -- creator, open, a question with no options), asked at the issue's last change.

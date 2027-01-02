@@ -17,9 +17,10 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -215,6 +216,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, unreadCharge)
 		return
 	}
+	httpanswer.DeclareReadBound(w, loadWait+admissionBound)
 	charge, fits, err := s.reserveRoom(r.Context(), room)
 	if !fits {
 		s.releaseConnection()
@@ -225,6 +227,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseBusy(w, r, room, charge)
 		return
 	}
+	httpanswer.DeclareReadBound(w, admissionBound)
 	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
@@ -309,7 +312,7 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 
 func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, r, apirefusal.V1, err)
+		identity.WriteError(w, r, refusalform.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)

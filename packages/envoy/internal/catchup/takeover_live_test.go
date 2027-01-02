@@ -41,7 +41,7 @@ func within(t *testing.T, limit time.Duration, what string, is func() bool, repl
 
 func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 	t.Parallel()
-	dutyNames := []string{"renewal", "lists"}
+	dutyNames := []string{"renewal", "lists", "backlog"}
 	for _, loss := range []struct {
 		name   string
 		killed bool
@@ -51,8 +51,8 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			h := startMailHub(t, quiet, arrives)
 			network := testnats.StartProxy(t, h.store.URLs()[0])
 			holder := h.run(runsAs{url: network.URL(), duties: true})
-			h.comes("the first replica to hold both duties", holder, func() bool {
-				return holder.holds(t, "renewal") && holder.holds(t, "lists") &&
+			h.comes("the first replica to hold each duty", holder, func() bool {
+				return holder.holds(t, "renewal") && holder.holds(t, "lists") && holder.holds(t, "backlog") &&
 					holder.metric(t, `envoy_catchup_duty_last_run_timestamp_seconds{duty="renewal"}`) != 0
 			})
 			program := h.session(quiet)
@@ -71,7 +71,7 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			} else {
 				network.Freeze()
 			}
-			within(t, 15*time.Second, "both duties move and the list is renewed", func() bool {
+			within(t, 15*time.Second, "each duty moves and the list is renewed", func() bool {
 				for _, duty := range dutyNames {
 					if !others[0].holds(t, duty) && !others[1].holds(t, duty) {
 						return false
@@ -94,7 +94,7 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			holder.clock.Advance(20 * time.Second)
 			network.Restore()
 			h.comes("the replica that goes on to see that its right has ended", holder, func() bool {
-				return !holder.holds(t, "renewal") && !holder.holds(t, "lists")
+				return !holder.holds(t, "renewal") && !holder.holds(t, "lists") && !holder.holds(t, "backlog")
 			})
 			for _, duty := range dutyNames {
 				require.Equal(t, now[duty], h.dutyOf(duty).Holder, "the replica that goes on takes nothing back")

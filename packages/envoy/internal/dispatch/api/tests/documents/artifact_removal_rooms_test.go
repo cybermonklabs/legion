@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,8 +110,11 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 
 	untouched := apitest.EmptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun})
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun, Clock: clocktest.New(time.Now()), TestHooks: true})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
+	if err := third.SetRoomFaults(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}, RereadTicksOff: true}); err != nil {
+		t.Fatal(err)
+	}
 	through := make(chan struct{})
 	var dials atomic.Int32
 	dial := apitest.DocumentListenerDial(thirdStore, third)
@@ -126,15 +130,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 		return dial(ctx)
 	})
 
-	thirdServer := httptest.NewServer(http.HandlerFunc(third.ServeHTTP))
-	testcleanup.Add(t, thirdServer.Close)
-	thirdConnection, thirdResponse, err := apitest.DialLive(t, gws.DefaultDialer,
-		"ws"+strings.TrimPrefix(thirdServer.URL, "http")+"/ws/doc/"+untouched.ID,
-		http.Header{"X-Dispatch-User": []string{"alice"}})
-	if err != nil {
-		t.Fatalf("open the document on the third process: response=%#v err=%v", thirdResponse, err)
-	}
-	testcleanup.Add(t, func() { _ = thirdConnection.Close() })
+	apitest.ConnectBrowserPeer(t, third, untouched.ID)
 	if text, err := third.Text(ctx, untouched.ID); err != nil || text != "" {
 		t.Fatalf("the third process reads the live document as %q, %v; want the empty document it was made as", text, err)
 	}

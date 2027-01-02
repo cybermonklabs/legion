@@ -3,7 +3,6 @@
 ["TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject"]	300
 ["TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward"]	300
 ["TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle"]	300
-["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
 ["TestAClosedIssueTakesItsRoleHolders"]	300
 ["TestAClosesEventCarriesTheRowsFinalClosedAt"]	300
 ["TestAControllersReopenReadsItsBindingOnceAndRechecksIt"]	300
@@ -143,7 +142,6 @@
 ["TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof"]	300
 ["TestRoleHolderSetClearsASessionTheFoldHides"]	300
 ["TestRoleHolderSetRefusesADoubledRole"]	300
-["TestRoleHolderV2ChecksRepairADriftedFold"]	300
 ["TestRuleOneHoldsUnderConcurrentWrites"]	300
 ["TestStatusChangeAnswersMatchTheirFixtures"]	300
 ["TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument"]	300
@@ -162,7 +160,6 @@
 ["TestTheRepairTouchesOnlyTheListedProjects"]	300
 ["TestTheRepairWaitsForItsSetting"]	300
 ["TestTheRepairWritesWhatAReopenWrites"]	300
-["TestTheRoleHolderPublicationsStillWriteTheLegacyFold"]	300
 ["TestTheRoleHolderReadsUseTheTableBySession"]	300
 ["TestTheRoleHoldersOfAnIssueReadInWorkflowOrder"]	300
 ["TestTheRoleHoldersTableChecksTheRoleGrammar"]	300

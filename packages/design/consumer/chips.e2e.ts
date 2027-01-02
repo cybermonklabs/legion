@@ -79,6 +79,30 @@ for (const scheme of SCHEMES) {
         ["Failing 1", "14px 600", `solid ${roles[chosen]}`, roles[chosen], roles[onChosen]],
         ["Passing 2", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
       ]);
+      expect(await looks(row(page, set, "kinds"))).toEqual([
+        [
+          "Question",
+          "14px 600",
+          `solid ${roles["page-question"]}`,
+          roles[face],
+          roles["page-question"],
+        ],
+        [
+          "Question",
+          "14px 600",
+          `solid ${roles["page-question"]}`,
+          roles["page-question"],
+          roles["page-paper"],
+        ],
+        ["Blocking", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
+        [
+          "Blocking",
+          "14px 600",
+          `solid ${NO_LINE}`,
+          roles["badge-danger-raised"],
+          roles["badge-danger-ink"],
+        ],
+      ]);
       expect(await looks(row(page, set, "stated"))).toEqual([
         ["3 new replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
         ["Owner Ada", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
@@ -101,7 +125,10 @@ for (const scheme of SCHEMES) {
         .locator('[data-row="text"] > span');
       const [owner] = await looks(row(page, set, "stated").nth(1));
       expect(owner).toBeDefined();
-      expect(await looks(text)).toEqual([owner]);
+      expect(await looks(text)).toEqual([
+        owner,
+        ["Not requested", "12px 500", `dashed ${roles[edge]}`, NO_FILL, roles[muted]],
+      ]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
       await expect(value).toHaveCSS("font-weight", "500");
@@ -125,6 +152,7 @@ for (const [width, height] of [
         faces.map((face) => face.getBoundingClientRect().height)
       );
     expect(await heights("choices")).toEqual([height, height, height]);
+    expect(await heights("small choices")).toEqual([height, height, height]);
     expect(await heights("stated")).toEqual([height, height, height, height]);
     expect(await heights("states")).toEqual([height, height, height]);
     const [button, text] = await Promise.all(
@@ -152,6 +180,90 @@ for (const [width, height] of [
     expect(cut).toMatchObject({ height, inColumn: true });
   });
 }
+
+for (const [width, small] of [
+  [390, "12px"],
+  [767, "12px"],
+  [768, "14px"],
+  [1440, "14px"],
+] as const) {
+  test(`the words of small choices are ${small} at ${width} px, and those of the others 14px`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    for (const [name, size] of [
+      ["small choices", small],
+      ["wrapped choices", "14px"],
+    ] as const) {
+      const drawn = await looks(row(page, "page", name));
+      expect(drawn.map(([words, type]) => [words, type])).toEqual([
+        ["All", `${size} 600`],
+        ["Failing", `${size} 600`],
+        ["Passing", `${size} 600`],
+      ]);
+    }
+  });
+}
+
+for (const width of [390, 1440]) {
+  test(`text in a line is 24 px high at ${width} px, or 26 px where it may wrap, and wraps or is cut inside its room`, async ({
+    page,
+  }) => {
+    await open(page, width);
+    const drawn = await page
+      .getByRole("region", { exact: true, name: "page" })
+      .locator('[data-row="lines"] > span')
+      .evaluateAll((faces) =>
+        faces.map((face) => {
+          const words = face.querySelector("span");
+          const room = face.parentElement?.clientWidth ?? 0;
+          const { height, width: across } = face.getBoundingClientRect();
+          const { borderTopStyle, borderTopWidth, paddingLeft, paddingTop } =
+            getComputedStyle(face);
+          return {
+            cut: words !== null && words.scrollWidth > words.clientWidth,
+            edge: `${borderTopWidth} ${borderTopStyle}`,
+            height,
+            inRoom: across <= room,
+            room: `${paddingTop} ${paddingLeft}`,
+          };
+        })
+      );
+    const whole = { cut: false, edge: "1px solid", height: 24, inRoom: true, room: "0px 8px" };
+    expect(drawn).toEqual([
+      whole,
+      { ...whole, edge: "1px dashed", height: 26, room: "4px 8px" },
+      { ...whole, cut: true },
+      { ...whole, height: 42, room: "4px 8px" },
+    ]);
+  });
+}
+
+test("text in a table's cell is as wide as its words, however little room the table has", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const words = page
+    .getByRole("region", { exact: true, name: "page" })
+    .locator('[data-row="cell"] td:first-child > span > span');
+  await expect(words).toHaveText("Awaiting approval");
+  const [room, whole] = await words.evaluate((node) => [node.clientWidth, node.scrollWidth]);
+  expect(whole).toBeGreaterThan(50);
+  expect(room).toBe(whole);
+});
+
+test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
+  await open(page, 1440);
+  const room = await row(page, "page", "wide").evaluate((chip) => {
+    const words = document.createRange();
+    words.selectNodeContents(chip);
+    const [face, text] = [chip, words].map((part) => part.getBoundingClientRect());
+    if (face === undefined || text === undefined) return null;
+    return { after: face.right - text.right, before: text.left - face.left };
+  });
+  expect(room?.before).toBeGreaterThan(50);
+  expect(room?.after).toBeCloseTo(room?.before ?? 0, 0);
+});
 
 test("a chip shows the shared focus outline and is chosen by keyboard", async ({ page }) => {
   await open(page, 1440);
@@ -235,7 +347,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 58);
+      await expectOwnTouchTargets(page, 80);
     });
   }
 });

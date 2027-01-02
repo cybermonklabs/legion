@@ -36,10 +36,10 @@ import (
 //
 // Its controls are the ask create's node write skipped (asks/open.go): held at the ask's node, the
 // path then waits at the author follow's node write rather than its own, or at none; the session
-// reply's node write moved after its row (api/message_delivery.go insertSessionReply): held at the
+// reply's node write moved after its row (api/conversations/message_delivery.go insertSessionReply): held at the
 // reply's node, the path then already holds the lock its row takes, and held at its row, it holds
 // no lock of its node; the removal's gone statement moved after the row's delete
-// (api/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved
+// (api/documents/artifact_removal.go), which fails the same two ways; the removal's lens cascade moved
 // before the row's delete, where it reads no stale lens and writes nothing, so held at the
 // finding's node row the path never waits there; and the cascade run in a transaction of its own
 // after the removal commits, which held at either node row of the cascade holds no lock of the

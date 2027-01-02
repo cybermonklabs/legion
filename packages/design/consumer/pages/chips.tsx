@@ -3,6 +3,7 @@ import {
   Chip,
   ChipText,
   type ChipTone,
+  ChoiceChips,
   CONTROL_ROW,
   CONTROL_WRAP,
   PaletteScope,
@@ -39,10 +40,15 @@ const STATES = [
   ["Changes requested", "refused"],
 ] as const satisfies readonly (readonly [string, StatedTone])[];
 
+const KINDS = [
+  ["Question", "question"],
+  ["Blocking", "danger"],
+] as const;
+
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 
 function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
-  const [choice, setChoice] = useState<string>("Failing");
+  const [choice, setChoice] = useState<(typeof CHOICES)[number]>("Failing");
   return (
     <section aria-label={name} className="flex flex-col gap-6">
       <h2 className="font-semibold">{name}</h2>
@@ -57,6 +63,38 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
             value={index === 0 ? undefined : { value: String(index) }}
           />
         ))}
+      </div>
+      <div className={CONTROL_WRAP} data-row="kinds">
+        {KINDS.map(([label, tone]) =>
+          [false, true].map((selected) => (
+            <Chip
+              key={`${label} ${selected}`}
+              label={label}
+              onClick={onPress}
+              selected={selected}
+              size="page"
+              tone={tone}
+            />
+          ))
+        )}
+      </div>
+      <ChoiceChips
+        choices={CHOICES.map((value) => ({ label: value, value }))}
+        marks={{ "data-row": "small choices" }}
+        onChange={setChoice}
+        smallOnPhone
+        value={choice}
+      />
+      <div className="w-28">
+        <ChoiceChips
+          choices={CHOICES.map((value) => ({ label: value, value }))}
+          marks={{ "data-row": "wrapped choices" }}
+          onChange={setChoice}
+          value={choice}
+        />
+      </div>
+      <div className="grid w-48" data-row="wide">
+        <Chip label="Wide" onClick={onPress} selected={false} size="page" />
       </div>
       <div className={CONTROL_WRAP} data-row="stated">
         <Chip label="3 new replies" onClick={onPress} size="page" />
@@ -98,8 +136,25 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         ))}
       </div>
       <div className={CONTROL_WRAP} data-row="text">
-        <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+        <ChipText label="Owner" size="page" value={{ value: "Ada" }} wrap />
+        <ChipText label="Not requested" size="page" tone="draft" wrap />
       </div>
+      <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
+        <ChipText label="Approved v1" tone="success" />
+        <ChipText label="Not requested" tone="draft" wrap />
+        <ChipText label={LONG_NAME} tone="waiting" />
+        <ChipText label={LONG_NAME} tone="waiting" wrap />
+      </div>
+      <table className="w-48 text-sm" data-row="cell">
+        <tbody>
+          <tr>
+            <td>
+              <ChipText label="Awaiting approval" tone="waiting" />
+            </td>
+            <td>{`${LONG_NAME}, ${LONG_NAME}`}</td>
+          </tr>
+        </tbody>
+      </table>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />

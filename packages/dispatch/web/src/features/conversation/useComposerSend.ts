@@ -5,21 +5,24 @@ import { useKeyedMutationState } from "../../api/pending-writes";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
+import { sendMade } from "../../lib/key-send";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { sendMade } from "../shell/typing-hold";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
-type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
+export interface PreparedSend {
+  readonly request: SentRequest;
+  readonly visibleDraft?: SentDraft;
+}
+
+type PrepareSend = () => Promise<PreparedSend | undefined>;
 
 interface PreparingSend {
   readonly focus: WritePress;
   readonly mutationKey: MutationKey;
   readonly prepare: PrepareSend;
   readonly refused: () => void;
-  readonly request: SentRequest;
-  readonly visibleDraft: SentDraft | undefined;
 }
 
 export interface ComposerSend {
@@ -29,9 +32,7 @@ export interface ComposerSend {
   readonly preparingFocus: WritePress | undefined;
   readonly unsettled: string | undefined;
   readonly send: (
-    build: (refused: HeldSend | undefined) => SentRequest,
-    visibleDraft?: SentDraft,
-    prepare?: PrepareSend
+    build: (refused: HeldSend | undefined) => PreparedSend | PrepareSend | undefined
   ) => void;
   readonly sending: boolean;
   readonly refusal: Error | undefined;
@@ -63,16 +64,10 @@ export function useComposerSend(
   const store = useHeldSends();
   const pending = useSending(preparationKey);
   const preparationOptions = useStableMutationOptions({
-    mutationFn: async ({
-      focus,
-      mutationKey,
-      prepare,
-      refused,
-      request,
-      visibleDraft,
-    }: PreparingSend) => {
-      const ready = await prepare(request);
-      store.send(mutationKey, ready, visibleDraft, focus, refused);
+    mutationFn: async ({ focus, mutationKey, prepare, refused }: PreparingSend) => {
+      const ready = await prepare();
+      if (ready === undefined) refused();
+      else store.send(mutationKey, ready.request, ready.visibleDraft, focus, refused);
     },
     mutationKey: preparationKey,
     networkMode: "always",
@@ -111,22 +106,16 @@ export function useComposerSend(
     readHeld,
     refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
     retry: () => store.retry(key),
-    send: (build, visibleDraft, prepare) => {
+    send: (build) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
+      const send = build(store.get(key, composeAddress));
+      if (send === undefined) return;
       const refused = sendMade();
-      const request = build(store.get(key, composeAddress));
-      if (prepare === undefined) {
-        if (preparation.error !== null) preparation.reset();
-        store.send(key, request, visibleDraft, undefined, refused);
+      if (typeof send === "function") {
+        preparation.mutate({ focus: pressOfWrite(), mutationKey: key, prepare: send, refused });
       } else {
-        preparation.mutate({
-          focus: pressOfWrite(),
-          mutationKey: key,
-          prepare,
-          refused,
-          request,
-          visibleDraft,
-        });
+        if (preparation.error !== null) preparation.reset();
+        store.send(key, send.request, send.visibleDraft, undefined, refused);
       }
     },
     sending: (held !== undefined && held.status !== "refused") || pending.sending,

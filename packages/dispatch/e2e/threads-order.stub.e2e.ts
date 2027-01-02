@@ -10,13 +10,13 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Body } from "../web/src/api/paths";
+import { answers, type Endpoint, UnmodelledRequest } from "./fake/endpoint";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { threadEndpoints } from "./fake/endpoints/threads";
+import { agentSession, askThread, person, project } from "./fake/world";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
-import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
-import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { agentSession, askThread, person, project } from "./stub/fixtures/world";
 import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "./threads-order";
 
 const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
@@ -175,6 +175,7 @@ unreadAskTest(
     for (const place of [1, 2]) {
       await expect(thread.getByText(REPLIES[place - 1] ?? "")).toHaveCount(0);
     }
+    await thread.getByText(REPLIES.at(-1) ?? "").scrollIntoViewIfNeeded();
     await expectReadMark(marks, 503);
   }
 );

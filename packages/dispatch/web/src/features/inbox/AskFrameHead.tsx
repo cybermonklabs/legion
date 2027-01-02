@@ -4,6 +4,7 @@ import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
 import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "../../api/types";
 import { askUrgency } from "../../components/list/urgency-words";
+import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
@@ -71,7 +72,10 @@ export function askSettledState(
 ): { version: number | undefined; word: string | undefined } {
   const answer = approvalAnswer(ask);
   return {
-    version: answer === "approved" ? ask.approval?.version : undefined,
+    version:
+      answer === "approved" && approvalDocuments(ask.approval).length <= 1
+        ? ask.approval?.version
+        : undefined,
     word:
       answer === "approved"
         ? "Approved"

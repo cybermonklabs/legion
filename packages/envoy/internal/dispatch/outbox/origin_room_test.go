@@ -307,7 +307,7 @@ func TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps(t *testing.T) {
 			s := rig.oweEvent(t, 1, tc.event(rig.writer, long))
 			subject := path.send(t, s)
 			if tc.onTopic {
-				subject = contracts.LegacyDispatchIssueSubject("T-1", s.event.Type)
+				subject = contracts.DispatchIssueSubject("TT", "T-1", s.event.Type)
 			}
 			small := newestStored(t, rig.roleRig, subject)
 			if !small.frame.Payload.Omitted || small.frame.Payload.ID != roomPost(1) {
@@ -342,7 +342,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	const role, holder = "room-handover", "ses_room_handover"
 	seedIssue(t, rig.database, "T-1", new("role:"+role))
 	limit := int(rig.conn.MaxPayload())
-	event := model.Event{ID: 1, IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"}}
+	event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"}}
 	body := func(bytes int) model.Event {
 		sized := event
 		sized.Payload = model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", bytes)}}

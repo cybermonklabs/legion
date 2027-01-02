@@ -108,6 +108,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
+		keeper.reads = p.launchReads
 	}
 
 	ready := &servingLatch{}
@@ -147,7 +148,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
-		ProductionCheckRole:  new(string(cfg.Projects[cfg.Project].ProductionCheck)),
 		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
@@ -191,7 +191,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		GateRegistrationRead: p.gateRegistrationRead,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,

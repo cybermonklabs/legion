@@ -61,6 +61,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
@@ -71,10 +75,10 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff || !boot.RoomOutageRenewalOff {
+	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
 		return nil
 	}
-	return documents.DisableAwarenessOutageRenewalForTest()
+	return documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod)
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
@@ -90,20 +94,25 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
 // process acknowledges a forget call.
-func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+func processIDTestHook(startup *startupState, built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooks.ProcessID = registered
+	built.TestHooks.ProcessID = func() string {
+		if registration := startup.registered.Load(); registration != nil {
+			return registration.ID
+		}
+		return ""
+	}
 }
 
 // registrationTestHooks makes the registration notify the test hooks' fanout at its
 // deregistration. Only the test hooks listen there, so a process without them sends nothing.
-func registrationTestHooks(registration *processes.Registration) {
-	if testHooksOff {
-		return
+func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {
+	if err == nil && !testHooksOff {
+		registration.AnnounceDeregistration()
 	}
-	registration.AnnounceDeregistration()
+	return registration, err
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -140,7 +149,10 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
-const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
 
 func logOutsideTurns() {
 	if testHooksOff {
@@ -148,11 +160,15 @@ func logOutsideTurns() {
 	}
 	var logged sync.Map
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if seen.InTurn {
+		line := outsideTurnLine
+		switch {
+		case seen.InTurn:
 			return
+		case seen.Unchecked:
+			line = outsideFenceLine
 		}
-		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
-			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		if _, known := logged.LoadOrStore([2]string{line, seen.Opener}, true); !known {
+			slog.Info(line, "opener", seen.Opener, "what", seen.What)
 		}
 	})
 }
@@ -163,11 +179,12 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 	}
 }
 
-func testHookIntakeOptions(boot bootConfig) []delivery.IntakeOption {
-	return []delivery.IntakeOption{
+func testHookIntakeOptions(boot bootConfig, holds testHolds) []delivery.IntakeOption {
+	return append(boot.takeOptions(),
 		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+		delivery.WithIntakeLimits(holds.limits),
 		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-	}
+	)
 }
 
 func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {

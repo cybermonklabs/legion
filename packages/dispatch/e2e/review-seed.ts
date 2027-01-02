@@ -14,7 +14,6 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
 import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
@@ -606,7 +605,6 @@ export async function seedReviewRoutes({
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
-  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,

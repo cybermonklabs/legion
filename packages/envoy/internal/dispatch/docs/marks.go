@@ -29,10 +29,11 @@ const (
 )
 
 type MarkSpec struct {
-	Kind  MarkKind
-	ID    string
-	By    model.Actor
-	Attrs *pmdoc.MarkAttrs
+	Kind       MarkKind
+	ID         string
+	By         model.Actor
+	Attrs      *pmdoc.MarkAttrs
+	BlockRange *model.AnchorBlockRange
 }
 
 type MarkReply struct {
@@ -87,6 +88,26 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
+func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+	ctx = commentMarkOperation(ctx)
+	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
+	expected, err := crdt.DecodeSnapshot(encoded)
+	if err != nil {
+		return stale
+	}
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return err
+	}
+	doc, err := s.joinRead(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
+		return stale
+	}
+	return nil
+}
+
 // Anchored is what an anchor stores of a mark. VerifyMark's answer also names, for JoinMark, the room that it read the mark
 // in, and no room where it read the store.
 type Anchored struct {
@@ -101,19 +122,30 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		ctx = commentMarkOperation(ctx)
 	}
 	var asRead *pmdoc.Node
-	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{asRead: &asRead}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{asRead: &asRead, marksAlone: new(true)}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree)); err != nil {
+		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
 		}
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
+			if selected := mark.BlockRange; selected != nil {
+				r, err := valid.BlockQuoteRange(selected.BlockID, selected.From, selected.To, selected.Quote)
+				if errors.Is(err, pmdoc.ErrTargetNotFound) {
+					markErr = fmt.Errorf("%w: the selected text changed. Select it again to comment", ErrAnchorOrphaned)
+				} else if err != nil {
+					markErr = err
+				} else if err := pmdoc.MarkRange(txn, fragment, r, mark.pmMark()); err != nil {
+					markErr = documentSchemaError(err)
+				}
+				return
+			}
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		})
 		return markErr
@@ -345,7 +377,8 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 
 func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var marksAlone bool
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -367,6 +400,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
+		marksAlone = !splice
 		if !splice {
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {
@@ -418,8 +452,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return &ErrInvalidOp{Field: "anchor", Reason: "other text carries the mark of the suggestion too, " +
 				"and accepting it would replace only a part of that text; reject the suggestion, or make it again on the text to replace"}
 		case place.Torn:
-			return &ErrInvalidOp{Field: "anchor", Reason: "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
-				"and accepting it would remove that; reject the suggestion, or make it again without it"}
+			return &ErrInvalidOp{Field: "anchor", Reason: refusedUnshown + "; reject the suggestion, or make it again without it"}
 		}
 		with := pmdoc.LineFeeds(replaceWith)
 		next, err := acceptedSuggestionTree(valid, place.Range, id, with)
@@ -438,6 +471,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 	}
 	return kind, nil
 }
+
+const refusedUnshown = "something that the suggestion does not show, such as other words or a picture, stands between its words, " +
+	"and accepting it would remove that"
 
 func (s *Service) suggestionPlaceRow(ctx context.Context, commentID string, ref pmdoc.MarkRef) (pmdoc.PlaceRow, error) {
 	if commentID == "" {

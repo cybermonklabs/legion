@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,87 +32,159 @@ type GoingReviewInput struct {
 }
 
 func (s *Server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, core.GoingGrant, bool) {
-	person, ok := s.ActingPersonWithCredential(w, r)
-	if !ok {
-		return "", model.Actor{}, core.GoingGrant{}, false
+	id, person, grant, err := s.goingPersonOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 	}
-	id, ok := parseGoingRunID(w, r)
-	if !ok {
-		return "", model.Actor{}, core.GoingGrant{}, false
+	return id, person, grant, err == nil
+}
+
+func (s *Server) goingPersonOf(r *http.Request) (string, model.Actor, core.GoingGrant, error) {
+	person, err := s.PersonOf(r)
+	if err != nil {
+		return "", model.Actor{}, core.GoingGrant{}, err
+	}
+	id, err := pathRunID(r)
+	if err != nil {
+		return "", model.Actor{}, core.GoingGrant{}, err
 	}
 	grant, err := grantedRun(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return "", model.Actor{}, core.GoingGrant{}, false
+		return "", model.Actor{}, core.GoingGrant{}, err
 	}
-	return id, person, grant, true
+	return id, person, grant, nil
 }
 
 func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) bool {
-	_, _, _, ok := s.signedGoingPerson(w, r)
-	return ok
-}
-
-func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *PlanBackend, bool) {
-	id, person, signIn, ok := s.signedGoingPerson(w, r)
-	if !ok {
-		return "", nil, false
-	}
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	if !s.requireOwnGoingRun(w, r, id, person) {
-		return "", nil, false
-	}
-	if signIn.Kind == core.GoingGrantSignIn {
-		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
-			var ended GoingGrantEnded
-			if errors.As(err, &ended) {
-				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
-			} else {
-				s.WriteAuthenticationError(w, r, err)
-			}
-			return "", nil, false
-		}
-	}
-	reader, err := s.GoingPlanReader(ctx, pool, person)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return "", nil, false
-	}
-	return id, reader, true
-}
-
-func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	id, reader, ok := s.goingReplayReader(w, r)
+	id, person, _, ok := s.signedGoingPerson(w, r)
 	if !ok {
 		return false
+	}
+	if err := s.ownGoingRun(r.Context(), id, person); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) goingReplayReader(r *http.Request) (string, *PlanBackend, error) {
+	id, person, signIn, err := s.goingPersonOf(r)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := s.reviewedRunStands(r.Context(), id, person, signIn); err != nil {
+		return "", nil, err
+	}
+	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, person)
+	return id, reader, err
+}
+
+func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) error {
+	if err := s.ownGoingRun(ctx, id, person); err != nil {
+		return err
+	}
+	if signIn.Kind != core.GoingGrantSignIn {
+		return nil
+	}
+	err := s.OwnGoingSignInStands(ctx, s.Deps.Store.Pool, signIn)
+	if _, ended := errors.AsType[GoingGrantEnded](err); ended {
+		return core.Errorf(apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
+	}
+	return err
+}
+
+func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
+	id, reader, err := s.goingReplayReader(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
 	var plan goingplan.Plan
 	if err := json.Unmarshal(body, &plan); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-		return false
+		return nil, false
 	}
-	for i := range plan.Rows {
-		row := &plan.Rows[i]
-		before, after := row.Before, row.After
-		err := reader.ReleaseRow(r.Context(), row)
+	ctx := r.Context()
+	for _, row := range plan.Rows {
+		err := reader.CheckRowTarget(ctx, row)
 		var hidden goingplan.Refusal
 		switch {
 		case errors.As(err, &hidden):
 			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
+			return nil, false
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
-			return false
-		case !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After):
-			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
-			return false
+			return nil, false
 		}
 	}
-	return true
+	answer, err := keptReviewFor(ctx, reader, body, plan)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
+	}
+	return answer, true
+}
+
+func keptReviewFor(ctx context.Context, reader *PlanBackend, stored []byte, plan goingplan.Plan) ([]byte, error) {
+	cut := false
+	for i := range plan.Rows {
+		row := &plan.Rows[i]
+		before, after := row.Before, row.After
+		if err := reader.withholdUnseen(ctx, &row.Observation); err != nil {
+			return nil, err
+		}
+		cut = cut || !bytes.Equal(before, row.Before) || !bytes.Equal(after, row.After)
+	}
+	told, err := reader.TellKeptForAPI(ctx, &plan)
+	switch {
+	case err != nil:
+		return nil, err
+	case !cut && !told:
+		return stored, nil
+	}
+	return keptReviewCut(stored, plan)
+}
+
+func keptReviewCut(stored []byte, plan goingplan.Plan) ([]byte, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, fmt.Errorf("decode a kept review: %w", err)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(members["rows"], &rows); err != nil {
+		return nil, fmt.Errorf("decode the rows of a kept review: %w", err)
+	}
+	for i, row := range plan.Rows {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rows[i], &fields); err != nil {
+			return nil, fmt.Errorf("decode a row of a kept review: %w", err)
+		}
+		fields["before"], fields["after"] = row.Before, row.After
+		delete(fields, "reason")
+		if row.Reason != "" {
+			fields["reason"], _ = json.Marshal(row.Reason)
+		}
+		cut, err := contracts.EncodeInStoredOrder(rows[i], fields)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = cut
+	}
+	var err error
+	if members["rows"], err = json.Marshal(rows); err != nil {
+		return nil, err
+	}
+	delete(members, "titles")
+	if len(plan.Titles) != 0 {
+		if members["titles"], err = json.Marshal(plan.Titles); err != nil {
+			return nil, err
+		}
+	}
+	return contracts.EncodeInStoredOrder(stored, members)
 }
 
 func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +217,7 @@ func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 	default:
 		s.GoingRunEvents.NotifyRunChanged(id)
-		core.WriteJSON(w, http.StatusOK, plan)
+		routing.WriteJSON(w, http.StatusOK, plan)
 	}
 }
 
