@@ -1,95 +1,91 @@
 package ompsessions
 
 import (
+	"strings"
 	"testing"
-	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const ohMyPiTablesLock = "SELECT pg_advisory_xact_lock(x'6f6d705f73657373'::bit(64)::bigint)"
+const ohMyPiTablesLock = "advisory_xact_lock(x'6f6d705f73657373'::bit(64)::bigint)"
 
 func TestTheSessionTablesAreMadeOnceBesideOhMyPi(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	ctx := t.Context()
-	waits := func(t *testing.T, dsn string) {
+	begin := func(t *testing.T, dsn string) pgx.Tx {
 		t.Helper()
-		watch := connectFor(t, dsn)
-		for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			var waiting int
-			if err := watch.QueryRow(ctx, `select count(*) from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-				t.Fatal(err)
-			}
-			if waiting == 1 {
-				return
-			}
-			if time.Now().After(end) {
-				t.Fatalf("%d connections wait for a lock, want the one that came second", waiting)
-			}
+		tx, err := connectFor(t, dsn).Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return tx
+	}
+	ensureUntilItWaits := func(t *testing.T, dsn string, sent *tracer) <-chan error {
+		t.Helper()
+		conn, watch := tracedConn(t, dsn, sent), connectFor(t, dsn)
+		made := make(chan error, 1)
+		go func() { made <- EnsureTables(ctx, conn, true) }()
+		testwait.Eventually(t, "EnsureTables to wait for the other transaction", func() bool {
+			select {
+			case err := <-made:
+				t.Fatalf("EnsureTables ended before the other transaction: %v", err)
+			default:
+			}
+			var waiting int
+			err := watch.QueryRow(ctx, lockwaittest.CountWaiting).Scan(&waiting)
+			return err == nil && waiting == 1
+		})
+		return made
 	}
 
 	t.Run("Oh My Pi first", func(t *testing.T) {
 		t.Parallel()
 		dsn := testdb.PlainDatabase(t, "legion_tables_race")
-		program := connectFor(t, dsn)
-		tx, err := program.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, statement := range append([]string{ohMyPiTablesLock}, createTables...) {
-			if _, err := tx.Exec(ctx, statement); err != nil {
+		program := begin(t, dsn)
+		for _, statement := range append([]string{"SELECT pg_" + ohMyPiTablesLock}, createTables...) {
+			if _, err := program.Exec(ctx, statement); err != nil {
 				t.Fatal(err)
 			}
 		}
-		conn := tracedConn(t, dsn, new(tracer))
-		made := make(chan error, 1)
-		go func() { made <- EnsureTables(ctx, conn, true) }()
-		waits(t, dsn)
-		if err := tx.Commit(ctx); err != nil {
+		sent := new(tracer)
+		made := ensureUntilItWaits(t, dsn, sent)
+		if err := program.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-made; err != nil {
+		if err := testwait.Receive(t, "EnsureTables to end", made); err != nil {
 			t.Fatalf("EnsureTables while Oh My Pi makes the same tables: %v", err)
+		}
+		for _, statement := range sent.sent {
+			if strings.HasPrefix(statement.sql, "CREATE") {
+				t.Errorf("EnsureTables sent %q after Oh My Pi had made the tables", statement.sql)
+			}
 		}
 	})
 
 	t.Run("Legion first", func(t *testing.T) {
 		t.Parallel()
 		dsn := testdb.PlainDatabase(t, "legion_tables_race")
-		blocker := connectFor(t, dsn)
-		held, err := blocker.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		held := begin(t, dsn)
 		if _, err := held.Exec(ctx, createTables[1]); err != nil {
 			t.Fatal(err)
 		}
-		conn := tracedConn(t, dsn, new(tracer))
-		made := make(chan error, 1)
-		go func() { made <- EnsureTables(ctx, conn, true) }()
-		waits(t, dsn)
-		program := connectFor(t, dsn)
-		tx, err := program.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
+		made := ensureUntilItWaits(t, dsn, new(tracer))
 		var free bool
-		if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(x'6f6d705f73657373'::bit(64)::bigint)").Scan(&free); err != nil {
+		if err := begin(t, dsn).QueryRow(ctx, "SELECT pg_try_"+ohMyPiTablesLock).Scan(&free); err != nil {
 			t.Fatal(err)
 		}
 		if free {
 			t.Error("Oh My Pi's lock is free while EnsureTables makes the tables")
 		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
 		if err := held.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-made; err != nil {
+		if err := testwait.Receive(t, "EnsureTables to end", made); err != nil {
 			t.Fatalf("EnsureTables after the other transaction gave up: %v", err)
 		}
 	})

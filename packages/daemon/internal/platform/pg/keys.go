@@ -80,7 +80,8 @@ var (
 var KeyAgentSessionWorkspace = keyTable[14]
 var KeyAgentSessionDescendants = keyTable[15]
 
-// KeyOhMyPiTables is the lock that Oh My Pi itself takes before it makes its session tables.
+// KeyOhMyPiTables is the lock that Oh My Pi itself takes before it makes its session tables: the
+// SETUP_LOCK_KEY of its sql-session-storage.ts, 0x6f6d705f73657373.
 var KeyOhMyPiTables = keyTable[16]
 
 func Keys() []Key { return slices.Clone(keyTable) }
