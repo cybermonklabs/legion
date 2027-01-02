@@ -187,6 +187,8 @@ test("an agent decision's readings stand under its card, each whole with its aut
     expect(second.textContent).toContain(SECOND);
     expect(within(first).getByText("Architect")).toBeTruthy();
     expect(within(second).queryByText("Architect")).toBeNull();
+    expect(second.querySelector("p")?.textContent).toContain("session:session-");
+    expect(item.querySelector("[data-decision-readings] details")).toBeNull();
     expect(first.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-10T13:00:00Z");
     expect(second.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-10T14:00:00Z");
     expect(within(item).queryByRole("button", { name: /more|less|show|fold/i })).toBeNull();
