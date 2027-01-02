@@ -1134,9 +1134,12 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.preloadIndex false
 # codegraph on PATH takes the pod's full-build lock for init, index and install --init, as @bopstack/pi-codegraph and a
 # session's warm-up do (codegraph/codegraph-launcher.sh), and runs CodeGraph's own launcher from libexec, whose bundle
-# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
+# directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer. It also installs
+# codegraph-query, the hosted CodeGraph query service for pushed code (codegraph/query: serve, build-job, ask), on the
+# same node: its code in libexec/codegraph-query/src and its launcher as bin/codegraph-query.
 RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
     --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    --mount=type=bind,source=packages/daemon/docker/codegraph/query,target=/tmp/codegraph-query \
     set -eu; \
     rm -f /opt/codegraph/node; \
     ln -s /opt/node/bin/node /opt/codegraph/node; \
@@ -1148,7 +1151,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher
     python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
       /opt/codegraph/libexec/codegraph-build-lock.py; \
     flock --version > /dev/null; \
-    /opt/codegraph/bin/codegraph --version
+    /opt/codegraph/bin/codegraph --version; \
+    test ! -e /opt/codegraph/libexec/codegraph-query; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec/codegraph-query /opt/codegraph/libexec/codegraph-query/src; \
+    install -m 0444 -o 0 -g 0 /tmp/codegraph-query/src/*.mjs /opt/codegraph/libexec/codegraph-query/src/; \
+    install -m 0555 -o 0 -g 0 /tmp/codegraph-query/codegraph-query.sh /opt/codegraph/bin/codegraph-query; \
+    /opt/codegraph/bin/codegraph-query help > /dev/null
 ENV OMP_PROFILE=legion \
     LEGION_OMP_PATH=/opt/omp/bin/omp \
     HOME=/home/legion \

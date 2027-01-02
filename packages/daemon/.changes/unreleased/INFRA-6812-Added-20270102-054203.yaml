@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The worker image has `codegraph-query` (`/opt/codegraph/bin/codegraph-query`, code in `/opt/codegraph/libexec/codegraph-query`), the hosted CodeGraph query service for pushed code. `codegraph-query serve` answers `POST /v1/query` (`{"repo", "ref", "argv"}` with the caller's GitHub token as Bearer) for the read actions search, explore, node, callers, callees, impact and files about a listed repository (cybermonklabs/legion, theorem-labs/agent-infra) at its default branch, a branch, `pr:<N>` or a 40-hex commit. An answer carries stock CodeGraph's stdout, stderr and exit status, run against a full stock index of exactly the commit the answer names with that commit's tree on disk.
+  A caller is answered only when its own token succeeds at `git ls-remote` of the repository (401 with no token, 403 otherwise). The ref is read at GitHub on each request. The default branch and `pr:`/commit refs answer only at their head or commit and reply `preparing` (202) until its index is ready; another branch may answer from its newest ready ancestor meanwhile.
+  A commit becomes ready from one of f1's bucket bases, used only when its object generation, sizes and SHA-256 digests match its index entry, or from a build Job (`codegraph-query build-job`) that has no credential but a per-build token and may reach the build endpoints only from its own pod's IP. The queue holds at most one catch-up build of a default branch per repository, and explicit refs build first. `codegraph-query ask` is a small client. `packages/daemon/docker/codegraph/query/deploy/deploy.sh` deploys it to cluster theorem-us-central1, namespace `engineering`.
+time: 2027-01-02T05:42:03Z
+custom:
+  Issue: INFRA-6812
