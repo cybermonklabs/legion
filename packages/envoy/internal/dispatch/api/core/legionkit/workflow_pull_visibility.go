@@ -50,7 +50,7 @@ func ReadWorkflowPullSight(ctx context.Context, q store.Queryer, writer core.Iss
 	}
 	hidden, ofHiddenRepository, err := HiddenWorkflowPulls(ctx, q, reader, observations)
 	if err != nil || len(hidden) == 0 {
-		return WorkflowPullSight{}, err
+		return WorkflowPullSight{Cut: workflowstore.NewPullCut(nil, observations, nil)}, err
 	}
 	var branches []string
 	for _, observation := range observations {

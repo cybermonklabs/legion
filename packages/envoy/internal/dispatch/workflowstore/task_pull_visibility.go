@@ -33,8 +33,11 @@ type PullCutObservation struct {
 
 type checkSetKey struct{ repository, head string }
 
-// PullCut cuts copies of answers after their state has been derived.
+// PullCut cuts copies of answers after their state has been derived. A pull request that no observation names counts as hidden, so
+// a source that nobody asked about leaves out a number and gives none away. The one exception is a commit that no observation
+// names: it stays, because each pull request that was asked about brings its commits, so it tells of none of them.
 type PullCut struct {
+	asked          map[PullReference]bool
 	hidden         map[PullReference]bool
 	bound          map[PullReference]bool
 	opening        map[PullReference]report.TaskPull
@@ -50,10 +53,7 @@ type PullCut struct {
 
 // NewPullCut keeps a shared commit whenever a visible pull also names it.
 func NewPullCut(hidden []PullReference, observations []PullCutObservation, branchVisible func(string) bool) PullCut {
-	if len(hidden) == 0 {
-		return PullCut{}
-	}
-	cut := PullCut{hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), opening: make(map[PullReference]report.TaskPull), commits: make(map[string][]PullReference), checkSets: make(map[checkSetKey][]PullReference), visibleCommits: make(map[string]bool), branchVisible: branchVisible}
+	cut := PullCut{asked: make(map[PullReference]bool), hidden: make(map[PullReference]bool), bound: make(map[PullReference]bool), opening: make(map[PullReference]report.TaskPull), commits: make(map[string][]PullReference), checkSets: make(map[checkSetKey][]PullReference), visibleCommits: make(map[string]bool), branchVisible: branchVisible}
 	for _, p := range hidden {
 		cut.hidden[p.normalized()] = true
 	}
@@ -66,6 +66,7 @@ func NewPullCut(hidden []PullReference, observations []PullCutObservation, branc
 	}
 	for _, p := range observations {
 		ref := p.PullReference.normalized()
+		cut.asked[ref] = ref.Repository != "" && ref.Number > 0
 		if p.RepositoryID > 0 && p.PullID > 0 && hiddenIDs[identity{p.RepositoryID, p.PullID}] {
 			cut.hidden[ref] = true
 		}
@@ -114,12 +115,12 @@ func (c PullCut) ForOwnDaemon() PullCut {
 	return c
 }
 
-func (c PullCut) Empty() bool {
-	return len(c.hidden) == 0
-}
+// Empty reports whether this is the cut of a reader who sees every row, which leaves everything.
+func (c PullCut) Empty() bool { return c.asked == nil }
 
 func (c PullCut) Hidden(repository string, number int) bool {
-	return c.hidden[PullReference{repository, number}.normalized()]
+	ref := PullReference{repository, number}.normalized()
+	return !c.Empty() && number > 0 && (c.hidden[ref] || !c.asked[ref])
 }
 
 // SourceHidden says whether the repository of the pull is hidden, which no exception opens.
@@ -167,8 +168,7 @@ func (c PullCut) ReturnsPlanTask(plan string, task report.PlanTask) bool {
 }
 
 func (c PullCut) keeps(repository string, number int, daemon bool) bool {
-	ref := PullReference{repository, number}.normalized()
-	return !c.hidden[ref] || daemon && c.bound[ref]
+	return !c.Hidden(repository, number) || daemon && c.bound[PullReference{repository, number}.normalized()]
 }
 
 func (c PullCut) hiddenCommit(commit string, daemon bool) bool {
@@ -195,7 +195,7 @@ func (c PullCut) boundFailure(failure report.TaskCIFailure) bool {
 
 // Dependencies removes each hidden revision as one evidence entry.
 func (c PullCut) Dependencies(inputs []report.TaskDependencyResult) []report.TaskDependencyResult {
-	if len(c.hidden) == 0 {
+	if c.Empty() {
 		return inputs
 	}
 	return slices.DeleteFunc(slices.Clone(inputs), func(input report.TaskDependencyResult) bool { return c.hiddenCommit(input.Revision, false) })
@@ -203,7 +203,7 @@ func (c PullCut) Dependencies(inputs []report.TaskDependencyResult) []report.Tas
 
 // Receipt leaves the report author's words intact.
 func (c PullCut) Receipt(input report.Receipt, daemon bool) report.Receipt {
-	if len(c.hidden) == 0 || c.returnsReport(input) {
+	if c.Empty() || c.returnsReport(input) {
 		return input
 	}
 	if daemon && input.PullRequest != nil && c.keeps(input.PullRequest.Repository, input.PullRequest.Number, true) {
@@ -223,7 +223,7 @@ func (c PullCut) Receipt(input report.Receipt, daemon bool) report.Receipt {
 
 // Placement removes a checkout as one record, including imported branch place keys.
 func (c PullCut) Placement(input *report.Placement, daemon bool) *report.Placement {
-	if input == nil || len(c.hidden) == 0 {
+	if input == nil || c.Empty() {
 		return input
 	}
 	if !c.keeps(input.Repository, input.PullRequest, daemon) || !daemon && c.hiddenCommit(input.Revision, false) {
@@ -312,7 +312,7 @@ func (c PullCut) taskPulls(input report.TaskWorkflow, holds func(*report.TaskAtt
 // Workflow preserves custody and standings and removes only the answer's evidence.
 // holds(nil) identifies the issue's own daemon; other daemon grants are attempt-local.
 func (c PullCut) Workflow(input report.TaskWorkflow, holds func(*report.TaskAttempt) bool) report.TaskWorkflow {
-	if len(c.hidden) == 0 {
+	if c.Empty() {
 		return input
 	}
 	own := holds != nil && holds(nil)

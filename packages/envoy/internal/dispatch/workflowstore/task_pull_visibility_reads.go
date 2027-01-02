@@ -58,6 +58,9 @@ func (w *TaskWorkflow) AnswerPullObservations(extra ...PullCutObservation) []Pul
 		if pull := a.BoundPull; pull != nil {
 			add(pull.Repository, pull.Number)
 		}
+		for _, pull := range w.BranchPullChoices(&a) {
+			add(pull.Repository, pull.Number, a.Report.Commit)
+		}
 		for _, check := range a.ReviewChecks {
 			add(check.Repository, check.Number, check.Head)
 		}

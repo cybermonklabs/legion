@@ -83,8 +83,12 @@ func TestAWorkflowLeavesOutAPullRequestThatItsReaderMayNotSee(t *testing.T) {
 	rig.SetPlan(t, apitest.GraphTask("work"))
 	bindConcealedPull(t, rig)
 	alice, carol := testserver.TourPerson("alice"), testserver.TourPerson("carol")
+	_, open := readWorkflowAs(t, rig, alice)
 	hidden := concealedIssue(t, rig)
 	_, before := readWorkflowAs(t, rig, alice)
+	if before != open {
+		t.Errorf("beside a private project that links nothing, a reader gets\n%s\nwant what they got before there was one\n%s", before, open)
+	}
 	if !strings.Contains(before, concealedRepo) || !strings.Contains(before, "octocat") || !strings.Contains(before, concealedHead) || strings.Contains(before, "hidden_from_project") {
 		t.Fatalf("before anything hides it, a reader does not get the pull request whole: %s", before)
 	}
