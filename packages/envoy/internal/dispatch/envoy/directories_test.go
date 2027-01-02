@@ -258,7 +258,7 @@ func TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := &listenerclient.Client{URL: server.URL, Token: string(token), HTTP: http.DefaultClient}
+	earlier := &listenerclient.Client{URL: server.URL, Token: strings.TrimSpace(string(token)), HTTP: http.DefaultClient}
 	stream := connectStream(t, server)
 	payload := `{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 	for id, row := range map[string]struct {

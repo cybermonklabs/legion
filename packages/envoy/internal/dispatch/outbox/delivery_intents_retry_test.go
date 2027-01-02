@@ -288,8 +288,8 @@ func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
 	}
 }
 
-// TestADeliveredRetryFreesTheFormerHoldersCopy: a role moves to another session after the first
-// attempt of its mention failed for the moment, and a Retry reaches the new holder. The former
+// TestADeliveredRetryFreesTheFormerHoldersCopy: a role moves to another session after the answer to the
+// first attempt of its mention was lost, and a Retry reaches the new holder. The former
 // holder is owed the comment as the issue's claimant, and no attempt will bring it: its copy goes
 // out with the event's next try, under the first attempt's key, which its host holds if that
 // attempt landed. The event is then published, and the first attempt settles with no send.
@@ -297,7 +297,7 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	t.Parallel()
 	const role, former, holder = "r-moved", "s-former-holder", "s-new-holder"
 	const target = "role:" + role
-	listener := newStandInListener(t, map[string]string{former: answersOutage, holder: answersStored}, map[string]string{role: former})
+	listener := newStandInListener(t, map[string]string{former: answersMaybeStored, holder: answersStored}, map[string]string{role: former})
 	rig := newRelayRig(t, listener)
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: former})
 	timers := clocktest.New(time.Time{})

@@ -123,6 +123,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				execOne(t, rig, "leave attempt 1 pending",
 					`update comment_deliveries set state = 'pending' where comment_id = $1`, comment)
 				recordHolderAtSend(t, database, comment, row.sessionID, new(int64(1)))
+				execOne(t, rig, "lose the answer of attempt 1's send",
+					`update delivery_intents set first_tried_at = now(), last_error = $2 where post_id = $1`, comment, rolesend.UnconfirmedCause)
 				execOne(t, rig, "record the Retry's delivery", `
 					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 					values ($1, $2, 2, 'steer', $3, 'sent')

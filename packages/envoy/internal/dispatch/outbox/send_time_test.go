@@ -613,6 +613,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			rig := newTimedRig(fake)
 			early, late := eventCreated(1, begin), eventCreated(2, begin.Add(2*time.Second))
 			sender := newHeldSender()
+			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
+				<-sender.take(row.subject)
+				return rolesend.Answer{Outcome: rolesend.Delivered}
+			})
 			done := runChains(rig.deps, sender, []*chain{oneSend(early, row.dest), oneSend(late, destination{subject: prompt})})
 			testwait.Receive(t, "the first send", sender.sent)
 			testwait.Receive(t, "the second send", sender.sent)
