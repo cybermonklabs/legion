@@ -1,3 +1,37 @@
+# v-production, faults 1 to 14 (worker pr1)
+Check file: checks/v-production.json, version 163, sha256 90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972. All rows use this sha.
+## Removed census tests and their successors
+Commit 4d26a7c3db0f (fix(legion): retire implicit post-merge testers, #19888) removed the three census tests with runner none:
+- TestTheProductionCheckOfATestedMergeGoesToItsTester: replaced by TestAttestedProtectedDeliveriesDoNotOfferAutomaticTesters. No fault of 1 to 14 needed it.
+- TestGeneratedProductionFollowsEachProtectedMerge: replaced by TestSeparateProtectedDeliveriesKeepTheirOwnDependencies and the new TestSeparateDeliveryVerificationControls (a census test).
+- TestGeneratedProductionChecksTheVerifiedProtectedDelivery: replaced by TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks. Fault 8 uses it, with a treatment row.
+## A patch that shows more than one fault
+- 1.patch shows faults 1 and 3. The patch makes Dispatch add the generated production task after each protected merge again. That task is an unplanned tester (fault 1) and also a check step that Dispatch adds on behalf of the architect (fault 3). The same assertion in TestSeparateDeliveryVerificationControls proves both: the plan comparison finds the generated production slot (the protected merges exposed an automatic tester). Four cases fail. omitted_reviewer-only_delivery returns before that comparison.
+## Treatment rows added (05:16Z rule)
+- Fault 7: TestVerifiedCloseRequiresBuildCoverageForEachDelivery (closes package, closes_test_shard_1). It is not in this check's census, but it proves this check's sentence that, with separate builds or unproved containment, each uncovered delivery still blocks close. Case earlier_pass_misses_the_later_merge (after_merge and default_branch) uses the one pass at the earlier merge for the later delivery too. The earlier merge does not hold the later merge, and the close is refused with CLOSE_CHECK_PENDING for the later delivery. Worker pr2 adds control_case rows on the same test (faults 17 and 23) and no second treatment row.
+- Fault 8: TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks (workflow_test_shard_1), the successor of a removed census test. It proves this check's sentence that each result identifies a tested build containing the corresponding merge. Cases a_direct_delivery_checks_its_own_protected_merge and an_intermediate_merge_is_refused record a pass on a build that lacks the merge: the pre-merge head, or an intermediate merge that does not hold the terminal merge. The close is refused with CLOSE_CHECK_PENDING naming k1.
+## Existing planted cases (control_case, no patch)
+- Fault 6: TestSeparateDeliveryVerificationControls/missing_verification_pass_at_the_delivered_merge. The case leaves out the d1 pass, and the close is refused with CLOSE_CHECK_PENDING naming d1.
+- Fault 8 (built in): the census row already maps fault 8 to the same case as fault 6. I wrote no duplicate row. The case runs and passes (8.clean.log). It plants a missing pass, which matches the words of fault 6 more than fault 8. So I also mapped fault 8 to the cases above that plant a build without the merge.
+- Fault 9: TestSeparateDeliveryVerificationControls/unrelated_start_held_until_verification_passed. The case holds the unrelated start, and the check finds no attempt on the unrelated slot.
+- Fault 10: TestSeparateDeliveryVerificationControls/suppressed_Dispatch_close. The case suppresses the close, and the close state is not closed and verified with exactly one issue.closed event.
+- A duplicated close (fault 11) cannot use this test: every fault case of it returns before the close-once check. TestSettledTaskSnapshotRequestsItsVerifiedClose catches it instead.
+## Readings chosen
+- Faults 2 and 5: TestTheProductionCheckOfATestedMergeStartsUnderItsTestersClaim reads the worker claim (taskAgentKey) of legacy generated production attempts.
+  - Fault 2 (reuse the previous tester without a task): a check that no task assigns to an agent runs under the claim of the earlier tester. The patch returns the agent of the latest attempt with the tester role.
+  - Fault 5 (substitute the reporter): the check does not run under the agent that its task assigns, so another actor reports. The patch ignores the assigned agent.
+- Fault 4 (omit the assigned start): the daemon does not start the assigned agent of a task that its team has already taken. The patch drops the launch of a launch-ready task that the team holds. TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending detects the missing start: the unrelated worker does not start while production is pending, and no process is spawned.
+- Fault 11 (duplicate the final close): after Dispatch accepts the settled close, the daemon asks for the close a second time with a new request id. The close count in TestSettledTaskSnapshotRequestsItsVerifiedClose fails: it sees two requests at revision 13, not one.
+## OPEN
+- Faults 12, 13 and 14 need the check-task form, which main does not have. A plan task has no check field: PlanTaskInput and PlanTask in the Dispatch v2 schema have none, and report.PlanTask has none. So no task names its approved check and protected delivery.
+  - Fault 12 (choose the first of two possible merges): no plan writer refuses a check task that has no direct merge or two direct merges. I found no ambiguous-delivery refusal in the Dispatch sources. No case can plant the choice, and no product change can express it.
+  - Fault 13 (apply the omitted commit to the pull request head): a launch with no pull request already records its placement revision for a report that names no commit (TestedHead and CompletionHead in workflowstore/task_checks.go). Such a launch has no pull request head to use instead. I found no test on main where a launch with no pull request sends a report with no commit and then reads the commit it was judged at. TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion covers a tester that has a pull request, where using the pull head is the correct behavior.
+  - Fault 14 (retarget a pending attempt to the other check): a plan edit on main has no check to change, so a pending attempt cannot be retargeted.
+## No struck faults, no STAYS_GREEN
+## Three groups
+- (a) Struck or merged guesses: none struck. One merged: fault 3 uses 1.patch, because one assertion proves faults 1 and 3.
+- (b) Faults the approved words require: 14 (faults 1 to 14; 8 comes from the census, not from the list).
+- (c) Of (b), seen at the right assertion: 11. Six failed under a patch (1, 2, 3, 4, 5, 11). Five were refused by the test's own planted case, which passes on the clean tree (6, 7, 8, 9, 10). Three were not seen and are OPEN (12, 13, 14).
 # v-production, faults 15 to 29 (worker pr2)
 Check file: v-production.json, version 163, sha256 90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972. The lead's note names v165; the file in the inbox is version 163.
 Added faults: none. The twelve sentences of the negative control map onto faults 1 to 29 with no remainder.
