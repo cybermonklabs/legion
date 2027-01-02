@@ -162,6 +162,7 @@ func CallerReadsOptions(t *testing.T, server CallerServer, fakes CallerFakes, da
 	return testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    database,
+		Identity:                 callerSignIn(database, apitest.DrivePerson, apitest.DrivePrincipal),
 		TestHooks:                server.Hooks,
 		IssueCreateScope:         server.IssueCreateScope,
 		NoCompactionQueue:        true,
@@ -197,6 +198,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 	return testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    database,
+		Identity:                 callerSignIn(database, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		TestHooks:                server.Hooks,
 		IssueCreateScope:         server.IssueCreateScope,
 		NoCompactionQueue:        true,

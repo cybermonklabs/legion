@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer accepts Identity-Aware Proxy sign-in. Remove `DISPATCH_IDENTITY=iap` and `DISPATCH_IAP_AUDIENCE` from the server settings and `iapAudience` from the Pulumi configuration. Use Google browser sign-in and reconnect GitHub accounts that were linked under Identity-Aware Proxy.
+time: 2027-01-02T13:25:38Z
+custom:
+  Issue: INFRA-4143
