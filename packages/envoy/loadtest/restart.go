@@ -76,9 +76,6 @@ func (r *restarter) run(ctx context.Context, smp *sampler, lg *log.Logger) {
 }
 
 func (r *restarter) readDispatchPID() (int, bool) {
-	if r.stackPath == "" {
-		return 0, false
-	}
 	stack, err := loadStack(r.stackPath)
 	if err != nil {
 		return 0, false

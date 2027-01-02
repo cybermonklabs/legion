@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"maps"
 	"math"
 	"slices"
@@ -25,36 +26,6 @@ type lockTimer struct {
 	AboveMs *float64 `json:"above_ms,omitempty"`
 }
 
-type lockScrapes struct {
-	latest, increase map[string]float64
-	restarted        bool
-}
-
-func (l *lockScrapes) add(series map[string]float64) {
-	restarted := l.restarted
-	l.restarted = false
-	if l.latest == nil && !restarted {
-		l.latest, l.increase = series, map[string]float64{}
-		return
-	}
-	if l.increase == nil {
-		l.increase = map[string]float64{}
-	}
-	for key, before := range l.latest {
-		if v, ok := series[key]; !ok || v < before {
-			restarted = true
-			break
-		}
-	}
-	for key, v := range series {
-		if !restarted {
-			v -= l.latest[key]
-		}
-		l.increase[key] += v
-	}
-	l.latest = series
-}
-
 func takeLockSeries(m map[string]float64) map[string]float64 {
 	locks := map[string]float64{}
 	for key, v := range m {
@@ -66,10 +37,10 @@ func takeLockSeries(m map[string]float64) map[string]float64 {
 	return locks
 }
 
-func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
+func summarizeAdvisoryLocks(increase map[string]float64) map[string]advisoryLockTimes {
 	type histograms struct{ wait, hold []histBucket }
 	byLock := map[string]*histograms{}
-	for key, v := range l.increase {
+	for key, v := range increase {
 		name, labels := splitMetricKey(key)
 		metric, isBucket := strings.CutSuffix(name, "_bucket")
 		if !isBucket || (metric != advisoryLockWaitMetric && metric != advisoryLockHoldMetric) {
@@ -107,34 +78,21 @@ func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 
 func summarizeLockTimer(buckets []histBucket) lockTimer {
 	var t lockTimer
-	finite := 0.0
 	for _, b := range buckets {
 		if math.IsInf(b.le, 1) {
 			t.Count = b.count
-		} else {
-			finite = max(finite, b.le)
 		}
 	}
-	pct := func(p float64) *float64 {
-		le, found := histogramPct(buckets, p)
-		if !found {
-			return nil
-		}
-		if math.IsInf(le, 1) {
-			above := finite * 1000
-			t.AboveMs = &above
-			return nil
-		}
-		ms := le * 1000
-		return &ms
-	}
-	t.P50Ms, t.P99Ms = pct(50), pct(99)
+	var above50, above99 *float64
+	t.P50Ms, above50 = histogramMs(buckets, 50)
+	t.P99Ms, above99 = histogramMs(buckets, 99)
+	t.AboveMs = cmp.Or(above99, above50)
 	return t
 }
 
 func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
-	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved over the in-window scrapes that worked, which the sampler keeps apart from its samples, by its registry row: each bucket's increase from one scrape to the next, summed, with a restarted Dispatch's histograms counted from 0. A wait runs from the take's start to its answer (its grant, a lone try's refusal or the take's failure), as the registry times it (see internal/dispatch/store/advisorystore/README.md); a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
+	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved over the scrapes that answered in the window and worked, which the sampler keeps apart from its samples, by its registry row: each bucket's increase from one scrape to the next, summed, with a restarted Dispatch's histograms counted from 0, as the Pools and admission counts are. A wait runs from the take's start to its answer (its grant, a lone try's refusal or the take's failure), as the registry times it (see internal/dispatch/store/advisorystore/README.md); a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {

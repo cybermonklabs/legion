@@ -973,7 +973,7 @@ func keyedPair(m map[string]float64, a, b string, d int) string {
 
 func poolsTable(md *markdown, steps []stepData) {
 	md.line("\n## Pools and admission\n")
-	md.line("From Dispatch's /metrics, scraped with each 5 s sample in the window: maxima over the samples, deltas from the first to the last. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
+	md.line("From Dispatch's /metrics, scraped with each 5 s sample and dated when it answers: maxima over the scrapes that answered in the window, counts summed from each such scrape's increase over the one before, with a restarted Dispatch's counters counted from 0, as in Advisory locks. A step whose Dispatch serves no /metrics has every metrics sample skipped.\n")
 	columns := []string{"step", "metrics samples scraped / skipped", "pool waiting max", "pool in use max", "pool acquire p99 ms",
 		"checkouts per request", "HTTP queued max read / write", "HTTP in flight max read / write",
 		"HTTP refused queue_full / wait_exceeded", "doc writer queued max", "settlements running / waiting max", "log records dropped"}

@@ -175,7 +175,7 @@ case_retired_metrics() (
   local var p
   warn_retired_metrics_variables 2>"$ROOT/shell-notes"
   for var in DISPATCH_METRICS_ADDR LOADTEST_METRICS_PORT; do
-    grep -qF "WARNING: $var is retired" "$ROOT/shell-notes" || fail "the shell's $var drew no warning that names it: $(<"$ROOT/shell-notes")"
+    grep -qF "(variable=$var replacement=ports.dispatch would_refuse=true)" "$ROOT/shell-notes" || fail "the shell's $var drew no warning that names it: $(<"$ROOT/shell-notes")"
   done
   ! grep -qE '1999[34]' "$ROOT/shell-notes" || fail "a warning printed the value of a shell variable: $(<"$ROOT/shell-notes")"
 
@@ -185,7 +185,7 @@ case_retired_metrics() (
   grep -qxF 'declare -x LOADTEST_METRICS_PORT="19992"' "$ROOT/launch.env" || fail "the env file's LOADTEST_METRICS_PORT line did not reach Dispatch"
   ! grep -qE '1999[34]' "$ROOT/launch.env" || fail "a retired metrics variable of the shell reached Dispatch"
   for var in DISPATCH_METRICS_ADDR LOADTEST_METRICS_PORT; do
-    grep -qF "WARNING: $LOADTEST_DISPATCH_ENV holds a $var line" "$ROOT/launch-notes" || fail "the env file's $var line drew no warning that names the file and the variable: $(<"$ROOT/launch-notes")"
+    grep -qF "(variable=$var file=$LOADTEST_DISPATCH_ENV replacement=ports.dispatch would_refuse=true)" "$ROOT/launch-notes" || fail "the env file's $var line drew no warning that names the file and the variable: $(<"$ROOT/launch-notes")"
   done
   ! grep -qE '1999[12]' "$ROOT/launch-notes" || fail "a warning printed the value of an env file line: $(<"$ROOT/launch-notes")"
   grep -qx 'dispatch dispatch' "$ROOT/checked-ports" || fail 'launch checked no port of Dispatch'
@@ -197,7 +197,7 @@ case_retired_metrics() (
   printf '32768 60999\n' >"$ROOT/ephemeral-range"
   stack_sh write_stack_json 2>"$ROOT/setup-notes" || fail "setup failed: $(<"$ROOT/setup-notes")"
   jq -e '.ports.metrics == 10005' "$STACK" >/dev/null || fail "setup dropped the recorded ports.metrics: $(jq -c .ports "$STACK")"
-  grep -qF "WARNING: $STACK records ports.metrics" "$ROOT/setup-notes" || fail "setup did not warn of ports.metrics: $(<"$ROOT/setup-notes")"
+  grep -qF "(field=ports.metrics replacement=ports.dispatch would_refuse=true)" "$ROOT/setup-notes" || fail "setup did not warn of ports.metrics: $(<"$ROOT/setup-notes")"
   ! recorded_ports | grep -q '^metrics ' || fail 'the recorded ports that stack.sh checks include ports.metrics'
   printf '10005 10005\n' >"$ROOT/ephemeral-range"
   stack_sh check_ephemeral_ports "$(recorded_ports)" 2>"$ROOT/range-notes" || fail "the ephemeral-range check covered ports.metrics: $(<"$ROOT/range-notes")"

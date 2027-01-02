@@ -1,13 +1,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"log"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const metricsText = `# HELP dispatch_db_pool_waiting Acquires of the pool in progress.
@@ -114,7 +121,7 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 }
 
 func metricsSample(at int, series map[string]float64) sample {
-	return sample{At: time.Date(2026, 10, 28, 9, 0, at, 0, time.UTC), InWindow: true, Metrics: series}
+	return sample{At: time.Date(2026, 10, 28, 9, 0, at, 0, time.UTC), InWindow: true, MetricsInWindow: true, Metrics: series}
 }
 
 func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
@@ -139,10 +146,11 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 		"dispatch_doc_writer_queued": 0, "dispatch_settlements_running": 1, "dispatch_settlements_waiting": 0,
 		dropped("info"): 5, dropped("debug"): 0,
 	}
-	mid := map[string]float64{
+	mid := maps.Clone(first)
+	maps.Copy(mid, map[string]float64{
 		pool("dispatch_db_pool_waiting", "requests"): 40, pool("dispatch_db_pool_in_use_conns", "requests"): 64,
 		class("dispatch_http_queued", "write"): 9, "dispatch_doc_writer_queued": 4, "dispatch_settlements_waiting": 3,
-	}
+	})
 	last := map[string]float64{
 		bucket("requests", "0.001"): 1080, bucket("requests", "0.005"): 1095, bucket("requests", "30"): 1100, bucket("requests", "+Inf"): 1100,
 		pool("envoy_dispatch_db_pool_acquire_seconds_count", "requests"): 1100, pool("envoy_dispatch_db_pool_acquire_seconds_count", "request-role"): 550,
@@ -155,9 +163,9 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 		"dispatch_doc_writer_queued": 1, "dispatch_settlements_running": 2, "dispatch_settlements_waiting": 0,
 		dropped("info"): 9, dropped("debug"): 1,
 	}
-	failed := sample{At: time.Date(2026, 10, 28, 9, 0, 7, 0, time.UTC), InWindow: true, FailedReads: []string{readMetrics}}
+	failed := sample{At: time.Date(2026, 10, 28, 9, 0, 7, 0, time.UTC), InWindow: true, MetricsInWindow: true, FailedReads: []string{readMetrics}}
 	outside := metricsSample(59, map[string]float64{pool("dispatch_db_pool_waiting", "requests"): 999})
-	outside.InWindow = false
+	outside.InWindow, outside.MetricsInWindow = false, false
 	m := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(5, mid), failed, metricsSample(10, last), outside}, 500)
 
 	if m.Scraped != 3 || m.Skipped != 1 {
@@ -198,5 +206,111 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	one := summarizeMetrics([]sample{metricsSample(0, first)}, 500)
 	if one.Pools["requests"].WaitingMax == nil || one.Pools["requests"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
 		t.Errorf("one sample: %+v", one)
+	}
+}
+
+// A restart of Dispatch starts its pool counters again from 0, so the Pools row sums each scrape's
+// increase over the one before it: a flagged restart, or a counter that fell, counts the new
+// Dispatch's scrape whole, and a scrape taken while the restart runs counts nothing. The window's
+// 71 acquires are 50 before the restart, 5 in the new Dispatch's first scrape and 16 after it.
+func TestAPoolRowCountsItsAcquiresOnBothSidesOfARestart(t *testing.T) {
+	t.Parallel()
+	bucket := func(le string) string {
+		return metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "requests", "le": le})
+	}
+	requests := func(name string) string { return metricKey(name, map[string]string{"pool": "requests"}) }
+	scrape := func(fast, slow float64) map[string]float64 {
+		return map[string]float64{
+			bucket("0.001"): fast, bucket("30"): fast + slow, bucket("+Inf"): fast + slow,
+			requests(poolAcquireMetric + "_count"): fast + slow, requests("dispatch_db_pool_in_use_conns"): 3,
+		}
+	}
+	at := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	keep := func(s *sampler, m map[string]float64) {
+		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m, generation: s.scrapeGeneration()})
+	}
+	read := func(v *float64) any {
+		if v == nil {
+			return "absent"
+		}
+		return *v
+	}
+	check := func(what string, s *sampler) {
+		t.Helper()
+		m := summarizeMetrics(s.all(), 71)
+		row := m.Pools["requests"]
+		if row.Checkouts == nil || *row.Checkouts != 71 {
+			t.Errorf("%s: checkouts = %v, want the 71 acquires on both sides of the restart", what, read(row.Checkouts))
+		}
+		if m.CheckoutsPerRequest == nil || *m.CheckoutsPerRequest != 1 {
+			t.Errorf("%s: checkouts per request = %v, want 71 over 71", what, read(m.CheckoutsPerRequest))
+		}
+		if row.AcquireP99Ms == nil || *row.AcquireP99Ms != 30_000 {
+			t.Errorf("%s: acquire p99 = %v ms, want the 30,000 ms bucket of the 71st of 71 acquires", what, read(row.AcquireP99Ms))
+		}
+		if row.InUseMax == nil || *row.InUseMax != 3 {
+			t.Errorf("%s: in use max = %v, want the gauge's 3", what, read(row.InUseMax))
+		}
+	}
+
+	flagged := &sampler{}
+	keep(flagged, scrape(100, 0))
+	keep(flagged, scrape(140, 10))
+	flagged.setRestarting("dispatch")
+	keep(flagged, scrape(1, 0))
+	flagged.endRestart(true)
+	keep(flagged, scrape(4, 1))
+	keep(flagged, scrape(20, 1))
+	check("across a flagged restart", flagged)
+
+	fell := &sampler{}
+	for _, m := range []map[string]float64{scrape(100, 0), scrape(140, 10), scrape(4, 1), scrape(20, 1)} {
+		keep(fell, m)
+	}
+	check("across counters that fell", fell)
+}
+
+func TestAScrapeThatAnswersAfterTheWindowCountsNothing(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics":
+			_, _ = fmt.Fprintf(w, "%s_count{pool=\"requests\"} 7\n", poolAcquireMetric)
+			_, _ = fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} 7\n", advisoryLockWaitMetric)
+		case "/debug/pprof/goroutine":
+			_, _ = fmt.Fprintln(w, "goroutine profile: total 1")
+		case "/varz", "/jsz":
+			_, _ = fmt.Fprintln(w, "{}")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer endpoint.Close()
+	smp := newSampler(endpoints{pids: map[string]int{}, pg: "postgres://postgres@" + testport.Refused(t) + "/window?sslmode=disable",
+		pprof: endpoint.URL, metrics: endpoint.URL, natsMon: endpoint.URL})
+	winEnd := time.Now()
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		smp.loop(ctx, winEnd.Add(-time.Minute), winEnd, log.New(io.Discard, "", 0))
+	}()
+	testwait.Until(t, "the sampler to keep a read", func() (int, bool) {
+		n := len(smp.all())
+		return n, n >= 1
+	})
+	cancel()
+	testwait.Receive(t, "the sampler loop to finish", loopDone)
+	sm := smp.all()[0]
+	if !sm.InWindow || sm.MetricsInWindow || !sm.MetricsAt.After(winEnd) || sm.Metrics == nil {
+		t.Fatalf("sample dated %v, metrics answered %v, window end %v: in window %t, metrics in window %t; want a sample within the sampler's window whose metrics answered after the window's end",
+			sm.At, sm.MetricsAt, winEnd, sm.InWindow, sm.MetricsInWindow)
+	}
+	if m := summarizeMetrics(smp.all(), 1); m.Scraped != 0 || m.Pools != nil {
+		t.Errorf("a scrape that answered after the window reads %+v, want no window scrape", m)
+	}
+	if inc := counterIncreases(smp.all()); len(inc) != 0 {
+		t.Errorf("a scrape that answered after the window counts %v, want nothing", inc)
 	}
 }

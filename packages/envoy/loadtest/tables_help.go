@@ -260,6 +260,7 @@ events.by_kind.<kind> also holds primary_type and the kind's delivery latencies.
 Resources
 
 The sampler reads every 5 s. It uses the samples from the window start to 5 s after the window end.
+A /metrics scrape is dated by its answer instead (Pools and admission, below).
 A process's cores are its CPU ticks at the last of those samples minus the ticks at the first,
 divided by 100 ticks per second and by the seconds between the two samples. A step with fewer than
 two of those samples has no resources (null), and its cells from resources are "-".
@@ -383,51 +384,60 @@ build against another).
 Pools and admission
 
 The 5 s sampler scrapes Dispatch's Prometheus endpoint (GET <metrics>/metrics), by default on the
-stack's Dispatch API port, where the server serves it. The sampler keeps every dispatch_* series it
-reads and envoy_dispatch_db_pool_acquire_seconds in samples.json under metrics, and keeps the
-envoy_dispatch_advisory_lock_* lock timers apart for the Advisory locks table (below). The table
-uses the in-window samples (as in Resources, above). A maximum is over the samples whose scrape
-worked; a delta is the last such sample minus the first, and needs two. A series that the first
-sample lacks counts from 0 there: a pool that opens on first use has no series until it opens. A
-scrape that fails (the GET fails or answers other than 200, the text does not parse, or it holds
-none of those series) counts as a failed read and a skipped metrics sample. Of the series this
-table reads, this tree's Dispatch serves dispatch_db_pool_in_use_conns and
+stack's Dispatch API port, where the server serves it, and dates each scrape when /metrics answers
+(samples.json metrics_at). A window scrape is one that answered from the window start to the window
+end (metrics_in_window): a scrape that answered after the window end is not one, though its sample
+is in the Resources window. The sampler keeps every dispatch_* series it reads and
+envoy_dispatch_db_pool_acquire_seconds in samples.json under metrics, and keeps the
+envoy_dispatch_advisory_lock_* lock timers apart for the Advisory locks table (below). A maximum
+(waiting, in use, HTTP queued and in flight, the doc writer's queue, settlements) is over the window
+scrapes that worked. A count (checkouts, the acquire buckets, HTTP refused, log lines dropped) is
+the counter's increase over the window scrapes that worked, with the rule of the Advisory locks
+table: the sum of each counter's increase from one such scrape to the next, with a restarted
+Dispatch's counters counted from 0. So the counts cover the span from the first window scrape that
+worked to the last one, which answered at or before the window end, the span the lock counts
+cover too, and they need two such scrapes, or one after a restart. A series that one scrape lacks
+and a later one holds counts from 0 there: a pool that opens on first use has no series until it
+opens. A scrape that fails (the GET fails or answers other than 200, the text does not parse, or it
+holds none of those series) counts as a failed read and a skipped metrics sample. Of the series
+this table reads, this tree's Dispatch serves dispatch_db_pool_in_use_conns and
 envoy_dispatch_db_pool_acquire_seconds, so it can fill "pool in use max", "pool acquire p99 ms" and
 "checkouts per request"; columns that need the other series show "-". A skipped scrape is not one
 of the failed reads of the Resources mark. run.log shows the first three failed scrapes and their
 total. Under -allow-foreign without -metrics, every sample is skipped.
 
   step: The step name. [name; config.step]
-  metrics samples scraped / skipped: The in-window samples whose scrape worked, then those whose
-      scrape failed. [count; metrics.scraped, metrics.skipped]
+  metrics samples scraped / skipped: The window scrapes that worked, then the window scrapes that
+      failed. [count; metrics.scraped, metrics.skipped]
   pool waiting max: Per pool (requests first, then by name), the highest dispatch_db_pool_waiting:
       acquires waiting for a connection. [count; metrics.pools.<pool>.waiting_max]
   pool in use max: Per pool, the highest dispatch_db_pool_in_use_conns. [count;
       metrics.pools.<pool>.in_use_max]
-  pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the deltas
-      of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that
-      holds the acquire of rank ⌈0.99 × n⌉ of the window's n acquires (the nearest rank, as every
-      percentile of a histogram here). ">60,000" when it is in the +Inf bucket, past the last
-      bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms, .acquire_p99_above_ms]
+  pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the
+      increase of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the
+      bucket that holds the acquire of rank ⌈0.99 × n⌉ of the window's n acquires (the nearest
+      rank, as every percentile of a histogram here). ">60,000" when it is in the +Inf bucket,
+      past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
+      .acquire_p99_above_ms]
   checkouts per request: The checkouts of the requests pool and of the request-role pool beside it
-      (the delta of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and
-      offered writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
-      metrics.pools.requests.checkouts, metrics.pools.request-role.checkouts, requests.answered,
-      events.answered]
+      (the increase of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window
+      requests and offered writes that got an HTTP status, whatever it was. [ratio;
+      metrics.checkouts_per_request, metrics.pools.requests.checkouts,
+      metrics.pools.request-role.checkouts, requests.answered, events.answered]
   HTTP queued max read / write: The highest dispatch_http_queued of each class: requests waiting for
       admission. [count; metrics.http_queued_max]
   HTTP in flight max read / write: The highest dispatch_http_in_flight of each class: admission
       units that admitted requests hold. [count; metrics.http_in_flight_max]
-  HTTP refused queue_full / wait_exceeded: The delta of dispatch_http_refused_total by reason, both
-      classes summed: the requests that Dispatch refused 429 OVERLOADED. [count;
+  HTTP refused queue_full / wait_exceeded: The increase of dispatch_http_refused_total by reason,
+      both classes summed: the requests that Dispatch refused 429 OVERLOADED. [count;
       metrics.http_refused]
   doc writer queued max: The highest dispatch_doc_writer_queued: writers waiting for a document's
       writer gate. [count; metrics.doc_writer_queued_max]
   settlements running / waiting max: The highest dispatch_settlements_running, then the highest
       dispatch_settlements_waiting. [count; metrics.settlements_running_max,
       metrics.settlements_waiting_max]
-  log records dropped: The delta of dispatch_log_dropped_total, every level summed: log records that
-      Dispatch dropped because its log writer fell behind. [count; metrics.log_dropped]
+  log records dropped: The increase of dispatch_log_dropped_total, every level summed: log records
+      that Dispatch dropped because its log writer fell behind. [count; metrics.log_dropped]
 
 metrics.pools.<pool>.checkouts holds every pool's checkouts.
 
@@ -479,14 +489,18 @@ envoy_dispatch_advisory_lock_hold_seconds, from the grant to the end of its tran
 rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of
 its connection. A lock taken in SQL (in a database function or trigger), by a Go caller that
 still sends pg_advisory_* itself, or through store's helpers (store.LockAdvisory, ExecLockWait,
-QueueLockWait) has no series. For each lock whose waits or holds moved, the
-table reads the increase of the two histograms over the in-window scrapes that worked: the sum of
-each bucket's increase from one such scrape to the next, which needs two such scrapes, or one after
-a restart. A restarted Dispatch's histograms count from 0: each series counts whole in the first
-scrape after --restart-at's restart ends, and in any scrape in which a series fell or that lacks a
-series the scrape before held. A scrape taken while the restart runs counts nothing. A restart that
-the run does not flag (one outside --restart-at, or a failed restart whose reads of stack.json show
-no new pid) and in which no series fell or vanished subtracts the old process's totals. A step with
+QueueLockWait) has no series. For each lock whose waits or holds moved, the table reads the
+increase of the two histograms over the window scrapes that worked (Pools and admission, above,
+says which scrapes those are): the sum of each bucket's increase from one such scrape to the next,
+which needs two such scrapes, or one after a restart. So the counts cover the span from the first
+window scrape that worked to the last one, which answered at or before the window end: the span of
+Pools and admission's counts, which one pass over the same scrapes gives. A restarted Dispatch's
+counters count from 0: each counter, a lock timer's or one of Pools and admission's, counts whole
+in the first scrape after --restart-at's restart ends, and in any scrape in which one of them fell
+or that lacks one the scrape before held. A scrape taken while the restart runs, or one that began
+before the restart started or ended and answered after, counts nothing. A restart that the run
+does not flag (one outside --restart-at, or a failed restart whose reads of stack.json show no new
+pid) and in which no counter fell or vanished subtracts the old process's totals. A step with
 no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has
 one row of "-". A summary.json that a loadgen before the registry wrote holds commit_order_lock:
 loadgen reads the step and warns, naming the key and advisory_locks, with would_refuse=true, and no

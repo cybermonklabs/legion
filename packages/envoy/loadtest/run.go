@@ -1295,11 +1295,7 @@ func (st *step) openWindow(start time.Time) {
 	st.winEnd = st.winStart.Add(st.cfg.duration)
 	st.groups = groupSpans(st.cfg.routes.groupCount(), st.winStart, st.winEnd, st.cfg.groupWarmup)
 	if st.cfg.restartAt > 0 {
-		stackPath := ""
-		if !st.cfg.allowForeign {
-			stackPath = st.cfg.ep.stack
-		}
-		st.restart = &restarter{stackSh: st.cfg.stackSh, stackPath: stackPath, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
+		st.restart = &restarter{stackSh: st.cfg.stackSh, stackPath: st.cfg.ep.stack, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
 }
@@ -1919,7 +1915,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		}
 	}
 	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
-	sum.AdvisoryLocks = summarizeAdvisoryLocks(pr.smp.advisoryLocks())
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(counterIncreases(ss))
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}

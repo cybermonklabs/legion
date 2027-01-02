@@ -47,7 +47,7 @@ func fixtureLocks(t *testing.T) *sampler {
 		if err != nil {
 			t.Fatalf("scrape %d: %v", i+1, err)
 		}
-		s.keep(sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, Metrics: m})
+		s.keep(sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m})
 	}
 	return s
 }
@@ -63,7 +63,7 @@ func fixtureLocks(t *testing.T) *sampler {
 func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	t.Parallel()
 	s := fixtureLocks(t)
-	if v, kept := s.locks.increase[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !kept || v != 0 {
+	if v, kept := counterIncreases(s.all())[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !kept || v != 0 {
 		t.Fatal("the fixture's scrapes hold no unmoved migration lock series; the case of a lock that did not move reads nothing")
 	}
 	for i, sm := range s.all() {
@@ -73,7 +73,7 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 			}
 		}
 	}
-	got := summarizeAdvisoryLocks(s.advisoryLocks())
+	got := summarizeAdvisoryLocks(counterIncreases(s.all()))
 	ms := func(v float64) *float64 { return &v }
 	want := map[string]advisoryLockTimes{
 		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}},
@@ -102,9 +102,7 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	}
 	checkRowWidths(t, md)
 
-	var one lockScrapes
-	one.add(s.locks.latest)
-	if got := summarizeAdvisoryLocks(one); got != nil {
+	if got := summarizeAdvisoryLocks(counterIncreases(s.all()[:1])); got != nil {
 		t.Errorf("one in-window scrape reads %v, want none", got)
 	}
 }
@@ -134,11 +132,11 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scrape %d: %v", len(s.samples)+1, err)
 		}
-		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, Metrics: m, lockGeneration: s.lockScrapeGeneration()})
+		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m, generation: s.scrapeGeneration()})
 	}
 	ms := func(v float64) *float64 { return &v }
 	read := func(what string, s *sampler, want map[string]advisoryLockTimes) {
-		gotJSON, _ := json.Marshal(summarizeAdvisoryLocks(s.advisoryLocks()))
+		gotJSON, _ := json.Marshal(summarizeAdvisoryLocks(counterIncreases(s.all())))
 		wantJSON, _ := json.Marshal(want)
 		if string(gotJSON) != string(wantJSON) {
 			t.Errorf("advisory_locks %s = %s\nwant %s", what, gotJSON, wantJSON)
@@ -187,7 +185,7 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldSample := sample{At: at, InWindow: true, Metrics: oldMetrics}
+	oldSample := sample{At: at, InWindow: true, MetricsInWindow: true, Metrics: oldMetrics}
 	late.setRestarting("dispatch")
 	late.endRestart(true)
 	late.keep(oldSample)
@@ -430,7 +428,7 @@ func TestTheReportCountsLockWaitsThroughTheRestarter(t *testing.T) {
 					t.Fatalf("sample %d: failed reads = %v, want %v", i+1, sm.FailedReads, wantReads)
 				}
 			}
-			locks := summarizeAdvisoryLocks(smp.advisoryLocks())
+			locks := summarizeAdvisoryLocks(counterIncreases(smp.all()))
 			row := locks["owner-lock/project"]
 			if row.Wait.Count != 3 || row.Hold.Count != 3 {
 				t.Fatalf("report reads %g waits and %g holds, want 3 and 3: %+v", row.Wait.Count, row.Hold.Count, row)

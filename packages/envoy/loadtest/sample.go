@@ -42,10 +42,15 @@ type sample struct {
 	HeapAt            time.Time          `json:"heap_at,omitzero"`
 	HeapInWindow      bool               `json:"heap_in_window,omitempty"`
 	Metrics           map[string]float64 `json:"metrics,omitempty"`
+	MetricsAt         time.Time          `json:"metrics_at,omitzero"`
+	MetricsInWindow   bool               `json:"metrics_in_window,omitempty"`
 	NATS              map[string]float64 `json:"nats"`
 	InWindow          bool               `json:"in_window"`
 	FailedReads       []string           `json:"failed_reads,omitempty"`
-	lockGeneration    uint64
+	locks             map[string]float64
+	generation        uint64
+	restartScrape     bool
+	afterRestart      bool
 }
 
 const (
@@ -71,10 +76,10 @@ type sampler struct {
 	pulls          *pullSpy
 	mu             sync.Mutex
 	samples        []sample
-	locks          lockScrapes
 	exits          map[string]stackExit
 	restarting     string
-	lockGeneration uint64
+	generation     uint64
+	restartPending bool
 }
 
 type stackExit struct {
@@ -162,22 +167,22 @@ func (s *sampler) currentPIDs() map[string]int {
 func (s *sampler) setRestarting(name string) {
 	s.mu.Lock()
 	s.restarting = name
-	s.lockGeneration++
+	s.generation++
 	s.mu.Unlock()
 }
 
 func (s *sampler) endRestart(newProcess bool) {
 	s.mu.Lock()
 	s.restarting = ""
-	s.lockGeneration++
-	s.locks.restarted = s.locks.restarted || newProcess
+	s.generation++
+	s.restartPending = s.restartPending || newProcess
 	s.mu.Unlock()
 }
 
-func (s *sampler) lockScrapeGeneration() uint64 {
+func (s *sampler) scrapeGeneration() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lockGeneration
+	return s.generation
 }
 
 func (s *sampler) sampleNow() {
@@ -443,12 +448,14 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			}
 		default:
 		}
-		sm.lockGeneration = s.lockScrapeGeneration()
+		sm.generation = s.scrapeGeneration()
 		if s.metrics == "" {
 			sm.FailedReads = append(sm.FailedReads, readMetrics)
 		} else if sm.Metrics, err = scrapeMetrics(s.metrics); err != nil {
 			failed(readMetrics, &metricsErrs, err)
 		}
+		sm.MetricsAt = clk.Now()
+		sm.MetricsInWindow = !sm.MetricsAt.Before(winStart) && !sm.MetricsAt.After(winEnd)
 		if v, err := natsVarz(s.natsMon); err != nil {
 			failed(readNATS, &natsErrs, err)
 		} else {
@@ -528,17 +535,12 @@ func (s *sampler) all() []sample {
 }
 
 func (s *sampler) keep(sm sample) {
-	locks := takeLockSeries(sm.Metrics)
-	if sm.InWindow && sm.Metrics != nil && s.restarting == "" && sm.lockGeneration == s.lockGeneration {
-		s.locks.add(locks)
+	sm.locks = takeLockSeries(sm.Metrics)
+	sm.restartScrape = s.restarting != "" || sm.generation != s.generation
+	if sm.MetricsInWindow && sm.Metrics != nil && !sm.restartScrape {
+		sm.afterRestart, s.restartPending = s.restartPending, false
 	}
 	s.samples = append(s.samples, sm)
-}
-
-func (s *sampler) advisoryLocks() lockScrapes {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.locks
 }
 
 var shortClient = &http.Client{Timeout: 10 * time.Second}
