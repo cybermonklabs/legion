@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -64,7 +65,7 @@ func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *test
 
 	r.stopByPerson()
 	r.todoByPerson()
-	refused := errors.New("the cluster refused the Sandbox again")
+	refused := runtime.NoProcessStarted(errors.New("the cluster refused the Sandbox again"))
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	r.take()
 	r.launch()
@@ -324,7 +325,7 @@ func (r *readmitTaskRig) notLaunchReady(while string) {
 // worker fails with its failed-launch hour full.
 func (r *readmitTaskRig) failedWithinTheHour() {
 	r.t.Helper()
-	refused := errors.New("the cluster refused the Sandbox")
+	refused := runtime.NoProcessStarted(errors.New("the cluster refused the Sandbox"))
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	r.take()
 	r.launch()

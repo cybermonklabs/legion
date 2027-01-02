@@ -21,17 +21,17 @@ describe("the dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("every command that takes --issue takes a bare key as its first argument", () => {
+  test("every command that takes --issue accepts a bare key before its flags", () => {
     const commands = dispatchToolSpecs
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
       .map(commandName);
     expect(commands).toContain("comment");
     for (const command of commands) {
-      const bare = parseCommand([...command.split(" "), "ACME-12", "--dry-run"], noFiles);
-      expect(bare).toEqual(
-        parseCommand([...command.split(" "), "--issue", "ACME-12", "--dry-run"], noFiles)
-      );
+      const prefix = command === "milestone" ? ["milestone", "list"] : command.split(" ");
+      const bare = parseCommand([...prefix, "ACME-12", "--dry-run"], noFiles);
+      expect(bare.kind, command).toBe("call");
+      expect(bare).toEqual(parseCommand([...prefix, "--issue", "ACME-12", "--dry-run"], noFiles));
       expect(JSON.stringify(bare)).not.toContain("unexpected argument");
     }
   });

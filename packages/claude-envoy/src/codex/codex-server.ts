@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import {
+  ASK_COMPARISON_WAIT_MS,
   DELIVERY_CAPABILITIES,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
@@ -358,7 +359,10 @@ export function dispatchToolDefinition() {
 }
 
 const DISPATCH_TOOL_TIMEOUT_MS =
-  2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
+  2 * DISPATCH_TOOL_DEADLINE_MS +
+  ASK_COMPARISON_WAIT_MS +
+  DISPATCH_WRITE_RETRY.runWithinMs +
+  DISPATCH_WRITE_RETRY.silenceMs
 
 export interface DispatchToolCommand {
   readonly process: string | null
@@ -451,6 +455,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
   message: SESSION_COMMAND,
+  milestone: SESSION_COMMAND,
   "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "parent-approve": SESSION_COMMAND,
@@ -1734,7 +1739,7 @@ function startCodexThreadRuntime(
         transcriptSources(sessionId).kind === "none"
       const records = {
         ...store,
-        isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+        isFirstStart: async () => ({ kind: "found", value: isFirst }) as const,
       }
       return { kind: "found", value: { records, view: opened.value } }
     }
