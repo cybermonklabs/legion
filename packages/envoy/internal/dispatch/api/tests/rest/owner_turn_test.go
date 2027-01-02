@@ -229,6 +229,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				wait:  turnRequests(turnWriters, func(i int) turnRequest { return deploy(fmt.Sprintf("program-%d", i)) }),
 			}
 		}},
+		{"the state of an issue", turnsOnState},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
