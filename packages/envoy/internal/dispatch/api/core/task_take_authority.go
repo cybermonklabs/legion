@@ -3,10 +3,12 @@ package core
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -39,14 +41,7 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 			if architectSession == "" {
 				return "", nil
 			}
-			current, err := CurrentTaskArchitect(ctx, q, issue)
-			if err != nil || current == "" {
-				return "", err
-			}
-			if current != architectSession {
-				return "", errNotPlanArchitect
-			}
-			return current, nil
+			return relayedTreeArchitect(ctx, q, issue, architectSession)
 		}
 		return "", Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
 	}
@@ -83,6 +78,33 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 		return selector, nil
 	}
 	return "", errNotPlanArchitect
+}
+
+var treeArchitectsSQL = `with recursive tree as (
+		select c.key, c.parent_key, c.project_key, 0 as depth from issues c where c.key = $1
+		union all
+		select p.key, p.parent_key, p.project_key, c.depth + 1
+		from tree c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
+		where c.depth < ` + ParentDepthCapSQL + `
+	)
+	select coalesce(array_agg(holder.session), '{}') from tree c cross join lateral (
+		select session, daemon_proven from issue_role_session_holders
+		where issue_key = c.key and role = 'architect'
+		order by works_step desc, recorded_at desc, session collate "C" desc limit 1
+	) holder where holder.daemon_proven`
+
+func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string) (string, error) {
+	var architects []string
+	if err := q.QueryRow(ctx, treeArchitectsSQL, issue).Scan(&architects); err != nil {
+		return "", err
+	}
+	switch {
+	case slices.Contains(architects, relayed):
+		return relayed, nil
+	case len(architects) != 0:
+		return "", errNotPlanArchitect
+	}
+	return "", nil
 }
 
 // TaskPlanVersionSelector authorizes the version and returns the verified selector, if one is known.

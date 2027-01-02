@@ -311,7 +311,7 @@ func TestSuppliedPlanLegacyRelayDoesNotInventASelector(t *testing.T) {
 	artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", authored,
 		authored+"\nKeep the change small.\n", authored+"\nPreserve the output.\n")
 	planID := uuid.NewString()
-	for i, session := range []string{"session-parent-before-admission", "session-local-not-yet-published", ""} {
+	for i, session := range []string{"session-of-no-recorded-architect", "session-local-not-yet-published", ""} {
 		begin := apitest.EventHead(t, rig.Database)
 		body := map[string]any{"source": "owner", "generation": 1, "artifact_id": artifact, "version": i + 1,
 			"tasks": []map[string]any{apitest.GraphTask("work")}}
@@ -343,6 +343,58 @@ func TestSuppliedPlanLegacyRelayDoesNotInventASelector(t *testing.T) {
 			t.Fatal(err)
 		}
 		requirePlanSelector(t, row.Payload, "")
+	}
+}
+
+func TestSuppliedPlanRelayVerifiesTheArchitectOfTheParkedChildsTree(t *testing.T) {
+	t.Parallel()
+	const parentArchitect, childArchitect = "session-parent-architect", "session-child-architect"
+	for _, tc := range []struct {
+		name, childHolder, relayed, selector string
+	}{
+		{name: "the parent's architect plans a child with no architect", relayed: parentArchitect, selector: parentArchitect},
+		{name: "a session outside the tree cannot plan the child", relayed: "session-outside-the-tree"},
+		{name: "the parent's architect plans a child with its own architect", childHolder: childArchitect, relayed: parentArchitect, selector: parentArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := testserver.NewTaskWorkflowRig(t)
+			child := parent
+			child.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the nested issue",
+				apitest.DispatchRequest(t, parent.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": core.LegionProjectOfForTest(parent.Issue.Key), "title": "The nested work", "force": true,
+				}, "alice"), http.StatusCreated))
+			apitest.WantStatus(t, "nest the parked child under the parent", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+				map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
+			publish := func(rig testserver.TaskWorkflowRig, session string) {
+				t.Helper()
+				apitest.WantStatus(t, "publish the architect of "+rig.Issue.Key, rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
+					map[string]any{"holders": []map[string]any{{"role": "architect", "session": session}}}), http.StatusOK)
+			}
+			publish(parent, parentArchitect)
+			if tc.childHolder != "" {
+				publish(child, tc.childHolder)
+			}
+			const authored = ":::plan_task{#work role=\"implementer\" merges=\"false\"}\nBuild the widget.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, child.Handler, child.Issue.Key, "plan.md", authored)
+			before := apitest.EventHead(t, child.Database)
+			response := callPlanRelay(t, child, child.Daemon, "/plans/"+uuid.NewString(), tc.relayed, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+				"tasks": []map[string]any{apitest.GraphTask("work")},
+			})
+			if tc.selector == "" {
+				apitest.RequireRefused(t, response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+				if plan, err := workflowstore.NewestPlan(t.Context(), child.Database.Pool, child.Issue.Key); err != nil || plan != nil {
+					t.Fatalf("the refused relay stored a plan for the child: %+v (%v)", plan, err)
+				}
+				return
+			}
+			apitest.WantStatus(t, "register the child's supplied plan", response, http.StatusOK)
+			eventID := planEventAfter(t, child.RouteTour, child.Issue.Key, before)
+			if got, found := apitest.AuthorizedPlanSelector(t, child.Handler, child.Database, before, eventID); !found || got != tc.selector {
+				t.Fatalf("the authorized log names selector %q (present %t), want %q", got, found, tc.selector)
+			}
+		})
 	}
 }
 

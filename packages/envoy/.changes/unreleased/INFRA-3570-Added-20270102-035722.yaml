@@ -2,6 +2,7 @@ kind: Added
 body: >-
   The Dispatch event log can identify the verified architect who selected a new authored task-plan version for their own project.
   The log keeps the authenticated writer, even when the daemon relays the selection, and only shows the selector to readers who can see both.
+  When the daemon relays the authored plan of an issue whose plan task nobody holds yet, Dispatch checks the relayed architect against that issue and its parents in the same project, and refuses the write (403) when the relayed session is no current architect of them while one of them has one.
 time: 2027-01-02T03:57:22Z
 custom:
   Issue: INFRA-3570
