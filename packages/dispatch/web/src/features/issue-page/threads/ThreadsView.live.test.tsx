@@ -993,7 +993,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a refresh that fails on its second page keeps every row drawn and draws the failed-read line, whose Retry reads the pages again", async () => {
+  test("a refresh that fails on its second page keeps every row drawn and draws the page's line, whose Retry reads the pages again", async () => {
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -1005,6 +1005,7 @@ describe("live updates (R14)", () => {
     const user = userEvent.setup();
     const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
     const event = commentEvent(reply, []);
+    const line = "Could not refresh this issue. Showing what was last loaded.";
     let watch: RowWatch | undefined;
     try {
       const paged = await pageAll(user);
@@ -1013,7 +1014,7 @@ describe("live updates (R14)", () => {
       drawn.server.commentsNext = null;
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
-      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      await screen.findByText(line);
       expect(rowIds(), "the rows drawn moved with the pages' read failed").toEqual(paged);
       expectEachStayed(watch.seen, paged);
       drawn.server.commentsNext = COMMENTS_NEXT;
@@ -1021,7 +1022,7 @@ describe("live updates (R14)", () => {
       await waitFor(() =>
         expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.comment.id)
       );
-      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
+      expect(screen.queryByText(line)).toBeNull();
       expect(new Set(rowIds())).toEqual(new Set(paged));
     } finally {
       watch?.stop();

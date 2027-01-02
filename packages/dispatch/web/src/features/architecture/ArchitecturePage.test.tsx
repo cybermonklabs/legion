@@ -1225,6 +1225,9 @@ async function attachmentWriteHandsOn(
       true
     );
     expect(pressed).toHaveAttribute("aria-disabled", "true");
+    if (label.endsWith("to…")) {
+      expect(pressed).toHaveAccessibleName(`Saving components of ${key}`);
+    }
 
     const moved = {
       ...initial,

@@ -13,6 +13,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -163,7 +164,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
 }
 
 export function CredentialRequestsSection({
-  credentials: { requests, status },
+  credentials: { read, requests, status },
   elementTiming,
 }: {
   credentials: CredentialRequests;
@@ -175,9 +176,11 @@ export function CredentialRequestsSection({
   if (status === "failed") {
     return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
   }
-  if (requests.length === 0) {
-    return null;
-  }
+  const refreshFailed =
+    read === undefined ? null : (
+      <RefreshFailed className="mb-3" reads={[read]} what="the credential requests" />
+    );
+  if (requests.length === 0) return refreshFailed;
 
   return (
     <section aria-labelledby="credential-requests-heading" className="mb-6">
@@ -189,6 +192,7 @@ export function CredentialRequestsSection({
       >
         Credential requests
       </h2>
+      {refreshFailed}
       <ul className="mt-2 space-y-2">
         {requests.map((row) => {
           const isSignIn = signInScopes(row) !== null;

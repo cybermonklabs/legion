@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { whoAmIQuery } from "../../../api/queries";
+import { issueAsksQuery, whoAmIQuery } from "../../../api/queries";
+import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useAddressTarget } from "../address-target";
 import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
@@ -14,6 +16,7 @@ import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import { treeReadKeys } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -27,6 +30,12 @@ export function ViewDecisionsSlot({
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
   const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const ownLine = [issueDecisionsQuery(issue.key, true), issueAsksQuery(issue.key)];
+  useRowReads(
+    treeReadKeys(issue).filter(
+      (key) => !ownLine.some(({ queryKey }) => hashKey(queryKey) === hashKey(key))
+    )
+  );
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const { named, reveal } = useAddressTarget(root, address);
   const tells = useTellsAddressDrawn(

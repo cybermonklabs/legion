@@ -14,10 +14,16 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
+import { RefreshFailed } from "../../../components/RefreshFailed";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import {
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  pressClearanceAround,
+} from "../../../theme/shell-classes";
 import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -46,9 +52,8 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { FailedReadLine, RefusedReadLine } from "../slots/failed-read-line";
 import { useFollowing } from "../slots/following";
-import { FAILED_READ_RETRY } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -99,7 +104,7 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps } =
+  const { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps } =
     useDecisionsEntries({ issue, reader, root, view });
   const agentText = useCachedAgentText();
   const threads = useMemo(() => threadMarks(root), [root]);
@@ -379,14 +384,19 @@ export function DecisionsFilterBody({
     };
   }, []);
 
-  const stood = useRef(partOf);
+  const stood = useRef({ partOf, parts });
   useLayoutEffect(() => {
-    const before = stood.current;
-    stood.current = partOf;
+    const { partOf: before, parts: shown } = stood.current;
+    stood.current = { partOf, parts };
     if (focused === undefined) return;
     const was = before.get(focused);
     const now = partOf.get(focused);
     if (was === undefined || was === now) return;
+    const gone = shown[was].find(({ node }) => node.id === focused)?.node.type;
+    if (now === undefined && unreadable.some((read) => ROWS_OF_READ[read] === gone)) {
+      footFocused();
+      return;
+    }
     const active = document.activeElement;
     if (active !== null && active !== document.body && active.isConnected) return;
     const pressedHere = was === "review" && ownReview.current === focused;
@@ -410,7 +420,7 @@ export function DecisionsFilterBody({
     }
     footFocused();
     tree.current?.focus();
-  }, [focused, footFocused, goTo, partOf, parts, reader]);
+  }, [focused, footFocused, goTo, partOf, parts, reader, unreadable]);
 
   const keyOrder = useMemo<TreeNode>(() => {
     const seen = new Set([root.id, view.id]);
@@ -506,19 +516,9 @@ export function DecisionsFilterBody({
       />
     );
   };
+  const failedLines = useRef<HTMLDivElement>(null);
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
-  const failedLines = [
-    ...unreadable.map((read) => ({
-      error: errors[read],
-      failure: failures[read],
-      key: read,
-      message: REFUSED_READ_WORDS[read],
-      retry: () => retry(read),
-      retrying: retrying.includes(read),
-    })),
-    ...namesLine,
-  ];
   const drawnBody = (
     <section
       aria-label={PRESET_NAMES.decisions}
@@ -526,22 +526,41 @@ export function DecisionsFilterBody({
       data-decisions-body=""
       onBlur={releaseFocus}
       onFocus={(event) => {
-        if (event.target.matches(FAILED_READ_RETRY)) footFocused();
+        if (failedLines.current?.contains(event.target) === true) footFocused();
       }}
       onMouseDown={press.onMouseDown}
       ref={body}
     >
       {}
-      {failedLines.map((line) => (
-        <FailedReadLine
-          error={line.error}
-          failure={line.failure}
-          key={line.key}
-          message={line.message}
-          onRetry={line.retry}
-          retrying={line.retrying}
+      <div className="contents" ref={failedLines}>
+        <RefreshFailed
+          className={pressClearanceAround}
+          reads={[reads["issue-decisions"], reads.asks]}
+          what="the decisions"
         />
-      ))}
+        {unreadable.map((read) => (
+          <RefusedReadLine
+            error={errors[read]}
+            failure={failures[read]}
+            key={read}
+            message={REFUSED_READ_WORDS[read]}
+            onRetry={() => retry(read)}
+            hashes={[reads[read].hash]}
+            retrying={retrying.includes(read)}
+            stateNow={reads[read].stateNow}
+          />
+        ))}
+        {namesLine.map((line) => (
+          <FailedReadLine
+            error={line.error}
+            failure={line.failure}
+            key={line.key}
+            message={line.message}
+            onRetry={line.retry}
+            retrying={line.retrying}
+          />
+        ))}
+      </div>
       {}
       <div
         aria-label={CONTROL_LABELS.tree}
@@ -686,6 +705,11 @@ type DecisionsRead = ReturnType<typeof useDecisionsEntries>["unreadable"][number
 const REFUSED_READ_WORDS: Readonly<Record<DecisionsRead, string>> = {
   asks: STATE_LINES.asks_unreadable,
   "issue-decisions": STATE_LINES.issue_decisions_unreadable,
+};
+
+const ROWS_OF_READ: Readonly<Record<DecisionsRead, TreeNode["type"]>> = {
+  asks: "ask",
+  "issue-decisions": "decision",
 };
 
 const STOP_ROW = '[data-node-row][tabindex="0"]';

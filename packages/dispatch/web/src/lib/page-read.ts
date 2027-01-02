@@ -1,4 +1,4 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { RefetchOptions, UseQueryResult } from "@tanstack/react-query";
 
 export type ReadState = {
   readonly replaced: boolean;
@@ -7,10 +7,9 @@ export type ReadState = {
   | { readonly kind: "old" | "refused" | "failed"; readonly error: unknown }
 );
 
-export type PageQuery = Pick<
-  UseQueryResult<unknown, unknown>,
-  "data" | "error" | "fetchStatus" | "refetch"
->;
+export type PageQuery = Pick<UseQueryResult<unknown, unknown>, "data" | "error" | "fetchStatus"> & {
+  readonly refetch: (options?: RefetchOptions) => Promise<unknown>;
+};
 
 export type PageRead = ReadState &
   Pick<PageQuery, "fetchStatus" | "refetch"> & {

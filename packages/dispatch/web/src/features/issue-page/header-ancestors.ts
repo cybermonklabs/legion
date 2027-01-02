@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { isReadRefusal } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 
 export interface HeaderAncestor {
@@ -28,9 +29,12 @@ export function useHeaderAncestors(
           });
           chain.unshift({ key, title: read.title });
           next = read.parent;
-        } catch {
-          chain.unshift({ key, title: undefined });
-          next = null;
+        } catch (error) {
+          const held = isReadRefusal(error)
+            ? undefined
+            : client.getQueryData(issueQuery(key).queryKey);
+          chain.unshift({ key, title: held?.title });
+          next = held?.parent ?? null;
         }
       }
       return chain;

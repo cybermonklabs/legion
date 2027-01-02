@@ -19,6 +19,7 @@ export const commentThreadsQuery = (key: string, author?: string) =>
         person: "in",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
+    meta: { discardOnAccessRefusal: true },
     retry: pageRetry,
   });
 
@@ -35,6 +36,7 @@ export const messageThreadsQuery = (key: string, person: "in" | "none", author?:
         person,
       }),
     getNextPageParam: (page) => page.before ?? undefined,
+    meta: { discardOnAccessRefusal: true },
     retry: pageRetry,
   });
 
@@ -51,5 +53,6 @@ export const askThreadsQuery = (key: string, author?: string) =>
         thread: "1",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
+    meta: { discardOnAccessRefusal: true },
     retry: pageRetry,
   });

@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
-import { usePageRead } from "../../api/page-error";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 import { LoadingLine } from "../../components/LoadingLine";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+import { useReadAgainOnceBack } from "../../hooks/useReadAgainOnceBack";
+import { useShownRowReads } from "../issue/row-reads";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -109,7 +111,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <RefreshFailed className={`pt-2 ${PAGE_INSET}`} reads={[issueRead]} what="this issue" />
+      <OutlineRefreshFailed issueRead={issueRead} />
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
       <div className="flex min-w-0 items-start" ref={setBody}>
@@ -125,5 +127,16 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <DetailsSlot {...props} />
     </ProvidersSlot>
+  );
+}
+
+function OutlineRefreshFailed({ issueRead }: { issueRead: PageRead }): ReactNode {
+  useReadAgainOnceBack([issueRead]);
+  return (
+    <RefreshFailed
+      className={`pt-2 ${PAGE_INSET}`}
+      reads={[issueRead, ...useShownRowReads()]}
+      what="this issue"
+    />
   );
 }

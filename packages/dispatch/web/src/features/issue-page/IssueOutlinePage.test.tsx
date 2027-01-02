@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -13,6 +13,7 @@ import { PICK_WAYS, pickBy, signedInHolding } from "../../__tests__/issue-picks"
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import {
   answerArtifactReviews,
@@ -22,27 +23,48 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { legionIssueQuery } from "../../api/legion-issue";
 import { issueQuery } from "../../api/queries";
+import { trackQueryFetches } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
+  ArtifactBlock,
   Ask,
   Comment,
   CommentRead,
+  HandoffSummary,
   IssueDetails,
+  MessageRead,
   PriorityRow,
 } from "../../api/types";
+import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
+import planning from "../dashboard/fixtures/legion-issue/planning.json";
+import { decision } from "../decision-card/decision-fixture";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import {
+  artifact,
+  decisionsRead,
+  issueDetails,
+  SPEC_DOCUMENT,
+  shaped,
+  specRef,
+} from "./decisions-filter/decisions-fixtures";
 import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
+import { TWO_THREADS } from "./outline-fixtures";
+import { ANSWER_LINES, DASHBOARD_WORDS, STATE_LINES } from "./page-words";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
+import { coverageRead } from "./spec-filter/spec-fixtures";
+import { commentThreadsQuery } from "./threads/thread-reads";
 import { stubWindow } from "./threads/threads-view-fixture";
+import { check, VERIFICATION_SLUG } from "./verification-filter/verification-fixtures";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -63,11 +85,13 @@ function BesideDetails({ children }: { readonly children: ReactNode }): ReactNod
 }
 
 function openOutlinePage({
+  answers = () => [],
   at = "/issues/CORE-1",
   details = false,
   of = issue,
   firstRead = () => Promise.resolve(of),
 }: {
+  answers?: () => { mockRestore(): void }[];
   at?: string;
   details?: boolean;
   firstRead?: () => Promise<IssueDetails>;
@@ -95,8 +119,9 @@ function openOutlinePage({
       edges: [],
       node: graphNode({ id: "CORE-1", kind: "issue" }),
     }),
+    ...answers(),
   ]);
-  const outlineViewport = details ? undefined : stubWindow(DESKTOP_WIDTH);
+  const outlineViewport = stubWindow(DESKTOP_WIDTH);
   const queryClient = signedInHolding();
   const page = (
     <main>
@@ -116,7 +141,7 @@ function openOutlinePage({
     restore: () => {
       view.unmount();
       queryClient.clear();
-      outlineViewport?.restore();
+      outlineViewport.restore();
       restoreReads();
     },
   };
@@ -913,3 +938,427 @@ for (const network of [true, false]) {
     }
   );
 }
+
+const PLAN = artifact("artifact-plan", "plan-md");
+const VERIFICATION = artifact("artifact-verification", VERIFICATION_SLUG);
+const WITH_DOCUMENTS: IssueDetails = {
+  ...issue,
+  artifacts: [SPEC_DOCUMENT, PLAN, VERIFICATION],
+  plan_artifact_id: PLAN.id,
+  verification_artifact_id: VERIFICATION.id,
+};
+
+const ofIssue = <Row extends object>(rows: readonly Row[]) =>
+  rows.map((row) => ({ ...row, issue_key: "CORE-1" }));
+
+const planTask: ArtifactBlock = {
+  attributes: [],
+  from: 0,
+  id: "t-lanterns",
+  references: { asks: 0, comments: 0 },
+  to: 1,
+  token: "t-lanterns",
+  type: "plan_task",
+};
+
+const noThreads = { before: null, remaining: 0, threads: [] };
+
+const ROW_ANSWERS: Partial<Record<keyof typeof api, (id: string) => unknown>> = {
+  getArtifactBlocks: (id) => (id === PLAN.id ? [planTask] : []),
+  getAsk: (id) => ofIssue(asksOpenBody).find((ask) => ask.id === id),
+  getIssueCoverage: () => coverageRead(["lanterns"]),
+  getIssueDecisions: () =>
+    decisionsRead([decision("tile", { links: [shaped(specRef("lanterns"))] })]),
+  getIssueResults: () => ({
+    checks: [check({ block_id: "c-hung" })],
+    issue: "CORE-1",
+    verification_artifact_id: VERIFICATION.id,
+  }),
+  listAskThreads: () => noThreads,
+  listCommentThreads: () => ({
+    ...noThreads,
+    threads: TWO_THREADS.slice(0, 1).map((comment) => ({
+      comment,
+      last_activity_at: comment.created_at,
+      replies: [],
+    })),
+  }),
+  listComments: () => ofIssue(TWO_THREADS),
+  listHandoffs: () => [
+    {
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-11-25T10:00:00Z",
+      id: "handoff-plan",
+      issue_key: "CORE-1",
+      phase: "plan",
+      version: 1,
+    } satisfies HandoffSummary,
+  ],
+  listIssueAsks: () => ofIssue(asksOpenBody),
+  listIssueMessages: () => [
+    {
+      message: {
+        author: { id: "alice", kind: "user" },
+        body: "The words of message-a.",
+        broadcast_id: null,
+        created_at: "2026-11-25T10:00:00Z",
+        deliveries: [],
+        ...messageCorrectionFields(),
+        id: "message-a",
+        in_reply_to: null,
+        issue_key: "CORE-1",
+        reply_block: null,
+        target: null,
+      },
+      replies: [],
+    } satisfies MessageRead,
+  ],
+  listMessageThreads: () => noThreads,
+  listSteps: () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "run-1" })],
+        task: "default",
+      },
+    ],
+  }),
+};
+
+const PAGE_LINE = "Could not refresh this issue. Showing what was last loaded.";
+const DECISIONS_LINE = "Could not refresh the decisions. Showing what was last loaded.";
+
+type MethodName = keyof typeof ROW_ANSWERS;
+
+interface RowRead {
+  readonly at: string;
+  readonly line?: string;
+  readonly method: MethodName;
+  readonly part?: string;
+  readonly queryKey: readonly unknown[];
+  readonly unread: string;
+  readonly words: string;
+}
+
+const ROWS: RowRead[] = [
+  {
+    at: "conversation",
+    method: "listComments",
+    queryKey: ["comments", "CORE-1"],
+    unread: STATE_LINES.comments_unreadable,
+    words: "The words of head-a.",
+  },
+  {
+    at: "conversation",
+    method: "listIssueMessages",
+    queryKey: ["issue-messages", "CORE-1"],
+    unread: STATE_LINES.messages_unreadable,
+    words: "The words of message-a.",
+  },
+  {
+    at: "conversation",
+    method: "listIssueAsks",
+    queryKey: ["asks", "CORE-1"],
+    unread: STATE_LINES.asks_unreadable,
+    words: "Who reviews the tile words?",
+  },
+  {
+    at: "spec",
+    method: "getIssueCoverage",
+    queryKey: ["issue", "CORE-1", "coverage"],
+    unread: STATE_LINES.statements_unreadable,
+    words: "draws lanterns",
+  },
+  {
+    at: "plan",
+    method: "getArtifactBlocks",
+    queryKey: ["artifact", PLAN.id, "blocks"],
+    unread: STATE_LINES.plan_unreadable,
+    words: "No estimate",
+  },
+  {
+    at: "plan",
+    method: "listSteps",
+    queryKey: ["issue", "CORE-1", "steps"],
+    unread: STATE_LINES.steps_unreadable,
+    words: "Started Nov 16",
+  },
+  {
+    at: "verification",
+    method: "getIssueResults",
+    queryKey: ["issue", "CORE-1", "results"],
+    unread: STATE_LINES.results_unreadable,
+    words: "draws c-hung",
+  },
+  {
+    at: "dashboard",
+    method: "listIssueAsks",
+    part: DASHBOARD_WORDS.parts.waiting,
+    queryKey: ["asks", "CORE-1", "open"],
+    unread: DASHBOARD_WORDS.waiting_unreadable,
+    words: "Does a reply from here mark the thread read?",
+  },
+  {
+    at: "dashboard",
+    method: "listHandoffs",
+    part: DASHBOARD_WORDS.parts.phase,
+    queryKey: ["handoffs", "CORE-1"],
+    unread: ANSWER_LINES.handoffs_unreadable,
+    words: "Planning 1",
+  },
+  {
+    at: "decisions",
+    line: DECISIONS_LINE,
+    method: "getIssueDecisions",
+    queryKey: ["decisions", "CORE-1"],
+    unread: STATE_LINES.issue_decisions_unreadable,
+    words: "The decision tile.",
+  },
+  {
+    at: "decisions",
+    line: DECISIONS_LINE,
+    method: "listIssueAsks",
+    queryKey: ["asks", "CORE-1"],
+    unread: STATE_LINES.asks_unreadable,
+    words: "Who reviews the tile words?",
+  },
+  {
+    at: "threads",
+    method: "listCommentThreads",
+    queryKey: commentThreadsQuery("CORE-1").queryKey,
+    unread: ANSWER_LINES.threads_unreadable,
+    words: "The words of head-a.",
+  },
+];
+
+const readOf = (method: MethodName) =>
+  api[method] as unknown as Mock<(id: string) => Promise<unknown>>;
+
+const answerAgain = (method: MethodName) =>
+  readOf(method).mockImplementation(async (id) => ROW_ANSWERS[method]?.(id));
+
+function openWithRows(view: string, details = false) {
+  const page = openOutlinePage({
+    answers: () =>
+      (Object.keys(ROW_ANSWERS) as MethodName[]).map((method) => {
+        const read = spyOn(api, method);
+        answerAgain(method);
+        return read;
+      }),
+    at: `/issues/CORE-1/${view}`,
+    details,
+    of: WITH_DOCUMENTS,
+  });
+  trackQueryFetches(page.queryClient);
+  act(() =>
+    page.queryClient.setQueryData(legionIssueQuery("CORE-1").queryKey, {
+      ...planning,
+      issue: "CORE-1",
+      project: "CORE",
+    })
+  );
+  return {
+    ...page,
+    readAgain: (...queryKeys: (readonly unknown[])[]) =>
+      act(async () => {
+        const cache = page.queryClient.getQueryCache();
+        await Promise.allSettled(
+          queryKeys.map((queryKey) => cache.find({ exact: true, queryKey })?.fetch())
+        );
+      }),
+  };
+}
+
+const shown = () => screen.getByRole("main").textContent ?? "";
+const said = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
+
+test.each(ROWS)(
+  "$at keeps its rows under one line while a later $method gets no answer, and gives them up at a refusal",
+  async ({ at, line = PAGE_LINE, method, queryKey, unread, words }) => {
+    const user = userEvent.setup();
+    const page = openWithRows(at);
+    try {
+      await waitFor(() => expect(shown()).toContain(words));
+      expect(said()).toEqual([]);
+
+      readOf(method).mockRejectedValue(noAnswer());
+      await page.readAgain(queryKey);
+      expect(said()).toEqual([`${line}Retry`]);
+      expect(shown()).toContain(words);
+
+      answerAgain(method);
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(said()).toEqual([]));
+      expect(shown()).toContain(words);
+
+      readOf(method).mockRejectedValue(refusal());
+      await page.readAgain(queryKey);
+      expect(said()).toEqual([unread]);
+      expect(shown()).not.toContain(words);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const rowWith = (words: string) => {
+  const text = [...screen.getByRole("main").querySelectorAll<HTMLElement>("*")]
+    .filter((element) => element.textContent?.includes(words) === true)
+    .at(-1);
+  const row = text?.closest<HTMLElement>("[data-node-row], a[href], button, [tabindex]");
+  if (row === undefined || row === null) throw new Error(`no row says "${words}"`);
+  return row;
+};
+
+const landedOn = () => {
+  const { activeElement } = document;
+  if (activeElement === document.body) return "the page body";
+  const line = activeElement?.closest<HTMLElement>("[data-failed-read]");
+  if (line == null) return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+  return `${activeElement?.textContent} of ${within(line).getByRole("alert").textContent}`;
+};
+
+function aSaveLands(): void {
+  const lands = pressSaveStarts(pressOfSave());
+  lands(true);
+}
+
+const errorOf = ({ part, unread }: RowRead) => part ?? `Retry of ${unread}`;
+
+test.each(ROWS)(
+  "$at hands the focus of a row to the error that takes its place when its $method is refused after a save, and moves no focus with none",
+  async (row) => {
+    const { at, method, part, queryKey, words } = row;
+    const page = openWithRows(at);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      for (const saves of [false, true]) {
+        await waitFor(() => expect(shown()).toContain(words));
+        act(() => screen.getByRole("main").querySelector<HTMLElement>("button")?.focus());
+        if (saves) act(aSaveLands);
+        act(() => rowWith(words).focus());
+        await act(afterFrameAndTasks);
+
+        readOf(method).mockRejectedValue(refusal());
+        await page.readAgain(queryKey);
+        await act(afterFrameAndTasks);
+        expect(shown()).not.toContain(words);
+        const unsaved = method === "listHandoffs" ? part : "the page body";
+        expect(landedOn()).toBe(saves ? errorOf(row) : unsaved);
+
+        answerAgain(method);
+        await page.readAgain(queryKey);
+      }
+    } finally {
+      stopFocusFixup();
+      page.restore();
+    }
+  }
+);
+
+test.each([...Map.groupBy(ROWS, ({ at }) => at)].filter(([, reads]) => reads.length > 1))(
+  "%s keeps the focus off the page body when its reads are refused together after a save",
+  async (at, reads) => {
+    const page = openWithRows(at);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      for (const { words } of reads) await waitFor(() => expect(shown()).toContain(words));
+      act(aSaveLands);
+      act(() => rowWith(reads[0]?.words ?? "").focus());
+      await act(afterFrameAndTasks);
+
+      for (const { method } of reads) readOf(method).mockRejectedValue(refusal());
+      await page.readAgain(...reads.map(({ queryKey }) => queryKey));
+      await act(afterFrameAndTasks);
+      expect(reads.map(errorOf)).toContain(landedOn());
+    } finally {
+      stopFocusFixup();
+      page.restore();
+    }
+  }
+);
+
+const READ_IN_DETAILS: readonly unknown[] = ["asks", "comments", "issue-messages"];
+
+test.each(
+  ROWS.filter(({ queryKey: [list, ...of] }) => READ_IN_DETAILS.includes(list) && of.length === 1)
+)(
+  "$at gives the rows of its $method up at a refusal where Details begins to read it too, for the chosen row, while the read is out",
+  async ({ at, method, queryKey, unread, words }) => {
+    const user = userEvent.setup();
+    const page = openWithRows(at, true);
+    try {
+      await waitFor(() => expect(shown()).toContain(words));
+      const answer = Promise.withResolvers<unknown>();
+      readOf(method).mockReturnValue(answer.promise);
+      const read = page.queryClient.getQueryCache().find({ exact: true, queryKey });
+      let ended: Promise<unknown> | undefined;
+      act(() => {
+        ended = read?.fetch().catch(() => undefined);
+      });
+      await user.click(within(screen.getByRole("main")).getByText(words));
+      await waitFor(() =>
+        expect(
+          read?.observers.some(
+            ({ options }) =>
+              options.enabled !== false && options.meta?.discardOnAccessRefusal !== true
+          )
+        ).toBe(true)
+      );
+
+      await act(async () => {
+        answer.reject(refusal());
+        await ended;
+      });
+      const alerts = within(screen.getByRole("main")).queryAllByRole("alert");
+      expect(alerts.map((alert) => alert.textContent)).toEqual([unread]);
+      expect(shown()).not.toContain(words);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("two lost reads of Decisions make one line, whose Retry keeps the focus while it reads and hands it to the error of the read that is refused", async () => {
+  const user = userEvent.setup();
+  const page = openWithRows("decisions");
+  try {
+    await waitFor(() => expect(shown()).toContain("The decision tile."));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("data-node-row"));
+    const row = document.activeElement;
+    const reads = [
+      { method: "getIssueDecisions", queryKey: ["decisions", "CORE-1"] },
+      { method: "listIssueAsks", queryKey: ["asks", "CORE-1"] },
+    ] as const;
+    for (const { method, queryKey } of reads) {
+      readOf(method).mockRejectedValue(noAnswer());
+      await page.readAgain(queryKey);
+    }
+    expect(said()).toEqual([`${DECISIONS_LINE}Retry`]);
+    expect(row).toHaveFocus();
+
+    const again = Promise.withResolvers<unknown>();
+    for (const { method } of reads) readOf(method).mockReset().mockReturnValue(again.promise);
+    const retry = screen.getByRole<HTMLButtonElement>("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(heldNotDisabled(retry, "Retry")).toBe(true);
+    expect(retry).toHaveTextContent("Retrying…");
+    await user.keyboard("{Enter}");
+    expect(reads.map(({ method }) => readOf(method).mock.calls.length)).toEqual([1, 1]);
+    expect(retry).toHaveFocus();
+
+    await act(async () => again.reject(refusal()));
+    await waitFor(() =>
+      expect(said()).toEqual([STATE_LINES.issue_decisions_unreadable, STATE_LINES.asks_unreadable])
+    );
+    expect(shown()).not.toContain("The decision tile.");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toContain(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    page.restore();
+  }
+});

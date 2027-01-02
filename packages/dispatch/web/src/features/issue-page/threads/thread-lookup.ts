@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { api, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
+import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { askQuery, commentQuery } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -109,6 +110,9 @@ export function useThreadLookup(
       ? []
       : [answerOf(askThread, askThreadRead.queryKey, askThread.data?.ask.issue_key)]),
   ];
+  useRowReads(
+    asked ? answers.flatMap(({ queryKey, source }) => (source === undefined ? [] : [queryKey])) : []
+  );
   const queryClient = useQueryClient();
   const forgotten =
     held === true ? answers.filter((answer) => answer.failed && answer.source === undefined) : [];

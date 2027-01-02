@@ -1,9 +1,10 @@
 import type { CheckBlock } from "@legion/contracts";
-import { type FetchStatus, useQuery } from "@tanstack/react-query";
+import { type FetchStatus, hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
@@ -12,6 +13,7 @@ import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
 import { blocksKey } from "../tree-read-state";
+import { treeReadKeys } from "../useIssueTree";
 import {
   type FailedRead,
   queryTyped,
@@ -31,6 +33,7 @@ export function ViewVerificationSlot({
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  useRowReads(treeReadKeys(issue));
   const { checks, documentId, reads } = useVerificationReads(issue.key);
   const { named } = useAddressTarget(root, address);
   const revealed = [...named].at(0);
@@ -77,23 +80,28 @@ export function useVerificationReads(issueKey: string): {
   documentId: string | undefined;
   reads: VerificationReads;
 } {
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  const coverageQuery = issueCoverageQuery(issueKey);
+  const coverage = useQuery({ ...coverageQuery, ...EVENT_FRESH });
+  const resultsQuery = issueResultsQuery(issueKey);
   const results = useQuery({
-    ...issueResultsQuery(issueKey),
+    ...resultsQuery,
     ...EVENT_FRESH,
     refetchOnMount: "always",
   });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
-  const blocks = useQuery({ ...artifactBlocksQuery(documentId ?? ""), enabled: false });
+  const blocksQuery = artifactBlocksQuery(documentId ?? "");
+  const blocks = useQuery({ ...blocksQuery, enabled: false });
   const answered =
     coverage.data !== undefined &&
     results.data !== undefined &&
     (documentId === undefined || blocks.data !== undefined);
   const failed: Partial<Record<VerificationRead, FailedRead>> = {};
-  if (standsFailed(coverage)) failed.coverage = failedRead(coverage);
-  if (standsFailed(results)) failed.results = failedRead(results);
-  if (documentId !== undefined && standsFailed(blocks)) failed.blocks = failedRead(blocks);
+  if (standsFailed(coverage)) failed.coverage = failedRead(coverage, coverageQuery);
+  if (standsFailed(results)) failed.results = failedRead(results, resultsQuery);
+  if (documentId !== undefined && standsFailed(blocks)) {
+    failed.blocks = failedRead(blocks, blocksQuery);
+  }
   const reads: VerificationReads =
     Object.keys(failed).length > 0
       ? { failed, state: "failed" }
@@ -103,15 +111,19 @@ export function useVerificationReads(issueKey: string): {
   return { checks, documentId, reads };
 }
 
-function failedRead(read: {
-  readonly error: unknown;
-  readonly errorUpdateCount: number;
-  readonly fetchStatus: FetchStatus;
-  readonly refetch: () => Promise<unknown>;
-}): FailedRead {
+function failedRead(
+  read: {
+    readonly error: unknown;
+    readonly errorUpdateCount: number;
+    readonly fetchStatus: FetchStatus;
+    readonly refetch: () => Promise<unknown>;
+  },
+  { queryKey }: { readonly queryKey: QueryKey }
+): FailedRead {
   return {
     error: read.error,
     failure: read.errorUpdateCount,
+    hashes: [hashKey(queryKey)],
     retry: () => void read.refetch(),
     retrying: read.fetchStatus !== "idle",
   };

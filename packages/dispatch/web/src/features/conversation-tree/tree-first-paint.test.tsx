@@ -439,7 +439,7 @@ const PRESSED_BEFORE: readonly (readonly [string, () => Promise<Pressed>])[] = [
     "Pin",
     async () => {
       const header = pagePart(pin("Pinning issue…"));
-      const control = header.getByRole("button", { name: "Pin issue" });
+      const control = header.getByRole("button", { name: "Pinning issue…" });
       control.focus();
       return {
         answer: () =>

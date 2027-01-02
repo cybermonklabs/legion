@@ -1,5 +1,5 @@
 import type { IssueDetails } from "@legion/contracts";
-import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -115,13 +115,28 @@ export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: issueCommentsKey(key),
     queryFn: () => api.listComments(key),
+    meta: { discardOnAccessRefusal: true },
   });
 
 export const issueMessagesQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-messages", key],
     queryFn: () => api.listIssueMessages(key),
+    meta: { discardOnAccessRefusal: true },
   });
+
+export function treeReadKeys(issue: IssueDetails): readonly QueryKey[] {
+  const { key } = issue;
+  return [
+    issueCoverageQuery(key),
+    issueDecisionsQuery(key, true),
+    issueResultsQuery(key),
+    issueAsksQuery(key),
+    issueCommentsQuery(key),
+    issueMessagesQuery(key),
+    ...treeDocumentIds(issue).map(artifactBlocksQuery),
+  ].map(({ queryKey }) => queryKey);
+}
 
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
@@ -145,12 +160,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           results: results.data,
         },
         failed: failedLines([
-          [coverage, SOURCE_LINES.coverage],
-          [decisions, SOURCE_LINES.decisions],
-          [results, SOURCE_LINES.results],
-          [asks, SOURCE_LINES.asks],
-          [comments, SOURCE_LINES.comments],
-          [messages, SOURCE_LINES.messages],
+          [coverage, SOURCE_LINES.coverage, issueCoverageQuery(key)],
+          [decisions, SOURCE_LINES.decisions, issueDecisionsQuery(key, true)],
+          [results, SOURCE_LINES.results, issueResultsQuery(key)],
+          [asks, SOURCE_LINES.asks, issueAsksQuery(key)],
+          [comments, SOURCE_LINES.comments, issueCommentsQuery(key)],
+          [messages, SOURCE_LINES.messages, issueMessagesQuery(key)],
         ]),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
@@ -191,7 +206,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
             key: blocksKey(id),
             message: blocksUnreadable(issue, id),
           };
-          return [[answer, line] as const];
+          return [[answer, line, artifactBlocksQuery(id)] as const];
         })
       ),
       held: answers.every((answer) => answer.data !== undefined),

@@ -1436,6 +1436,7 @@ test("Pin issue keeps the focus while the pin write runs", async () => {
   try {
     const name = "Pin issue";
     await pressHeld(view.user, view.q.getByRole("button", { name }), {
+      busy: { name: "Pinning issue…", words: "" },
       name,
       sent: () => view.putIssueState.mock.calls.length,
     });
@@ -1839,14 +1840,14 @@ test("a read of the state asked while the header's pin is out waits for its answ
 
     await view.user.click(pin);
     await waitFor(() => expect(view.putIssueState).toHaveBeenCalledTimes(1));
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
+    expect(view.q.getByRole("button", { name: "Pinning issue…" })).toBeInTheDocument();
 
     await act(async () => {
       void client.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
     await waitFor(() => expect(asked).toHaveLength(2));
     expect(view.getMyState).toHaveBeenCalledTimes(1);
-    expect(view.q.getByRole("button", { name: "Unpin issue" })).toBeInTheDocument();
+    expect(view.q.getByRole("button", { name: "Pinning issue…" })).toBeInTheDocument();
 
     await act(async () => {
       view.pinSave.resolve(pinnedState);

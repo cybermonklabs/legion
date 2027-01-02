@@ -93,7 +93,7 @@ const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
-  busyIn?: Locator | "description";
+  busyIn?: Locator;
   matches?: (request: Request) => boolean;
   inspect?: () => Promise<void>;
 }
@@ -433,8 +433,7 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
         label,
         /Pinning/,
         "PUT",
-        new RegExp(`/api/v1/me/issues/${issue.key}/state$`),
-        { busyIn: "description" }
+        new RegExp(`/api/v1/me/issues/${issue.key}/state$`)
       );
     } else {
       await checkPress(

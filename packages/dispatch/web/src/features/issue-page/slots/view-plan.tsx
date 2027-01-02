@@ -1,5 +1,5 @@
 import type { StepRecord } from "@legion/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -12,6 +12,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import { useRowReads } from "../../issue/row-reads";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
@@ -31,6 +32,7 @@ import { type PlanFailedRead, PlanFilterBody, type PlanReads } from "../plan-fil
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
 import { blocksKey } from "../tree-read-state";
+import { treeReadKeys } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -44,6 +46,7 @@ export function ViewPlanSlot({
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
   const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
+  useRowReads([...treeReadKeys(issue), issueStepsQuery(issue.key).queryKey]);
   const artifact = roleDocument(issue, "plan");
   const planId = artifact?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
@@ -71,6 +74,7 @@ export function ViewPlanSlot({
             {
               error: query.error,
               failure: query.errorUpdateCount,
+              hashes: [hashKey(artifactBlocksQuery(id).queryKey)],
               read,
               retry: query.refetch,
               retrying: query.fetchStatus !== "idle",
@@ -83,6 +87,7 @@ export function ViewPlanSlot({
           {
             error: stepsRead.error,
             failure: stepsRead.errorUpdateCount,
+            hashes: [hashKey(issueStepsQuery(issue.key).queryKey)],
             read: "steps",
             retry: stepsRead.refetch,
             retrying: stepsRead.fetchStatus !== "idle",

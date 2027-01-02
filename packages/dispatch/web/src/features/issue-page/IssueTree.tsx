@@ -53,7 +53,7 @@ import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
-import { FailedReadLine } from "./slots/failed-read-line";
+import { RefusedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { TextMarginThread } from "./TextMargin";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -972,9 +972,10 @@ export function IssueTree({
       {failedReads.length === 0 ? null : (
         <div className="mb-2 flex min-w-0 flex-col gap-2" ref={lines}>
           {failedReads.map((read) => (
-            <FailedReadLine
+            <RefusedReadLine
               error={read.error}
               failure={read.failure}
+              hashes={read.hashes}
               key={read.key}
               message={read.message}
               onRetry={read.retry}

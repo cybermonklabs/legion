@@ -259,7 +259,7 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
 
     answer = 200;
     await returnToTab(page);
-    await expect(reply).toBeVisible();
+    await expect(pane.getByText("And opens it.")).toBeVisible();
     await expect(refused).toHaveCount(0);
     await expectFocusKept(page);
   } finally {

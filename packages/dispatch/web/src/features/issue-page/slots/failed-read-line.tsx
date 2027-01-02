@@ -1,6 +1,7 @@
 import {
   createContext,
   type ReactNode,
+  type RefCallback,
   useCallback,
   useContext,
   useLayoutEffect,
@@ -8,7 +9,9 @@ import {
   useState,
 } from "react";
 
+import { useCachedReads } from "../../../api/page-error";
 import { isHandedFocus } from "../../../components/focus-place";
+import { useErrorControl } from "../../../components/PageError";
 import { RETRYING } from "../../../components/QueryError";
 import { useDelayedFocus } from "../../../components/reader-acts";
 import { type ButtonRead, ownRead, useReadButton } from "../../../hooks/read-button";
@@ -42,6 +45,7 @@ export function useRetryFocus(following: string) {
 
 export interface FailedReadLineProps {
   error?: unknown;
+  errorControl?: RefCallback<HTMLElement>;
   failure?: number;
   message: string;
   onRetry: () => void;
@@ -53,6 +57,7 @@ export interface FailedReadLineProps {
 
 export function FailedReadLine({
   error,
+  errorControl,
   failure,
   message,
   onRetry,
@@ -64,6 +69,7 @@ export function FailedReadLine({
   const leaves = useContext(FailedLineLeaves);
   const retry = useReadButton({
     reads: [ownRead(retrying, error, stateNow)],
+    ref: errorControl,
     start: onRetry,
     words: { busy: RETRYING, idle: retryLabel },
   });
@@ -100,4 +106,14 @@ export function FailedReadLine({
       </PageButton>
     </div>
   );
+}
+
+export function RefusedReadLine({
+  hashes,
+  ...line
+}: Omit<FailedReadLineProps, "errorControl"> & {
+  readonly hashes: readonly string[];
+}): ReactNode {
+  const control = useErrorControl(useCachedReads(hashes));
+  return <FailedReadLine {...line} errorControl={control} />;
 }

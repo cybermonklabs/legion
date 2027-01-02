@@ -2,11 +2,13 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { LegionIssueResponse } from "../../api/types";
+import { PageError } from "../../components/PageError";
+import type { PageRead } from "../../lib/page-read";
 import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useReadAgainFocus } from "../doc/read-again-focus";
 import { authorText, pageChrome } from "../issue-page/page-structure";
-import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
+import { ANSWER_LINES, DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { buildIssuePath } from "../refs/page-routes";
 import { PartHeading } from "./PartHeading";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
@@ -22,10 +24,12 @@ export function PhaseTrack({
   handoffs,
   issueKey,
   legion,
+  lost,
 }: {
   handoffs: readonly RoundHandoff[] | undefined;
   issueKey: string;
   legion: LegionIssueResponse | undefined;
+  lost?: PageRead;
 }): ReactNode {
   const heading = useRef<HTMLHeadingElement>(null);
   const steps = useRef<HTMLOListElement>(null);
@@ -86,6 +90,9 @@ export function PhaseTrack({
           </p>
         )}
       </div>
+      {lost === undefined ? null : (
+        <PageError message={ANSWER_LINES.handoffs_unreadable} reads={[lost]} />
+      )}
     </section>
   );
 }

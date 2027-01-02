@@ -64,7 +64,11 @@ import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery, issueQuery, issueStepsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  refreshQueries,
+  trackQueryFetches,
+} from "../../api/query-refresh";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
@@ -73,6 +77,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { ENTRY_CONTROLS } from "../shell/roving";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
@@ -3835,10 +3840,9 @@ describe("the history is the issue's one timeline", () => {
         refusing = true;
         await tick(1_000, 100);
         expect(stepsRead()).toHaveBeenCalledTimes(3);
-        expect(
-          within(history()).queryByRole("alert"),
-          "a later failure said a failure over the runs the read holds"
-        ).toBeNull();
+        expect(within(history()).getByRole("alert").textContent).toBe(
+          ANSWER_LINES.steps_not_refreshed
+        );
         expect(drawnRuns(), "a later failure took away the runs the read holds").toHaveLength(4);
       } finally {
         act(() => unmount());
@@ -4815,9 +4819,14 @@ describe("an address lands as its table says", () => {
 interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
-  readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly list:
+    | "listComments"
+    | "listHandoffs"
+    | "listIssueAsks"
+    | "listIssueMessages"
+    | "listSteps";
   readonly notRefreshed: string;
-  readonly own: () => unknown[];
+  readonly own: () => unknown;
   readonly unread: string;
   readonly what: string;
 }
@@ -4868,11 +4877,35 @@ const HISTORY_PARTS: HistoryPart[] = [
     unread: STATE_LINES.asks_unreadable,
     what: "questions",
   },
+  {
+    entry: "run:run-own",
+    key: issueStepsQuery(KEY).queryKey,
+    list: "listSteps",
+    notRefreshed: ANSWER_LINES.steps_not_refreshed,
+    own: () => stepsOf([stepRecord({ id: "run-own", started_at: secondsAgo(5) })]),
+    unread: ANSWER_LINES.steps_unreadable,
+    what: "runs",
+  },
+  {
+    entry: "handoff:handoff-own",
+    key: handoffsQuery(KEY).queryKey,
+    list: "listHandoffs",
+    notRefreshed: ANSWER_LINES.handoffs_not_refreshed,
+    own: () => [listedHandoff("handoff-own", 5)],
+    unread: ANSWER_LINES.handoffs_unreadable,
+    what: "handoffs",
+  },
 ];
+
+async function readAgain(queryClient: QueryClient, queryKey: QueryKey): Promise<void> {
+  const read = queryClient.getQueryCache().find({ exact: true, queryKey });
+  await read?.fetch(undefined, { cancelRefetch: true }).catch(() => undefined);
+}
 
 function drawHistoryPart({ key, list, own }: HistoryPart) {
   const { restore } = stubHistoryReads([claim(2), claim(1)]);
-  const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+  const read = api[list] as unknown as Mock<() => Promise<unknown>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
     draw: async ({ cached = false }: { cached?: boolean } = {}) => {
@@ -4882,12 +4915,13 @@ function drawHistoryPart({ key, list, own }: HistoryPart) {
       return {
         history,
         queryClient,
-        refresh: () => act(() => queryClient.invalidateQueries({ queryKey: key })),
+        refresh: () => act(() => readAgain(queryClient, key)),
         retry: () => history.getByRole<HTMLButtonElement>("button", { name: CONTROL_LABELS.retry }),
       };
     },
     end: () => {
       drawn?.unmount();
+      bodies.mockRestore();
       restore();
     },
     fails: () => read.mockRejectedValue(new Error("the read is down")),
@@ -4936,7 +4970,7 @@ test.each(HISTORY_PARTS)(
       expect(history.getAllByRole("alert")).toHaveLength(1);
       expect(drawnIds()).toContain(part.entry);
 
-      const answer = Promise.withResolvers<unknown[]>();
+      const answer = Promise.withResolvers<unknown>();
       read.mockReturnValue(answer.promise);
       const reads = read.mock.calls.length;
       const pressed = retry();
@@ -4955,10 +4989,40 @@ test.each(HISTORY_PARTS)(
 );
 
 test.each(HISTORY_PARTS)(
+  "a history whose $what Dispatch refuses after it read them gives them up and says that they did not load",
+  async (part) => {
+    const { draw, end, read, succeeds } = drawHistoryPart(part);
+    succeeds();
+    try {
+      const { history, queryClient, refresh } = await draw();
+      trackQueryFetches(queryClient);
+      await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      const entry = drawnEntries().find((one) => one.dataset.historyEntry === part.entry);
+      const control = entry?.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? entry;
+      act(() => control?.focus());
+      expect(document.activeElement).toBe(control);
+
+      read.mockRejectedValue(new ApiError(410, { error: "no" }));
+      await refresh();
+      await history.findByText(part.unread);
+      expect(document.activeElement).toBe(
+        control?.isConnected === true
+          ? control
+          : history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
+      expect(history.queryByText(part.notRefreshed)).toBeNull();
+      expect(queryClient.getQueryData(part.key)).toBeUndefined();
+    } finally {
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
   "a history whose $what did not read never says that they could not be refreshed, told in one task as in the app",
   async (part) => {
     const { draw, end, read } = drawHistoryPart(part);
-    const first = Promise.withResolvers<unknown[]>();
+    const first = Promise.withResolvers<unknown>();
     read.mockReturnValue(first.promise);
     const said = new Set<string>();
     const watch = new MutationObserver(() => {
@@ -4967,7 +5031,7 @@ test.each(HISTORY_PARTS)(
     notifyManager.setScheduler(oneTaskNotifications());
     try {
       const { history } = await draw();
-      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      await waitFor(() => expect(read).toHaveBeenCalled());
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
       first.reject(new Error("the read is down"));
       await history.findByText(part.unread);
@@ -4981,10 +5045,12 @@ test.each(HISTORY_PARTS)(
 );
 
 test.each(
-  HISTORY_PARTS.filter(({ list }) => list !== "listComments").flatMap((part) => [
-    { ...part, lands: "nothing else", logLands: false },
-    { ...part, lands: "a newer log", logLands: true },
-  ])
+  HISTORY_PARTS.filter(({ list }) => list !== "listComments" && list !== "listSteps").flatMap(
+    (part) => [
+      { ...part, lands: "nothing else", logLands: false },
+      { ...part, lands: "a newer log", logLands: true },
+    ]
+  )
 )(
   "a history that holds its $what while the comments are still being read says at once that they could not be refreshed when $lands lands during the refresh, and its Retry hands the focus on",
   async ({ logLands, ...part }) => {
@@ -4999,9 +5065,9 @@ test.each(
       expect(read).not.toHaveBeenCalled();
       expect(history.queryByRole("alert")).toBeNull();
 
-      const refresh = Promise.withResolvers<unknown[]>();
+      const refresh = Promise.withResolvers<unknown>();
       read.mockReturnValue(refresh.promise);
-      act(() => void queryClient.invalidateQueries({ queryKey: part.key }));
+      act(() => void readAgain(queryClient, part.key));
       if (logLands) {
         (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
           claim(4),
@@ -5017,7 +5083,7 @@ test.each(
       const pressed = retry();
       expect(pressed.getAttribute("aria-disabled")).toBeNull();
 
-      const again = Promise.withResolvers<unknown[]>();
+      const again = Promise.withResolvers<unknown>();
       read.mockReturnValue(again.promise);
       act(() => pressed.focus());
       await userEvent.keyboard("{Enter}");

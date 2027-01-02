@@ -619,6 +619,70 @@ test("a refresh that discards a query reads it again when it cancels a read begu
   }
 });
 
+test.each([
+  [401, undefined],
+  [403, undefined],
+  [404, undefined],
+  [410, undefined],
+  [408, "held"],
+  [429, "held"],
+  [503, "held"],
+])(
+  "a later read that ends with %i leaves a query that gives its answer up at a refusal with %p",
+  async (status, left) => {
+    const client = newClient();
+    client.setQueryData(["list"], "held");
+    try {
+      await client
+        .fetchQuery({
+          meta: { discardOnAccessRefusal: true },
+          queryFn: () => Promise.reject(new ApiError(status, { error: "no" })),
+          queryKey: ["list"],
+          retry: false,
+        })
+        .catch(() => undefined);
+      expect(client.getQueryData<string>(["list"])).toBe(left);
+    } finally {
+      client.clear();
+    }
+  }
+);
+
+test("a refusal takes a query's answer where a reader without the mark drew last, for as long as one with it reads it", async () => {
+  const client = newClient();
+  const queryKey = ["list"];
+  client.setQueryData(queryKey, "held");
+  const marked = { meta: { discardOnAccessRefusal: true }, queryKey, retry: false, staleTime: 1e6 };
+  const stopMarked = new QueryObserver(client, marked).subscribe(() => undefined);
+  const plain = new QueryObserver(client, { queryKey, retry: false, staleTime: 1e6 });
+  const stopPlain = plain.subscribe(() => undefined);
+  const refuseLate = async () => {
+    const answer = Promise.withResolvers<unknown>();
+    plain.setOptions({
+      queryFn: () => answer.promise,
+      queryKey,
+      retry: false,
+      staleTime: 1e6,
+    });
+    const settled = plain.refetch();
+    await settle();
+    answer.reject(new ApiError(403, { error: "no" }));
+    await settled;
+  };
+  try {
+    await refuseLate();
+    expect(client.getQueryData(queryKey)).toBeUndefined();
+
+    client.setQueryData(queryKey, "held again");
+    stopMarked();
+    await refuseLate();
+    expect(client.getQueryData<string>(queryKey)).toBe("held again");
+  } finally {
+    stopPlain();
+    client.clear();
+  }
+});
+
 test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
   const client = newClient();
   const inactive = questionsQuery(textOf("comment", "comment-inactive"));

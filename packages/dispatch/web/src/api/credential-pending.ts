@@ -7,6 +7,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { api } from "./client";
+import { type PageRead, usePageRead } from "./page-error";
 import { backgroundRead, readingAs } from "./read-purpose";
 
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
@@ -31,12 +32,17 @@ export function reaskHeldCredentialList(queryClient: QueryClient): void {
 }
 
 export interface CredentialRequests {
+  read?: PageRead;
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";
 }
 
 export function useCredentialRequests(): CredentialRequests {
-  return credentialRequestsOf(useQuery(credentialPendingQuery()));
+  const query = credentialPendingQuery();
+  const pending = useQuery(query);
+  const read = usePageRead(query.queryKey, pending);
+  if (read.replaced) return { requests: [], status: "failed" };
+  return { ...credentialRequestsOf(pending), ...(pending.data === null ? {} : { read }) };
 }
 
 export function credentialRequestsOf(

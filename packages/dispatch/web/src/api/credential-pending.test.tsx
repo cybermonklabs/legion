@@ -8,7 +8,7 @@ import {
   refocus,
   restoreWindowFocus,
 } from "../features/issue-page/window-focus-fixture";
-import { api } from "./client";
+import { ApiError, api } from "./client";
 import { useCredentialRequests } from "./credential-pending";
 
 function renderPending(
@@ -22,33 +22,54 @@ function renderPending(
   return { queryClient, view };
 }
 
-test("a poll that fails after a list already loaded keeps showing that list, not a failure", async () => {
-  const getCredentialPending = spyOn(api, "getCredentialPending")
-    .mockResolvedValueOnce({
-      pending: [
-        {
-          dispatch_scopes: null,
-          identifiers: ["DEMO_API_KEY"],
-          kind: "agent_secret",
-          reason: "",
-          record_id: "req-1",
-          requested_at: "2026-09-27T00:00:00Z",
-          session: { enrollment: null, request: null },
-        },
-      ],
-    })
-    .mockRejectedValueOnce(new Error("network"));
-  const { queryClient, view } = renderPending();
+test.each([
+  { left: { kind: "old", rows: ["req-1"], status: "listed" }, status: 503 },
+  { left: { kind: undefined, rows: [], status: "failed" }, status: 403 },
+])(
+  "a poll that ends with $status after a list already loaded leaves $left.status",
+  async ({ left, status }) => {
+    const getCredentialPending = spyOn(api, "getCredentialPending")
+      .mockResolvedValueOnce({
+        pending: [
+          {
+            dispatch_scopes: null,
+            identifiers: ["DEMO_API_KEY"],
+            kind: "agent_secret",
+            reason: "",
+            record_id: "req-1",
+            requested_at: "2026-09-27T00:00:00Z",
+            session: { enrollment: null, request: null },
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new ApiError(status, { error: "no" }));
+    const { queryClient, view } = renderPending();
+    try {
+      await waitFor(() => expect(view.result.current.status).toBe("listed"));
+      expect(view.result.current.requests).toHaveLength(1);
+
+      await act(() => queryClient.refetchQueries({ queryKey: ["credential-pending"] }));
+
+      expect(getCredentialPending).toHaveBeenCalledTimes(2);
+      const { read, requests, status: shown } = view.result.current;
+      expect<unknown>({
+        kind: read?.kind,
+        rows: requests.map((row) => row.record_id),
+        status: shown,
+      }).toEqual(left);
+    } finally {
+      view.unmount();
+      getCredentialPending.mockRestore();
+    }
+  }
+);
+
+test("a Dispatch with no broker gives no read to say that its list is old", async () => {
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const { view } = renderPending();
   try {
     await waitFor(() => expect(view.result.current.status).toBe("listed"));
-    expect(view.result.current.requests).toHaveLength(1);
-
-    await queryClient.refetchQueries({ queryKey: ["credential-pending"] });
-
-    expect(getCredentialPending).toHaveBeenCalledTimes(2);
-    expect(view.result.current.status).toBe("listed");
-    expect(view.result.current.requests).toHaveLength(1);
-    expect(view.result.current.requests[0]?.record_id).toBe("req-1");
+    expect(view.result.current.read).toBeUndefined();
   } finally {
     view.unmount();
     getCredentialPending.mockRestore();

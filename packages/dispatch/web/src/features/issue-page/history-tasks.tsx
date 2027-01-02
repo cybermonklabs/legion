@@ -1,16 +1,13 @@
 import type { HandoffSummary, IssueSteps } from "@legion/contracts";
-import type { UseQueryResult } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { StateWords } from "./history-entries";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -18,50 +15,26 @@ import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 export function HistoryTasks({
   handoffId,
   handoffs,
-  heading,
   runs,
 }: {
   handoffId: string | undefined;
-  handoffs: UseQueryResult<readonly HandoffSummary[]>;
-  heading: RefObject<HTMLElement | null>;
-  runs: UseQueryResult<IssueSteps>;
+  handoffs: readonly HandoffSummary[] | undefined;
+  runs: IssueSteps | undefined;
 }): ReactNode {
-  const runsRetry = useRetryHandOff(() => heading.current);
-  const handoffsRetry = useRetryHandOff(() => heading.current);
-  const variant = runs.data === undefined ? null : stepVariant(runs.data);
+  const variant = runs === undefined ? null : stepVariant(runs);
   const groups = useMemo(
     () =>
-      (runs.data === undefined ? [] : stepTasks(runs.data)).filter(
+      (runs === undefined ? [] : stepTasks(runs)).filter(
         (task) => task.rows.length === 0 || task.planned.length > 0 || taskNeedsLine(task) !== null
       ),
-    [runs.data]
+    [runs]
   );
   const handoffMissing =
     handoffId !== undefined &&
-    handoffs.data !== undefined &&
-    !handoffs.data.some((handoff) => handoff.id === handoffId);
+    handoffs !== undefined &&
+    !handoffs.some((handoff) => handoff.id === handoffId);
   return (
     <>
-      {standsFailed(runs) ? (
-        <DetailsErrorLine
-          error={runs.error}
-          failure={runs.errorUpdateCount}
-          message={ANSWER_LINES.steps_unreadable}
-          onRetry={retryRead(runs)}
-          {...runsRetry}
-          retrying={runs.fetchStatus !== "idle"}
-        />
-      ) : null}
-      {standsFailed(handoffs) ? (
-        <DetailsErrorLine
-          error={handoffs.error}
-          failure={handoffs.errorUpdateCount}
-          message={ANSWER_LINES.handoffs_unreadable}
-          onRetry={retryRead(handoffs)}
-          {...handoffsRetry}
-          retrying={handoffs.fetchStatus !== "idle"}
-        />
-      ) : null}
       {handoffMissing ? (
         <p
           className={`text-xs ${pageMutedText}`}
