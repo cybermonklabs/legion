@@ -14,9 +14,6 @@ import {
   experimentListSchema,
   experimentSchema,
   type MergeKind,
-  toolCostCoverageSource,
-  toolDayCutLimit,
-  toolDaySource,
 } from "../../../../server/surfaces/experiment/contract";
 import {
   type Coverage,
@@ -258,11 +255,9 @@ function unmeasuredWorkNote(sessions: number | null): string | null {
 function RoleRows({
   role,
   timelineHref,
-  toolLimit,
 }: {
   role: Experiment["roles"][number];
   timelineHref: string;
-  toolLimit: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const cutoff = role.parts === null ? [] : measuredThrough(role.workMeasuredThrough);
@@ -299,11 +294,7 @@ function RoleRows({
           <Figure value={<TimeBar value={role.parts} />} reason={missingWork} notes={cutoff} />
         </td>
         <td className={numberCell}>
-          <Figure
-            value={role.usd === null ? "Unknown" : usd(role.usd)}
-            reason={role.usdReason}
-            notes={role.usd === null || toolLimit === null ? [] : [toolLimit]}
-          />
+          <Figure value={role.usd === null ? "Unknown" : usd(role.usd)} reason={role.usdReason} />
         </td>
         <td />
       </tr>
@@ -338,14 +329,10 @@ function RoleRows({
             <Figure
               value={session.usd === null ? "Unknown" : usd(session.usd)}
               reason={session.usdReason}
-              notes={session.usd === null || toolLimit === null ? [] : [toolLimit]}
             />
           </td>
           <td className={`px-2 py-1 text-xs ${textSecondaryOnSurface}`}>
             {session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`).join(", ")}
-            {session.tools.length > 0 && toolLimit !== null && (
-              <span className="block">{toolLimit}</span>
-            )}
           </td>
         </tr>
       ))}
@@ -550,18 +537,6 @@ export function ExperimentPage({
   const gradeUnavailable = gradeCoverage.some(
     ({ state, detail }) => state === "unknown" && detail === replicaStatusUnavailable
   );
-  const toolCoverage = receipt.coverage.find(({ source }) => source === toolDaySource);
-  const toolHold = receipt.coverage.find(({ source }) => source === toolCostCoverageSource)?.detail;
-  const toolReplicaCoverage = receipt.coverage.filter(({ source }) =>
-    [
-      "events.tool_call_days",
-      "transcripts.loads",
-      "transcripts.load_starts",
-      "transcripts.resets",
-      "transcripts.usage",
-    ].includes(source)
-  );
-  const toolLimit = toolCoverage ? toolDayCutLimit : null;
   const confirmedSessions =
     total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown")
       ? "Session count unknown"
@@ -581,12 +556,7 @@ export function ExperimentPage({
   const unmeasured = why(unmeasuredWorkNote(total.unmeasured), true);
   const noProof = perProof.proofs === 0;
   const sessionNotes = [...ages("sessions"), ...unmeasured];
-  const callNotes = [
-    ...ages("calls"),
-    ...why(toolHold === (tools.state === "costed" ? null : tools.reason) ? null : toolHold, true),
-  ];
-  const costReason =
-    cost !== null ? cost.usdReason : tools.state === "costed" ? null : tools.reason;
+  const callNotes = ages("calls");
   const workCutoff = work === null ? [] : measuredThrough(total.workMeasuredThrough);
   return (
     <main className="@container grid min-w-0 gap-4">
@@ -632,26 +602,15 @@ export function ExperimentPage({
           />
           <Stat
             label="Model cost"
-            value={cost?.usd == null ? "Unknown" : usd(cost.usd)}
+            value={cost.usd === null ? "Unknown" : usd(cost.usd)}
             detail="Model cost of the window"
-            notes={[
-              ...ages("calls"),
-              ...why(costReason, cost?.usd != null),
-              ...why(
-                toolLimit === null ? null : `Cost coverage uses tool records. ${toolLimit}`,
-                true
-              ),
-            ]}
+            notes={[...callNotes, ...why(cost.usdReason, cost.usd !== null)]}
           />
           <Stat
             label="Cost per delivered proof"
             value={perProofValue(perProof.usd, perProof.proofs, usd)}
             detail={`The window's model cost ${divisor}`}
-            notes={[
-              ...ages("calls", "merges"),
-              ...why(perProof.usdReason, noProof),
-              ...why(perProof.usd === null ? null : toolLimit, true),
-            ]}
+            notes={[...ages("calls", "merges"), ...why(perProof.usdReason, noProof)]}
           />
         </dl>
         <ReplicaStatusNotice coverage={receipt.coverage} />
@@ -699,12 +658,7 @@ export function ExperimentPage({
               </tr>
             </thead>
             {roles.map((role) => (
-              <RoleRows
-                key={role.role}
-                role={role}
-                timelineHref={timelineHref}
-                toolLimit={toolLimit}
-              />
+              <RoleRows key={role.role} role={role} timelineHref={timelineHref} />
             ))}
           </table>
         </TableScroll>
@@ -715,12 +669,6 @@ export function ExperimentPage({
           Tool time by kind of call
         </h3>
         <Notes texts={callNotes} />
-        <ReplicaStatusNotice coverage={toolReplicaCoverage} />
-        {toolCoverage && (
-          <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            {toolCoverage.source}. {toolLimit}
-          </p>
-        )}
         {tools.state === "costed" ? (
           <>
             <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
@@ -749,7 +697,7 @@ export function ExperimentPage({
                   {experiment.others.tools
                     .map((tool) => `${tool.class} ${hours(tool.ms)}`)
                     .join(", ")}
-                  . {toolLimit}
+                  .
                 </p>
               </div>
             )}

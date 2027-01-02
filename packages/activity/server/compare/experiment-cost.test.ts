@@ -1,21 +1,22 @@
 import { expect, test } from "bun:test";
 import type { Model } from "../model";
 import { iso, withSelection } from "../selection";
-import type { Experiment, ExperimentSource } from "../surfaces/experiment/contract";
+import {
+  type Experiment,
+  type ExperimentSource,
+  modelCostUnverified,
+  noToolHistory,
+} from "../surfaces/experiment/contract";
 import { readExperimentWithCost } from "../surfaces/experiment/read";
 import {
-  costHour,
   day,
   experimentModel,
   fixtureProject,
   hour,
-  measured,
   mergesRead,
-  prepared,
   proofMerged,
   read as readItem,
 } from "../surfaces/experiment/read.fixture";
-import { experimentSurface } from "../surfaces/experiment/storage";
 import type { NativeCost } from "./method";
 import { type ComparisonAnswer, type ItemNumbers, type ItemSource, readComparison } from "./read";
 
@@ -24,11 +25,6 @@ const before = { ref: experiment, from: day.from, to: day.from + 4 * hour };
 const after = { ref: experiment, from: before.to, to: before.to + 4 * hour };
 const request = { baseline: before, compared: after, changeAt: before.to };
 
-const windowsOf = ({ from, to }: { from: number; to: number }) => [
-  { from, to },
-  ...[0, 1, 2, 3].map((index) => ({ from: from + index * hour, to: from + (index + 1) * hour })),
-];
-
 function proofModel() {
   const model = experimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
@@ -36,16 +32,6 @@ function proofModel() {
   for (let index = 0; index < 8; index++)
     for (let proof = 1; proof <= 5; proof++)
       proofMerged(model, index * 5 + proof, day.from + index * hour + proof);
-  return model;
-}
-
-function costModel(usd: number | null) {
-  const model = proofModel();
-  prepared(model, experimentSurface, "g", day.to);
-  for (let index = 0; index < 8; index++) {
-    const price = index % 4 === 0 ? usd : 0;
-    costHour(model, measured, day.from + index * hour, price ?? 0, price === null ? 1 : 0);
-  }
   return model;
 }
 
@@ -70,8 +56,8 @@ function numbersOf(item: Experiment, canonical?: NativeCost): ItemNumbers {
   return {
     delivered: { proofs: item.delivered.proofs, reason: item.delivered.reason },
     cost: {
-      usd: item.cost?.usd ?? null,
-      usd_unknown: item.cost?.usdReason ?? null,
+      usd: item.cost.usd,
+      usd_unknown: item.cost.usdReason ?? null,
       ...(canonical === undefined ? {} : { canonical }),
     },
     total: {
@@ -108,13 +94,6 @@ const shownUsd = (answer: ComparisonAnswer, index: number) => {
   return [selection?.usd, ...(selection?.periods.map((period) => period.usd) ?? [])];
 };
 
-function expectInOrder(reason: string | null | undefined, first: string, second: string) {
-  const text = reason ?? "";
-  expect(text).toContain(first);
-  expect(text).toContain(second);
-  expect(text.indexOf(first)).toBeLessThan(text.indexOf(second));
-}
-
 function internalCostKeys(value: unknown): string[] {
   const found: string[] = [];
   JSON.parse(JSON.stringify(value), (key, member) => {
@@ -124,79 +103,56 @@ function internalCostKeys(value: unknown): string[] {
   return found;
 }
 
-for (const [stored, usd, rate, cause] of [
-  [0.0000005, 0.000001, 20_000_000, null],
-  [-0.0000005, null, null, "a negative model cost in the source"],
-  [0.000001, 0.000001, 20_000_000, null],
-  [8_589_934_592, null, null, "8,589,934,592"],
-  [null, null, null, "1 model call with no price"],
-] as const) {
-  const description = stored === null ? "an unpriced model call" : `a stored cost of ${stored} USD`;
-  test(`the Experiment item, the native comparison and the public comparison agree on ${description}`, async () => {
-    using model = costModel(stored);
-    const native = await readComparison(nativeItems(model), request);
-    const published = await readComparison(
-      async (ref, from, to) => numbersOf(readItem(model, { from, to }, [ref])),
-      request
-    );
-    const shown = [usd, usd, 0, 0, 0];
-
-    const itemReasons = [before, after].map((selection) => {
-      const windows = windowsOf(selection).map(({ from, to }) =>
-        nativeRead(model, selection.ref, from, to)
-      );
-      expect(windows.map(({ item }) => item.cost?.usd)).toEqual(shown);
-      if (cause !== null) {
-        for (const { item, canonicalCost } of windows.slice(0, 2)) {
-          expect(item.tools.state).toBe("costed");
-          expect(canonicalCost.micros).toBeNull();
-          expect(canonicalCost.reason).toContain(cause);
-          expect(item.cost?.usdReason).toBe(canonicalCost.reason);
-        }
-      }
-      return windows.map(({ item }) => item.cost?.usdReason ?? null);
-    });
-    for (const answer of [native, published]) {
-      for (const [index, [whole, ...periods]] of itemReasons.entries()) {
-        expect(shownUsd(answer, index)).toEqual(shown);
-        expect(answer.selections[index]?.usd_reason).toBe(whole);
-        expect(answer.selections[index]?.periods.map((period) => period.usd_reason)).toEqual(
-          periods
-        );
-      }
-      const measure = proofsPerDollar(answer);
-      expect([measure?.baseline, measure?.compared]).toEqual([rate, rate]);
-      if (rate === null) {
-        expect(measure).toMatchObject({
-          baseline_reason: itemReasons[0]?.[0],
-          compared_reason: itemReasons[1]?.[0],
-          reason: itemReasons[0]?.[0],
-        });
-      } else {
-        expect(measure).toMatchObject({
-          baseline_reason: null,
-          compared_reason: null,
-          difference: 0,
-          verdict: "not_verifiable",
-          reason: "Detection has not been measured for proof rates.",
-          detection_rate: null,
-        });
-      }
+test("the native and the public comparison give proofs per dollar as unknown with the model cost's reason", async () => {
+  using model = proofModel();
+  const native = await readComparison(nativeItems(model), request);
+  const published = await readComparison(
+    async (ref, from, to) => numbersOf(readItem(model, { from, to }, [ref])),
+    request
+  );
+  const reason = `The model calls are never read. ${modelCostUnverified}`;
+  for (const answer of [native, published]) {
+    for (const index of [0, 1]) {
+      expect(shownUsd(answer, index)).toEqual([null, null, null, null, null]);
+      expect(answer.selections[index]?.usd_reason).toBe(reason);
+      expect(answer.selections[index]?.periods.map((period) => period.usd_reason)).toEqual([
+        reason,
+        reason,
+        reason,
+        reason,
+      ]);
     }
-    expect(internalCostKeys(native)).toEqual([]);
-  });
-}
+    expect(proofsPerDollar(answer)).toMatchObject({
+      baseline: null,
+      baseline_reason: reason,
+      compared: null,
+      compared_reason: reason,
+      verdict: "not_verifiable",
+    });
+    expect(JSON.stringify(answer)).not.toContain(noToolHistory);
+  }
+  expect(internalCostKeys(native)).toEqual([]);
+});
 
-test("the native comparison divides by the native read's micro-dollars and shows the item's USD", async () => {
-  using model = costModel(0.000001);
+test("the native comparison divides by a native reader's micro-dollars and shows the item's USD", async () => {
+  using model = proofModel();
   const answer = await readComparison(async (ref, from, to) => {
-    const { item, canonicalCost } = nativeRead(model, ref, from, to);
-    return numbersOf(
-      item,
-      canonicalCost.micros === 1n
-        ? { displayed: 0.000004, micros: 4n, reason: null }
-        : canonicalCost
-    );
+    const { item } = nativeRead(model, ref, from, to);
+    const priced = (from - day.from) % (4 * hour) === 0;
+    const numbers = numbersOf(item);
+    // A later authorized source would read the calls through the window and price them.
+    const calls = itemSource({ observedAt: iso(day.to), reason: null });
+    return {
+      ...numbers,
+      sources: { ...numbers.sources, calls },
+      cost: priced
+        ? {
+            usd: 0.000001,
+            usd_unknown: null,
+            canonical: { displayed: 0.000004, micros: 4n, reason: null },
+          }
+        : { usd: 0, usd_unknown: null, canonical: { displayed: 0, micros: 0n, reason: null } },
+    };
   }, request);
 
   expect(shownUsd(answer, 0)).toEqual([0.000001, 0.000001, 0, 0, 0]);
@@ -210,31 +166,12 @@ test("the native comparison divides by the native read's micro-dollars and shows
   expect(internalCostKeys(answer)).toEqual([]);
 });
 
-test("the native comparison gives the native read's cost reason after the calls source's short read", async () => {
-  using model = proofModel();
-  const answer = await readComparison(nativeItems(model), request);
-  const rate = proofsPerDollar(answer);
-
-  expect(shownUsd(answer, 0)).toEqual([null, null, null, null, null]);
-  expect(shownUsd(answer, 1)).toEqual([null, null, null, null, null]);
-  expect([rate?.baseline, rate?.compared, rate?.verdict]).toEqual([null, null, "not_verifiable"]);
-  for (const reason of [
-    answer.selections[0].usd_reason,
-    answer.selections[1].usd_reason,
-    rate?.baseline_reason,
-    rate?.compared_reason,
-  ])
-    expectInOrder(reason, "model calls are never read", "not read yet for this window");
-  expect(internalCostKeys(answer)).toEqual([]);
-});
-
-test("the native comparison omits a different public cost reason and keeps the calls coverage reason", async () => {
+test("the native comparison omits a different public cost reason and keeps the calls coverage note", async () => {
   using model = proofModel();
   const { item, canonicalCost } = nativeRead(model, before.ref, before.from, before.to);
-  expect(item.sources.calls.observedAt).toBeNull();
-  expect(item.sources.calls.reason).toBeTruthy();
-  expect(canonicalCost.reason).toBeTruthy();
-  const expected = `The model calls are never read: ${item.sources.calls.reason}. ${canonicalCost.reason}`;
+  expect(item.sources.calls).toEqual({ observedAt: null, reason: null });
+  expect(canonicalCost.reason).toBe(modelCostUnverified);
+  const expected = `The model calls are never read. ${canonicalCost.reason}`;
   const answer = await readComparison(async (ref, from, to) => {
     const numbers = await nativeItems(model)(ref, from, to);
     return { ...numbers, cost: { ...numbers.cost, usd_unknown: "ROUTE-COST-REASON" } };

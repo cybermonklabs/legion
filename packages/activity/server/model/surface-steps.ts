@@ -10,7 +10,6 @@ import {
   StoreUnavailableError,
 } from "../sources/store";
 import type { ReadCut } from "../sources/types";
-import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   historyReplicaSources,
   publishReplicaRead,
@@ -280,7 +279,7 @@ type Prepared =
       preparedMs: number;
       needsPullCredits: boolean;
     }
-  | { surface: string; steps: readonly RefreshStep[]; reason: string; refusal?: HostCoverageError };
+  | { surface: string; steps: readonly RefreshStep[]; reason: string };
 
 /**
  * Prepares surfaces within the same budget. Steps that use new Pulls credits can await them
@@ -437,7 +436,6 @@ export async function prepareSurfaces(
             surface,
             steps: list,
             reason: failure.receipt,
-            refusal: !budget.aborted && error instanceof HostCoverageError ? error : undefined,
           };
         } finally {
           if (producesPullCredits) pullCredits?.reject(new StepResultError(pullCreditsNotPrepared));
@@ -477,14 +475,6 @@ export function writeSurfaces(
   for (const item of ordered) {
     if ("reason" in item) {
       fail.run(item.surface, observedAt, item.reason);
-      if (item.surface === "experiment" && item.refusal?.range)
-        recordExperimentRefusal(
-          db,
-          "foreground",
-          surfacePreparation(db, item.surface),
-          item.refusal,
-          item.refusal.range
-        );
       continue;
     }
     if (item.needsPullCredits && !publishedPulls) {

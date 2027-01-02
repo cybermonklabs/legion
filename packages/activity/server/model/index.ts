@@ -53,7 +53,6 @@ import {
   publishActivityIndex,
   type SliceLimits,
 } from "./activity-index";
-import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   holdIssueTimelineVisibility,
   IssueTimelineReadError,
@@ -89,7 +88,6 @@ import {
   type RefreshStep,
   readFailureCause,
   surfaceGenerationRead,
-  surfacePreparation,
   surfaceStepBudgetMs,
   type WriteGeneration,
   writeSurfaces,
@@ -3200,17 +3198,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
-        db.transaction(() => {
-          if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
-          if (error instanceof HostCoverageError)
-            recordExperimentRefusal(
-              db,
-              "core",
-              surfacePreparation(db, "experiment"),
-              error,
-              error.range ?? { from, to, observedAt }
-            );
-        }).immediate();
+        writeFailure.run(reason, previous?.id ?? null);
         // The page shows only the reason; the operator also needs the cause: its class and its
         // store or SQLite code (never the query or an answer). It comes after the record, so that
         // an error whose own fields throw cannot take the record with it.

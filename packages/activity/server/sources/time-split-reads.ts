@@ -218,8 +218,8 @@ GROUP BY host, session_id, call_id`;
   },
 
   /**
-   * Each tool call's spans from the pipeline's call records, with the arithmetic of the Experiment
-   * page's `toolHoursSql`: a view row holds a call's time inside one UTC day, so it runs from the
+   * Each tool call's spans from the pipeline's call records: a view row holds a call's time inside
+   * one UTC day, so it runs from the
    * later of the call's start and its day's start, for its `seconds`. A call that crosses midnight
    * is two rows that meet there. Rows that touch the window, not clipped to it, read from the day
    * before the window, where a call can start.

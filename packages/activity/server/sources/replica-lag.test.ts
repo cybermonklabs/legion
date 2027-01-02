@@ -2,89 +2,94 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { replicaStatusUnavailable } from "../../shared/contract";
+import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../shared/contract";
 import { openModel, type RefreshStep, surfacePreparation } from "../model";
 import { withSelection } from "../selection";
 import { cutHostsSql } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
-import {
-  proveExperimentToolReplica,
-  ReplicaCutError,
-  unavailableReplicaStatus,
-  withReplicaScope,
-} from "./replica";
+import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "./replica";
 import { createReader } from "./store";
-import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
 import type { Sources } from "./types";
 
-test("a five-field backend still proves Pulls and cannot prove exact Experiment tools", async () => {
-  const pullsTables = [
-    "events.github_deliveries",
-    "events.ci_runs",
-    "events.ci_jobs",
-    "events.issue_timeline_rows",
-    "events.project_visibility",
-    "events.project_visibility_ranked",
-  ];
-  let toolCutAvailable = false;
-  let toolVerdict = "ready";
-  let behind = false;
+function statusStore(status: Parameters<typeof replicaStatusRows>[1], refusal?: () => Response) {
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const sql = String((await request.formData()).get("query"));
-      const headers = { "X-ClickHouse-Server-Display-Name": "old-fixture" };
-      if (sql.includes("FROM events.activity_replica_status_v1")) {
-        if (sql.includes("experiment_tool_days_at_cut")) {
-          if (!toolCutAvailable)
-            return new Response("", {
-              status: 404,
-              headers: { ...headers, "X-ClickHouse-Exception-Code": "47" },
-            });
-          return storeAnswer(
-            JSON.stringify({ ...readyReplicaProjection, experiment_tool_days_at_cut: toolVerdict }),
-            { headers }
-          );
-        }
-        const { experiment_tool_days_at_cut: _toolCut, ...original } = readyReplicaProjection;
-        return storeAnswer(
-          JSON.stringify({ ...original, github_ci: behind ? "lagging" : "ready" }),
-          { headers }
-        );
-      }
+      const headers = { "X-ClickHouse-Server-Display-Name": "status-fixture" };
       if (sql.includes("FROM system.replicas")) {
-        const rows = replicaStatusRows(sql, () => ({}), pullsTables);
+        if (refusal) return refusal();
+        const rows = replicaStatusRows(sql, status, eventReplicaStatusSources);
         return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
       }
       return storeAnswer('{"id":7}', { headers });
     },
   });
-  const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
+  return {
+    upstream,
+    store: createReader({ TRANSCRIPT_STORE_URL: upstream.url.href }),
+  };
+}
+
+const refusedStatus = () =>
+  new Response("Code: 497. DB::Exception: private store text", {
+    status: 500,
+    headers: { "X-ClickHouse-Exception-Code": "497" },
+  });
+
+test("a lagging GitHub delivery log fails the Pulls history replica check", async () => {
+  let behind = false;
+  const { upstream, store } = statusStore(
+    (table): Readonly<Record<string, string>> =>
+      behind && table === "events.github_deliveries" ? { log_pointer: "20" } : {}
+  );
   const signal = AbortSignal.timeout(5000);
   const pulls = withReplicaScope(async () => {
     await store.proveReplica?.(signal);
     const result = await Array.fromAsync(store("SELECT 7 AS id", {}, (row) => row, signal));
-    return { result, unavailable: unavailableReplicaStatus() };
+    return { result, coverage: replicaStatusCoverage() };
   }, "pullsHistory");
-  const exact = withReplicaScope((savedCut: boolean = false) =>
-    proveExperimentToolReplica(store, signal, savedCut)
-  );
   try {
-    expect(await pulls()).toEqual({ result: [{ id: 7 }], unavailable: [] });
-    await expect(exact()).rejects.toMatchObject({
-      reason: "replica status is unavailable for the Experiment tool observation",
-    });
-    toolCutAvailable = true;
-    await expect(exact()).resolves.toBeUndefined();
-    toolVerdict = "lagging";
-    await expect(exact()).rejects.toMatchObject({
-      reason: "replication is behind for experiment_tool_days_at_cut",
-    });
-    await expect(exact(true)).resolves.toBeUndefined();
+    expect(await pulls()).toEqual({ result: [{ id: 7 }], coverage: [] });
     behind = true;
-    await expect(pulls()).rejects.toBeInstanceOf(ReplicaCutError);
+    await expect(pulls()).rejects.toMatchObject({
+      reason: "replication is behind for events.github_deliveries",
+      retryable: true,
+    });
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("a refused system.replicas read stays the cause of the Pulls history check's failure", async () => {
+  const { upstream, store } = statusStore(undefined, refusedStatus);
+  const signal = AbortSignal.timeout(5000);
+  const pulls = withReplicaScope(async () => store.proveReplica?.(signal), "pullsHistory");
+  try {
+    await expect(pulls()).rejects.toMatchObject({
+      reason: "replication status is unreadable",
+      cause: expect.objectContaining({ clickHouseCode: 497 }),
+    });
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("a missing event replica status appears in coverage", async () => {
+  const source = "events.dispatch_events";
+  const { upstream, store } = statusStore((table) => (table === source ? null : {}));
+  const signal = AbortSignal.timeout(5000);
+  const core = withReplicaScope(async () => {
+    await store.proveReplica?.(signal);
+    return replicaStatusCoverage();
+  });
+  try {
+    expect(await core()).toEqual([
+      { source, host: null, through: null, state: "unknown", detail: replicaStatusUnavailable },
+    ]);
   } finally {
     await upstream.stop(true);
   }
@@ -109,20 +114,19 @@ test.each([
   const reader = createReader({ TRANSCRIPT_STORE_URL: "http://fixture.invalid" });
   const stop = new AbortController();
   const reason = new Error("fixture cancelled the final replica proof during body cleanup");
-  let projections = 0;
+  let queueChecks = 0;
   let finalCleanups = 0;
   const answer = async (_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     if (!(init?.body instanceof FormData)) throw new Error("Missing replica proof form.");
     const sql = String(init.body.get("query"));
-    const projected = sql.includes("FROM events.activity_replica_status_v1");
-    const rows = projected ? [readyReplicaProjection] : replicaStatusRows(sql);
+    const rows = replicaStatusRows(sql, undefined, eventReplicaStatusSources);
     if (rows.length === 0) throw new Error(`Unexpected query in the replica proof fixture: ${sql}`);
     const response = storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
       headers: { "X-ClickHouse-Server-Display-Name": "fixture-replica" },
     });
-    if (!projected || ++projections !== 2) return response;
+    if (!sql.includes("queue_size") || ++queueChecks !== 2) return response;
     const body = response.body;
-    if (!body) throw new Error("Missing projected replica proof body.");
+    if (!body) throw new Error("Missing final replica proof body.");
     const stream = body.getReader();
     const cancel = stream.cancel.bind(stream);
     stream.cancel = async () => {
@@ -152,7 +156,7 @@ test.each([
   };
   try {
     const [refresh] = await Promise.allSettled([model.refresh(input, firstCut, stop.signal)]);
-    expect(projections).toBe(2);
+    expect(queueChecks).toBe(2);
     expect(finalCleanups).toBe(1);
     expect(stop.signal.aborted).toBe(abort);
     const generation = model.current();
@@ -254,7 +258,6 @@ const lagStates = [
     name: "a visible GitHub events replica is behind",
     missing: "events.github_deliveries",
     answer: "empty",
-    rawEvents: true,
   },
   {
     name: "the Experiment grade table is behind",
@@ -283,10 +286,10 @@ const lagStates = [
     unreadable: true,
   },
   {
-    name: "core resumes reading changes after a replica status denial while a surface write fails",
+    name: "core resumes reading changes after missing replica status while a surface write fails",
     missing: "events.session_invalidations",
     answer: "empty",
-    projectionDenied: true,
+    missingChangeStatus: true,
   },
   {
     name: "an upgrade from a checkpoint with only the identity-table proof",
@@ -306,9 +309,9 @@ for (const state of lagStates) {
     const switchReplica = "switchReplica" in state;
     const queued = "queued" in state;
     const noStatus = "noStatus" in state;
-    const projectionDenied = "projectionDenied" in state;
-    let projectionRefusals = 0;
-    let recoveredProjections = 0;
+    const missingChangeStatus = "missingChangeStatus" in state;
+    let missingStatuses = 0;
+    let recoveredStatuses = 0;
     const changes: number[] = [];
     let latestSessionWrite = loadedAt;
     let latestTitle = "updated";
@@ -321,32 +324,20 @@ for (const state of lagStates) {
         const lagging = phase === "lagging";
         let rows: readonly Record<string, unknown>[] = [];
         let replica = "fixture-replica-a";
-        if (sql.includes("FROM events.activity_replica_status_v1")) {
-          if (lagging && projectionDenied) {
-            projectionRefusals++;
-            return new Response("Code: 497. ACCESS_DENIED", {
-              status: 403,
-              headers: {
-                "X-ClickHouse-Exception-Code": "497",
-                "X-ClickHouse-Server-Display-Name": replica,
-              },
-            });
-          }
-          if (phase === "recovered") recoveredProjections++;
-          rows = [
-            {
-              ...readyReplicaProjection,
-              github_ci: lagging && "rawEvents" in state ? "lagging" : "ready",
-            },
-          ];
-        } else if (sql.includes("FROM system.replicas")) {
+        if (sql.includes("FROM system.replicas")) {
           if (lagging && "unreadable" in state) return new Response("", { status: 403 });
           rows = replicaStatusRows(
             sql,
             (name) => {
+              if (missingChangeStatus && name === state.missing) {
+                if (lagging) {
+                  missingStatuses++;
+                  return null;
+                }
+                if (phase === "recovered") recoveredStatuses++;
+              }
               const behind =
                 lagging &&
-                !projectionDenied &&
                 name === state.missing &&
                 (!("onlyAfterRead" in state) || changes.length > 0);
               if (behind && noStatus) return null;
@@ -368,7 +359,7 @@ for (const state of lagStates) {
                   phase !== "first" && name === state.missing && "lostPart" in state ? "1" : "0",
               };
             },
-            "rawEvents" in state ? ["events.github_deliveries"] : []
+            eventReplicaStatusSources
           );
         } else if (sql === queries.changes) {
           if (lagging && changeRead) replica = "fixture-replica-b";
@@ -412,7 +403,7 @@ for (const state of lagStates) {
         });
       },
     });
-    const directory = projectionDenied
+    const directory = missingChangeStatus
       ? mkdtempSync(join(memoryRoot({ need: 4 * 1024 * 1024 }), "activity-replica-lag-"))
       : null;
     const path = directory === null ? ":memory:" : join(directory, "activity.sqlite");
@@ -448,14 +439,14 @@ for (const state of lagStates) {
         : [];
     const members = () =>
       model.db.query("SELECT title FROM experiment_memberships ORDER BY title").values();
-    const errors = projectionDenied
+    const errors = missingChangeStatus
       ? spyOn(console, "error").mockImplementation(() => undefined)
       : null;
     try {
       const first = firstGeneration ? null : await model.refresh(sources, firstCut, signal);
       expect(members()).toEqual(existing ? [["original"]] : []);
       phase = "lagging";
-      if (projectionDenied) {
+      if (missingChangeStatus) {
         model.db.run("CREATE TABLE fixture_surface (observed_at INTEGER NOT NULL)");
         const surfaceRows = () =>
           model.db.query("SELECT observed_at FROM fixture_surface").values();
@@ -501,7 +492,7 @@ for (const state of lagStates) {
             .get("events.session_invalidations");
         expect(notice()).toBeNull();
         const unchecked = await model.refresh(sources, laggedCut, signal, recoverySteps);
-        expect(projectionRefusals).toBeGreaterThan(0);
+        expect(missingStatuses).toBeGreaterThan(0);
         expect(unchecked.observedAt).toBe(laggedCut.observedAt);
         expect(notice()).toEqual({
           state: "unknown",
@@ -568,7 +559,7 @@ for (const state of lagStates) {
         const recovered = await model.refresh(sources, nextCut, signal, recoverySteps);
         expect(recovered.observedAt).toBe(nextCut.observedAt);
         expect(recovered.id).not.toBe(unchecked.id);
-        expect(recoveredProjections).toBeGreaterThan(0);
+        expect(recoveredStatuses).toBeGreaterThan(0);
         expect(changes).toEqual([...expectedChanges, previousTo - 15 * minute]);
         expect(members()).toEqual([["replaced"]]);
         expect(lastObserved).toEqual([null, null, null, null, null]);
@@ -656,7 +647,11 @@ for (const state of lagStates) {
 
 test.each([
   ["hidden tool-day status", "events.tool_call_days", null],
-  ["unknown session-change status", "events.session_invalidations", null],
+  [
+    "unknown session-change status",
+    "events.session_invalidations",
+    { log_pointer: 0, log_max_index: 0 },
+  ],
   [
     "an ambiguous first log entry on required messages",
     "transcripts.messages",
@@ -685,22 +680,20 @@ test.each([
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
         if (sql === queries.changes) changes.push(Number(form.get("param_previous")));
-        const rows = sql.includes("FROM events.activity_replica_status_v1")
-          ? [
-              {
-                ...readyReplicaProjection,
-                experiment_tool_days:
-                  degraded && missing === "events.tool_call_days" ? "unknown" : "ready",
-                session_changes:
-                  degraded && missing === "events.session_invalidations" ? "unknown" : "ready",
+        const rows = sql.includes("FROM system.replicas")
+          ? replicaStatusRows(
+              sql,
+              (table) => {
+                const override = degraded && table === missing ? status : {};
+                if (override === null) return null;
+                return {
+                  ...override,
+                  queue_size: queuedMessage && table === "transcripts.messages" ? 1 : 0,
+                };
               },
-            ]
-          : sql.includes("FROM system.replicas")
-            ? replicaStatusRows(sql, (table) => ({
-                ...(degraded && table === missing ? status : {}),
-                queue_size: queuedMessage && table === "transcripts.messages" ? 1 : 0,
-              }))
-            : [];
+              eventReplicaStatusSources
+            )
+          : [];
         return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
           headers: { "X-ClickHouse-Server-Display-Name": "fixture-a" },
         });
@@ -788,15 +781,14 @@ test("replica recovery clears only sources that stay available through the repla
       const form = await request.formData();
       const sql = String(form.get("query")).replaceAll("\r\n", "\n");
       if (sql === queries.changes) changes.push(Number(form.get("param_previous")));
-      const rows = sql.includes("FROM events.activity_replica_status_v1")
-        ? [readyReplicaProjection]
-        : sql.includes("FROM system.replicas")
-          ? replicaStatusRows(
-              sql,
-              (table): Readonly<Record<string, string | number>> =>
-                unavailable.includes(table) ? { log_pointer: 0, log_max_index: 0 } : {}
-            )
-          : [];
+      const rows = sql.includes("FROM system.replicas")
+        ? replicaStatusRows(
+            sql,
+            (table): Readonly<Record<string, number>> =>
+              unavailable.includes(table) ? { log_pointer: 0, log_max_index: 0 } : {},
+            eventReplicaStatusSources
+          )
+        : [];
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
         headers: { "X-ClickHouse-Server-Display-Name": "recovery-fixture" },
       });
@@ -1018,9 +1010,14 @@ test("holds published Activity points while a committed message part is queued",
       const loaded = phase === "first" ? 1 : 2;
       let rows: unknown[];
       if (sql.includes("FROM system.replicas")) {
-        rows = replicaStatusRows(sql, (name) => ({
-          queue_size: name === "transcripts.messages" && phase === "queued" ? 1 : 0,
-        }));
+        rows = replicaStatusRows(
+          sql,
+          (name) =>
+            name === "events.dispatch_events"
+              ? null
+              : { queue_size: name === "transcripts.messages" && phase === "queued" ? 1 : 0 },
+          eventReplicaStatusSources
+        );
       } else if (sql === queries.changes) {
         rows = [{ host, sessionId }];
       } else if (sql.includes("WITH candidates AS (") && sql.includes("experiment_id")) {
