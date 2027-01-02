@@ -389,14 +389,6 @@ export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
-export function isDocumentRemoved(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status === 404 &&
-    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
-  );
-}
-
 export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
@@ -900,20 +892,24 @@ function blocksOf({ blocks }: ArtifactV2): ArtifactBlock[] {
   return blocks;
 }
 
-function textWithBlocks(document: ArtifactV2): ArtifactText {
-  const { asks, markdown, markdown_tree, token, unsettled, version } = document;
+function textOf(document: ArtifactV2): ArtifactText {
+  const { asks, delete_count, markdown, markdown_tree, token, unsettled, version } = document;
   if (markdown === undefined || token === undefined || unsettled === null) {
     throw new Error("the document answered no text");
   }
   return {
     asks,
-    blocks: blocksOf(document),
+    delete_count,
     markdown,
     markdown_tree,
     token,
     unsettled,
     version: version ?? null,
   };
+}
+
+function textWithBlocks(document: ArtifactV2): ArtifactText {
+  return { ...textOf(document), blocks: blocksOf(document) };
 }
 
 function versionContent(document: ArtifactReadV2): ArtifactVersionContent {
@@ -2487,8 +2483,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
   }
 
-  getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+  async getArtifactText(id: string): Promise<ArtifactText> {
+    return textOf(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text"] }, readsAsks)
+    );
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {

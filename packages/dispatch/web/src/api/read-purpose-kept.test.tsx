@@ -14,10 +14,10 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentTextHandler } from "../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../__tests__/document-runtime";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -192,7 +192,7 @@ test("the text and the name of a document with kept edits keep the purpose of th
   );
   answerWith((url) =>
     Response.json(
-      url.pathname.endsWith("/text")
+      url.search === "?include=text"
         ? { delete_count: 1, markdown: "shared", token: "sha256:a", unsettled: false, version: 1 }
         : { ...artifact, id }
     )
@@ -207,9 +207,9 @@ test("the text and the name of a document with kept edits keep the purpose of th
       inBackground(() => client.refetchQueries({ queryKey: ["kept-edits", "documents"] }))
     );
 
-    expect(sent.map(({ path, read }) => [path, read])).toEqual([
-      [`/api/v1/artifacts/${id}/text`, "background"],
-      [`/api/v2/artifacts/${id}`, "background"],
+    expect(sent.map(({ path, query, read }) => [path, query.get("include"), read])).toEqual([
+      [`/api/v2/artifacts/${id}`, null, "background"],
+      [`/api/v2/artifacts/${id}`, "text", "background"],
     ]);
   } finally {
     view.unmount();
@@ -487,11 +487,11 @@ const refusal = (code: string) => Response.json({ code, error: code }, { status:
 
 function answerDocumentWith(text: (request: number) => Response): void {
   answerRequests(
-    ...documentSurfaceHandlers(),
-    http.get("/api/v1/artifacts/:id/text", ({ request }) => {
+    documentTextHandler((request) => {
       note(request.url, request.headers);
       return text(sent.length);
-    })
+    }),
+    ...documentSurfaceHandlers()
   );
 }
 
@@ -583,7 +583,7 @@ test.each(keptEditsSocket)(
       (browser) => typeInto(browser, " unsent")
     );
     answerWith((url) =>
-      url.pathname.endsWith("/text")
+      url.search === "?include=text"
         ? Response.json({
             delete_count: 1,
             markdown: "shared",
@@ -603,8 +603,10 @@ test.each(keptEditsSocket)(
     try {
       await waitFor(() => expect(document.connections).toHaveLength(1));
       act(() => tell(document));
-      await waitFor(() => expect(words("/text").length).toBeGreaterThan(1));
-      expect(words("/text")).toEqual(["initial", "background"]);
+      const textReads = () =>
+        sent.filter(({ query }) => query.get("include") === "text").map(({ read }) => read);
+      await waitFor(() => expect(textReads().length).toBeGreaterThan(1));
+      expect(textReads()).toEqual(["initial", "background"]);
     } finally {
       view.unmount();
       await discardPendingEdits((await readKeptRows(id, "alice")).map(({ key }) => key));

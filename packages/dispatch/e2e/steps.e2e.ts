@@ -16,6 +16,7 @@ import {
   putStep,
   recordCheckResult,
 } from "./api";
+import { readsText } from "./document-reads";
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
@@ -845,11 +846,14 @@ async function historicalTask(steps = ["reviewer"]) {
 async function holdPlanText(page: Page) {
   const text = Promise.withResolvers<void>();
   let reads = 0;
-  await page.route("**/api/v1/artifacts/*/text", async (route) => {
-    reads += 1;
-    await text.promise;
-    await route.continue();
-  });
+  await page.route(
+    (url) => readsText(url),
+    async (route) => {
+      reads += 1;
+      await text.promise;
+      await route.continue();
+    }
+  );
   return { reads: () => reads, release: text.resolve };
 }
 

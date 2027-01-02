@@ -12,6 +12,7 @@ import {
   freezeDispatchAWithoutOwnerLock,
   pinnedUser,
 } from "./document-delete-processes";
+import { readsText } from "./document-reads";
 import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
 import {
   dispatchProcesses,
@@ -124,11 +125,7 @@ async function typingKept(open: OpenDocument): Promise<void> {
   expect(rows.length, "the rows alice's page saved of what she typed").toBeGreaterThan(0);
   for (const target of dispatchProcesses) {
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
-    const { held } = await holdFirstRequest(
-      page,
-      new RegExp(`/api/v1/artifacts/${id}/text(\\?|$)`, "u"),
-      { method: "GET" }
-    );
+    const { held } = await holdFirstRequest(page, (url) => readsText(url, id), { method: "GET" });
     const answered = held.then(async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response });
@@ -143,7 +140,7 @@ async function typingKept(open: OpenDocument): Promise<void> {
           .process,
       },
       `the kept-edits panel's read of the document on ${target.toUpperCase()}`
-    ).toEqual({ code: "404 ARTIFACT_TEXT_NOT_FOUND", process: target });
+    ).toEqual({ code: "404 ARTIFACT_NOT_FOUND", process: target });
     await expect(keptEditEntry(panel, TYPED)).toBeVisible();
     await rowsStay(
       page,
