@@ -14,10 +14,35 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
+const testHookExtension = "x-test-hook"
+
+// documentOf is the version of the document that states route: a test hook is in the hooks' own
+// document alone, whose version is 0, at each version of the API that serves it.
+func documentOf(route core.ApiRoute) int {
+	if route.TestHook.Marked() {
+		return 0
+	}
+	return int(route.Version)
+}
+
+func documentRoutes(version int) []core.ApiRoute {
+	if version == 0 {
+		return openAPIHookRoutes()
+	}
+	return openAPIRoutes(core.ApiVersion(version))
+}
+
+func stateTestHook(route core.ApiRoute, extensions map[string]any) {
+	if route.TestHook.Marked() {
+		extensions[testHookExtension] = true
+	}
+}
+
 func openAPIHookRoutes() []core.ApiRoute {
 	hooked := &server{Server: &core.Server{Deps: EveryRouteDeps()}}
 	return slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 }
+
 // OpenAPITestHooksDocumentPath is the ignored aggregate output for the test hooks, which this build alone renders.
 const OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 

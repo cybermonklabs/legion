@@ -119,7 +119,7 @@ type ApiRoute struct {
 	RouteRow  `dispatch:"private"`
 	Version   ApiVersion
 	Successor Successor
-	TestHook  TestHookMark
+	TestHook  routing.TestHookMark
 
 	// HumaReads says that Huma reads the route's request, behind every layer: the decoder then keeps what
 	// the layers look at, and refuses no query.

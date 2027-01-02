@@ -35,5 +35,5 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 	if strings.HasPrefix(pattern, VersionPrefix(ApiV2)+"/") || pattern == VersionPrefix(ApiV2) || strings.HasPrefix(pattern, InternalPrefix+"/") {
 		version = ApiV2
 	}
-	return ApiRoute{RouteRow: row, Version: version}
+	return ApiRoute{RouteRow: row, Version: version, TestHook: p.TestHook}
 }

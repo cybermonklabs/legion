@@ -272,21 +272,16 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 
 // TestAModulesTestHookIsServedOnlyWithTheFlag: a server with the test-hooks flag composes and
 // answers a module's test hook at its /api/v1 path and at its twin under /api/v2/_test, which the
-// first links as its successor, and a server without the flag holds neither. The production build
-// has no flag, so there neither server holds one.
+// first links as its successor, and a server without the flag holds neither.
 func TestAModulesTestHookIsServedOnlyWithTheFlag(t *testing.T) {
 	t.Parallel()
 	hook := []string{"POST /api/v1/scratch/_test/strip", "POST /api/v2/_test/scratch/strip"}
-	var flagged []string
-	if everyRouteDeps.TestHooks.On() {
-		flagged = hook
-	}
 	for _, serving := range []struct {
 		why     string
 		options []apptest.Option
 		held    []string
 	}{
-		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule())}, flagged},
+		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule())}, hook},
 		{"without the flag", []apptest.Option{apptest.WithModule(scratchModule()), apptest.WithoutTestHooks()}, nil},
 	} {
 		server := apptest.New(t, serving.options...)

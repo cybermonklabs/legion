@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -175,7 +174,7 @@ func (op Operation[I, O]) input() inputShape {
 	if op.shape != nil {
 		return *op.shape
 	}
-	shape, err := shapeOf(reflect.TypeFor[I](), op.Policy.Undecoded || op.Policy.TestHook)
+	shape, err := shapeOf(reflect.TypeFor[I](), op.Policy.Undecoded || op.Policy.TestHook.Marked())
 	if err == nil {
 		err = shape.fits(op.Huma.Path)
 	}
@@ -221,32 +220,23 @@ func (facts OperationFacts) At(version int) (OperationFacts, bool) {
 func (facts OperationFacts) Decoded() bool { return facts.Reader == ReadByDecoder }
 
 func (facts OperationFacts) readByModule() bool {
-	return facts.Policy.Undecoded || facts.Policy.TestHook
+	return facts.Policy.Undecoded || facts.Policy.TestHook.Marked()
 }
 
 func (facts OperationFacts) needsReader() bool {
-	return facts.Policy.Undecoded || facts.Policy.TestHook && (facts.Query != nil || facts.Body.Kind != BodyNone)
-}
-
-// TestHookV2Pattern is the pattern at which /api/v2 serves the test hook that /api/v1 serves at
-// pattern.
-func TestHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
+	return facts.Policy.Undecoded || facts.Policy.TestHook.Marked() && (facts.Query != nil || facts.Body.Kind != BodyNone)
 }
 
 func servedPath(policy Policy, path string, version int) string {
-	if policy.TestHook && version == 2 {
-		return TestHookV2Pattern("/api/v1" + path)
+	if twin, served := policy.TestHook.servedAt(path, version); served {
+		return twin
 	}
 	return "/api/v" + strconv.Itoa(version) + path
 }
 
 // Registration is the Huma operation to register at version's path, with the operation ID that the
 // document gives that path and its own copy of each map and slice, and false where the operation is
-// not served at that version. /api/v2 serves every test hook under one /api/v2/_test, at the hook's
-// own path without its _test segment.
+// not served at that version.
 func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
 	if facts.Policy.Versions == OnlyInternal || version == 1 && facts.Policy.Versions == OnlyV2 {
 		return huma.Operation{}, false

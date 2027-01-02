@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package humaserve_test
 
 import (
@@ -32,9 +34,8 @@ func mount(t *testing.T, server *core.Server, layers layersOf, operations []rout
 		Chain: func(facts routing.OperationFacts) func(http.Handler) http.Handler {
 			return func(next http.Handler) http.Handler { return layers(facts, next) }
 		},
-		Request:   func(r *http.Request) *routing.Request { return humaserve.NewRequest(server, r, own...) },
-		Needs:     func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
-		TestHooks: true,
+		Request: func(r *http.Request) *routing.Request { return humaserve.NewRequest(server, r, own...) },
+		Needs:   func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
 	}, operations); err != nil {
 		t.Fatal(err)
 	}
