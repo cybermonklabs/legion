@@ -85,7 +85,7 @@ func TestARowForReadersOfEveryProjectIsReadByThem(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	tables := tablesForEveryProject(t, database)
-	for _, name := range []string{"events", "graph_tuples", "message_blocks", "priority_tuples", "refs"} {
+	for _, name := range []string{"events", "graph_tuples", "message_blocks", "priority_tuples", "text_links"} {
 		if !slices.Contains(tables, name) {
 			t.Errorf("the registry gives %s no mark for readers of every project, so this test says nothing about it", name)
 		}
