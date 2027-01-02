@@ -46,6 +46,7 @@ The reader signs in to NATS through the auth service's callout as the user `clic
 The component reads no NATS seed, and it refuses `natsSeedSecretArn`.
 Make `instanceRoleArn` before the component, as you make a listener's `taskRoleArn`: an IAM role that `ec2.amazonaws.com` can assume, with a path such as `/envoy/`.
 With a copy, `replicaCount: 2`, also make `replicaInstanceRoleArn`, a second role of the same form: the primary's role writes the backups, and the copy's role only reads them.
+While the copy runs, the backup bucket's policy denies that role every write, delete, replication and restore in the bucket, also one that a policy of the role's own would allow.
 Both must be roles of the account that the stack deploys to, and they must have different names: IAM names a role by its account and its name, whatever its path or letter case.
 Give each ARN as IAM gives it, path and letter case included.
 The component reads each role with `iam:GetRole`, so the deployer needs that permission, and it refuses an ARN of another account or partition, or one that differs from the role of that name in the stack's account, before it makes a profile or a grant: an instance profile and an inline policy take a role by its name alone.

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -841,6 +842,52 @@ func TestEventStoreStandbyCanReadButCannotOverwriteBackups(t *testing.T) {
 		requireEventStoreGrant(t, policy, "s3:DeleteObject", archive+".lock", false)
 	}
 	require.True(t, readArchive, "a standby can read the primary's archive for recovery")
+
+	type statement struct {
+		Sid, Effect string
+		Principal   any
+		Action      json.RawMessage
+		Resource    []string
+		Condition   map[string]map[string]string
+	}
+	statements := func(t *testing.T, children map[string]pulumitest.Registration) []statement {
+		t.Helper()
+		var document struct{ Statement []statement }
+		require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, "example-store-backups-policy")["policy"].(string)), &document))
+		return document.Statement
+	}
+	all := statements(t, children)
+	denial := slices.IndexFunc(all, func(s statement) bool { return s.Sid == "DenyTheCopyAnyWrite" })
+	require.NotEqual(t, -1, denial, "the bucket refuses the copy's role any write, also one that a policy of its own would allow")
+	deny := all[denial]
+	require.Equal(t, "Deny", deny.Effect)
+	require.Equal(t, "*", deny.Principal)
+	require.Equal(t, map[string]map[string]string{"ArnEquals": {"aws:PrincipalArn": storeReplicaRoleArn}}, deny.Condition)
+	var actions []string
+	require.NoError(t, json.Unmarshal(deny.Action, &actions))
+	for _, action := range []string{"s3:Put*", "s3:Delete*", "s3:Replicate*", "s3:RestoreObject", "s3:AbortMultipartUpload", "s3:BypassGovernanceRetention"} {
+		require.Contains(t, actions, action)
+	}
+	require.Len(t, deny.Resource, 2)
+	require.True(t, strings.HasSuffix(deny.Resource[1], "/*"), "the denial covers every object: %v", deny.Resource)
+
+	onlyTransport := func(t *testing.T, children map[string]pulumitest.Registration) {
+		t.Helper()
+		only := statements(t, children)
+		require.Len(t, only, 1, "the policy keeps its one statement, so a store that runs no copy keeps the policy it had")
+		require.Equal(t, "DenyInsecureTransport", only[0].Sid)
+	}
+	t.Run("a store without a copy", func(t *testing.T) {
+		children, _ := mustRunStore(t, exampleStoreArgs())
+		onlyTransport(t, children)
+	})
+	t.Run("a recovering store that runs no copy", func(t *testing.T) {
+		args := replicatedStoreArgs()
+		args.ReplicaCount = pulumi.IntRef(1)
+		children, _, err := runStoreOn(t, zonedStoreMocks(), args)
+		require.NoError(t, err)
+		onlyTransport(t, children)
+	})
 }
 
 func TestEventStoreChangesRuntimeOnTheSameHost(t *testing.T) {

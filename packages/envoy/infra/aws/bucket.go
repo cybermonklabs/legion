@@ -70,17 +70,25 @@ func newPrivateBucket(ctx *pulumi.Context, bucketLogical, prefix string, b priva
 }
 
 func tlsOnlyPolicy(bucketArn string) string {
+	return bucketPolicy(tlsOnlyStatement(bucketArn))
+}
+
+func bucketPolicy(statements ...core.Object) string {
 	return core.PyJSON(core.Object{
 		{Key: "Version", Value: "2012-10-17"},
-		{Key: "Statement", Value: []core.Object{{
-			{Key: "Sid", Value: "DenyInsecureTransport"},
-			{Key: "Effect", Value: "Deny"},
-			{Key: "Principal", Value: "*"},
-			{Key: "Action", Value: "s3:*"},
-			{Key: "Resource", Value: []string{bucketArn, bucketArn + "/*"}},
-			{Key: "Condition", Value: core.Object{{Key: "Bool", Value: core.Object{{Key: "aws:SecureTransport", Value: "false"}}}}},
-		}}},
+		{Key: "Statement", Value: statements},
 	}, core.PyJSONOptions{EnsureASCII: true})
+}
+
+func tlsOnlyStatement(bucketArn string) core.Object {
+	return core.Object{
+		{Key: "Sid", Value: "DenyInsecureTransport"},
+		{Key: "Effect", Value: "Deny"},
+		{Key: "Principal", Value: "*"},
+		{Key: "Action", Value: "s3:*"},
+		{Key: "Resource", Value: []string{bucketArn, bucketArn + "/*"}},
+		{Key: "Condition", Value: core.Object{{Key: "Bool", Value: core.Object{{Key: "aws:SecureTransport", Value: "false"}}}}},
+	}
 }
 
 func lifecycleRule(id string, expireDays, noncurrentDays, abortDays int) s3.BucketLifecycleConfigurationRuleArgs {

@@ -297,7 +297,26 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	}
 	waits = append(waits, roleWaits...)
 
-	bucket, backupWaits, err := newEventStoreBackup(ctx, name, role, tags, child)
+	var copyRole, replicaRole pulumi.StringOutput
+	var copyRoleArn pulumi.StringInput
+	var replicaProfile *iam.InstanceProfile
+	var replicaWaits []pulumi.Resource
+	if s.replicaCount == 2 {
+		copyRole = pulumi.All(args.InstanceRoleArn, args.ReplicaInstanceRoleArn).ApplyT(func(v []any) (string, error) {
+			if err := checkEventStoreRoles(v[0].(string), v[1].(string)); err != nil {
+				return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
+			}
+			return v[1].(string), nil
+		}).(pulumi.StringOutput)
+		var verified pulumi.StringOutput
+		replicaRole, verified, replicaProfile, replicaWaits, err = newEventStoreRole(ctx, name, name+"-replica", "replicaInstanceRoleArn", copyRole, caller, invoke, args,
+			logins.busWriter.secretArn, logGroup.Arn, tags, child)
+		if err != nil {
+			return nil, err
+		}
+		copyRoleArn = verified
+	}
+	bucket, backupWaits, err := newEventStoreBackup(ctx, name, role, copyRoleArn, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -367,17 +386,6 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	if s.replicaCount == 2 {
 		replica, err := newEventStoreMachine(ctx, name+"-replica", "A replica of the event store "+name,
 			replicaPlace.subnet, replicaPlace.zone, group, snapshot, s.diskSizeGb, tags, child)
-		if err != nil {
-			return nil, err
-		}
-		copyRole := pulumi.All(args.InstanceRoleArn, args.ReplicaInstanceRoleArn).ApplyT(func(v []any) (string, error) {
-			if err := checkEventStoreRoles(v[0].(string), v[1].(string)); err != nil {
-				return "", fmt.Errorf("%s %s: %w", eventStoreType, name, err)
-			}
-			return v[1].(string), nil
-		}).(pulumi.StringOutput)
-		replicaRole, _, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, caller, invoke, args,
-			logins.busWriter.secretArn, logGroup.Arn, tags, child)
 		if err != nil {
 			return nil, err
 		}

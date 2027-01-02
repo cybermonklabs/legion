@@ -4,12 +4,13 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/s3"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
 
 const eventStoreBackupPrefix = eventstore.DefaultBackupPrefix
 
-func newEventStoreBackup(ctx *pulumi.Context, name string, role pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption) (*s3.Bucket, []pulumi.Resource, error) {
+func newEventStoreBackup(ctx *pulumi.Context, name string, role, copyRoleArn pulumi.StringInput, tags pulumi.StringMap, child []pulumi.ResourceOption) (*s3.Bucket, []pulumi.Resource, error) {
 	logical := name + "-backups"
 	retained := withOpts(child, pulumi.RetainOnDelete(true))
 	bucket, err := s3.NewBucket(ctx, logical, &s3.BucketArgs{
@@ -50,9 +51,15 @@ func newEventStoreBackup(ctx *pulumi.Context, name string, role pulumi.StringInp
 	if err != nil {
 		return nil, nil, err
 	}
+	document := bucket.Arn.ApplyT(tlsOnlyPolicy).(pulumi.StringOutput)
+	if copyRoleArn != nil {
+		document = pulumi.All(bucket.Arn, copyRoleArn).ApplyT(func(v []any) string {
+			return bucketPolicy(tlsOnlyStatement(v[0].(string)), copyWriteDenial(v[0].(string), v[1].(string)))
+		}).(pulumi.StringOutput)
+	}
 	policy, err := s3.NewBucketPolicy(ctx, logical+"-policy", &s3.BucketPolicyArgs{
 		Bucket: bucket.ID(),
-		Policy: bucket.Arn.ApplyT(tlsOnlyPolicy).(pulumi.StringOutput),
+		Policy: document,
 	}, retained...)
 	if err != nil {
 		return nil, nil, err
@@ -84,4 +91,15 @@ func newEventStoreBackup(ctx *pulumi.Context, name string, role pulumi.StringInp
 		return nil, nil, err
 	}
 	return bucket, []pulumi.Resource{publicAccess, ownership, encryption, policy, versions, lifecycle, grant}, nil
+}
+
+func copyWriteDenial(bucketArn, role string) core.Object {
+	return core.Object{
+		{Key: "Sid", Value: "DenyTheCopyAnyWrite"},
+		{Key: "Effect", Value: "Deny"},
+		{Key: "Principal", Value: "*"},
+		{Key: "Action", Value: []string{"s3:AbortMultipartUpload", "s3:BypassGovernanceRetention", "s3:Delete*", "s3:Put*", "s3:Replicate*", "s3:RestoreObject"}},
+		{Key: "Resource", Value: []string{bucketArn, bucketArn + "/*"}},
+		{Key: "Condition", Value: core.Object{{Key: "ArnEquals", Value: core.Object{{Key: "aws:PrincipalArn", Value: role}}}}},
+	}
 }
