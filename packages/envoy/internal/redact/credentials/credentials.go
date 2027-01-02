@@ -367,6 +367,11 @@ func CutSpans(text string) [][]int {
 	return withLastWord(text, Spans(text))
 }
 
+// JoinedSpans is the span of each credential a word before it hides from Spans. It finds none yet.
+func JoinedSpans(text string) [][]int {
+	return nil
+}
+
 func withLastWord(text string, found [][]int) [][]int {
 	word := 0
 	if blank := strings.LastIndexFunc(text, unicode.IsSpace); blank >= 0 {

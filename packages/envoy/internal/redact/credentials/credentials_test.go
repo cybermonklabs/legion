@@ -388,6 +388,67 @@ func TestSpansFindsNothingInReadableText(t *testing.T) {
 	}
 }
 
+// TestJoinedSpansFindsATokenAWordRunsInto: a writer that deletes line breaks (the broker's
+// record.Sanitize) joins a token on its own line to the word before it, so DENY, a line break,
+// then a token is stored as DENY and the token with nothing between. For each shape of
+// credentialstest whose one secret starts with a letter or a digit and is found standing alone
+// (Spans of the secret covers it, so no words before it are needed), Spans and JoinedSpans
+// together find the secret whole after DENY. The controls: Spans alone misses a Stripe live key
+// and an OpenAI project key after DENY, as their rules start at a word boundary, so the test can
+// fail; and JoinedSpans finds nothing in the texts of credentialstest.Readable.
+func TestJoinedSpansFindsATokenAWordRunsInto(t *testing.T) {
+	t.Parallel()
+	const word = "DENY"
+	read := 0
+	for _, shape := range credentialstest.Shapes() {
+		if len(shape.Secrets) != 1 {
+			continue
+		}
+		secret := shape.Secrets[0]
+		if !isLetterOrDigit(secret[0]) || !spansCover(Spans(secret), 0, len(secret)) {
+			continue
+		}
+		read++
+		joined := word + secret
+		if found := append(Spans(joined), JoinedSpans(joined)...); !spansCover(found, len(word), len(joined)) {
+			t.Errorf("Spans and JoinedSpans = %v in %s after %s, want the secret whole", found, shape.Name, word)
+		}
+	}
+	if read < 10 {
+		t.Fatalf("%d shapes of credentialstest have a token found standing alone; the test reads too few", read)
+	}
+	for _, name := range []string{"a Stripe live key", "an OpenAI project key"} {
+		joined := word + credentialstest.SecretOf(name)
+		if spansCover(Spans(joined), len(word), len(joined)) {
+			t.Errorf("the control: Spans finds %s after %s, so the test cannot fail for it", name, word)
+		}
+		if got := JoinedSpans(joined); !spansCover(got, len(word), len(joined)) {
+			t.Errorf("JoinedSpans = %v in %s after %s, want the key whole", got, name, word)
+		}
+	}
+	for _, text := range credentialstest.Readable() {
+		if got := JoinedSpans(text); got != nil {
+			t.Errorf("JoinedSpans = %v in %q, want none", got, text)
+		}
+	}
+}
+
+func isLetterOrDigit(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// spansCover reports whether spans, together, cover text[from:to].
+func spansCover(spans [][]int, from, to int) bool {
+	sorted := slices.Clone(spans)
+	slices.SortFunc(sorted, func(a, b []int) int { return a[0] - b[0] })
+	for _, span := range sorted {
+		if span[0] <= from && span[1] > from {
+			from = span[1]
+		}
+	}
+	return from >= to
+}
+
 func missed(t *testing.T, extra string) []string {
 	t.Helper()
 	d, err := newDetector(extra)

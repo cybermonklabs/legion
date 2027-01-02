@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -741,5 +742,105 @@ func TestGrantLogHidesACredentialInAnAuditRowsFreeText(t *testing.T) {
 		if want := map[int64]string{quotedID: "DENY " + quoted, notAppliedID: "the decision was refused: " + quoted}[id]; kept != want {
 			t.Errorf("row %d's %s = %q, want it as written, %q", id, key, kept, want)
 		}
+	}
+}
+
+// TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord: the judge's write deletes the line break
+// between a word and a token on the next line (record.Sanitize), so rows written so hold the
+// token joined to the word (DENY and a Stripe key with nothing between), which a rule that starts
+// at a word boundary does not read. An error the judge met quotes the answer it could not parse
+// with Go's escapes, so there the line break is \n, whose n joins the token to a word, and an
+// invisible rune inside the token is \u200b, which the write does not delete. The grant log
+// answers a judged row whose raw answers hold a Stripe live key joined to DENY, whose errors
+// quote it after an escaped line break and split by an escaped U+200B, and whose reason holds an
+// OpenAI project key joined to a word, with no 8 bytes of either key and redacted true. The
+// control is a judged row of readable words joined and escaped the same way, answered as stored
+// and false. The audit rows keep what was written. (The keys are fixtures.)
+func TestGrantLogHidesATokenADeletedLineBreakJoinedToAWord(t *testing.T) {
+	t.Parallel()
+	ts, reviewToken, _ := newGrantLogServer(t)
+	stripe, openAI := credentialstest.SecretOf("a Stripe live key"), credentialstest.SecretOf("an OpenAI project key")
+	at := time.Now().Add(-10 * 24 * time.Hour).UTC().Truncate(time.Second)
+	insert := func(detail string) int64 {
+		t.Helper()
+		var id int64
+		if err := ts.Store.Pool.QueryRow(t.Context(),
+			`insert into audit (at, kind, actor, detail) values ($1, 'request.judged', 'broker', $2::jsonb) returning id`, at, detail).Scan(&id); err != nil {
+			t.Fatalf("insert a judged row: %v", err)
+		}
+		return id
+	}
+	quoted := `the model's answer could not be read: invalid character 'D' looking for beginning of value: `
+	joinedID := insert(`{"verdict":"deny","reason":"it quotes` + openAI + `","raw_answer":"DENY` + stripe + `","error":"` + quoted + `\"DENY\\n` + stripe + `\"",` +
+		`"calls":[{"key":"AUTO_TOKEN","verdict":"deny","raw_answer":"DENY` + stripe + `","error":"` + quoted + `\"DENY ` + stripe[:16] + `\\u200b` + stripe[16:] + `\""}]}`)
+	cleanID := insert(`{"verdict":"deny","reason":"the reason names no task","raw_answer":"DENYthe reason names no task","error":"` + quoted + `\"DENY\\nthe reason\\u200bnames no task\""}`)
+
+	status, body := ts.grantLog(t, reviewToken, grantLogPeriod{since: at.Add(-time.Hour), until: at.Add(time.Hour)}.params())
+	if status != http.StatusOK {
+		t.Fatalf("GET /v1/grant-log = %d %s, want 200", status, body)
+	}
+	for name, key := range map[string]string{"the Stripe key": stripe, "the OpenAI key": openAI} {
+		for i := 0; i+8 <= len(key); i++ {
+			if strings.Contains(string(body), key[i:i+8]) {
+				t.Errorf("the grant log answers %q of %s: %s", key[i:i+8], name, body)
+				break
+			}
+		}
+	}
+	var page struct {
+		Events []map[string]json.RawMessage `json:"events"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode the grant log: %v", err)
+	}
+	events := map[int64]map[string]json.RawMessage{}
+	for _, event := range page.Events {
+		var id int64
+		if err := json.Unmarshal(event["id"], &id); err != nil {
+			t.Fatalf("decode an event's id: %v", err)
+		}
+		events[id] = event
+	}
+	for id, want := range map[int64]bool{joinedID: true, cleanID: false} {
+		var redacted *bool
+		if err := json.Unmarshal(events[id]["redacted"], &redacted); err != nil || redacted == nil || *redacted != want {
+			t.Errorf("event %d's redacted = %s, want %t", id, events[id]["redacted"], want)
+		}
+	}
+	var joined struct {
+		Reason    string `json:"reason"`
+		RawAnswer string `json:"raw_answer"`
+		Error     string `json:"error"`
+		Calls     []struct {
+			Error string `json:"error"`
+		} `json:"calls"`
+	}
+	if err := json.Unmarshal(events[joinedID]["raw"], &joined); err != nil {
+		t.Fatalf("decode the joined row's detail: %v", err)
+	}
+	if joined.Reason != "it quotes[redacted]" || joined.RawAnswer != "DENY[redacted]" {
+		t.Errorf("the joined row's detail = %s, want its reason as %q and its raw_answer as %q", events[joinedID]["raw"], "it quotes[redacted]", "DENY[redacted]")
+	}
+	escapedBreak, escapedRune := quoted+`"DENY\n[redacted]"`, quoted+`"DENY [redacted]"`
+	if joined.Error != escapedBreak || len(joined.Calls) != 1 || joined.Calls[0].Error != escapedRune {
+		t.Errorf("the joined row's detail = %s, want its error as %q and its call's as %q", events[joinedID]["raw"], escapedBreak, escapedRune)
+	}
+	var stored string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select detail::text from audit where id = $1`, cleanID).Scan(&stored); err != nil {
+		t.Fatalf("read the clean row: %v", err)
+	}
+	var want bytes.Buffer
+	if err := json.Compact(&want, []byte(stored)); err != nil {
+		t.Fatalf("compact the clean row: %v", err)
+	}
+	if got := string(events[cleanID]["raw"]); got != want.String() {
+		t.Errorf("the clean row's detail = %s, want it as stored: %s", got, want.String())
+	}
+	var kept string
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select detail->>'raw_answer' from audit where id = $1`, joinedID).Scan(&kept); err != nil {
+		t.Fatalf("read the joined row: %v", err)
+	}
+	if kept != "DENY"+stripe {
+		t.Errorf("the joined row's raw_answer = %q, want it as written", kept)
 	}
 }

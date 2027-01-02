@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/redact/credentials/credentialstest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/roundtrip",
     ],

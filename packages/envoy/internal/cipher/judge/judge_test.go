@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -464,6 +465,60 @@ func TestTheModelsWordsAreClampedAndFiltered(t *testing.T) {
 		}
 		if reason := applied[0]["reason"]; reason != "it is finenowthen" {
 			t.Errorf("the row's reason is %q; want the refused runes dropped and the rest kept", reason)
+		}
+	})
+}
+
+// TestTheJudgeWritesNoPieceOfACredentialTheModelQuotes: the judge reads each text a model gave it
+// through the credential detector whole, as given and again with the runes record.Sanitize
+// deletes gone, before it cleans and cuts it, so neither the row it logs nor its refusal holds 8
+// bytes of a credential: a Stripe live key on the line after DENY in an answer that did not parse,
+// which deleting the line break joins to DENY, where the key's rule no longer finds it; the same
+// key with an invisible rune (U+200B) in it, which the deletion joins whole; and an OpenAI project
+// key on the line after the words of a reason, where the verdict stays as the model gave it, a
+// refusal for a deny and a grant for a grant. The control is a deny whose reason is readable words:
+// its refusal holds the reason as the model gave it. (The keys are fixtures.)
+func TestTheJudgeWritesNoPieceOfACredentialTheModelQuotes(t *testing.T) {
+	stripe, openAI := credentialstest.SecretOf("a Stripe live key"), credentialstest.SecretOf("an OpenAI project key")
+	holdsNone := func(t *testing.T, what string, v any, secret string) {
+		t.Helper()
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("encode %s: %v", what, err)
+		}
+		text := string(data)
+		for i := 0; i+8 <= len(secret); i++ {
+			if strings.Contains(text, secret[i:i+8]) {
+				t.Errorf("%s holds %q of the key: %s", what, secret[i:i+8], text)
+				return
+			}
+		}
+		if !strings.Contains(text, "[redacted]") {
+			t.Errorf("%s holds no [redacted] in the key's place: %s", what, text)
+		}
+	}
+	t.Run("an answer that did not parse, with a Stripe key on the line after DENY", func(t *testing.T) {
+		holdsNone(t, "the logged row", theOneRow(t, runAgainstTheModel(t, "DENY\n"+stripe)), stripe)
+	})
+	t.Run("an answer that did not parse, with a Stripe key an invisible rune splits", func(t *testing.T) {
+		holdsNone(t, "the logged row", theOneRow(t, runAgainstTheModel(t, "DENY "+stripe[:16]+"\u200b"+stripe[16:])), stripe)
+	})
+	t.Run("a deny whose reason has an OpenAI key on its next line", func(t *testing.T) {
+		denied, refusal := theOneRefusal(t, runAgainstTheModel(t, verdictReply(Deny, "it quotes\n"+openAI)))
+		holdsNone(t, "the refusal", refusal, openAI)
+		holdsNone(t, "the refused row", denied, openAI)
+	})
+	t.Run("a grant whose reason has an OpenAI key on its next line", func(t *testing.T) {
+		applied, _ := runAgainstTheModel(t, verdictReply(Grant, "it is fine\n"+openAI)).rows()
+		if len(applied) != 1 {
+			t.Fatalf("the run applied %d decisions; want the model's grant", len(applied))
+		}
+		holdsNone(t, "the applied row", applied[0], openAI)
+	})
+	t.Run("a deny whose reason is readable words", func(t *testing.T) {
+		const reason = "the reason names no task, so the key is not needed"
+		if _, refusal := theOneRefusal(t, runAgainstTheModel(t, verdictReply(Deny, reason))); refusal != "the model judge refused this request: "+reason+finalWords {
+			t.Errorf("the refusal is %q; want the reason as the model gave it", refusal)
 		}
 	})
 }
