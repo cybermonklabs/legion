@@ -774,6 +774,10 @@ const SCOPED_BODY = [
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },
+  {
+    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
+    fields: exclusions(["held", "state or routing tags (held or none)"]),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

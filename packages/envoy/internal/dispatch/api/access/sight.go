@@ -215,4 +215,6 @@ func SightClassRefusal(route core.ApiRoute, viewer model.Viewer) error {
 	return nil
 }
 
-var PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet}
+var (
+	PrivacyStoresReachRows = map[string]string{ProjectPrivacyStatePattern: http.MethodGet, ProjectPrivacyAckPattern: http.MethodPut}
+)

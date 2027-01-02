@@ -189,7 +189,11 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			}}
 	case routing.CallerPrivacyStore:
 		return CallerKindFacts{Name: "callerPrivacyStore", Auth: "any", code: apicode.PrivacyStoreRequired, Message: privacyStoreMessage,
-			Services: serviceListPrivacyStores, LateRefusesUnlisted: true}
+			Services: serviceListPrivacyStores, LateRefusesUnlisted: true,
+			LateRefuses: func(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
+				named := r.PathValue(ProjectPrivacyStorePath)
+				return named != "" && named != s.PrivacyStoreOf(actor)
+			}}
 	case routing.CallerReportSession:
 		return CallerKindFacts{Name: "callerReportSession", Auth: "bearer", code: apicode.RunReportForbidden, BrowserLate: true,
 			Message: reportSessionRefusal, LateGate: (*Server).gateRunReport}

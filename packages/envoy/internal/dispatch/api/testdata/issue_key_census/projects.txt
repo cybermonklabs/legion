@@ -109,6 +109,8 @@ access.projectGatedStepsInput actor.project none
 access.projectGatedStepsInput actor.proven none
 access.projectGatedStepsInput actor.service none
 access.projectGatedStepsInput steps[] none
+access.projectPrivacyAckInput held none
+access.projectPrivacyAckInput revision none
 checks.putSpecSourceInput actor.act.agent none
 checks.putSpecSourceInput actor.act.run none
 checks.putSpecSourceInput actor.act.scopes[] none
@@ -129,6 +131,7 @@ checks.putSpecSourceInput actor.project none
 checks.putSpecSourceInput actor.proven none
 checks.putSpecSourceInput actor.service none
 checks.putSpecSourceInput branch none
+path acks/{store} none
 path members/{email} none
 path persons/{email} none
 path projects/{key} none

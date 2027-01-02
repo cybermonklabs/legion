@@ -104,6 +104,7 @@ const (
 	LegionDaemonSessionPrefix           = sightkit.LegionDaemonSessionPrefix
 	LegionTool                          = sightkit.LegionTool
 	LegionWorker                        = sightkit.LegionWorker
+	PrivacyStore                        = sightkit.PrivacyStore
 	ProjectPathArtifact                 = sightkit.ProjectPathArtifact
 	ProjectPathArtifactForAPI           = sightkit.ProjectPathArtifactForAPI
 	ProjectPathIssueForAPI              = sightkit.ProjectPathIssueForAPI
