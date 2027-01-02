@@ -37,7 +37,7 @@ import {
 import { fragmentDiff } from "../../fragment-diff";
 import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
 import { isTheDocumentsOwn } from "../../progressive-build";
-import { type Arrival, transferOf } from "../../transfers";
+import { arrivalOf, transferOf } from "../../transfers";
 import { undrawnBlockIds } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
@@ -366,9 +366,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       const written = idsWritten(transactions);
       const undrawn = written.size > 0 && editorView !== null ? undrawnBlockIds(editorView) : null;
       const spans = changedSpans(oldState.doc, newState.doc, transactions);
-      const arrival = transactions
-        .map(transferOf)
-        .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
+      const arrival = arrivalOf(transactions);
       const tr = newState.tr;
       let counts: ReadonlyMap<string, number> = after.counts;
       const joined =
