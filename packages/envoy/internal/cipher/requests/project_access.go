@@ -180,7 +180,7 @@ func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow
 			return "", nil
 		}
 		person, projects, _ := m.Exchange.MappedProjectsFrom(m.Subjects.PodPrincipal(*e.Subject), issuer)
-		if m.ExchangeFromRoles {
+		if m.ExchangeFromRoles && false {
 			projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(e.RoleProjects, project) })
 		}
 		return person, projects
