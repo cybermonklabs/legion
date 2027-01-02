@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -130,6 +131,9 @@ type overrides struct {
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
+	// actorSubstrate, when set, is the actor runtime's Agent Substrate client in place of the dial of
+	// runtime.actors.api_address; the factory builds the rest of the runtime as it does for a dial.
+	actorSubstrate substrate.Client
 }
 
 type plan struct {

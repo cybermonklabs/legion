@@ -176,7 +176,8 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 	}
 	p.actorOperators = reads.operators
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads,
+		substrate: o.actorSubstrate}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -207,6 +208,8 @@ type actorFactory struct {
 	roleApps    appauth.RoleApps
 	// issueRepository reads an issue's repository and default branch, as the daemon's launches do (plan.repository).
 	issueRepository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	// substrate is the Agent Substrate client that an override gives; nil dials runtime.actors.api_address.
+	substrate substrate.Client
 }
 
 type actorGitHub struct {
@@ -238,14 +241,18 @@ func (g actorGitHub) OutsideTaskBundle(ctx context.Context, lease appauth.Outsid
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, apps appauth.Source, roleApps appauth.RoleApps,
 	issueRepository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
-	client, conn, err := substrate.DialControl(substrate.Control{Origin: f.reads.block.APIAddress, TokenFile: f.reads.block.APITokenFile})
-	if err != nil {
-		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
+	client := f.substrate
+	if client == nil {
+		dialed, conn, err := substrate.DialControl(substrate.Control{Origin: f.reads.block.APIAddress, TokenFile: f.reads.block.APITokenFile})
+		if err != nil {
+			return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
+		}
+		go func() {
+			<-ctx.Done()
+			_ = conn.Close()
+		}()
+		client = dialed
 	}
-	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
-	}()
 	f.roleApps, f.issueRepository = roleApps, issueRepository
 	if apps != nil {
 		f.tokens = newImplementTokens(apps, f.serving)

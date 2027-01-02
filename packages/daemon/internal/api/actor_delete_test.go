@@ -58,6 +58,10 @@ func actorDelete(t *testing.T, releaser interface {
 	return reply
 }
 
+// TestOperatorActorDeleteAnswers checks each answer of the operator delete route. Its 404 case names
+// the wording the route serves for an issue with no live actor record ("holds no live actor record",
+// "has no actor of it to delete"). Its control is the old sentence, "this daemon runs no actor of KEY
+// and holds no volume of one: check the key", which names the key and "check the key" and fails here.
 func TestOperatorActorDeleteAnswers(t *testing.T) {
 	t.Parallel()
 	held := &runtime.ActorHeldError{Issue: "LEGION-7", Keys: []string{"report-a", "report-b"}, Unread: []string{"request-c"}}
@@ -82,7 +86,7 @@ func TestOperatorActorDeleteAnswers(t *testing.T) {
 			status: http.StatusInternalServerError, code: ActorDeleteFailed, asked: true, holds: []string{"substrate said no"}},
 		{name: "an issue with no actor is refused 404", err: fmt.Errorf("find LEGION-7's actor: %w", runtime.ErrNoActor),
 			body: `{"issue":"LEGION-7","rescued":true}`, status: http.StatusNotFound, code: ActorDeleteNone, asked: true,
-			holds: []string{"LEGION-7", "check the key"}},
+			holds: []string{"this daemon holds no live actor record of LEGION-7", "so it has no actor of it to delete", "check the key"}},
 		{name: "an issue of another project is refused 404 and asks no runtime", body: `{"issue":"WIDGETS-21","rescued":true}`,
 			status: http.StatusNotFound, code: ActorDeleteNone, holds: []string{"WIDGETS-21", "another project", testDispatchProject}},
 		{name: "a runtime with no actors is 501", treeOnly: true, body: `{"issue":"LEGION-7","rescued":true}`,
