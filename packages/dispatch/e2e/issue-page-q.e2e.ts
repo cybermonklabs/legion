@@ -1,11 +1,12 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, Route } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
+  EMPTY_STATE_LINES,
   DECISIONS_WORDS,
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
@@ -13,6 +14,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   editArtifact,
@@ -22,11 +24,12 @@ import {
   listComments,
   patchIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { seedDecisionsFilter, seedReviewList, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, openDetails, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -35,6 +38,7 @@ import {
   expectRowGroups,
   expectRowLayouts,
   focusRow,
+  focusThePage,
   nodeRow,
   PHONE,
   parentOfRow,
@@ -1007,4 +1011,74 @@ test("a view's late first row after a reader act and a live focus loss keeps foc
   browser,
 }) => {
   await lateDecisionRow(browser, false);
+});
+
+test("PROBE the wheel while the reads are out", async ({ browser }) => {
+  test.setTimeout(400_000);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const readsOutline = (url: URL) =>
+      new RegExp(`/issues/${seeded.key}/(asks|comments|coverage|decisions|results)$`).test(
+        url.pathname
+      ) || readsBlocks(url);
+    const conversation = new RegExp(`${presetPath(seeded.key, "conversation")}$`);
+    const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
+    const place = () =>
+      page.evaluate(() => {
+        const active = document.activeElement;
+        const row = active?.closest("[data-node-row]");
+        if (row) return row.getAttribute("data-node-id") ?? "";
+        return active === null || active === document.body ? "body" : active.tagName;
+      });
+    const rowCount = async () => (await drawnRows(page)).length;
+    const moved: string[] = [];
+    for (const size of [DESKTOP, { height: 844, width: 390 }]) {
+      await page.setViewportSize(size);
+      for (const [keys, view] of [
+        ["c", "dashboard"],
+        ["s", "spec"],
+      ] as const) {
+        for (const wait of [0, 100, 1_000]) {
+          const held = Promise.withResolvers<void>();
+          const hold = async (route: Route) => {
+            await held.promise;
+            await route.continue().catch(() => undefined);
+          };
+          await page.route(readsOutline, hold);
+          try {
+            await gotoIssue(page, presetPath(seeded.key, view));
+            await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
+            await page.waitForTimeout(500);
+            await page.mouse.move(size.width / 2, size.height / 2);
+            await page.keyboard.press("t");
+            await page.keyboard.press(keys);
+            await expect(page).toHaveURL(conversation);
+            if (wait > 0) {
+              await expect(outlineRows(page).first()).toBeVisible();
+              await page.waitForTimeout(wait);
+            }
+            const start = await scrolled();
+            await page.mouse.wheel(0, 260);
+            await page.waitForTimeout(100);
+            const wheeled = await scrolled();
+            await expect(outlineRows(page).first()).toBeVisible();
+            await page.waitForTimeout(900);
+            const before = await scrolled();
+            const focusBefore = await place();
+            const few = await rowCount();
+            held.resolve();
+            await expect.poll(rowCount, { timeout: 10_000 }).toBeGreaterThan(few);
+            await page.waitForTimeout(1_200);
+            const after = await scrolled();
+            const line = `${size.width} t ${keys}, wheel after ${wait} ms: ${start} -> ${wheeled}, settled ${before}, answered ${after}; focus ${focusBefore} -> ${await place()}`;
+            console.log(`WHEEL ${line}`);
+            if (after !== before) moved.push(line);
+          } finally {
+            held.resolve();
+            await page.unroute(readsOutline, hold);
+          }
+        }
+      }
+    }
+    expect(moved).toEqual([]);
+  });
 });
