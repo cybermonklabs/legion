@@ -5,4 +5,4 @@
 
 The two other Go targets of `f91ba5ddd16b`:
 - `dispatch_twobuild_previous_test` ran out of time in seven shards of a busy run ("context deadline exceeded"). It passed at `8e33e5c32b1a`.
-- `//scripts:composed_workflows_test`: @@COMP@@
+- `//scripts:composed_workflows_test`: it failed at `8e33e5c32b1a` in `TestTaskWorkflowImportContinuesAnIdleImplementerLive`, which reached its own time limit beside another test on one runner. It passed at `c75e58a1f19d` with a runner to itself.
