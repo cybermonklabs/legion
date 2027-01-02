@@ -52,9 +52,7 @@ func readStores[T any](ctx context.Context, n newSide, read func(ctx context.Con
 	return reached(n.hub, func() (T, error) {
 		return reached(n.newServers, func() (T, error) {
 			first, cancel := within(ctx)
-			value, _, err := bus.Bounded(first, nil, func() (T, error) {
-				return readStoresOn(first, n, n.hub.conn, n.newServers.conn, read)
-			})
+			value, err := readStoresOn(first, n, n.hub.conn, n.newServers.conn, read)
 			cancel()
 			if ctx.Err() != nil || !leftUnanswered(err) {
 				return value, err
