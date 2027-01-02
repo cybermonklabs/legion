@@ -13,11 +13,11 @@
 
 |Test|What it does|On the code of #20257|
 |---|---|---|
-|`TestARunHasTheAppThatTheSnapshotNames`|The client id alone, and GitHub refuses each read of the App. The window posts a run.|@@C1@@|
-|`TestAConfirmedRunOfTheReleaseBeforeGetsItsApp`|A row without an id. GitHub shows its run, and nothing is posted.|@@C2@@|
-|`TestARunFoundAfterALostAnswerHasItsApp`|The client id alone. The answer to a new run is lost, and the next pass finds the run.|@@C3@@|
+|`TestARunHasTheAppThatTheSnapshotNames`|The client id alone, and GitHub refuses each read of the App. The window posts a run.|fails: App 0, where 1 is right|
+|`TestAConfirmedRunOfTheReleaseBeforeGetsItsApp`|A row without an id. GitHub shows its run, and nothing is posted.|fails: App 0, where 1 is right|
+|`TestARunFoundAfterALostAnswerHasItsApp`|The client id alone. The answer to a new run is lost, and the next pass finds the run.|passes|
 
-The last column is the run `@@CRUN@@` of `eef58cb5`: these tests on the code of #20257's head, `4c1ec4f8`. The third test keeps a case that an older test had, so it has to pass on both.
+The last column is the run `20270102T073233Z-eef58cb53b55-4769` of `eef58cb5`: these tests on the code of #20257's head, `4c1ec4f8`. The third test keeps a case that an older test had, so it has to pass on both. No other test failed in that run.
 
 **Not proven:** no run with two builds had this change. It changes no migration, no trigger and no order of writes.
 

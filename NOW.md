@@ -16,8 +16,8 @@ It fails at random with "No space left on device" and keeps #20252 from landing.
 ## 2. The App id change
 
 - `5b5ab250` passed: 7 of 7 targets, run `20270102T071556Z-5b5ab250bd1e-60bc`. Each App test passed in the reports.
-- The control `eef58cb5` was running: `20270102T073233Z-eef58cb53b55-4769`. Its reports: `gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz`. Two tests have to fail there, see `README.md`.
-- `notes/app.body.md` is the text of its pull request. Open are `@@C1@@` to `@@C3@@`, `@@CRUN@@`, `@@REBASE@@` and `@@HEAD@@`. Open it once #20257 is on `main`, on a fresh branch. Ask the architect for the branch's name.
+- The control `eef58cb5` failed as it has to, run `20270102T073233Z-eef58cb53b55-4769`: `TestARunHasTheAppThatTheSnapshotNames` and `TestAConfirmedRunOfTheReleaseBeforeGetsItsApp` find App 0 where 1 is right. No other test failed. reviewer-4 and the architect do not have this result yet.
+- `notes/app.body.md` is the text of its pull request. Open are `@@REBASE@@` and `@@HEAD@@`. Open it once #20257 is on `main`, on a fresh branch. Ask the architect for the branch's name.
 
 ## 3. #20257
 
@@ -26,5 +26,5 @@ It fails at random with "No space left on device" and keeps #20252 from landing.
 
 ## 4. The deletion
 
-- `6c3cc161` on `scratch/INFRA-10507-w2-journal-6` is pushed and has not run. Run `tools/last7.sh <work directory> deletion` after the repair and the control. It reads the commit from `<work directory>/w5.commit`.
+- `6c3cc161` on `scratch/INFRA-10507-w2-journal-6` is pushed and has not run. Run `tools/last7.sh <work directory> deletion` after the repair. It reads the commit from `<work directory>/w5.commit`.
 - Then fill in `@@RESULT@@` and `@@LOCK@@` in `notes/w5.comment.md` and post it under `dispatch://INFRA-10507/comment/3750fafb-d556-45d3-b27e-d976043b1c7d`.
