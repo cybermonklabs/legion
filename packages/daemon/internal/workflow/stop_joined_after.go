@@ -101,14 +101,12 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 				return nil, nil, nil, err
 			}
 		}
-		if !inside {
+		if !inside || open[key] && places.closed[key] {
 			joined = append(joined, key)
 			continue
 		}
 		walked = append(walked, key)
-		if open[key] && places.closed[key] {
-			joined = append(joined, key)
-		} else if open[key] {
+		if open[key] {
 			targets = append(targets, key)
 		}
 	}
