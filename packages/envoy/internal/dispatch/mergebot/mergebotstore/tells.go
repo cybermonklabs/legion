@@ -50,8 +50,7 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_tells (repo, number, head, staging, comment_id)
 		values ($1, $2, $3, $4, nullif($5, ''))
-		on conflict (repo, number, head, staging) do update set comment_id = excluded.comment_id
-		where merge_bot_tells.comment_id is null and excluded.comment_id is not null`,
+		on conflict (repo, number, head, staging) do nothing`,
 		left.Repo, left.Number, left.Head, left.Staging, commentID)
 	return tag.RowsAffected() == 1, err
 }
