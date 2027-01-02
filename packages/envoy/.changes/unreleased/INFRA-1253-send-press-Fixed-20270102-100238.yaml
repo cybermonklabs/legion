@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  By touch, the Send and Save buttons of a comment box take a 44 px press, as every other control
+  does, without a taller button. Before, the press was the button's own 36 px and missed its
+  rounded corners, so a tap at an edge of Save, as in a comment edited in a document's margin, landed
+  on the card.
+time: 2027-01-02T10:02:38Z
+custom:
+  Issue: INFRA-1253
