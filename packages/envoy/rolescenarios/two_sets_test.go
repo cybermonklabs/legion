@@ -100,7 +100,7 @@ func (s *twoSets) starts() *program {
 		Hub: func(context.Context, *nats.Conn) error { return nil },
 		Left: func(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
 			_, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
-			return time.Hour, err
+			return 8 * time.Second, err
 		},
 		Native: &server.NativeServers{Calls: ofNative, Stores: ofNative, Open: rolestore.OpenSets},
 	}
