@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +81,7 @@ func TestTheSettingsAnswerEachPartAsItsOldRouteDid(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewFakeBrokerRig(t)
 	broker.BodyByRoute[brokerMetadataGet] = `{"grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["dispatch"]}`
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		AgentSecretsURL: broker.Server.URL, PushPublicKey: settingsPushKey,
 		NewIssueLabel: "environment", NewIssueSession: apitest.SightHiddenSession,
 	}), nil)
@@ -235,9 +236,9 @@ func clearSettings(t *testing.T, database *store.Store) {
 	apitest.SeedExec(t, database, "clear the new-issue settings", `delete from new_issue_settings`)
 }
 
-func newSettingsWriteRig(t *testing.T) *testserver.SightFixture {
+func newSettingsWriteRig(t *testing.T) *routedrives.SightFixture {
 	t.Helper()
-	return testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	return routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		PushPublicKey: settingsPushKey, NewIssueLabel: "environment",
 	}), nil)
 }
