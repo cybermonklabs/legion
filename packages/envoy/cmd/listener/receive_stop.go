@@ -197,7 +197,7 @@ func (r *durableReceiver) markHandBack(end lingerEnd, drained, handled bool) (bo
 	case err != nil:
 		r.logger.Warn("clean hand-back not marked; the next holder settles for an ack wait",
 			slog.String("consumer", r.consumer), slog.String("error", err.Error()))
-		return false, noMarkWriteFailed
+		return true, ""
 	case !marked:
 		return false, noMarkRelease
 	}
