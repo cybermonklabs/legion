@@ -128,11 +128,11 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 		}
 		return r, nil
 	}
-	labels := definedFootnoteLabels(doc)
-	r = renderBlocks(doc, labels, breakLineHTML, false, spanCells, recordLayout)
+	labels, size := definedFootnoteLabels(doc), bufferSize(doc)
+	r = renderBlocks(doc, labels, size, breakLineHTML, false, spanCells, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, breakLineHTML, true, spanCells, recordLayout)
+		r = renderBlocks(doc, labels, size, breakLineHTML, true, spanCells, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
@@ -144,8 +144,9 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
+func renderBlocks(doc *Node, labels footnoteLabelSet, size int, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r.b.Grow(size)
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -223,6 +224,19 @@ func definedFootnoteLabels(doc *Node) footnoteLabelSet {
 	}
 	walk(doc)
 	return labels
+}
+
+func bufferSize(doc *Node) int {
+	size := textBytes(doc)
+	return min(size+size/8, MaxDocumentBytes)
+}
+
+func textBytes(node *Node) int {
+	size := len(node.Text)
+	for _, child := range node.Children {
+		size += textBytes(child)
+	}
+	return size
 }
 
 func (r *renderer) blocks(nodes []*Node, prefix string) {
@@ -437,7 +451,7 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !holdsHardBreak(n.Children) {
+	if !spansLines(n.Children) {
 		r.writeSyntax(strings.Repeat("#", level) + " ")
 		r.headingInline(n.Children, prefix)
 		return
@@ -494,6 +508,9 @@ func (r *renderer) list(n *Node, prefix string) {
 			children = children[1:]
 		}
 		r.enterItem(item, indent, readsLoose)
+		if marker == "- " && nestsEmptyBullets(item) {
+			r.writeSyntax("\n" + indent)
+		}
 		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
 		r.leave()
 	}
@@ -521,6 +538,15 @@ func itemWritesOnly(item, block *Node) bool {
 
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
+}
+
+func nestsEmptyBullets(item *Node) bool {
+	levels := 0
+	for opensWithUnwrittenParagraph(item) && item.Children[1].Type == "bullet_list" {
+		item = item.Children[1].Children[0]
+		levels++
+	}
+	return levels > 1 && holdsOnlyAnEmptyParagraph(item)
 }
 
 func opensWithEmptyParagraph(item *Node) bool {
@@ -672,9 +698,9 @@ func isBareWWWLink(node *Node, marks []Mark, escapePipes bool) bool {
 			continue
 		}
 		link := attrsOf[LinkAttrs](mark.Attrs.Core)
-		href, title := link.Href.Value(), link.Title.Value()
+		href, scheme := strings.CutPrefix(link.Href.Value(), "http://")
 		value := node.Text
-		return title == "" && href == "http://"+value && len(value) > len("www.") && strings.EqualFold(value[:len("www.")], "www.") &&
+		return scheme && href == value && link.Title.Value() == "" && len(value) > len("www.") && strings.EqualFold(value[:len("www.")], "www.") &&
 			!strings.ContainsAny(value, " \t\n<>`") && !(escapePipes && strings.Contains(value, "|")) && literalEmail([]byte(value)) == 0 &&
 			literalLength(value) == len(value)
 	}
@@ -727,6 +753,9 @@ func escapeImageSource(src string, escapePipes bool) string {
 }
 
 func escapeDestination(href string, escapePipes bool, ampersand string) string {
+	if plainDestination(href) {
+		return href
+	}
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
 	written.Grow(len(href) + 4)
@@ -756,6 +785,20 @@ func escapeDestination(href string, escapePipes bool, ampersand string) string {
 		written.WriteByte('>')
 	}
 	return written.String()
+}
+
+func plainDestination(href string) bool {
+	for index := range len(href) {
+		switch char := href[index]; char {
+		case ' ', '(', ')', '\\', '|', '<', '>', '&':
+			return false
+		default:
+			if asciiControl(rune(char)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func asciiControl(char rune) bool {
@@ -863,6 +906,12 @@ func writeEscapedFootnoteLabel(out *strings.Builder, label string, left *int) bo
 	return true
 }
 
+func spansLines(nodes []*Node) bool {
+	return slices.ContainsFunc(nodes, func(node *Node) bool {
+		return node.Type == "hardbreak" || strings.Contains(node.Text, "\n") || node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
+	})
+}
+
 func holdsHardBreak(nodes []*Node) bool {
 	for _, n := range nodes {
 		if n.Type == "hardbreak" {
@@ -873,6 +922,9 @@ func holdsHardBreak(nodes []*Node) bool {
 }
 
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
+	if !holdsHardBreak(nodes) {
+		return nodes
+	}
 	out := make([]*Node, len(nodes))
 	for index, n := range nodes {
 		if n.Type == "hardbreak" {
@@ -1019,30 +1071,22 @@ func holdsNul(node *Node) bool {
 	if strings.IndexByte(node.Text, 0) >= 0 {
 		return true
 	}
-	a := node.Attrs
-	id, held := a.BlockID.Get()
-	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
+	a := &node.Attrs
+	if anyHoldsNul(a.BlockID) || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) || coreAttrsHoldNul(a.Core) {
 		return true
 	}
-	if a.Core != nil {
-		if c, ok := nodeAttrCodecs[node.Type]; ok && c.holdsNul(a.Core) {
+	for index := range node.Marks {
+		if attrs := &node.Marks[index].Attrs; attrsHoldNul(attrs.carried) || coreAttrsHoldNul(attrs.Core) {
 			return true
-		}
-	}
-	for _, mark := range node.Marks {
-		if attrsHoldNul(mark.Attrs.carried) {
-			return true
-		}
-		if mark.Attrs.Core != nil {
-			if c, ok := markAttrCodecs[mark.Type]; ok && c.holdsNul(mark.Attrs.Core) {
-				return true
-			}
 		}
 	}
 	return false
 }
 
 func attrsHoldNul(attrs map[string]any) bool {
+	if len(attrs) == 0 {
+		return false
+	}
 	for _, value := range attrs {
 		if text, ok := value.(string); ok && strings.IndexByte(text, 0) >= 0 {
 			return true
