@@ -200,7 +200,7 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
           {issue.parent === null ? null : (
             <span className="pl-1">
               <Link
-                className={`ds-press flex! min-h-0! min-w-0! text-xs any-pointer-coarse:before:ml-0.5 any-pointer-coarse:before:h-8! ${linkText} ${linkHoverText}`}
+                className={`ds-press flex! min-h-0! min-w-0! text-xs any-pointer-coarse:before:left-[calc(50%+2px)]! any-pointer-coarse:before:h-8! ${linkText} ${linkHoverText}`}
                 title={`Part of ${issue.parent}`}
                 to={buildIssuePath({ key: issue.parent, kind: "issue" })}
                 {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}

@@ -103,10 +103,6 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A move of a document or an issue to another project: does a test make the move, and then search as a reader of each project for its comments, asks and messages?
     Otherwise search can miss them or show them in the wrong project.
 
-  - A statement that takes the keys of a page as an array: was it measured with a large page, after more than five runs on one connection?
-    PostgreSQL plans the first five runs for their values, and can then keep one plan that expects ten keys.
-    Where that plan is slower, the read sets `plan_cache_mode` to `force_custom_plan` in its transaction, as `IssuesPlanFacts` does (`internal/dispatch/api/issues/issue_list_v2.go`).
-
   - A statement whose answer reaches a reader: can that reader learn something that they may not see?
     No rule of the database checks this.
     Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
