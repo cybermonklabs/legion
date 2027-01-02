@@ -29,6 +29,13 @@ const serverVisibility = `{"all":true}`
 // deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
 // pay for none of their writes.
 func TestMain(m *testing.M) {
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		panic("request index evidence needs the native test output directory")
+	}
+	if err := os.Setenv("TEST_INDEX_EVIDENCE_DIR", output); err != nil {
+		panic(err)
+	}
 	storetest.SetDefaultParallel()
 	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
