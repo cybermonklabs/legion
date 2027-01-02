@@ -608,7 +608,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A close is taken so too where Dispatch shows the root open again by a move that is no `todo`, such as one to `in_progress`: the root stands closed, in whatever order its events are read, until the next `todo` (`takeCloseThatHoldsStart` in `internal/daemon/task_reconcile.go`).
   A listing that would readmit a root asks the same function first: where it names a stop, the listing hands that stop to the issue worker and readmits nothing (`todoMoveProof` in `internal/daemon/listed_writes.go`).
   Where Dispatch answers with a log that cannot be used, the architect of a root with no verified close starts and the daemon logs a warning, because no later read repairs such a log; after a verified close the start waits, unless Dispatch's workflow read names that `todo`.
-  A later `todo` frees the start once the label is set: any `todo` where only a close holds it, else one of a person or one that the daemon writes for a person.
+  A later `todo` frees the start once the label is set.
+  After a close on passed checks only a person's `todo` does; else any `todo` frees a start that a close holds, and a start that a stop holds needs one of a person or of the daemon.
   A move forward after the `todo`, such as one to `in_progress`, holds no start, whoever made it (`TaskRootStartHeldBy` in `internal/intake/task_issue.go`).
 
 - A link of a root to a parent makes the daemon record that parent, in its copy of Dispatch's issues too, which decides whether a parent waits for a child.
@@ -620,6 +621,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the daemon first takes a verified close below that write, with the failed checks of its closed period (`catchUpRootOwnWrite` in `internal/daemon/task_reconcile.go`).
   A stop is taken also when the log before it shows a history that the daemon cannot settle; only a read that Dispatch may still answer makes it wait.
   A log that Dispatch refuses, or that the daemon cannot decode, is an answer too: the stop is taken without what came before it (`TaskLogUnanswered` in `internal/intake/task_issue.go`), since a person must be able to stop every root.
+  Two stops still wait for that log or for their own event: one after a status that the daemon wrote and has not read back (`catchUpRootOwnWrite`), and a park of a root with no parent whose edit, made after a close on passed checks, only a listing showed.
   A close that the daemon missed below a removed label is taken first, so the retro of that close goes on; before any other stop it is not taken, since its proof would hold a later `todo` of a person (`takeCloseBeforeStop` in `internal/daemon/task_reconcile.go`).
   A listing decides on a root in full: where Dispatch does not answer a read that the decision needs, the listing applies nothing to the root, and the issue reconcile decides on it again.
   Where Dispatch answers with a log that no later read repairs, such as one with a gap, the listing takes the close it shows with no word of its checks (`ErrTaskLogUnusable` in `internal/intake/task_issue.go`).

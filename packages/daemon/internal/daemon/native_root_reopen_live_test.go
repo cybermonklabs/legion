@@ -35,7 +35,11 @@ import (
 func TestABoardReopenGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
 	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, false, "") })
-	t.Run("linked", func(t *testing.T) { exerciseBoardReopen(t, true, false, true, "") })
+}
+
+func TestABoardReopenOfALinkedRootGivesItsArchitectItsTurnBeforeAnotherClose(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, true, "")
 }
 
 func TestABoardReopenWithARunningRetroGivesTheRootArchitectItsTurn(t *testing.T) {

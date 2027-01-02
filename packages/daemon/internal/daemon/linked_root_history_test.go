@@ -123,21 +123,27 @@ var linkUnderALiveTree = rootEdit{name: "a link under a live tree", field: "pare
 
 var unlink = rootEdit{name: "an unlink", field: "parent", before: liveParent}
 
+var renameOfALinkedRoot = rootEdit{name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent}
+
 var linkEdits = []rootEdit{
 	linkUnderALiveTree,
 	unlink,
 	{name: "a link under an issue Legion does not run", field: "parent", after: idleParent},
 	{name: "a move", field: "parent", before: liveParent, after: idleParent},
-	{name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent},
+	renameOfALinkedRoot,
 }
 
-const historyParts = 5
+const historyParts = 2
 
 func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 	t.Helper()
-	turn := slices.Index(slices.Sorted(maps.Keys(readOrders)), order)
+	orders := slices.Sorted(maps.Keys(readOrders))
+	turn, read := slices.Index(orders, order), 0
 	for i, history := range rootHistories {
-		if i%historyParts != part-1 {
+		if !history.readIn(t, order, orders) {
+			continue
+		}
+		if read++; read%historyParts != part-1 {
 			continue
 		}
 		edits := []rootEdit{linkUnderALiveTree, unlink}
@@ -184,6 +190,9 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 			sameEndWhereATaskBinds(t, boundEdits[(i+turn)%len(boundEdits)], history, order, want)
 		})
 	}
+	if read == 0 {
+		t.Fatalf("no history is read %s", order)
+	}
 }
 
 func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart1(t *testing.T) {
@@ -196,21 +205,6 @@ func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart2(t *testing.T) {
 	sameEndsWithALink(t, "in order", nil, 2)
 }
 
-func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order", nil, 3)
-}
-
-func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order", nil, 4)
-}
-
-func TestAHistoryWithALinkReadInOrderEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order", nil, 5)
-}
-
 func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late", linkEdits[2:], 1)
@@ -219,21 +213,6 @@ func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart1(t *testing.T) {
 func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late", linkEdits[2:], 2)
-}
-
-func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late", linkEdits[2:], 3)
-}
-
-func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late", linkEdits[2:], 4)
-}
-
-func TestAHistoryWithALinkReadLateEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late", linkEdits[2:], 5)
 }
 
 func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart1(t *testing.T) {
@@ -246,21 +225,6 @@ func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart2(t *testing.T
 	sameEndsWithALink(t, "late, the newest first", nil, 2)
 }
 
-func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, the newest first", nil, 3)
-}
-
-func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, the newest first", nil, 4)
-}
-
-func TestAHistoryWithALinkReadNewestFirstEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, the newest first", nil, 5)
-}
-
 func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late, after a listing", nil, 1)
@@ -269,21 +233,6 @@ func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart1(t *testing
 func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late, after a listing", nil, 2)
-}
-
-func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing", nil, 3)
-}
-
-func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing", nil, 4)
-}
-
-func TestAHistoryWithALinkReadAfterAListingEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing", nil, 5)
 }
 
 func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart1(t *testing.T) {
@@ -296,21 +245,6 @@ func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALi
 	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 2)
 }
 
-func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 3)
-}
-
-func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 4)
-}
-
-func TestAHistoryWithALinkReadAfterAListingAndAnAdmissionPassEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a listing and an admission pass", linkEdits[2:], 5)
-}
-
 func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late, after a restart", nil, 1)
@@ -319,21 +253,6 @@ func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart1(t *testing
 func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "late, after a restart", nil, 2)
-}
-
-func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a restart", nil, 3)
-}
-
-func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a restart", nil, 4)
-}
-
-func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "late, after a restart", nil, 5)
 }
 
 func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart1(t *testing.T) {
@@ -346,21 +265,6 @@ func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart2(t *testing
 	sameEndsWithALink(t, "in order, each todo lost", nil, 2)
 }
 
-func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order, each todo lost", nil, 3)
-}
-
-func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order, each todo lost", nil, 4)
-}
-
-func TestAHistoryWithALinkWhoseTodosAreLostEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "in order, each todo lost", nil, 5)
-}
-
 func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart1(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "by a listing after each step", nil, 1)
@@ -369,21 +273,6 @@ func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart1(
 func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "by a listing after each step", nil, 2)
-}
-
-func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "by a listing after each step", nil, 3)
-}
-
-func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "by a listing after each step", nil, 4)
-}
-
-func TestAHistoryWithALinkReadByAListingAfterEachStepEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "by a listing after each step", nil, 5)
 }
 
 func TestATodoOfARunningRootTakesTheUnreadVerifiedCloseBeforeIt(t *testing.T) {
@@ -413,7 +302,7 @@ func TestATodoOfARunningRootTakesTheUnreadVerifiedCloseBeforeIt(t *testing.T) {
 
 func TestAListingReadsTheLogOfALinkedRootAloneOnceForEachCloseItTakes(t *testing.T) {
 	t.Parallel()
-	for _, edit := range []rootEdit{renameOfAFreeRoot, {name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent}} {
+	for _, edit := range []rootEdit{renameOfAFreeRoot, renameOfALinkedRoot} {
 		t.Run(edit.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHistoryRig(t, edit)
@@ -454,21 +343,6 @@ func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart1(t *testin
 func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart2(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "only by listings", linkEdits[2:], 2)
-}
-
-func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart3(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "only by listings", linkEdits[2:], 3)
-}
-
-func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart4(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "only by listings", linkEdits[2:], 4)
-}
-
-func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALinkPart5(t *testing.T) {
-	t.Parallel()
-	sameEndsWithALink(t, "only by listings", linkEdits[2:], 5)
 }
 
 func TestAListingRecordsTheParentThatAPersonGaveAParkedRoot(t *testing.T) {
