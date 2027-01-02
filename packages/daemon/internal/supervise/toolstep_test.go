@@ -3,10 +3,12 @@ package supervise
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
@@ -134,6 +136,108 @@ func TestATurnWithNoToolStepKeepsItsStartAsTheLastStep(t *testing.T) {
 	}
 	if !step.At.IsZero() || step.CallID != "" || step.Tool != "" {
 		t.Fatalf("the record of a claim that has stepped none = %+v, want the turn's start and no call", step)
+	}
+}
+
+// The start of a turn moves the claim's issue. A turn that is no work of the agent, such as a command that Claude Code answers
+// itself, moves nothing: a person who looks at an agent does not make its issue look busy.
+func TestATurnWithoutWorkLeavesTheStartOfTheLastTurnWithWork(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	worked := h.store.step(h.token)
+	if worked.TurnStartedAt.IsZero() {
+		t.Fatal("UNKNOWN: the record has no start of the turn with work, so this test sees no change of it")
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.advance(time.Hour)
+	h.must(StreamTurnStart{Claim: h.token, NoWork: true})
+	h.wantState(StateWorking)
+	if step := h.store.step(h.token); step != worked {
+		t.Errorf("the record in a turn without work = %+v, want it as the turn with work left it: %+v", step, worked)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.advance(time.Hour)
+	h.must(StreamTurnStart{Claim: h.token})
+	if step := h.store.step(h.token); !step.TurnStartedAt.Equal(h.clock.Now()) {
+		t.Errorf("the next turn with work started at %s in the record, want %s", step.TurnStartedAt, h.clock.Now())
+	}
+}
+
+// A launcher's connection refuses a typed task with an error that is no answer of its agent (taskway.Conns), also while a
+// compaction runs there. So the machine takes no turn for it. The busy answer of a shim's agent still dates the turn it is in.
+func TestOnlyTheBusyAnswerOfAShimsAgentDatesTheTurnThatRuns(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		launcher bool
+		refusal  error
+		state    ClaimState
+		moves    bool
+	}{
+		"a launcher runs the agent": {launcher: true, state: StateIdle,
+			refusal: errors.New("send a task: its launcher runs the agent's program, and the agent reads its task from Dispatch")},
+		"a shim runs the agent": {refusal: promptRefusal("the agent is in a turn"), state: StateWorking, moves: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateIdle)
+			h.m.deps.AgentRun = func(claim.Token, uint64) bool { return tc.launcher }
+			worked := h.store.step(h.token)
+			h.advance(time.Hour)
+			sent := len(h.prompts())
+			h.conn.SetStreaming(true)
+			h.conn.FailPrompt(tc.refusal)
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the next plan"})
+			if got := len(h.prompts()); got != sent+1 {
+				t.Fatalf("UNKNOWN: %d prompts went out, want one, so this case sees no refusal", got-sent)
+			}
+			h.wantState(tc.state)
+			if step := h.store.step(h.token); step.TurnStartedAt.Equal(worked.TurnStartedAt) == tc.moves {
+				t.Errorf("after the refusal the last turn with work started at %s, before it at %s; want it moved: %t",
+					step.TurnStartedAt, worked.TurnStartedAt, tc.moves)
+			}
+			if !tc.launcher {
+				return
+			}
+			h.must(StreamTurnStart{Claim: h.token, NoWork: true})
+			h.wantState(StateWorking)
+			if step := h.store.step(h.token); step != worked {
+				t.Errorf("in the compaction the record is %+v, want it as the turn with work left it: %+v", step, worked)
+			}
+		})
+	}
+}
+
+func TestATurnWithoutWorkIsSavedAsWorkingAndConfirmsItsDelivery(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	before, sent := h.store.step(h.token), h.pending().ID
+	h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent, NoWork: true})
+	saved := h.store.load(h.token)
+	if saved.State != StateWorking || saved.LastTurnStart.IsZero() {
+		t.Errorf("the saved claim is %s with the turn's start %s, want it working with that start", saved.State, saved.LastTurnStart)
+	}
+	if p := saved.Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
+		t.Errorf("the saved delivery is %+v, want %s confirmed by the turn", p, sent)
+	}
+	if step := h.store.step(h.token); step != before {
+		t.Errorf("the record of the work is %+v, want it left as it was: %+v", step, before)
+	}
+}
+
+func TestATurnWithoutWorkPassesOnTheErrorOfItsWrite(t *testing.T) {
+	t.Parallel()
+	for _, noWork := range []bool{false, true} {
+		h := newHarness(t)
+		h.reach(StateIdle)
+		h.store.fail("PutClaim", errBoom)
+		if err := h.handle(StreamTurnStart{Claim: h.token, NoWork: noWork}); !errors.Is(err, errBoom) {
+			t.Errorf("no work %t: the start of a turn whose write failed answered %v, want %v", noWork, err, errBoom)
+		}
 	}
 }
 

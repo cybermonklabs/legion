@@ -39,6 +39,7 @@ import {
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
 import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
+import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -1393,6 +1394,20 @@ test.each([
 test("a session id that Dispatch allows names a record file", () => {
   expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
   expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
+})
+
+test("a session has host records where its records file or a marked lock exists, and none where the file is gone and its lock is missing or empty", () => {
+  const state = scratch()
+  const file = codexHostRecordsFile(state, THREAD)
+  mkdirSync(dirname(file))
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(`${file}.lock`, "")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(file, "\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
+  rmSync(file)
+  writeFileSync(`${file}.lock`, "initialized\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
 })
 
 const SOURCE_DAMAGE: Readonly<
