@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
 		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.DocumentServiceDownRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			core.EnvoyUnreachableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},

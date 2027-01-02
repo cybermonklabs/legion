@@ -190,7 +190,7 @@ func WindowOwedItems(t *testing.T, database *store.Store) {
 			if err != nil {
 				t.Fatalf("begin the window arm's transaction: %v", err)
 			}
-			written, err := refs.WriteItemWindows(ctx, tx, nil, kind, id)
+			written, err := refs.WriteItemWindows(ctx, tx, kind, id)
 			if err != nil {
 				_ = tx.Rollback(ctx)
 				t.Fatalf("window %s %s: %v", kind, id, err)

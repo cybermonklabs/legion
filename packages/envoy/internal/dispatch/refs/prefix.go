@@ -11,10 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -45,23 +43,6 @@ type ErrPrefixAmbiguous struct {
 	Candidates []Candidate
 }
 
-// CutFirstLines cuts the first line of each candidate, which is held whole until then. It is called
-// once, by the answer that shows them.
-func (e *ErrPrefixAmbiguous) CutFirstLines(ctx context.Context, reads *doctext.DisplayReads, origins text.Origins) {
-	cuts := make([]mentions.Cut, len(e.Candidates))
-	for index, candidate := range e.Candidates {
-		cuts[index] = mentions.Cut{Text: candidate.FirstLine, Limit: FirstLineRunes, Ellipsis: "…", Piece: candidate.FirstLinePiece}
-	}
-	for index, line := range reads.Heads(ctx, cuts, origins) {
-		e.Candidates[index].FirstLine = line
-	}
-}
-
-func (c *Candidate) holdFirstLine(body string) {
-	line := FirstLineCut(body, FirstLineRunes)
-	c.FirstLine, c.FirstLinePiece = line.Text, line.Piece
-}
-
 func (e *ErrPrefixAmbiguous) Error() string {
 	return fmt.Sprintf("the id prefix %q names %d items; write more of the id", e.Prefix, len(e.Candidates))
 }
@@ -71,6 +52,7 @@ func (e *ErrPrefixAmbiguous) Error() string {
 type Viewer struct {
 	Human     bool
 	Session   string
+	Origins   text.Origins
 	Projects  model.Viewer
 	Documents bool
 }
@@ -197,7 +179,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
@@ -219,14 +201,14 @@ var candidateScopeColumns = sync.OnceValue(func() map[string]string {
 	}
 })
 
-func itemCandidate(kind, id string, issueKey *string, project, slug, body string, marks postMarks) (Candidate, error) {
+func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
 		Kind:     kind,
 		ID:       id,
 		Ref:      itemRef(kind, issueKey, project, slug, id),
 		EditedAt: marks.editedAt,
 	}
-	candidate.holdFirstLine(body)
+	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(body, origins)
 	var err error
 	if candidate.DeletedAt, candidate.DeletedBy, err = marks.deleted(); err != nil {
 		return Candidate{}, fmt.Errorf("decode the delete mark of a candidate: %w", err)
@@ -269,7 +251,7 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append(document.targets(), &name)...); err != nil {
 			return nil, fmt.Errorf("scan the documents an id prefix names: %w", err)
 		}
-		candidate := artifactCandidate(document, name)
+		candidate := artifactCandidate(document, name, viewer.Origins)
 		if viewer.Documents {
 			candidate.NamedDocument = documentParentNamed(candidate.ID)
 		}
@@ -278,9 +260,9 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 	return found, rows.Err()
 }
 
-func artifactCandidate(document documentParent, name string) Candidate {
+func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
 	candidate := Candidate{Kind: "artifact", ID: *document.id}
-	candidate.holdFirstLine(name)
+	candidate.FirstLine, _ = FirstLine(name, origins)
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}
@@ -332,7 +314,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		candidate := blockCandidate(blockID, body, document)
+		candidate := blockCandidate(blockID, body, document, viewer.Origins)
 		if viewer.Documents {
 			candidate.NamedDocument = documentParentNamed(*document.id)
 		}
@@ -355,9 +337,9 @@ func blocksAtVersionLateral(version, prefix, visible string) string {
 			) t`
 }
 
-func blockCandidate(blockID, body string, document documentParent) Candidate {
+func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
 	candidate := blockNamed(blockID, document)
-	candidate.FirstLine, candidate.FirstLinePiece = contracts.FirstNonEmptyLine(body), true
+	candidate.FirstLine, candidate.FirstLinePiece = firstLineOfPiece(body, origins), true
 	return candidate
 }
 

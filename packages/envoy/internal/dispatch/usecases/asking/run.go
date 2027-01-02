@@ -68,7 +68,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		return requested, err
 	}
 	defer tx.Rollback(ctx)
-	unsent := asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), a.Origins, a.Texts)
+	unsent := asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), a.Origins)
 	stored, err := a.heldStored(ctx, unsent, lock, facts.ID)
 	if err != nil {
 		return requested, err

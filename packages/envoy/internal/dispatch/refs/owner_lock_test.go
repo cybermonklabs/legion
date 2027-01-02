@@ -47,7 +47,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			storedBody: "First paragraph.\n\nSecond cites dispatch://CORE-2.",
 			editedBody: "First paragraph.",
 			drain: func(ctx context.Context, database *store.Store, comment string, _ time.Time) drainAnswer {
-				indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, nil, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
+				indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
 			},
 		},
@@ -79,7 +79,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				return enqueuedAt
 			},
 			drain: func(ctx context.Context, database *store.Store, comment string, enqueuedAt time.Time) drainAnswer {
-				indexed, err := ReindexOwed(ctx, database.Pool.Begin, nil, Owed{
+				indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{
 					Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
 				}, testOrigins)
 				return drainAnswer{indexed: indexed, err: err}
@@ -137,7 +137,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 				t.Fatalf("read the comment's block index: %v", err)
 			}
 			located := text.ExtractAt(drainer.editedBody, testOrigins)
-			indexing, err := PlanItemIndex(ctx, nil, index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
+			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
 			if err != nil {
 				t.Fatalf("plan the edited comment's blocks: %v", err)
 			}
@@ -287,7 +287,7 @@ func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	}
 	drained := make(chan drainAnswer, 1)
 	go func() {
-		indexed, err := ReindexOwed(ctx, database.Pool.Begin, nil, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
+		indexed, err := ReindexOwed(ctx, database.Pool.Begin, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: post, EnqueuedAt: enqueuedAt}, testOrigins)
 		drained <- drainAnswer{indexed: indexed, err: err}
 	}()
 	type seen struct {

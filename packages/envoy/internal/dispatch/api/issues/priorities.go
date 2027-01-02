@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -97,20 +96,11 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	if !texttrees.Wanted(r) {
 		return
 	}
-	descriptions := make([]string, len(rows))
-	for index, row := range rows {
-		descriptions[index] = row.Description
-	}
-	places, err := s.Deps.Texts.Places(r.Context(), doctext.Whole, descriptions...)
-	if err != nil {
-		s.Log().Warn("dispatch: the priorities read names no reference, since nothing read the descriptions", "error", err)
-		return
-	}
 	cited := make([][]string, len(rows))
 	at := make(map[string]int)
 	var distinct []string
 	for index := range rows {
-		references, err := descriptionReferences(rows[index].Description, s.Deps.Origins, places[index].Code)
+		references, err := descriptionReferences(rows[index].Description, s.Deps.Origins)
 		if err != nil {
 			s.Log().Warn("dispatch: the priorities read names no reference of a description it could not read",
 				"priority", rows[index].ID, "error", err)
@@ -129,7 +119,7 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	}
 	var answers []displaymodel.ReferenceTarget
 	actor, _, ok := core.AdmittedCallerOf(r)
-	err = core.ErrNoAdmittedCaller
+	err := core.ErrNoAdmittedCaller
 	if ok {
 		trees := s.ReadDisplayTrees(r.Context(), true)
 		if answers, err = graphkit.Of(s.Server).ReferenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
@@ -149,7 +139,7 @@ func (s *Server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 	}
 }
 
-func descriptionReferences(description string, origins text.Origins, code []text.CodeRange) ([]string, error) {
+func descriptionReferences(description string, origins text.Origins) ([]string, error) {
 	located, err := mentions.Mentions(description, origins, EveryKeyIsAnIssue{})
 	if err != nil {
 		return nil, err
@@ -157,7 +147,7 @@ func descriptionReferences(description string, origins text.Origins, code []text
 	var references []string
 	seen := make(map[string]bool)
 	for _, mention := range located {
-		if text.InCode(code, mention.Offset) {
+		if mention.InCode {
 			continue
 		}
 		reference := text.ReferenceAt(description, mention.Offset)

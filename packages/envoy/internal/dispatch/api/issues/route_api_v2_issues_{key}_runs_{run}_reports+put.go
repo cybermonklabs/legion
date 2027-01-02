@@ -47,6 +47,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal,
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
-			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.DocumentServiceDownRefusal},
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal},
 	}
 })

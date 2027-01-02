@@ -59,7 +59,7 @@ func (s *Server) inClosureSnapshot(ctx context.Context, who model.Actor, issueKe
 func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey string) (out, in refs.DirectionSummary, err error) {
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
-		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins, s.Deps.Display.InSnapshot())
+		out, in, err = refs.ClosureSummary(ctx, q, who, issueKey, projectSeen(ctx), summaryMentions, s.Deps.Origins)
 		return err
 	})
 	return out, in, err
@@ -68,7 +68,7 @@ func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey s
 func (s *Server) closureDeliberate(ctx context.Context, who model.Actor, issueKey string) (out, in []refs.SummaryLink, err error) {
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
-		out, in, err = refs.ClosureDeliberate(ctx, q, who, issueKey, projectSeen(ctx), s.Deps.Origins, s.Deps.Display.InSnapshot())
+		out, in, err = refs.ClosureDeliberate(ctx, q, who, issueKey, projectSeen(ctx), s.Deps.Origins)
 		return err
 	})
 	return out, in, err
@@ -77,7 +77,7 @@ func (s *Server) closureDeliberate(ctx context.Context, who model.Actor, issueKe
 func (s *Server) closureMentions(ctx context.Context, who model.Actor, issueKey string, incoming bool, page core.PageQuery) (links []refs.SummaryLink, total int, err error) {
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error
-		links, total, err = refs.ClosureMentions(ctx, q, who, issueKey, projectSeen(ctx), incoming, page.Offset, page.Limit, s.Deps.Origins, s.Deps.Display.InSnapshot())
+		links, total, err = refs.ClosureMentions(ctx, q, who, issueKey, projectSeen(ctx), incoming, page.Offset, page.Limit, s.Deps.Origins)
 		return err
 	})
 	return links, total, err

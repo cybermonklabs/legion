@@ -15,18 +15,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func (s *Server) MessageBody(ctx context.Context, body string, blank apicode.Code) (string, error) {
+func MessageBody(body string, blank apicode.Code) (string, error) {
 	body = pmdoc.LineFeeds(body)
 	if strings.TrimSpace(body) == "" {
 		return "", core.Errorf(blank, "message body is required")
 	}
-	if err := s.CheckBody(ctx, "body", body); err != nil {
+	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return "", err
 	}
 	return body, nil

@@ -43,7 +43,7 @@ func (s *Server) ResolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			}
 		}
 		person, _ := refs.DirectPostReader(actor)
-		viewer := refs.Viewer{Human: person, Session: session, Projects: seen, Documents: true}
+		viewer := refs.Viewer{Human: person, Session: session, Origins: s.Deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}

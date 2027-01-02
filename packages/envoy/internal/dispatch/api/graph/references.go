@@ -220,7 +220,7 @@ func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, false
 	}
 	person, _ := refs.DirectPostReader(who)
-	viewer := refs.Viewer{Human: person, Projects: projects, Documents: true}
+	viewer := refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.RequestWholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -354,9 +354,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 			return scope, mapMeta, nil
 		}
 		s.QuestionMapHooks.RunBeforeCopySnapshot()
-		if err := refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta); err != nil {
-			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
-		}
+		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta)
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
 	}
@@ -591,7 +589,6 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 
 func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
-	query.Reads = s.Deps.Display.InSnapshot()
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
 		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
@@ -633,7 +630,7 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		return "", false
 	}
 	person, _ := refs.DirectPostReader(caller)
-	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: person, Projects: projects})
+	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false

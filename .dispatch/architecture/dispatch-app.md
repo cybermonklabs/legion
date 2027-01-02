@@ -15,7 +15,6 @@ depends_on:
   dispatch-delivery: build
   dispatch-deploys: build
   dispatch-docs: build
-  dispatch-doctext: build
   dispatch-documents: build
   dispatch-duty: build
   dispatch-embedqueue: build

@@ -62,20 +62,20 @@ func TestHeadRefsReadsAWindowOfTheText(t *testing.T) {
 
 func TestLinkRangesDropOneLeadingByteOrderMark(t *testing.T) {
 	const body = "[w]: https://x\n\n[w] and [v](dispatch://CORE-1)"
-	plain := LinkRanges(body)
+	plain := linkRanges(body)
 	if len(plain) != 2 {
-		t.Fatalf("LinkRanges(%q) = %+v, want the reference link and the inline link", body, plain)
+		t.Fatalf("linkRanges(%q) = %+v, want the reference link and the inline link", body, plain)
 	}
-	want := make([]text.LinkRange, len(plain))
+	want := make([]linkRange, len(plain))
 	for index, link := range plain {
-		want[index] = text.LinkRange{Open: link.Open + 3, Words: link.Words + 3, Close: link.Close + 3}
+		want[index] = linkRange{open: link.open + 3, words: link.words + 3, close: link.close + 3}
 	}
-	if got := LinkRanges("\ufeff" + body); !slices.Equal(got, want) {
-		t.Errorf("LinkRanges(%q) = %+v, want %+v", "\ufeff"+body, got, want)
+	if got := linkRanges("\ufeff" + body); !slices.Equal(got, want) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v", "\ufeff"+body, got, want)
 	}
-	inline := text.LinkRange{Open: plain[1].Open + 6, Words: plain[1].Words + 6, Close: plain[1].Close + 6}
-	if got := LinkRanges("\ufeff\ufeff" + body); !slices.Equal(got, []text.LinkRange{inline}) {
-		t.Errorf("LinkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+body, got, inline)
+	inline := linkRange{open: plain[1].open + 6, words: plain[1].words + 6, close: plain[1].close + 6}
+	if got := linkRanges("\ufeff\ufeff" + body); !slices.Equal(got, []linkRange{inline}) {
+		t.Errorf("linkRanges(%q) = %+v, want %+v alone", "\ufeff\ufeff"+body, got, inline)
 	}
 }
 

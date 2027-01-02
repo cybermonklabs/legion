@@ -237,7 +237,7 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 	}
 
 	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
-	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -273,14 +273,14 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
 
-	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{}, nil)
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
 	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{}, nil)
+	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
 
-	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{}, nil)
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}

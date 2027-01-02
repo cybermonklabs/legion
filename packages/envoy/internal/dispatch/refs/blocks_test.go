@@ -125,10 +125,10 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	`, "The first paragraph.\n\nThe second paragraph.").Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "The first paragraph.\n\nThe second paragraph.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
-	if written, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment); err != nil || !written {
+	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); err != nil || !written {
 		t.Fatalf("window the comment = %v, %v; want the window arm to write them", written, err)
 	}
 	comments := windowRowsOf(t, tx, "comment_block", "comment/"+comment)
@@ -142,7 +142,7 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 
 	ask := insertAsk(t, tx, "WIND-1", "Which region?", model.AskOption{Label: "eu", Description: "for latency"})
 	indexAskPartsAt(t, tx, ask, 1)
-	if written, err := WriteItemWindows(ctx, tx, nil, ItemAsk, ask.ID); err != nil || !written {
+	if written, err := WriteItemWindows(ctx, tx, ItemAsk, ask.ID); err != nil || !written {
 		t.Fatalf("window the ask = %v, %v; want the window arm to write them", written, err)
 	}
 	parts := windowRowsOf(t, tx, "ask_part", "ask/"+ask.ID)
@@ -166,7 +166,7 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	`, body).Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, comment); err != nil {
@@ -182,7 +182,7 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 		{ItemComment, never, "a comment that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
-		written, err := WriteItemWindows(ctx, tx, nil, item.kind, item.id)
+		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)
 		if written || err != nil {
 			t.Errorf("window %s = %v, %v; want (false, nil)", item.what, written, err)
 		}
@@ -199,7 +199,7 @@ func TestATextThatNoIndexReadIsOwedItsBlocks(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("insert the comment: %v", err)
 	}
-	if _, err := IndexItem(ctx, tx, nil, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
+	if _, err := IndexItem(ctx, tx, ItemComment, comment, "Keep.", text.Origins{}, time.Now(), nil, nil); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
 	for _, write := range []string{
@@ -210,7 +210,7 @@ func TestATextThatNoIndexReadIsOwedItsBlocks(t *testing.T) {
 			t.Fatalf("write the text and index nothing: %v", err)
 		}
 	}
-	if written, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment); written || err != nil {
+	if written, err := WriteItemWindows(ctx, tx, ItemComment, comment); written || err != nil {
 		t.Errorf("window the comment = %v, %v; want (false, nil)", written, err)
 	}
 	var owed bool

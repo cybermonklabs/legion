@@ -403,8 +403,11 @@ func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
 		{"a document block's line", "block", line, "\n" + line, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cut := refs.FirstLineCut(row.body, refs.FirstLineRunes)
-			candidate := refs.Candidate{Kind: row.kind, ID: "candidate", FirstLine: cut.Head(text.Origins{}), FirstLinePiece: cut.Piece || row.block}
+			firstLine, piece := refs.FirstLine(row.body, text.Origins{})
+			if row.block {
+				piece = true
+			}
+			candidate := refs.Candidate{Kind: row.kind, ID: "candidate", FirstLine: firstLine, FirstLinePiece: piece}
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/comments/abcd1234", nil)
 			request.Header.Set("Dispatch-Trees", "1")
 			answer := httptest.NewRecorder()

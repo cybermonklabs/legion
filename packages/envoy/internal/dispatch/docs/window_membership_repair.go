@@ -129,7 +129,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	settled, err := refs.RepairItemWindowMembership(ctx, tx, s.texts, refs.ItemKind(kind), id)
+	settled, err := refs.RepairItemWindowMembership(ctx, tx, refs.ItemKind(kind), id)
 	if err != nil {
 		return false, err
 	}

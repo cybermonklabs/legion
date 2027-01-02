@@ -157,9 +157,9 @@ func QuestionMapSeen(ctx context.Context, q store.Queryer, caller model.Actor, d
 		return QuestionMapMeta{}, model.Viewer{}, err
 	}
 	who := caller.Recorded()
-	read, send, err := documentQuestionsStatement(ctx, q, &who, doc, cache, credential)
-	if err != nil || !send {
-		return QuestionMapMeta{}, model.Viewer{}, err
+	read, send := documentQuestionsStatement(ctx, q, &who, doc, cache, credential)
+	if !send {
+		return QuestionMapMeta{}, model.Viewer{}, nil
 	}
 	var argument []byte
 	meta, err := read.scan(read.row, &argument)
@@ -176,18 +176,17 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, reads model.Viewer,
 	return copiedQuestions(ctx, q, reads, &who, meta)
 }
 
-func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) error {
-	read, send, err := documentQuestionsStatement(ctx, nil, &who, doc, cache, nil)
-	if err != nil || !send {
+func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, nil)
+	if !send {
 		*meta = QuestionMapMeta{}
-		return err
+		return
 	}
 	b.Queue(read.sql, read.args...).QueryRow(func(row pgx.Row) error {
 		var err error
 		*meta, err = read.scan(row)
 		return err
 	})
-	return nil
 }
 
 // QueueQuestionMapCopies is QuestionMapCopies in a batch.
@@ -212,15 +211,14 @@ func questionMap(ctx context.Context, q store.Queryer, doc string, cache *Questi
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	read, send, err := documentQuestionsStatement(ctx, q, who, doc, cache, nil)
-	if err != nil || !send {
-		return QuestionMapMeta{}, err
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache, nil)
+	if !send {
+		return QuestionMapMeta{}, nil
 	}
 	return read.scan(read.row)
 }
 
 type documentQuestionsRead struct {
-	ctx           context.Context
 	who           *model.Actor
 	doc, cacheKey string
 	cache         *QuestionBlocksCache
@@ -240,12 +238,12 @@ func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql 
 	}
 }
 
-func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, credential []byte) (documentQuestionsRead, bool, error) {
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, credential []byte) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
-	cache = cache.testHooks.aroundRead(cache).ReadingWith(cache.texts)
-	read := documentQuestionsRead{ctx: ctx, who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
+	cache = cache.testHooks.aroundRead(cache)
+	read := documentQuestionsRead{who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
 	if canonical, ok := canonicalUUID(doc); ok {
 		read.cacheKey = canonical
 	}
@@ -254,9 +252,9 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 		markdown, read.queued = read.pending.PendingMarkdown(doc)
 	}
 	if read.queued {
-		var err error
-		if read.blocks, err = cache.questionsOf(ctx, markdown); err != nil || len(read.blocks) == 0 {
-			return documentQuestionsRead{}, false, err
+		cache.testHooks.beforeParse()
+		if read.blocks = pmdoc.QuestionBlocks(markdown); len(read.blocks) == 0 {
+			return documentQuestionsRead{}, false
 		}
 	}
 	var args queryArgs
@@ -333,7 +331,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 			`+copiedFromTupleJoin("db")+`
 			where db.artifact_id = d.id and db.node_address is not null and c.asserted
 		) cp`, args.values)
-	return read, true, nil
+	return read, true
 }
 
 func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta, error) {
@@ -395,7 +393,7 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 		}
 		meta.version = int(*versionNumber)
 		var err error
-		if blocks, err = r.cache.versionBlocks(r.ctx, r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {

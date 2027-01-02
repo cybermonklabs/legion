@@ -4,7 +4,6 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
-  dispatch-doctext: build
   dispatch-pmdoc: build
   dispatch-text: build
   weborigin: build

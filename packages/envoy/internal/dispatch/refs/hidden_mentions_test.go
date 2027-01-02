@@ -49,7 +49,7 @@ func TestAWriterMentionsAnIssueThatTheyDoNotSee(t *testing.T) {
 			index            func(tx pgx.Tx, located []text.Located) error
 		}{
 			{"comment", comment, "comment_block_refs where comment_id", func(tx pgx.Tx, located []text.Located) error {
-				_, err := IndexItem(ctx, tx, nil, ItemComment, comment, body, testOrigins, at, located, nil)
+				_, err := IndexItem(ctx, tx, ItemComment, comment, body, testOrigins, at, located, nil)
 				return err
 			}},
 			{"artifact", document, "block_refs where artifact_id", func(tx pgx.Tx, located []text.Located) error {

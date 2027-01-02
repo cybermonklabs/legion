@@ -41,7 +41,7 @@ func TestARequestWritesAnItemsWindowsWithNoRightOnTheSearchUpkeepsTables(t *test
 						values ('WIND-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body).Scan(&comment); err != nil {
 						return err
 					}
-					_, err := IndexItem(t.Context(), tx, nil, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil)
+					_, err := IndexItem(t.Context(), tx, ItemComment, comment, body, text.Origins{}, time.Now(), nil, nil)
 					return err
 				})
 				inTransaction(t, database, "take the server's tables from the request role", func(tx pgx.Tx) error {
@@ -58,7 +58,7 @@ func TestARequestWritesAnItemsWindowsWithNoRightOnTheSearchUpkeepsTables(t *test
 				}
 
 				err := save(func(ctx context.Context, tx pgx.Tx) error {
-					_, err := WriteItemWindows(ctx, tx, nil, ItemComment, comment)
+					_, err := WriteItemWindows(ctx, tx, ItemComment, comment)
 					return err
 				})
 				if row.refused != "" {

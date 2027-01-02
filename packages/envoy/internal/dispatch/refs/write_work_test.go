@@ -159,7 +159,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
 		write.comment = createReferenceComment(t, tx, "CORE-1")
 		body := listedBody("Said", 1, links)
-		if _, err := IndexItem(ctx, tx, nil, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil); err != nil {
+		if _, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
@@ -311,7 +311,7 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 		t.Fatalf("read the comment's block index: %v", err)
 	}
 	body := listedBody("Said", half+1, half+w.links)
-	indexing, err := PlanItemIndex(ctx, nil, index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
+	indexing, err := PlanItemIndex(index, ItemComment, w.comment, body, text.Origins{}, w.at, text.ExtractAt(body, text.Origins{}), nil)
 	if err != nil {
 		t.Fatalf("plan the comment's block index: %v", err)
 	}

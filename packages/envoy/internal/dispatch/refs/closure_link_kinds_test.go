@@ -126,11 +126,11 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 	}
 
 	who := model.ServerReader
-	decided, err := Closure(ctx, database.Pool, who, decisions.issue, text.Origins{}, nil)
+	decided, err := Closure(ctx, database.Pool, who, decisions.issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of %s: %v", decisions.issue, err)
 	}
-	reached, err := Closure(ctx, database.Pool, who, target.issue, text.Origins{}, nil)
+	reached, err := Closure(ctx, database.Pool, who, target.issue, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the references of %s: %v", target.issue, err)
 	}

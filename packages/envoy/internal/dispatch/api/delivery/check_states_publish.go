@@ -172,7 +172,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 		if taskWorkflow && tasks.Plan.TaskForm() {
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, c.texts, issue, legionkit.TaskWorkflowActor, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return err
 			}
@@ -495,12 +495,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					part = append(part, wake)
 				}
 			}
-			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, c.texts, issue, legionkit.TaskWorkflowActor, noticeBasis)
+			notices, err := legionkit.AppendTaskDependentNotices(ctx, tx, c.events, issue, legionkit.TaskWorkflowActor, noticeBasis)
 			if err != nil {
 				return settled, err
 			}
 			part = append(part, notices...)
-			closedNotices, err := noticeClosedTests(ctx, tx, c.events, c.texts, issue, closedTests)
+			closedNotices, err := noticeClosedTests(ctx, tx, c.events, issue, closedTests)
 			if err != nil {
 				return settled, err
 			}

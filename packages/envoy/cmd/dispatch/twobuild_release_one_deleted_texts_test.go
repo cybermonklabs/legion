@@ -125,22 +125,15 @@ func TestAMovedPostDeletedOnTheBaseGivesNoBlockText(t *testing.T) {
 		return releaseOneStrings(t, roll.database, "list the current blocks of "+post,
 			`select block_id from comment_blocks where comment_id = $1::uuid and position is not null order by position`, post)
 	}
-	paragraphs := func(body string) []itemblocks.Block {
-		blocks, err := itemblocks.Split(t.Context(), nil, body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return blocks
-	}
 	posts := []struct{ name, id, first, second string }{{"P", p, pFirst, pSecond}, {"P2", p2, p2First, p2Second}}
 	for _, post := range posts {
-		firstBlocks, firstSplit := currentBlocks(post.id), paragraphs(post.first)
+		firstBlocks, firstSplit := currentBlocks(post.id), itemblocks.Split(post.first)
 		if len(firstBlocks) != len(firstSplit) {
 			t.Fatalf("after the migrate step %s holds the blocks %v, want one for each of its %d paragraphs", post.name, firstBlocks, len(firstSplit))
 		}
 		requireReleaseOneStatus(t, "release 1's edit of "+post.name, releaseOneCall(t, head, http.MethodPatch, "/api/v1/comments/"+post.id,
 			map[string]any{"body": post.second}, asReleaseOnePerson()), http.StatusOK)
-		secondBlocks, secondSplit := currentBlocks(post.id), paragraphs(post.second)
+		secondBlocks, secondSplit := currentBlocks(post.id), itemblocks.Split(post.second)
 		if len(secondBlocks) != len(secondSplit) {
 			t.Fatalf("after release 1's edit %s holds the blocks %v, want one for each of its %d paragraphs", post.name, secondBlocks, len(secondSplit))
 		}

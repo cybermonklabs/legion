@@ -115,7 +115,7 @@ func (s *Server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	}
 	err = s.inClosureRead(ctx, pgx.TxOptions{}, func(ctx context.Context, q store.Queryer) error {
 		var err error
-		closure, err = refs.Closure(ctx, q, who, issueKey, s.Deps.Origins, s.Deps.Display.InSnapshot())
+		closure, err = refs.Closure(ctx, q, who, issueKey, s.Deps.Origins)
 		return err
 	})
 	if err != nil {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -21,7 +20,6 @@ import (
 type Unsent struct {
 	writes  *writequeue.Writes
 	origins text.Origins
-	texts   *doctext.Texts
 	known   map[string]known
 	// added is the asks that this transaction opens, whose rows and ask.opened events no table
 	// holds before the queue goes, each with whether its node is marked.
@@ -55,9 +53,9 @@ type UnsentAnchor struct {
 }
 
 // NewUnsent returns the unsent asks of a transaction whose writes wait in writes. The links of
-// an ask's text are read with origins, and the text with texts.
-func NewUnsent(writes *writequeue.Writes, origins text.Origins, texts *doctext.Texts) *Unsent {
-	unsent := &Unsent{writes: writes, origins: origins, texts: texts}
+// an ask's text are read with origins.
+func NewUnsent(writes *writequeue.Writes, origins text.Origins) *Unsent {
+	unsent := &Unsent{writes: writes, origins: origins}
 	writes.Require(unsent.eventsAppended)
 	return unsent
 }

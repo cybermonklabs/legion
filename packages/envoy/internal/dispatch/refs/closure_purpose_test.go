@@ -36,7 +36,7 @@ func TestTheLinksSetOnPurposeAreReadWithoutPassingOverAMention(t *testing.T) {
 		}
 	}
 	recorder := &statementRecorder{Queryer: database.Pool}
-	if _, _, err := ClosureDeliberate(ctx, recorder, model.ServerReader, "SHAPE-1", func(string) bool { return true }, text.Origins{}, nil); err != nil {
+	if _, _, err := ClosureDeliberate(ctx, recorder, model.ServerReader, "SHAPE-1", func(string) bool { return true }, text.Origins{}); err != nil {
 		t.Fatal(err)
 	}
 	for way, sent := range recorder.statements[:2] {

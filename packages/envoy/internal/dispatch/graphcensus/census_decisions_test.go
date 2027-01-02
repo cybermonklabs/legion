@@ -471,7 +471,7 @@ func openBlockAsk(t *testing.T, database *store.Store, artifactID, blockID, ques
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
-	ask, opened, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}, nil), lock, asks.New{
+	ask, opened, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}), lock, asks.New{
 		IssueKey: &issue, Author: model.Actor{Kind: "user", ID: "alice"}, Kind: "question", Question: question, Urgency: "med",
 		Block: &asks.Block{ID: blockID, Document: model.AskBlockArtifact{ID: artifactID, Slug: "asks"}},
 	})

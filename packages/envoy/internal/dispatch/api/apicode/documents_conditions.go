@@ -190,8 +190,7 @@ var (
 	// not configured to read.
 	FileStoreNotConfigured = Condition{"file store not configured"}
 	// DocumentServiceDown is a document the document service cannot serve now: its room failed,
-	// the service is shutting down, or a rebuild holds it. It is also a text that nothing could read in
-	// time.
+	// the service is shutting down, or a rebuild holds it.
 	DocumentServiceDown = Condition{"document service down"}
 	// DocumentHistoryUnloadable is a document whose stored history does not load, the state a
 	// rebuild repairs.

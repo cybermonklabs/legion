@@ -2248,7 +2248,7 @@ func changeFollower(t *testing.T, database *store.Store, askID string, change fu
 		t.Fatalf("lock the ask's owner: %v", err)
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	following, err := change(ctx, asks.NewUnsent(writes, text.Origins{}, nil), lock)
+	following, err := change(ctx, asks.NewUnsent(writes, text.Origins{}), lock)
 	if err != nil || !following.Changed {
 		t.Fatalf("change the ask's follower: changed=%t err=%v", following.Changed, err)
 	}

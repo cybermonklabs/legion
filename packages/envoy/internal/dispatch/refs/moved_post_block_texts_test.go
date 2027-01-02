@@ -50,11 +50,7 @@ func newBasePost(t *testing.T, database *store.Store, issueKey, body string) *ba
 			on conflict (message_id) do update set body_sha256 = excluded.body_sha256, owed_at = null`, p.id, itemblocks.BodySHA256(body)); err != nil {
 			return err
 		}
-		blocks, err := itemblocks.Split(ctx, nil, body)
-		if err != nil {
-			return err
-		}
-		ids := make([]string, len(blocks))
+		ids := make([]string, len(itemblocks.Split(body)))
 		for index := range ids {
 			ids[index] = fmt.Sprintf("b%d", index+1)
 		}
@@ -104,11 +100,7 @@ func (p *basePost) cite(block, toKind, toID string) {
 }
 
 func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids []string) error {
-	blocks, err := itemblocks.Split(ctx, nil, body)
-	if err != nil {
-		return err
-	}
-	for index, block := range blocks {
+	for index, block := range itemblocks.Split(body) {
 		if _, err := tx.Exec(ctx, `
 			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
 			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, $4, $5, $6, now(), now())
@@ -134,7 +126,7 @@ func (p *basePost) edit(body string) {
 func (p *basePost) index(body string) {
 	p.t.Helper()
 	p.commit("index the comment", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := IndexItem(ctx, tx, nil, ItemComment, p.id, body, testOrigins, time.Now(), nil, nil)
+		_, err := IndexItem(ctx, tx, ItemComment, p.id, body, testOrigins, time.Now(), nil, nil)
 		return err
 	})
 }

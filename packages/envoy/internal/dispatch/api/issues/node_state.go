@@ -89,7 +89,7 @@ func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key 
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the proposed nodes of %s: %w", key, err)
 	}
-	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.Deps.Origins, s.Deps.Display.ForAnswer())
+	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.Deps.Origins)
 	if err != nil {
 		return nil, nil, err
 	}
