@@ -353,6 +353,11 @@ func TryGoingRuns(login string) Take {
 	return TakeOf(&GoingRuns, Tried, Transaction, login)
 }
 
+// TryRecipientsCatchUp tries the deployment's recipients catch-up cursor for one transaction.
+func TryRecipientsCatchUp() Take {
+	return take(&RecipientsCatchUp, Tried, Transaction, "")
+}
+
 // TryEventIDsRaise tries the lock of the event id raise until the transaction it is sent in ends.
 func TryEventIDsRaise() Take { return take(&EventIDsRaise, Tried, Transaction, "") }
 
@@ -441,6 +446,21 @@ func TryBacklinkCountsAsksToFill() Take {
 
 func answeringGrants(row *Row, statement Statement, args ...any) Take {
 	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
+}
+
+// LockSessionFirstUse takes the first-use lock of session, as the use that makes the session's row
+// does before it reads whether the session wrote before.
+func LockSessionFirstUse(session string) Take {
+	return take(&SessionFirstUse, Exclusive, Transaction, session, SessionFirstUseNamespace, session)
+}
+
+// TrySessionFirstUses is the try of each session's first-use key in the where of a select over
+// named(session), the distinct sessions of a batch of the key fill. Embed the fragment (Fragment) as
+// the only condition of that select, whose every row names in its first column a session whose key
+// it was granted, and read the select through Query: it goes out alone, never in a batch. The
+// registry times, holds and records only the keys of the sessions the select answers.
+func TrySessionFirstUses() Take {
+	return answeringGrants(&SessionFirstUse, SessionFirstUse.Statements[1])
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements

@@ -2570,7 +2570,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
   The server opens the page that the query names in such an order before the handler runs, whether its decoder or Huma read the query, and refuses a `page_token` of another list or other filters (`OpenPage` in `internal/dispatch/api/core`).
-  A list of an operation takes that page in its handler (`internal/dispatch/platform/resource`).
+  Only the test build holds the code with which the handler of an operation takes that page (`internal/dispatch/platform/resource`), since no operation of the server is such a list.
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 

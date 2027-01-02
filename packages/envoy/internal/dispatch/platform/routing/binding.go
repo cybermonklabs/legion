@@ -29,7 +29,7 @@ import (
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. Page is the page that the decoder opened for a list that declares
-// its orders (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is
+// its orders (Policy.Orders), and OpenPage opens it where Huma read the query. Problem is
 // the server's refusal for an error that a typed handler returned, for ProblemFor; its error line names
 // operation as its site. Refused is told the refusal that a typed handler or its body's own check returned
 // ready-made, which Huma writes itself, so that the
