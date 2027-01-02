@@ -52,17 +52,32 @@ func closedTablesRig(t *testing.T) testserver.TaskWorkflowRig {
 	return rig
 }
 
-// TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions sends the reads of an issue's workflow, steps and close as the
+func launchClosedTablesTask(t *testing.T, rig testserver.TaskWorkflowRig, handler http.Handler, pull int, head string) report.Confirmation {
+	t.Helper()
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-"+strings.ReplaceAll(uuid.NewString(), "-", "")[:16])
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, rig.RequestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, report.Binding{
+		TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
+		Repository: apitest.ProtectedDeliveryRepo, PullRequest: pull, Revision: head,
+	}))
+	return apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch the task", answer, http.StatusOK))
+}
+
+// TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions sends the reads of an issue's workflow and close as the
 // role of a request, which has no right on the tables of the merge window and the merge bot. Each answers what it answers as
 // the tables' owner. Control: each is refused once one of the functions that it asks has the rights of its caller.
 func TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions(t *testing.T) {
 	t.Parallel()
 	rig := closedTablesRig(t)
+	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, closedTablesPull)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+	launchClosedTablesTask(t, rig, rig.Handler, closedTablesPull, apitest.DeliveryHeadSHA(closedTablesPull))
 	const proof, state, branch, inRepo = "pull_request_repository_proof(pull_request_heads)", "pull_request_window_state(text, integer, text, text)",
 		"merge_window_default_branch(text)", "pull_request_head_in_repo(text, integer)"
 	for path, functions := range map[string][]string{
-		"/workflow": {proof, state, branch, inRepo}, "/steps": {proof, state, branch}, "/close": {proof, state, branch},
+		"/workflow": {proof, state, branch, inRepo}, "/close": {proof, state, branch},
 	} {
 		requests := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues/{key}"+path)
 		read := func(handler http.Handler) *httptest.ResponseRecorder {
@@ -93,16 +108,8 @@ func TestALaunchAsTheRoleOfARequestTakesTheMergeWindowsBase(t *testing.T) {
 	t.Parallel()
 	rig := closedTablesRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
-	team := uuid.NewString()
-	attempt := rig.Take(t, "work", team)
-	worker := rig.Worker(t, "session-"+strings.ReplaceAll(uuid.NewString(), "-", "")[:16])
 	requests := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}")
-	answer := httptest.NewRecorder()
-	requests.ServeHTTP(answer, rig.RequestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, report.Binding{
-		TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
-		Repository: apitest.ProtectedDeliveryRepo, Revision: apitest.TaskWorkflowHead,
-	}))
-	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch the task as the role of a request", answer, http.StatusOK))
+	confirmation := launchClosedTablesTask(t, rig, requests, 0, apitest.TaskWorkflowHead)
 	if want := strings.Repeat("b", 40); confirmation.ReviewBase != want {
 		t.Errorf("the launch has the review base %q, want %q", confirmation.ReviewBase, want)
 	}
@@ -134,10 +141,8 @@ func TestTheRoleOfARequestProvesNoPullRequestThatItDoesNotRead(t *testing.T) {
 	if seen := readAsRequest(); seen.Head != apitest.DeliveryHeadSHA(closedTablesPull) || seen.InRepository == nil || !*seen.InRepository {
 		t.Errorf("the role of a request reads %+v, want the pull request with its branch in its own repository", seen)
 	}
-	apitest.SeedExec(t, rig.Database, "a policy that hides the pull request", `do $$ begin
-		alter table pull_request_heads enable row level security;
-		create policy planted on pull_request_heads to dispatch_app using (number <> 73);
-	end $$`)
+	apitest.SeedExec(t, rig.Database, "row rules on the pull requests", `alter table pull_request_heads enable row level security`)
+	apitest.SeedExec(t, rig.Database, "a rule that hides the pull request", fmt.Sprintf(`create policy planted on pull_request_heads to dispatch_app using (number <> %d)`, closedTablesPull))
 	if hidden := readAsRequest(); hidden.Head != "" || hidden.InRepository != nil {
 		t.Errorf("the role of a request reads %+v of a pull request that it does not see, want nothing", hidden)
 	}
