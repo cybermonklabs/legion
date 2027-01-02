@@ -149,8 +149,8 @@ func (s *RepairStep) log() *slog.Logger {
 // full. So the pass asks how full it is before each request and each publish, and stops for lost objects
 // at CIRepairStreamCeiling and for the others at CIRepairNeedsStreamCeiling.
 //
-// The start in ci_repair_passes is written before the first request, and a pass that cannot write it
-// sends nothing. So no restart, lease move or other caller raises the bound of an installation's hour.
+// The pass is counted in the database before its first request (recordPass), and one that cannot be
+// counted sends nothing. So no restart, lease move or other caller raises the bound of an installation's hour.
 //
 // The requests charged before their answers live in the process alone (githubrate.Counter.Admit), so a
 // restart or a lease move forgets them. GitHub keeps two counters for one limit, and its reading can name

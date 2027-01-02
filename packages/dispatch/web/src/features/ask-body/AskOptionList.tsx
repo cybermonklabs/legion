@@ -1,6 +1,5 @@
+import type { AskOptionWithTrees } from "@legion/contracts";
 import { type ReactNode, useId } from "react";
-
-import type { AskOptionWithTrees } from "../../api/types";
 import type { TextSource } from "../refs/text-references";
 import { AskRecordRow, settledInk } from "./AskOptionRow";
 import { ASK_RECORD_WORDS } from "./ask-body-words";

@@ -33,13 +33,13 @@ func RetireTestDocument(t *testing.T, database *store.Store, artifactID string) 
 
 func ApprovalStateOf(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/artifacts/%s: status=%d body=%s", artifactID, response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/artifacts/%s: status=%d body=%s", artifactID, response.Code, response.Body.String())
 	}
 	artifact := DecodeBody[model.Artifact](t, response)
 	if artifact.Approval == nil {
-		t.Fatalf("GET /api/v1/artifacts/%s answers no approval", artifactID)
+		t.Fatalf("GET /api/v2/artifacts/%s answers no approval", artifactID)
 	}
 	return artifact.Approval.State
 }
