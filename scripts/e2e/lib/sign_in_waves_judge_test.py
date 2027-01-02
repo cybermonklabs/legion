@@ -40,7 +40,7 @@ def evidence(plan="stops", **configuration):
 def commits(production, changes=None):
     """The commits that the driver measured before each of five rounds and at the end, with changes in the rows that it names by their place."""
     took = max(600, production or 0) + 60
-    rows = [{"kind": "commit", "when": f"round {turn}", "before_us": took, "one_commit_us": took, "write_us": took - 30, "floor_us": took - 60, "beside_us": 30} for turn in range(5)]
+    rows = [{"kind": "commit", "when": f"round {turn}", "before_us": took, "one_commit_us": took, "write_us": took - 30, "floor_us": took - 60, "beside_us": 30, "rest_us": 30} for turn in range(5)]
     rows.append({"kind": "commit", "when": "end", "one_commit_us": took, "write_us": took - 30, "beside_us": 30})
     for at, values in (changes or {}).items():
         rows[at].update(values)
@@ -83,6 +83,10 @@ class Judge(unittest.TestCase):
             (450, {3: {"one_commit_us": 965, "write_us": 900, "floor_us": 569.5}}, ["the shortest time of a write lets a commit take 599.5 us, under 600"]),
             (450, {3: {"floor_us": 580, "beside_us": 50}, 5: {"beside_us": 20}}, []),
             (450, {3: {"floor_us": 579, "beside_us": 50}, 5: {"beside_us": 20}}, ["the shortest time of a write lets a commit take 599 us, under 600"]),
+            (450, {3: {"rest_us": 20, "floor_us": 580}}, []),
+            (450, {3: {"rest_us": 20, "floor_us": 579}}, ["the shortest time of a write lets a commit take 599 us, under 600"]),
+            (450, {3: {"one_commit_us": 1800, "write_us": 900, "beside_us": 900}}, []),
+            (450, {3: {"one_commit_us": 1801, "write_us": 900, "beside_us": 901}}, ["round 3: a commit took 901 us beside its write and 900 in it, so it mostly waited for others"]),
             (None, {}, ["nobody named how long a commit of production takes (--commit-us)"]),
         ):
             with self.subTest(production=production, changes=changes):
@@ -99,6 +103,7 @@ class Judge(unittest.TestCase):
             (rows[:-1], "no commit was measured for end"),
             (rows[:2] + rows[3:], "no commit was measured for round 2"),
             (without("floor_us"), "the record has no floor_us for round 2"),
+            (without("rest_us"), "the record has no rest_us for round 2"),
             (without("beside_us"), "the record has no beside_us for round 2"),
             (without("beside_us", at=5), "the record has no beside_us for end"),
             ([], "no commit was measured for round 0, round 1, round 2, round 3, round 4, end"),

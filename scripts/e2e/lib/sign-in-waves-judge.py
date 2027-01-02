@@ -211,12 +211,16 @@ def commits(configuration, events):
         measured, rounds = {event["when"]: event for event in rows}, [f"round {turn}" for turn in range(configuration["rounds"])]
         missing = [when for when in rounds + ["end"] if when not in measured]
         reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
-        for name, needed in (("floor_us", rounds), ("beside_us", rounds + ["end"])):
+        for name, needed in (("floor_us", rounds), ("rest_us", rounds), ("beside_us", rounds + ["end"])):
             without = [when for when in needed if when in measured and name not in measured[when]]
             reasons += [f"the record has no {name} for {', '.join(without)}"] if without else []
     if took and min(took) < target:
         reasons.append(f"a commit took {min(took)} us, under {target}")
-    floors, rests = ([event[name] for event in rows if name in event] for name in ("floor_us", "beside_us"))
+    reasons += [
+        f"{event['when']}: a commit took {event['beside_us']:g} us beside its write and {event['write_us']} in it, so it mostly waited for others"
+        for event in rows if event.get("beside_us", 0) > event["write_us"]
+    ]
+    floors, rests = ([event[name] for event in rows for name in names if name in event] for names in (("floor_us",), ("rest_us", "beside_us")))
     if floors and rests and (held := round(min(floors) + min(rests), 3)) < target:
         reasons.append(f"the shortest time of a write lets a commit take {held:g} us, under {target}")
     took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]

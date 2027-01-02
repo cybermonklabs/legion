@@ -88,7 +88,7 @@ With `--commit-us` the script starts a PostgreSQL server of its own, in which on
   A write that takes longer waits no more.
 
 - The shortest time is not lowered where the disk itself is slower than that, since it can be fast again in the same round.
-  With the shortest rest of a commit in the run so far it makes 30 µs more than the named time.
+  With the shortest rest of a commit that the run has measured so far it makes at least 30 µs more than the named time.
   So a commit takes that time also where the disk ends its write at once, and where the rest gets a little shorter later.
 
 - The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
@@ -238,7 +238,10 @@ Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, a
 
 - A commit was measured before each round and at the end, each round has its shortest time of a write, and none took less than the wanted time, at the start or the end of a round.
 
-- The lowest of these times and the shortest rest of a commit beside its write (`beside_us`) in the whole run are together no less than the wanted time, also where the disk was slower at that moment.
+- The lowest of these times and the shortest rest of a commit beside its write (`rest_us`, `beside_us`) in the whole run are together no less than the wanted time, also where the disk was slower at that moment.
+
+- No rest is longer than the write it stands beside.
+  From about 5 ms for a write, half of the driver's commits first wait for another connection's write, and the rest no longer says what a commit itself takes.
 
 Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 
@@ -269,13 +272,16 @@ It writes the verdict into the second file, prints the table and each missed lim
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
-  With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).
-  The rest is the time of a commit less its own write, and the middle one of all commits that made one write of their own.
-  `settled` says whether that is 30 to 90 µs more than wanted.
-  Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
-  The last one stands at the end of the run.
-
   The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.
+
+- The lines `commit` in `events.jsonl` come with `--commit-us`.
+  One before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit, the write in it and the rest of it take since (`one_commit_us`, `write_us`, `beside_us`).
+  The rest is the time of a commit less its own write, and the middle one of all commits that made one write of their own.
+  `rest_us` is the shortest such rest that the run has measured up to there, also before a round and in each try.
+  `settled` says whether a commit takes 30 to 90 µs more than wanted.
+  Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
+  Else the rest has become longer since the shortest one, and a commit takes more than that by the difference.
+  The last one stands at the end of the run.
 
 - `summary.json` is the verdict with its tables.
 
