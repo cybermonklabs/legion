@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answered_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "answered_by": {
+      "$ref": "#/components/schemas/Answerer"
+    },
+    "ask": {
+      "type": "string"
+    },
+    "chosen": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "href": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "other_person": {
+      "type": "boolean"
+    },
+    "question": {
+      "type": "string"
+    },
+    "written": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "ask",
+    "issue_key",
+    "href",
+    "question",
+    "chosen",
+    "written",
+    "answered_at",
+    "answered_by",
+    "other_person"
+  ],
+  "type": "object"
+}

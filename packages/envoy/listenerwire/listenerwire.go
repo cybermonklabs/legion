@@ -11,17 +11,18 @@
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
 // and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
 // (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
-// the listener through Client: Dispatch (internal/dispatch/envoy) and the load-test harness
+// the listener through listenerclient: Dispatch (internal/dispatch/envoy) and the load-test harness
 // (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
 // Legion daemon's publisher, controller probe and agent registry writer, which are another module
 // and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
 // listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
 // DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
-// no daemon acts on either yet.
+// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
+// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by calling it here. No test
+// standard library alone, so a client links nothing of the server by reading its bodies. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //
@@ -41,17 +42,41 @@
 //
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
-// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
-// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
-// stops at a block's first empty line, past which nats-server appends a direct get's headers.
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
+// it (bus.ReadExactValue reads one whole), since nats.go's decoder stops at a block's
+// first empty line, past which nats-server appends a direct get's headers.
+//
+// It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
+// SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads the total of an
+// answer to a request with a limit from its header (SessionsTotal).
 package listenerwire
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
+// steer - which a frame's delivery.mode names and a session's capabilities declare. Dispatch judges
+// the delivery that a message or a mention names with it, and the listener the modes that a session's
+// record declares (DeclaresDeliveryMode). native.DeliveryMode reads a frame's mode.
+// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
+// for the TypeScript clients.
+func IsDeliveryMode(value string) bool {
+	return native.IsDeliveryMode(value)
+}
+
+// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
+// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
+// modes declares none, as an empty one does.
+func DeclaresDeliveryMode(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, IsDeliveryMode)
+}
 
 const MaxSessionQueryIDs = 200
 
@@ -73,11 +98,12 @@ const (
 )
 
 // The values of SendResponse.State. SendConnected: the session's relay subscriber answered the
-// listener's probe or kept silent. SendStopped: no subscriber holds the session, or the listener
-// knows it only by its record, so the message waits for the session's own consumer. SendNoReceiver:
-// the probe passed, but the session advertises no delivery mode and the payload names none; that
-// answer names no recipient_state. SendStopped is also the state a registry read that includes
-// stopped sessions (?include=stopped) gives a session it knows only by its record.
+// listener's probe or, where the listener holds the session's entry, kept silent. SendStopped: the
+// listener knows the session only by its record and nothing answered the probe, so the message
+// waits for the session's own consumer. SendNoReceiver: the probe passed, but the session
+// advertises no delivery mode and the payload names none; that answer names no recipient_state.
+// SendStopped is also the state a registry read that includes stopped sessions (?include=stopped)
+// gives a session that it knows only by its record and that does not answer the probe.
 const (
 	SendConnected  = "connected"
 	SendStopped    = "stopped"
@@ -138,6 +164,13 @@ const CodeHolderConditionFailed = "holder_condition_failed"
 
 const CodeMalformedRecord = "malformed_record"
 
+// CodeStillRegistered is the code of the 409 a Dispatch-only stopped-move view
+// (StoppedMoveOwnerView, StoppedMoveRegistrationView) answers for a session the session bucket
+// still holds an entry for, live, unresponsive or gone but not yet removed: while the entry stays
+// there is no stopped record to read, and the same read can be answered once the listener removes
+// it. A 404 is a session with no stopped record.
+const CodeStillRegistered = "still_registered"
+
 const CodeRefilling = "refilling"
 
 // The codes of the listener's refusals of a request's broker access token, in the upper-case form
@@ -178,8 +211,9 @@ const (
 	CodeStoreConflict = "store_conflict"
 	// CodeStreamFull: the stream is full and stored nothing.
 	CodeStreamFull = "stream_full"
-	// CodeNotSent: the deployed stream does not capture the subject of the message, so nothing was
-	// sent; the same message may be sent again once the stream captures it.
+	// CodeNotSent: nothing was sent, since the deployed stream does not capture the subject of the
+	// message, or the lookup of a copy stored under the message's key did not answer; the same
+	// message may be sent again, for an uncaptured subject once the stream captures it.
 	CodeNotSent = "not_sent"
 	// CodeStoredCopyUnread: the stream already knew this message's id, and the listener has no copy
 	// it can answer with: it could not read one, found none at the sequence the stream named, or,
@@ -225,12 +259,27 @@ const (
 	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
 	// it takes at once, so it sent nothing of this one.
 	CodeRolePassBusy = "role_pass_busy"
+	// CodeRolePassUnavailable: the listener takes no role send that the role service hands over now,
+	// because the NATS connection that it took this one on has ended or because the NATS server asks
+	// its clients for no credential, so it sent nothing of this one.
+	CodeRolePassUnavailable = "role_pass_unavailable"
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
+	// nothing and stops what it ran for it.
+	CodePathElsewhere = "path_elsewhere"
+	// CodePathUnknown: which path serves the session is not known now, so the listener keeps what stands
+	// for the session and makes nothing new. The message says whether the record of the session's moves
+	// or the sign-in service's answer is missing.
+	CodePathUnknown = "path_unknown"
+	// CodeCheckWaitUnavailable: GET /v1/github/checks/wait could not set its write deadline, check
+	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
+	// subscription, so it returned no settlement; the caller waits again.
+	CodeCheckWaitUnavailable = "check_wait_unavailable"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -276,8 +325,12 @@ var codes = map[string]struct{}{
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
 	CodeRolePassBusy:              {},
+	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
+	CodePathElsewhere:             {},
+	CodePathUnknown:               {},
+	CodeCheckWaitUnavailable:      {},
 }
 
 const (
@@ -411,6 +464,7 @@ type SessionInfo struct {
 	PluginVersion    string       `json:"plugin_version,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	FromRecord       bool         `json:"from_record,omitempty"`
 }
 
 type StoppedSessionInfo struct {
@@ -420,6 +474,7 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 const LiveMoveRegistrationView = "live-move-registration"
@@ -438,6 +493,35 @@ type StoppedMoveOwner struct {
 	Person      string `json:"person,omitempty"`
 	NonPerson   bool   `json:"non_person,omitempty"`
 	Unsupported bool   `json:"unsupported,omitempty"`
+}
+
+const StoppedMoveRegistrationView = "stopped-move-registration"
+
+// StoppedMoveRegistration is visible only to Dispatch. An empty principal or key means the
+// stopped record has none, not that the listener could not read it.
+type StoppedMoveRegistration struct {
+	SessionID     string `json:"session_id"`
+	Principal     string `json:"principal"`
+	KeyThumbprint string `json:"key_thumbprint"`
+}
+
+func (r *StoppedMoveRegistration) UnmarshalJSON(data []byte) error {
+	type record StoppedMoveRegistration
+	var decoded record
+	wire := struct {
+		*record
+		Principal     *string `json:"principal"`
+		KeyThumbprint *string `json:"key_thumbprint"`
+	}{record: &decoded}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if wire.Principal == nil || wire.KeyThumbprint == nil {
+		return errors.New("stopped move registration must report both the principal and the key thumbprint")
+	}
+	decoded.Principal, decoded.KeyThumbprint = *wire.Principal, *wire.KeyThumbprint
+	*r = StoppedMoveRegistration(decoded)
+	return nil
 }
 
 type SessionRegistration struct {
@@ -724,6 +808,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`

@@ -12,7 +12,7 @@ import { expect } from "@playwright/test";
 import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
-import { askCard } from "./inbox-pane";
+import { askCard, headMenu } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
@@ -20,35 +20,20 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
+    request:
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F472be0c6-bd42-445d-a0f6-5ad75e9d1ffb&read=%2Fapi%2Fv1%2Fasks%2F6a073b84-a5ee-4610-ad95-2c954b612605",
+      "PUT //stub/api/v1/me/documents/16d40fd4-d3f1-4fd8-bd92-45bc19464dad/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/ecb1807d-bdbf-4076-8c89-bccd9fca6d6f/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
-    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   },
   {
     project: "stub-phone",
     request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
-  },
-  {
-    project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/messages",
-    row: "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only",
   }
 );
 
@@ -104,7 +89,7 @@ test("on a phone the ask card's More opens the asker's copy handles, and the ask
 
   await more.tap();
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  const handles = card.locator("[data-ask-card-head] [data-ask-more-menu]");
+  const handles = headMenu(page);
   await expect(
     handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();

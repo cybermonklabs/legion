@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -155,9 +155,6 @@
+ 	}
+ 	again := min(through, c.stores.Resume)
+ 	row.RemovalSeq = min(row.RemovalSeq, again)
+-	if row.FromListLogSeq > again {
+-		row.FromChange, row.FromListLogSeq = 0, 0
+-	}
+ 	row.LogID = c.logID
+ 	return row
+ }

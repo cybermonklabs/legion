@@ -29,7 +29,7 @@ bazel-failed-<check run id> artifact that untouched and the merge bot read.
 Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cache verdict: each
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
-of deps(label)), the same of the tools ci.yaml executes, ci.yaml's executed files
+of deps(label)), the same of the tools the workflow executes, the workflow's executed files
 (ci-executed.json), the failed targets' own rules (their tags and local attribute, from bazel
 query --output=streamed_jsonproto) and the checkout. A file it cannot show complete says so
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
@@ -47,8 +47,8 @@ Each checkout file that .bazelrc, or a file it imports, names as an option value
 global_files by its path, so a member reaches it only by that path; its base name goes in the
 global names too, for an older reader. A file whose base name is a global name in every
 directory, such as go.mod, stays a global name alone.
-Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
-the targets that depend on //:tree. The file keeps comparable failure records, named paths
+The optional --outputs directory holds separate logs for each failed test attempt.
+The optional --tree file lists targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
 The JSON writer drops records and named paths first, then other optional evidence, to fit the
 reader's FailedTargetsLimit. If that is not enough, it leaves out the largest target entries.
@@ -109,7 +109,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	var out string
 	fs.StringVar(&in.verdict, "verdict", "", "the verdict step's judgment of the ordinary run (bazel-cache verdict's verdict.json)")
 	fs.StringVar(&in.inputs, "inputs", "", "the directory of one bazel query file for each failed target")
-	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
+	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools the workflow executes")
 	fs.StringVar(&in.executed, "executed", "", "the files the run executes outside Bazel (ci-executed.json, from executed-inputs)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
@@ -240,7 +240,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			}
 		}
 		if t.Status == "FAILED" {
-			records, paths := readFailureRecords(outputs[label], in.workspace, label, rule.class)
+			records, paths := readTargetFailureRecords(outputs[label], in.workspace, label, rule)
 			target.Records = records
 			if target.WholeTree {
 				target.NamedPaths = paths
@@ -555,8 +555,8 @@ func executedInputs(executed, tools string) (paths, missing []string, err error)
 	if err := json.Unmarshal(b, &list); err != nil {
 		return nil, nil, fmt.Errorf("ci-executed.json is not JSON: %v", err)
 	}
-	if len(list.Files) == 0 {
-		return nil, nil, errors.New("ci-executed.json lists no file ci.yaml executes")
+	if list.Files == nil {
+		return nil, nil, errors.New("ci-executed.json does not state which files were executed")
 	}
 	paths = append(slices.Clone(list.Files), list.Data...)
 	if len(list.Tools) > 0 {

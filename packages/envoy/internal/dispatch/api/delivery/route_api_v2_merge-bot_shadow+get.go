@@ -6,16 +6,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "shadow", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/merge-bot/shadow", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Internal: core.InternalAddress{Programs: []core.Program{core.DispatchCommand}},
+		Sight:    routing.SightOpenOnly,
+		Resource: "shadow", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The merge bot's print-only report for repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs. " +
 			"The report includes the day's recorded groups, queue reads and outcomes of pull-request heads, oldest first. " +
 			"Each group records the fixed maximum size N for its pass from DISPATCH_MERGE_BOT_GROUP_SIZES. " +
+			"A pull request that an issue of a project the caller cannot see holds or links, or that names one in its title, branch or rank, keeps its number, head and verdict: its rank says only whether it has an issue, and its check is empty. To a caller who does not see every project, each outcome's test is null and each run's tests are empty, because no record proves that a run's batch held only what the caller sees. " +
 			"Runs are merge-group runs of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call. " +
 			"Each run's members come from the first queue read that holds its merge group and whose entry positions neither repeat nor skip, on that day or a neighbouring day. " +
 			"Without such a read, membership is null and unknown. Each member includes its recorded outcome. " +
@@ -35,20 +38,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A missing record or unknown verdict leaves the cause unknown. " +
 			"The proposal inherits a verdict only when its base commit, ordered member numbers and heads match the run's group. Otherwise it is not_tested. " +
 			"Outcomes are read through six hours after the day, for runs that end after midnight. " +
-			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day. " +
+			"bot_runs lists ci.yaml push and workflow_dispatch runs on automation/merge-bot/ branches created on the day, and leaves head_branch empty for a caller who does not see every project where the branch is not one that the merge bot names. " +
 			"failures lists only no_group, no_run, memberships_unknown, bot_ran_ci, stage_day or day_not_over. " +
 			"diagnostics separately lists groups_not_tested or no_known_cause, with fixed codes and explanations. They do not fail the day. " +
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
+			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +
 			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 		Handler: (&Server{Server: s}).getMergeBotShadow,
 		Query:   mergeBotDayQuery{},
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: mergeBotShadowV2{}, Also: mergeBotShadowAnswers},
-		Refusals: append(slices.Clone(mergeBotDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
+		Refusals: append(slices.Clone(mergeBotGroupDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound}),
-		RefusalForm: core.RefusalProblem,
 	}
 })

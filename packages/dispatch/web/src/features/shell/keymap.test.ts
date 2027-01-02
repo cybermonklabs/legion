@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
-
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { stripComments } from "../../__tests__/strip-comments";
+import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
   ALT_KEY_LABEL,
@@ -15,15 +15,18 @@ import {
   type Keymap,
   keyTokens,
   MOD_KEY_LABEL,
-  PANEL_ATTRIBUTE,
   type ShortcutEffect,
+  takesPageKeys,
   useKeymap,
 } from "./keymap";
 
 interface Harness {
   advance: (ms: number) => void;
   keymap: Keymap;
-  press: (key: string, init?: KeyboardEventInit & { target?: Element }) => boolean;
+  press: (
+    key: string,
+    init?: KeyboardEventInit & { pressedAt?: number; target?: Element }
+  ) => boolean;
 }
 
 function harness(isMac = false): Harness {
@@ -53,8 +56,9 @@ function harness(isMac = false): Harness {
       }
     },
     keymap,
-    press: (key, { target = document.body, ...init } = {}) => {
+    press: (key, { pressedAt = now, target = document.body, ...init } = {}) => {
       const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
+      Object.defineProperty(event, "timeStamp", { value: pressedAt });
       target.dispatchEvent(event);
       keymap.handleKeyDown(event);
       return event.defaultPrevented;
@@ -221,6 +225,78 @@ test("a chord fires within the timeout, shows its pending prefix, and expires af
   expect(keymap.pending()).toBe("");
   expect(press("i")).toBe(false);
   expect(inbox.fired()).toBe(1);
+});
+
+test("a second key pressed within 1000 ms completes the chord, also when a busy page hears it only after the chord has lapsed", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  const alone = binding("alone", "x");
+  keymap.register("global", [inbox.definition, alone.definition]);
+
+  press("g", { pressedAt: 0 });
+  advance(1500);
+  expect(keymap.pending()).toBe("");
+  expect(press("i", { pressedAt: 999 })).toBe(true);
+  expect(inbox.fired()).toBe(1);
+  expect(press("i", { pressedAt: 999 })).toBe(false);
+
+  press("g", { pressedAt: 1500 });
+  advance(1500);
+  expect(press("i", { pressedAt: 2500 })).toBe(false);
+
+  press("g", { pressedAt: 3000 });
+  advance(1500);
+  press("x", { pressedAt: 3100 });
+  expect(alone.fired()).toBe(1);
+  expect(press("i", { pressedAt: 3200 })).toBe(false);
+
+  press("g", { pressedAt: 4500 });
+  advance(1500);
+  keymap.dropPending();
+  expect(press("i", { pressedAt: 4600 })).toBe(false);
+  expect(inbox.fired()).toBe(1);
+});
+
+test("a key that the page takes itself after the chord has lapsed ends the chord, so the next key acts alone", () => {
+  const { advance, keymap, press } = harness();
+  const conversation = binding("conversation", "t c");
+  const create = binding("create", "c");
+  keymap.register("global", [conversation.definition, create.definition]);
+  const filter = document.createElement("div");
+  filter.addEventListener("keydown", (event) => event.preventDefault());
+
+  press("t", { pressedAt: 0 });
+  advance(1500);
+  press("k", { pressedAt: 400, target: filter });
+  press("c", { pressedAt: 800 });
+  expect(create.fired()).toBe(1);
+  expect(conversation.fired()).toBe(0);
+});
+
+test("the pending keys tell a listener each time they change, and a key outside a chord tells it nothing", () => {
+  const { advance, keymap, press } = harness();
+  const inbox = binding("go-inbox", "g i");
+  keymap.register("global", [inbox.definition, binding("status", "s").definition]);
+  const heard: string[] = [];
+  const leave = keymap.subscribe(() => heard.push(keymap.pending()));
+
+  press("s");
+  press("q");
+  expect(heard).toEqual([]);
+  press("g");
+  press("g");
+  press("i");
+  expect(heard).toEqual(["g", ""]);
+  press("g");
+  advance(1000);
+  expect(heard.slice(2)).toEqual(["g", ""]);
+  press("i", { pressedAt: 999 });
+  expect(inbox.fired(), "the late second key did not complete the chord").toBe(2);
+  expect(heard, "the mark went with the time and not again with the late key").toHaveLength(4);
+
+  leave();
+  press("g");
+  expect(heard).toHaveLength(4);
 });
 
 test("effectOf reads a press as the binding it would run declares, and runs nothing", () => {
@@ -492,6 +568,26 @@ test("a checkbox, radio or button takes no text, so single keys still fire while
       element.remove();
     }
   }
+});
+
+test.each([
+  ["a native checkbox", '<input type="checkbox">', true],
+  ["a native radio", '<input type="radio">', true],
+  ["a text box", '<input type="text">', true],
+  ["the shared checkbox", '<button role="checkbox"></button>', true],
+  ["the shared radio", '<button role="radio"></button>', false],
+  ["the shared switch", '<button role="switch"></button>', false],
+  ["a button", "<button></button>", false],
+  ["a tab", '<button role="tab"></button>', false],
+])("%s takes the keys that act on the whole page: %p", (_name, markup, takes) => {
+  const holder = document.createElement("div");
+  holder.innerHTML = markup;
+  expect(takesPageKeys(holder.firstElementChild)).toBe(takes);
+});
+
+test("the page keeps its keys while nothing has the focus", () => {
+  expect(takesPageKeys(null)).toBe(false);
+  expect(takesPageKeys(document.body)).toBe(false);
 });
 
 function openPanel(): { controls: HTMLElement[]; panel: HTMLElement; radio: HTMLInputElement } {
@@ -905,21 +1001,76 @@ test("a fallback binding takes the press only where no other binding of its scop
   expect(ran).toEqual(["back", "close"]);
 });
 
-test("a fallback in an inner scope takes a letter that begins an outer scope's chord, with no conflict; in its own scope it still conflicts", () => {
-  const { keymap, press } = harness();
+function rowKeys() {
+  const harnessed = harness();
   const inbox = binding("go-inbox", "g i");
-  const letters = binding("letters", ["g", "i"], { fallback: true });
-  keymap.register("global", [inbox.definition]);
-  expect(() => keymap.register("tree", [letters.definition])).not.toThrow();
-  keymap.pushScope("tree");
+  const spec = binding("tab-spec", "t s");
+  const note = binding("page-note", "n");
+  const letters = binding("letters", ["g", "i", "n", "q", "r", "s", "t"], { fallback: true });
+  const open = binding("open-row", "r");
+  const next = binding("next-row", "j");
+  harnessed.keymap.register("global", [inbox.definition]);
+  harnessed.keymap.register("issue", [spec.definition, note.definition]);
+  harnessed.keymap.register("tree", [letters.definition, open.definition, next.definition]);
+  harnessed.keymap.pushScope("issue");
+  harnessed.keymap.pushScope("tree");
+  return { ...harnessed, inbox, letters, next, note, open, spec };
+}
+
+test("a fallback of an inner scope leaves a letter that begins an outer scope's chord to that chord, with no conflict; in its own scope it still conflicts", () => {
+  const { inbox, keymap, letters, press, spec } = rowKeys();
+  expect(press("t")).toBe(true);
+  expect(keymap.pending()).toBe("t");
+  expect(press("s")).toBe(true);
   expect(press("g")).toBe(true);
+  expect(keymap.pending()).toBe("g");
   expect(press("i")).toBe(true);
-  expect(letters.fired()).toBe(2);
-  expect(inbox.fired()).toBe(0);
+  expect([spec.fired(), inbox.fired(), letters.fired()]).toEqual([1, 1, 0]);
   expect(keymap.pending()).toBe("");
   expect(() =>
     keymap.register("global", [binding("global-letters", "g", { fallback: true }).definition])
   ).toThrow(/prefix/);
+});
+
+test("an exact binding of an inner scope still takes its key, over a binding of the same key outside", () => {
+  const { keymap, open, press } = rowKeys();
+  const outer = binding("page-open", "r");
+  keymap.register("issue", [outer.definition]);
+  expect(press("r")).toBe(true);
+  expect([open.fired(), outer.fired()]).toEqual([1, 0]);
+});
+
+test("a letter that no chord begins stays with the inner fallback, and a single-key binding outside does not take it", () => {
+  const { letters, note, press } = rowKeys();
+  expect(press("q")).toBe(true);
+  expect(press("n")).toBe(true);
+  expect([letters.fired(), note.fired()]).toEqual([2, 0]);
+});
+
+test("after a begun chord, a key that completes nothing is read afresh on its own: the inner fallback takes a letter, the inner scope's own key runs", () => {
+  const { keymap, letters, next, note, press, spec } = rowKeys();
+  press("t");
+  expect(press("q")).toBe(true);
+  press("t");
+  expect(press("n")).toBe(true);
+  expect([letters.fired(), note.fired(), spec.fired()]).toEqual([2, 0, 0]);
+  press("t");
+  expect(press("j")).toBe(true);
+  expect(next.fired()).toBe(1);
+  expect(keymap.pending()).toBe("");
+});
+
+test("in a text field a letter stays a letter: neither the inner fallback nor an outer chord takes it", () => {
+  const { keymap, letters, press, spec } = rowKeys();
+  const field = document.body.appendChild(document.createElement("textarea"));
+  try {
+    expect(press("t", { target: field })).toBe(false);
+    expect(press("s", { target: field })).toBe(false);
+    expect([letters.fired(), spec.fired()]).toEqual([0, 0]);
+    expect(keymap.pending()).toBe("");
+  } finally {
+    field.remove();
+  }
 });
 
 test("describe() leaves out a binding marked help: false", () => {

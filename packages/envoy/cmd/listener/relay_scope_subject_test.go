@@ -35,7 +35,7 @@ func newRelayScopeRig(t *testing.T, configure ...func(*sessionRelays)) *relaySco
 		apply(owner.relays)
 	}
 	addStreamSubject(t, owner.harness.client.JS(), native.NoticePrefix+">")
-	owner.relays.setOwned(true)
+	owner.relays.setOwned(endlessTerm())
 	rig := newRelaySocketReplica(t, owner.url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
 	rig.owner = owner
 	return &relayScopeRig{relaySocketRig: rig, cfg: owner.harness.config}
@@ -48,7 +48,7 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	client := rig.openWith(t, sessionID, token)
 	client.subscribeOwn(sessionID)
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
-	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
+	rig.owner.deps.consumers.admissions.admitUnstored(sessionID, relay)()
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
@@ -301,7 +301,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), time.Hour, alpha))
 		client := rig.openWith(t, session, token)
 		client.subscribeOwn(session)
-		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
+		rig.owner.deps.consumers.admissions.admitUnstored(session, []string{alpha, relaySocketProject})()
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
 		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
 		item := formsEnvelope(t, withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming "+hidden+" in its summary"), subject))
@@ -348,12 +348,10 @@ func TestTheRelaysPauseProbeResendsAFormCopyWithItsScopeSubject(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	form := formSubject(t, "INFRA", sessionID)
 	stored, _ := rig.storeEvent(t, form)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause on the unanswered frame", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	fake.Set(backoff)
 	resend := standIn.receive(t, 1)[0]

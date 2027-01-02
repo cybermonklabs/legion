@@ -1,8 +1,12 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { NO_LIVE_SESSION } from "@legion/contracts";
+import {
+  type Message,
+  type MessageDelivery,
+  type MessageRead,
+  NO_LIVE_SESSION,
+} from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   type SessionSwitch,
@@ -89,7 +93,13 @@ function words(text: string): SwitchStatus {
 
 function answered(id: string, body: string): SwitchStatus {
   return {
-    reply: { body, id, questionDocument: undefined, tree: undefined },
+    reply: {
+      author: { id: SESSION, kind: "session" },
+      body,
+      id,
+      questionDocument: undefined,
+      tree: undefined,
+    },
     words: "The session answered: ",
   };
 }
@@ -102,6 +112,13 @@ test("a switch is pending until the session's reply, which it then quotes as a p
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({ thread: [{ message: sent, replies: [reply("b1", "s1", "Why?", "bob")] }] });
+  expect(hook.result.current.pending).toBe(true);
+
+  const otherSession: Message = {
+    ...reply("r0", "s1", "Model changed elsewhere."),
+    author: { id: "other-session", kind: "session" },
+  };
+  hook.rerender({ thread: [{ message: sent, replies: [otherSession] }] });
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({

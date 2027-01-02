@@ -6,9 +6,12 @@ go_library(
     name = "migration-rollback-check_lib",
     srcs = [
         "accepted.go",
+        "check.go",
+        "functions.go",
         "main.go",
         "main_nocgo.go",
         "reads.go",
+        "records.go",
         "replay.go",
         "sql.go",
     ],
@@ -32,6 +35,12 @@ go_test(
     name = "migration-rollback-check_test",
     size = "small",
     srcs = ["rollback_test.go"],
+    data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
     embed = [":migration-rollback-check_lib"],
-    deps = ["//packages/daemon/internal/store/migrations"],
+    tools = ["go_stdlib"],  # keep
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
+    ],
 )

@@ -5,6 +5,7 @@ package asks_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -36,8 +37,8 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 
 	refused := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
-	code, _ := testserver.RefusalOf(t, refused)
-	if refused.Code != http.StatusConflict || code != "PLAN_APPROVED_BY_REVIEW" {
+	code, says := testserver.RefusalOf(t, refused)
+	if refused.Code != http.StatusConflict || code != "PLAN_APPROVED_BY_REVIEW" || !strings.Contains(says, "POST /api/v2/artifacts/{id}/plan-reviews") {
 		t.Fatalf("approval request on a plan: status=%d code=%s body=%s", refused.Code, code, refused.Body.String())
 	}
 

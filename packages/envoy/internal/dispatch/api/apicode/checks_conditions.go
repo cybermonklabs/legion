@@ -6,7 +6,7 @@ var (
 )
 
 var (
-	ResultMissing = Condition{"result missing"}
+	ResultMissing = shared("result missing", ResultNotFound)
 )
 
 var (
@@ -50,6 +50,9 @@ var (
 	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
 	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
 	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
+	// CarryByItsImplementer is a carry whose session filed the accepted report that delivered the
+	// earlier commit to its pull request: the implementer cannot authorize reuse for its own merge.
+	CarryByItsImplementer = Condition{"carry by the session whose report delivered the earlier commit"}
 	// ResultPassWithoutNegativeControl is a pass, of a check of any when, whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
@@ -64,5 +67,7 @@ var (
 
 var (
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
+	// CIVerificationNotFound is an issue of GET /api/v2/ci-verification that the caller may not see,
+	// one whose repository is not the repository the request names, or a head with no CI record.
+	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 )

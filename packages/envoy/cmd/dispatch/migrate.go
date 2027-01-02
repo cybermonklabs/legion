@@ -9,8 +9,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -82,7 +83,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		return fmt.Errorf("raise event ids: %w", err)
 	}
-	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool); err != nil {
 		return err
 	}
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
@@ -96,10 +97,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
-	broker := events.NewBroker()
+	broker := newBroker(boot.RecipientsByLookup)
 	env := releasePassEnv{
 		Database: database, Build: build,
-		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
@@ -113,7 +113,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
-		form, err := apiMoveDocuments.NewSpecForm(boot.SpecRoots, origins, documents)
+		form, err := apidocuments.NewSpecForm(boot.SpecRoots, origins, documents)
 		if err != nil {
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
@@ -141,7 +141,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
-	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
+	buildSearchIndexesWhereSmall(ctx, database, boot, searchIndexLines{
 		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
@@ -163,23 +163,14 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	if !boot.MigrateWaitOnce {
-		waitCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ctx = waitCtx
-	}
+	ctx, cancel := context.WithTimeout(ctx, boot.migrateWaitLimit(timeout))
+	defer cancel()
 	var database *store.Store
 	defer func() {
 		if database != nil {
 			database.Pool.Close()
 		}
 	}()
-	var retry <-chan time.Time
-	if !boot.MigrateWaitOnce {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		retry = ticker.C
-	}
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
@@ -198,13 +189,8 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		} else if ctx.Err() == nil {
 			missing = databaseMissing
 		}
-		if retry == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-		case <-retry:
-		}
+		boot.afterMigrateWaitPass(cancel)
+		_ = clock.Real().Sleep(ctx, 2*time.Second)
 	}
 	for _, name := range missing {
 		if !printCommandOutput(stderr, "migrate wait: missing %s\n", name) {

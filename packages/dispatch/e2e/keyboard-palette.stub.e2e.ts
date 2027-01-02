@@ -21,100 +21,22 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
+import { pressChord } from "./keyboard";
 import { modKey, openIssue } from "./keyboard-palette";
-import { searchPath } from "./search";
+import { searchable, searchPath, searchTerm } from "./search";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff/blocks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/493bbbe4-356b-4c94-ae60-6ad62b254cff/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=493bbbe4-356b-4c94-ae60-6ad62b254cff&include_issue_open=1&state=all",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=493bbbe4-356b-4c94-ae60-6ad62b254cff&limit=100&order=activity",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/subscribers",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/documents/493bbbe4-356b-4c94-ae60-6ad62b254cff/read",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51/blocks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/571cc565-e976-4e5f-b74d-7363e06cba51/text",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=571cc565-e976-4e5f-b74d-7363e06cba51&include_issue_open=1&state=all",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=571cc565-e976-4e5f-b74d-7363e06cba51&limit=100&order=activity",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/subscribers",
-    row: "a board card's row runs on the card that opened the palette",
   },
   {
     project: "stub",
@@ -123,39 +45,13 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/me/documents/571cc565-e976-4e5f-b74d-7363e06cba51/read",
-    row: "a board card's row runs on the card that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/asks/{uuid}",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
+    request: "GET //stub/api/v2/search-results?q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/state",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&q=open+the+row",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/search?q=open+the+row",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=astrolabe",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
   },
   {
     project: "stub",
@@ -164,18 +60,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request:
-      "PUT //stub/api/v1/me/documents/d889750c-d8d7-42db-a734-258d043dcdd9/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
-    row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   }
 );
@@ -184,7 +74,7 @@ const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
-  return {
+  const scene = {
     astrolabe: await issue("Astrolabe calibration"),
     compactMargin: await issue("Compact margin"),
     documents: await issue("Documents from an issue"),
@@ -197,6 +87,8 @@ const test = stubbed(async () => {
     shortWindow: await issue("Short window"),
     shrinkingWindow: await issue("Shrinking window"),
   };
+  await searchable(searchTerm, "issue", scene.astrolabe);
+  return scene;
 });
 
 test.use({ abortsUnanswered });
@@ -296,13 +188,11 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 }) => {
   await openIssue(page, scene.documents, "Documents from an issue");
 
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/CORE\/documents$/);
 
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   const dialog = page.getByRole("dialog", { name: "Search" });
   const input = page.getByRole("combobox", { name: "Search" });
   await input.fill("operations");
@@ -314,8 +204,7 @@ test("g d opens the route's project Documents, from an issue key or a project pa
 
   await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("d");
+  await pressChord(page, "g", "d");
   await expect(page).toHaveURL(/\/projects\/OPS\/documents$/);
 });
 
@@ -371,15 +260,15 @@ inboxTest(
       name: "Actions",
     });
     await expect(
-      actions.getByRole("option", { name: "Open the row's ask or thread on its own page" })
+      actions.getByRole("option", { name: "Open its document at this item, or its issue" })
     ).toHaveCount(1);
     await expect(actions.getByRole("option", { name: "Next row" })).toHaveCount(0);
     await expect(actions.getByRole("option", { name: "Previous row" })).toHaveCount(0);
 
     const input = page.getByRole("combobox", { name: "Search" });
-    await input.fill("open the row");
+    await input.fill("open its document");
     const open = actions.getByRole("option", {
-      name: "Open the row's ask or thread on its own page",
+      name: "Open its document at this item, or its issue",
     });
     await expect(open).toHaveCount(1);
 

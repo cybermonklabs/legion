@@ -1,0 +1,14 @@
+# nats-forms-row-by-number-alone: fan-out's row names its list by the number and not by the id.
+# package: ./internal/catchup/forms/
+# must fail: TestARowIsNamedByItsNumberAndItsID
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -106,7 +106,7 @@
+ 	if row.List == nil {
+ 		return mailrules.LogPosition{}, ""
+ 	}
+-	return mailrules.LogPosition{LogID: row.List.LogID, LogSeq: row.List.LogSeq}, row.List.WriteID
++	return mailrules.LogPosition{LogID: row.List.LogID, LogSeq: row.List.LogSeq}, ""
+ }
+ 
+ // Place is fan-out's place in the log.

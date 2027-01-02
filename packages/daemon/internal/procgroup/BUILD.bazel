@@ -25,7 +25,11 @@ go_library(
 
 go_test(
     name = "procgroup_test",
-    srcs = ["procgroup_test.go"],
+    srcs = [
+        "procgroup_fresh_linux_test.go",
+        "procgroup_fresh_other_test.go",
+        "procgroup_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/procgroup/procgroup_test.tsv",
     embed = [":procgroup"],
     tags = ["x86_64"],

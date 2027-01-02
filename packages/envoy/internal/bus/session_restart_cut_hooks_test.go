@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -151,15 +152,17 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 	nothing := func(*testing.T, *Client, string) {}
 	for i, row := range []struct {
 		name  string
+		same  bool
 		grown bool
 		fails error
 		write func(t *testing.T, owner *Client, session string)
 	}{
-		{"its record cannot be written", false, unwritten, bystander},
-		{"another writer's record comes first", false, nil, another},
-		{"the new stream has grown and its record cannot be written", true, unwritten, nothing},
-		{"the new stream has grown and another writer's record comes first", true, nil, another},
-		{"the new stream has grown and its record is written", true, nil, nothing},
+		{"its record cannot be written", false, false, unwritten, bystander},
+		{"another writer's record comes first", false, false, nil, another},
+		{"the new stream has grown and its record cannot be written", false, true, unwritten, nothing},
+		{"the new stream has grown and another writer's record comes first", false, true, nil, another},
+		{"the new stream has grown and its record is written", false, true, nil, nothing},
+		{"the new stream has the old identity and its record cannot be written", true, false, unwritten, bystander},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -187,7 +190,9 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 				if err != nil {
 					return err
 				}
-				info.Config.Metadata = map[string]string{StreamIDMetadataKey: newStream}
+				if !row.same {
+					info.Config.Metadata = map[string]string{StreamIDMetadataKey: newStream}
+				}
 				if err := owner.JS().DeleteStream(Stream); err != nil {
 					return err
 				}
@@ -214,6 +219,255 @@ func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *test
 				t.Fatalf("the restart after the finding = %+v, %v; want the consumer created at %d, the new stream's first message, and not at %d, which the session held on the old stream", start, err, unseen, held)
 			}
 			requireNext(t, pullSession(t, consumers, session), unseen, "the new stream's first message, which the session never saw")
+		})
+	}
+}
+
+// The failed restart still reports the consumer that it read, which nothing else keeps once the
+// consumer is gone. Control: a step that is taken after the record's write.
+func TestARestartWhoseConsumerIsGoneReportsItWhenItsRecordCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_gone_reported"
+	owner, consumers, filters, _ := heldRestartSession(t, session)
+	gone := consumerInfo(t, consumers, session)
+	consumers.SetRequeueHold(func(context.Context) error { return owner.JS().DeleteConsumer(Stream, gone.Name) })
+	unwritten := errors.New("the resume record was not written")
+	setRecordFault(consumers, func(string) error { return unwritten })
+	failed, err := consumers.RestartAtFloor(testwait.Context(t), session, filters)
+	if !errors.Is(err, unwritten) {
+		t.Fatalf("UNKNOWN: RestartAtFloor of a consumer removed under it, whose record cannot be written = %+v, %v; want that failure", failed, err)
+	}
+	last := failed.Steps[len(failed.Steps)-1]
+	if last.Kind != ConsumerMissing || last.Open || !last.Prior.PriorCreated.Equal(gone.Created) || last.Prior.PriorSent != 1 {
+		t.Fatalf("the failed restart's last step = %+v, want the consumer created at %s missing, with one message handed out and no start kept before", last, gone.Created)
+	}
+}
+
+// Another listener can make the session's consumer while a restart finds it gone. The restart makes
+// its own from the message the session has not confirmed, so none is lost where the other consumer
+// starts later. No start stays behind, so a session that comes back from the other listener gets no
+// confirmed message again. Control: a restart that saves its start and leaves the other consumer.
+func TestARestartWhoseConsumerIsGoneMakesItsOwnOverAnotherListeners(t *testing.T) {
+	t.Parallel()
+	for _, refuses := range []bool{false, true} {
+		for _, returns := range []bool{false, true} {
+			t.Run(fmt.Sprintf("the other consumer refuses the second update %t, the session comes back from the other listener %t", refuses, returns), func(t *testing.T) {
+				t.Parallel()
+				owner, here := sessionConsumersOnStream(t)
+				there, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+				if err != nil {
+					t.Fatalf("connect the other listener: %v", err)
+				}
+				t.Cleanup(there.Close)
+				there.ackWait = here.ackWait
+				ctx, session := testwait.Context(t), fmt.Sprintf("ses_restart_over_another_%t_%t", refuses, returns)
+				filters := []string{contracts.LegacyAgentSubject(session)}
+				before, err := here.Ensure(ctx, session, filters, 0)
+				if err != nil {
+					t.Fatalf("ensure: %v", err)
+				}
+				done := publishStored(t, owner, filters[0], "done")
+				pull := pullSession(t, here, session)
+				if err := next(t, pull).Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+				pull.Stop()
+				waitForAckFloor(t, here, session, done)
+				held := holdOneUnderAWaitingPull(t, owner, here, session, filters[0])
+				from := before.StartSeq
+				if refuses {
+					from = held + 1
+				}
+				name := fixedName(t, session)
+				here.SetRequeueFault(func() bool {
+					if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+						t.Errorf("delete the session's consumer: %v", err)
+					}
+					return false
+				})
+				here.SetRequeueHold(func(ctx context.Context) error {
+					if made, err := there.Ensure(ctx, session, filters, from); err != nil || !made.Created || made.StartSeq != from {
+						t.Errorf("the plant did not take: the other listener's create = %+v, %v, want one from %d", made, err, from)
+					}
+					if returns {
+						here.SetInfoFault(func(string) error { return errors.New("the other listener's consumer was not read") })
+					}
+					return nil
+				})
+				start, err := here.RestartAtFloor(ctx, session, filters)
+				here.SetRequeueFault(nil)
+				here.SetRequeueHold(nil)
+				here.SetInfoFault(nil)
+				if !returns {
+					if err != nil {
+						start, err = here.RestartAtFloor(ctx, session, filters)
+					}
+					if err != nil {
+						t.Fatalf("the restart = %+v, %v", start, err)
+					}
+					requireNext(t, pullSession(t, here, session), held, "the message the session has not confirmed")
+					return
+				}
+				if _, err := there.Ensure(ctx, session, filters, 0); err != nil {
+					t.Fatalf("register at the other listener: %v", err)
+				}
+				last := publishStored(t, owner, filters[0], "confirmed at the other listener")
+				moved := pullSession(t, there, session)
+				for seq := uint64(0); seq != last; {
+					msg := next(t, moved)
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("ack at the other listener: %v", err)
+					}
+					seq = msg.StreamSeq
+				}
+				waitForAckFloor(t, there, session, last)
+				moved.Stop()
+				if gone, err := there.Delete(ctx, session, nil); err != nil || gone.Floor != last {
+					t.Fatalf("deregister at the other listener = %+v, %v; want floor %d", gone, err, last)
+				}
+				fresh := publishStored(t, owner, filters[0], "new")
+				if _, err := here.Ensure(ctx, session, filters, 0); err != nil {
+					t.Fatalf("register at the first listener again: %v", err)
+				}
+				requireNext(t, pullSession(t, here, session), fresh, "the first message the session has not confirmed at either listener")
+			})
+		}
+	}
+}
+
+// Another listener can act on the session's consumer up to the restart's last read of it, right before
+// the delete. Where that read finds the consumer of the first one, the new consumer starts after the
+// floor of the first read, also where the session has confirmed more since. A consumer passes over the
+// messages of a topic that it does not follow, and its floor with them, and no read shows that it lacked
+// a topic for a time. Where the session got another consumer, the restart goes by that one, and deletes
+// nothing if it could not read it. Controls: a restart that deletes a consumer it did not read first, and
+// one that deletes though its last read was refused.
+func TestARestartGoesByItsLastReadBeforeItsDelete(t *testing.T) {
+	t.Parallel()
+	const topic, other = "notifications.github.o.r.push", "notifications.github.o.r.issues"
+	refused := errors.New("the consumer was not read")
+	for i, row := range []struct {
+		name                          string
+		adds, restores, again, refuse bool
+	}{
+		{name: "the other listener confirms the held message"},
+		{name: "it confirms that and a later one, and the restart adds a topic", adds: true},
+		{name: "it takes a topic from the consumer, confirms that and a later one, and gives the topic back", restores: true},
+		{name: "it makes the consumer again and confirms more there", again: true},
+		{name: "it makes the consumer again, and the read is refused", again: true, refuse: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, here := sessionConsumersOnStream(t)
+			there, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect the other listener: %v", err)
+			}
+			t.Cleanup(there.Close)
+			here.ackWait, there.ackWait = pastTheDeadline(t), pastTheDeadline(t)
+			ctx, session := testwait.Context(t), fmt.Sprintf("ses_last_read_%d", i)
+			own := contracts.LegacyAgentSubject(session)
+			followed, asked := []string{own, topic}, []string{own}
+			switch {
+			case row.adds:
+				followed, asked = asked, followed
+			case row.restores:
+				followed, asked = []string{own, topic, other}, []string{own, topic}
+			}
+			before, err := there.Ensure(ctx, session, slices.Clone(followed), 0)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), "so that the floor is above 0")
+			confirms := func(msg SessionMessage) {
+				if err := msg.Ack(); err != nil {
+					t.Fatalf("confirm the message stored at %d: %v", msg.StreamSeq, err)
+				}
+			}
+			confirmed, held := publishStored(t, owner, own, "confirmed"), publishStored(t, owner, own, "held")
+			pull := pullSession(t, there, session)
+			confirms(requireNext(t, pull, confirmed, "the message confirmed before the restart"))
+			holds := requireNext(t, pull, held, "the message the restart finds awaiting an ack")
+			pull.Stop()
+			waitForAckFloor(t, there, session, confirmed)
+			waitForAckPending(t, there, session, 1)
+
+			follows := func(filters ...string) {
+				if _, err := there.UpdateFilter(ctx, session, filters); err != nil {
+					t.Fatalf("set the topics %v at the other listener: %v", filters, err)
+				}
+			}
+			standing, want := before.CreatedAt, confirmed+1
+			var passed uint64
+			acted := false
+			acts := func() {
+				acted = true
+				switch {
+				case row.again:
+					if _, err := there.Delete(ctx, session, nil); err != nil {
+						t.Fatalf("stop the session at the other listener: %v", err)
+					}
+					returned, err := there.Ensure(ctx, session, followed, confirmed)
+					if err != nil || !returned.Created {
+						t.Fatalf("the session's return at the other listener = %+v, %v; want a new consumer", returned, err)
+					}
+					standing, want = returned.CreatedAt, held+1
+					pull := pullSession(t, there, session)
+					confirms(requireNext(t, pull, confirmed, "the message that the session asked for again"))
+					confirms(requireNext(t, pull, held, "the message confirmed on the new consumer"))
+					waitForAckFloor(t, there, session, held)
+					requireNext(t, pull, publishStored(t, owner, own, "later"), "the message held on the new consumer")
+					pull.Stop()
+					waitForAckPending(t, there, session, 1)
+				case row.adds, row.restores:
+					if row.restores {
+						follows(own)
+					}
+					passed = publishStored(t, owner, topic, "on the topic that the consumer does not follow")
+					later := publishStored(t, owner, own, "later")
+					pull := pullSession(t, there, session)
+					confirms(requireNext(t, pull, later, "the message after the one that the consumer passes over"))
+					confirms(holds)
+					pull.Stop()
+					waitForAckFloor(t, there, session, later)
+					if row.restores {
+						follows(followed...)
+					}
+				default:
+					confirms(holds)
+					waitForAckFloor(t, there, session, held)
+				}
+			}
+			here.SetRecordFault(func(string) error {
+				here.SetRecordFault(nil)
+				here.SetInfoFault(func(string) error {
+					here.SetInfoFault(nil)
+					acts()
+					if row.refuse {
+						return refused
+					}
+					return nil
+				})
+				return nil
+			})
+			start, err := here.RestartAtFloor(ctx, session, asked)
+			if !acted {
+				t.Fatalf("the plant did not take: the restart = %+v, %v, with no read of the consumer after its resume record", start, err)
+			}
+			if row.refuse {
+				if stands := consumerInfo(t, there, session).Created; !errors.Is(err, refused) || !stands.Equal(standing) {
+					t.Errorf("the restart whose last read is refused = %+v, %v, and the consumer of %s stands; want that failure and the one of %s", start, err, stands, standing)
+				}
+				return
+			}
+			if err != nil || !start.Created || start.StartSeq != want || !start.PriorCreated.Equal(standing) {
+				t.Fatalf("the restart = %+v, %v; want a new consumer that starts at %d, after the one of %s", start, err, want, standing)
+			}
+			if row.adds || row.restores {
+				pull := pullSession(t, here, session)
+				requireNext(t, pull, held, "the first message after the first read's floor")
+				requireNext(t, pull, passed, "the message that the old consumer passed over")
+			}
 		})
 	}
 }

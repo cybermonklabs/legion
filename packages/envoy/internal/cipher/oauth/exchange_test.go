@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -259,13 +261,21 @@ func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
 
 func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
+	return f.replicaWith(t, func(*oauth.Config) {}, changes...)
+}
+
+func (f *exchangeFixture) replicaWith(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
+	t.Helper()
 	id := f.identities
 	for _, change := range changes {
 		change(&id)
 	}
 	config := f.config
 	config.Registry = id.registry(t)
-	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
+	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+		c.Exchange = config
+		adjust(c)
+	})
 	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
 	r.warmKeys(t, r.publishedKeys())
 	return r
@@ -288,7 +298,7 @@ func (f *exchangeFixture) podTokenOf(t *testing.T, of, uid string) string {
 
 func (f *exchangeFixture) registers(t *testing.T, of, uid, session string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
 		t.Fatalf("register %s's pod %s for %s: %v", of, uid, session, err)
 	}
 }
@@ -591,14 +601,59 @@ func TestAWorkflowTokenIsRefusedTheSecondTime(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
-	subject := f.workflowToken(t, "4242", nil)
+	subject := f.workflowToken(t, "4242", func(claims map[string]any) { claims["exp"] = float64(time.Now().Unix()) + 600.5 })
 	f.exchanged(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
-	status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" {
-		t.Fatalf("the second exchange of one workflow token = %d %v, want 400 invalid_request", status, body)
+	var live bool
+	if err := f.pool.QueryRow(context.Background(), `select expires_at > now() from oauth_exchange_jtis where jti = 'run-4242'`).Scan(&live); err != nil || !live {
+		t.Fatalf("the record of the token taken is live: %v, %v, want true", live, err)
 	}
+	status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "must be used only once")
 	fresh := f.workflowToken(t, "4243", nil)
 	f.exchanged(t, exchangeForm(fresh, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+}
+
+// An exp outside the range that the exchange takes is refused at each use, before the token is recorded.
+func TestAWorkflowTokenWhoseExpiryIsNoTimeIsNeverTaken(t *testing.T) {
+	t.Parallel()
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	key := newKey(t)
+	const unread, ahead = "Unable to parse the JSON web token", "too far in the future"
+	for i, tc := range []struct {
+		name string
+		exp  any
+		says string
+	}{
+		{"null", nil, unread},
+		{"zero", 0, unread},
+		{"half a second", 0.5, unread},
+		{"one that wraps round", 9223372000000000000, unread},
+		{"the least number", math.MinInt64, unread},
+		{"a second before 1970", -1, unread},
+		{"half a second before 1970", -0.5, unread},
+		{"the end of 9999", 253402300799, ahead},
+		{"the start of 10000", 253402300800, unread},
+		{"the greatest number", math.MaxInt64, unread},
+		{"past the greatest number", 1e19, unread},
+		{"text", "253402300799", unread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens, spent := f.count(t, "oauth_access_tokens"), f.count(t, "oauth_exchange_jtis")
+			subject := f.workflowToken(t, fmt.Sprintf("no-time-%d", i), func(claims map[string]any) { claims["exp"] = tc.exp })
+			for _, use := range []string{"first", "second"} {
+				status, body := f.exchange(t, exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "ci-release"), key)
+				if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(description, tc.says) {
+					t.Errorf("the %s exchange = %d %v %q, want 400 invalid_request saying %q", use, status, body["error"], description, tc.says)
+				}
+			}
+			if got := f.count(t, "oauth_access_tokens") - tokens; got != 0 {
+				t.Errorf("the two exchanges stored %d access tokens, want none", got)
+			}
+			if got := f.count(t, "oauth_exchange_jtis") - spent; got != 0 {
+				t.Errorf("the two exchanges recorded %d spent tokens, want none", got)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1643,7 +1698,7 @@ func TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASignInTradeAsksNoMemberKind(t *testing.T) {
+func TestASignInTradeThatNamesAProjectAsksNoMemberKind(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted
@@ -1653,15 +1708,13 @@ func TestASignInTradeAsksNoMemberKind(t *testing.T) {
 		form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "ada-box-1")
 		return f.exchange(t, withProjects(form, raw), key)
 	}
-	status, body := trade("")
-	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, nil)
-	status, body = trade("PRIV")
+	status, body := trade("PRIV")
 	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	status, body = trade("SECRET")
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
 	for _, question := range access.questions() {
 		if strings.HasPrefix(question, "kind ") {
-			t.Fatalf("a sign-in trade asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
+			t.Fatalf("a sign-in trade that names a project asked Dispatch %q, want no member kind asked of a person the broker verified itself", question)
 		}
 	}
 }

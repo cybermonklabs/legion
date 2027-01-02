@@ -1,12 +1,21 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactUploadResponse,
+  DisplayTree,
+  IssueReferences,
+  ReferenceLink,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
@@ -20,14 +29,10 @@ import {
   type IssueReferenceShape,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Artifact,
-  ArtifactUploadResponse,
-  DisplayTree,
-  IssueReferences,
-  ReferenceLink,
-} from "../../api/types";
+import { refreshQueries } from "../../api/query-refresh";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -72,6 +77,14 @@ const artifact = {
     },
   ],
 } satisfies Artifact;
+
+async function openReferences(name: string): Promise<HTMLElement> {
+  const fold = await screen.findByRole("button", { name });
+  expect(fold).toHaveAttribute("aria-expanded", "false");
+  await userEvent.setup().click(fold);
+  expect(fold).toHaveAttribute("aria-expanded", "true");
+  return screen.getByRole("region", { name: name.replace(/ \(\d+\)$/, "") });
+}
 
 const noReferences: IssueReferences = {
   linked_from: [],
@@ -125,7 +138,8 @@ function renderTab(
         <ArtifactsTab isClosed={isClosed} />
         <Location />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { container: document.body.appendChild(document.createElement("main")) }
   );
   return { getIssueReferences, listArtifacts, view };
 }
@@ -186,19 +200,19 @@ test("opening References reads its first page and leaves Referenced by closed", 
     expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
     await user.click(summary);
     await screen.findByText("Linked issue 0");
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 0,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 0 },
+      expect.any(AbortSignal)
+    );
     await user.click(screen.getByRole("button", { name: "Show more references" }));
     await screen.findByText("Linked issue 50");
     expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 50,
-    });
+    expect(getIssueReferences).toHaveBeenLastCalledWith(
+      "CORE-1",
+      { direction: "out", limit: 50, offset: 50 },
+      expect.any(AbortSignal)
+    );
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
   } finally {
     view.unmount();
@@ -206,6 +220,118 @@ test("opening References reads its first page and leaves Referenced by closed", 
     getIssueReferences.mockRestore();
   }
 });
+
+test("a change of the reader's access drops the references read before and their number, names the new one, and keeps the focus in the tab", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let linked = 2;
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 0, referenced_by_count: linked, truncated: false };
+      }
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({
+                id: "CORE-2",
+                issue_key: "CORE-2",
+                kind: "issue",
+                ref: "dispatch://CORE-2",
+              }),
+              name: "Linked issue",
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 50,
+        offset: 0,
+        total: linked,
+      };
+    },
+    { queryClient }
+  );
+
+  try {
+    await user.click(await screen.findByText("Referenced by (2)"));
+    const row = await screen.findByRole("link", { name: "Linked issue" });
+    act(() => row.focus());
+
+    linked = 1;
+    act(() => refreshQueries(queryClient, accessChangeReads));
+    await waitFor(() => expect(row.isConnected, "the old row stayed").toBe(false));
+    expect(screen.queryByText("Referenced by (2)"), "the old number stayed").toBeNull();
+    expect(document.activeElement, "the focus fell to the page's body").not.toBe(document.body);
+    expect(view.container.contains(document.activeElement)).toBe(true);
+    await screen.findByText("Referenced by (1)", undefined, { timeout: 5_000 });
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test.each(["with", "without"] as const)(
+  "Show more references hands the focus on once the last page is in, %s a connection",
+  async (connection) => {
+    const last = Promise.withResolvers<void>();
+    const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 2, referenced_by_count: 0, truncated: false };
+      }
+      const offset = shape.offset ?? 0;
+      if (offset > 0) await last.promise;
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: `link-${offset}`, kind: "issue" }),
+              name: `Linked issue ${offset}`,
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 1,
+        offset,
+        total: 2,
+      };
+    });
+    const online = onlineManager.isOnline();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByText("References (2)"));
+      const more = await screen.findByRole("button", { name: "Show more references" });
+      act(() => {
+        more.focus();
+        onlineManager.setOnline(connection === "with");
+      });
+      await user.keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(more);
+      await act(async () => onlineManager.setOnline(true));
+      await act(async () => last.resolve());
+      await screen.findByText("Linked issue 1");
+      expect(more).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(view.container).toContainElement(document.activeElement as HTMLElement);
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      view.unmount();
+      stopFocusFixup();
+      listArtifacts.mockRestore();
+      getIssueReferences.mockRestore();
+    }
+  }
+);
 
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
@@ -458,6 +584,46 @@ test("a staged file's Upload that lands past the write deadline hands the focus 
   }
 });
 
+test("a staged file's Upload pressed while the document it would replace is still read hands the focus to the bar's Upload as the line goes", async () => {
+  const { getIssueReferences, listArtifacts, view } = renderTab([]);
+  const base = Promise.withResolvers<never>();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  try {
+    await screen.findByText("No artifacts yet.");
+    await userEvent
+      .setup()
+      .upload(
+        screen.getByLabelText("Upload artifact"),
+        new File(["notes"], "notes.md", { type: "text/markdown" })
+      );
+    const summary = await screen.findByRole("textbox", { name: "Summary (optional)" });
+    await waitFor(() => expect(ownerArtifactText).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    act(() => pressed.focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000, 100);
+    expect(uploadArtifact).not.toHaveBeenCalled();
+    expect(pressed).toHaveFocus();
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await tick(100);
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+    expect(summary).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(within(bar()).queryByRole("button", { name: "Upload" }));
+  } finally {
+    base.reject(new Error("the row is over"));
+    realClock();
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    ownerArtifactText.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
@@ -698,12 +864,9 @@ test("From an answer without links, References lists closure members with chip, 
   });
 
   try {
-    const summary = await screen.findByText("References (1)");
-    const details = summary.closest("details");
-    expect(details).toBeInstanceOf(HTMLDetailsElement);
-    expect((details as HTMLDetailsElement).open).toBe(false);
-
-    const references = within(view.container).getByRole("region", { name: "References" });
+    await screen.findByText("References (1)");
+    expect(screen.queryByRole("link", { name: "Design notes" })).not.toBeInTheDocument();
+    const references = await openReferences("References (1)");
     expect(within(references).getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
@@ -830,22 +993,12 @@ test("References lists the issue's links and Referenced by the nodes that link t
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    await screen.findByText("References (4)");
-    expect(screen.getByText("Referenced by (2)")).toBeInTheDocument();
-    const references = within(view.container).getByRole("region", {
-      hidden: true,
-      name: "References",
-    });
-    const referencedBy = within(view.container).getByRole("region", {
-      hidden: true,
-      name: "Referenced by",
-    });
-    const referencedByRows = within(referencedBy).getAllByRole("listitem", { hidden: true });
-    const referenceRows = within(references)
-      .getAllByRole("listitem", { hidden: true })
-      .filter((row) => !referencedBy.contains(row));
+    const references = await openReferences("References (4)");
+    const referencedBy = await openReferences("Referenced by (2)");
+    const referencedByRows = within(referencedBy).getAllByRole("listitem");
+    const referenceRows = within(references).getAllByRole("listitem");
     const linkOf = (row: HTMLElement) => {
-      const link = within(row).getAllByRole("link", { hidden: true })[0];
+      const link = within(row).getAllByRole("link")[0];
       return [link?.textContent, link?.getAttribute("href")];
     };
 
@@ -875,7 +1028,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(documentRow).toHaveTextContent("OPS");
     expect(documentRow).toHaveTextContent("artifact · to artifact");
     expect(messageRow).toHaveTextContent("message · to issue");
-    expect(screen.getAllByRole("link", { hidden: true, name: "c.md" })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "c.md" })).toHaveLength(1);
 
     expect(references).not.toHaveTextContent("depth");
     expect(referencedBy).not.toHaveTextContent("depth");
@@ -925,12 +1078,8 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    const shown = (await screen.findAllByText(/Referenced by \(1\)/)).filter((element) => {
-      const closed = element.closest("details:not([open])");
-      return closed === null || (closed.querySelector("summary")?.contains(element) ?? false);
-    });
-    expect(shown).not.toHaveLength(0);
-    await screen.findByRole("link", { hidden: true, name: "This links to CORE-1." });
+    await openReferences("Referenced by (1)");
+    await screen.findByRole("link", { name: "This links to CORE-1." });
     await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
   } finally {
     view.unmount();
@@ -985,12 +1134,8 @@ async function withAddressedRow(
   });
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
   try {
-    check(
-      await screen.findByRole("link", {
-        hidden: true,
-        name: "Decided in CORE-2 on Friday.",
-      })
-    );
+    await openReferences("References (1)");
+    check(await screen.findByRole("link", { name: "Decided in CORE-2 on Friday." }));
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-2");
   } finally {
     view.unmount();
@@ -1056,7 +1201,8 @@ test("a references row named by a document's name draws it as the characters it 
     truncated: false,
   });
   try {
-    expect(await screen.findByRole("link", { hidden: true, name: documentName })).toBeDefined();
+    const references = await openReferences("References (1)");
+    expect(within(references).getByRole("link", { name: documentName })).toBeDefined();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1071,14 +1217,7 @@ function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
     links: list === "links" ? [row] : [],
   });
   const label = list === "links" ? "References" : "Referenced by";
-  const drawnRow = async () => {
-    await screen.findByText(`${label} (1)`);
-    const section = within(rendered.view.container).getByRole("region", {
-      hidden: true,
-      name: label,
-    });
-    return within(section).getByRole("listitem", { hidden: true });
-  };
+  const drawnRow = async () => within(await openReferences(`${label} (1)`)).getByRole("listitem");
   return { ...rendered, drawnRow };
 }
 
@@ -1103,7 +1242,7 @@ test("a References row for a comment its author deleted draws the deleted line a
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link).toHaveAttribute("href", `/issues/CORE-9/comments/${comment}`);
     const line = link.querySelector("[data-post-deleted]");
     expect(line?.textContent).toMatch(/^Deleted by alice · /);
@@ -1136,7 +1275,7 @@ test("a Referenced by row for a message its author edited names it, then says ·
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link.textContent).toBe("See the diagram · edited");
     expect(link).toHaveAttribute("href", `/issues/CORE-7/messages/${message}`);
     expect(row.querySelector("[data-post-deleted]")).toBeNull();
@@ -1170,7 +1309,7 @@ test("a References row for a block of a deleted comment draws the deleted line a
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link).toHaveAttribute("href", `/issues/CORE-9/comments/${comment}#b-b1`);
     const line = link.querySelector("[data-post-deleted]");
     expect(line?.textContent).toMatch(/^Deleted by alice · /);
@@ -1241,8 +1380,8 @@ test("From an answer without links, References names the agent that owns a conve
   });
 
   try {
-    const references = await screen.findByRole("region", { name: "References", hidden: true });
-    const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
+    const references = await openReferences("References (1)");
+    const owner = await within(references).findByRole("link", { name: "Planner" });
     expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
     expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
   } finally {

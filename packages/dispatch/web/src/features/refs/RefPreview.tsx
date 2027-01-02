@@ -1,4 +1,5 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
+import { Count } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -11,14 +12,15 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
+import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
+import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { statusText } from "../../lib/issue-status";
+import { valueStore } from "../../lib/value-store";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
@@ -27,8 +29,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { statusText } from "../project/board-model";
-import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";
@@ -43,14 +43,16 @@ import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-pre
 import { ReferenceHostIs } from "./reference-host";
 import {
   artifactTextQuery,
+  REFERENCE_READ,
+  useBlockDocument,
+  useReferenceQuery,
+} from "./reference-queries";
+import {
   blockText,
   blockTextTree,
   prefetchReference,
-  REFERENCE_READ,
-  useBlockDocument,
   useReferenceData,
   useReferenceHref,
-  useReferenceQuery,
 } from "./reference-target";
 import {
   type DispatchReferenceRoute,
@@ -77,22 +79,18 @@ interface PreviewState {
   readonly target: PreviewTarget;
 }
 
-let state: PreviewState | undefined;
+const preview = valueStore<PreviewState | undefined>(undefined);
 const dismissed = new WeakSet<Element>();
 let openTimer = 0;
 let closeTimer = 0;
-const subscribers = new Set<() => void>();
 
 function setState(next: PreviewState | undefined): void {
-  if (next?.target !== state?.target) {
+  if (next?.target !== preview.get()?.target) {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
   if (next?.phase === "open") dismissed.delete(next.target.anchor);
-  state = next;
-  for (const notify of subscribers) {
-    notify();
-  }
+  preview.set(next);
 }
 
 const refPreview = {
@@ -105,6 +103,7 @@ const refPreview = {
     );
   },
   leave(): void {
+    const state = preview.get();
     if (state === undefined) {
       return;
     }
@@ -122,11 +121,12 @@ const refPreview = {
     setState({ phase: "open", target: { anchor, route } });
   },
   blur(anchor: HTMLElement): void {
-    if (state?.target.anchor === anchor) {
+    if (preview.get()?.target.anchor === anchor) {
       setState(undefined);
     }
   },
   reposition(): void {
+    const state = preview.get();
     if (state !== undefined) {
       setState({ ...state });
     }
@@ -137,18 +137,16 @@ export function closeRefPreview(): void {
   setState(undefined);
 }
 
-function subscribe(notify: () => void): () => void {
-  subscribers.add(notify);
-  return () => {
-    subscribers.delete(notify);
-  };
-}
-
 function triggerOf(node: EventTarget | null): HTMLElement | null {
   return node instanceof Element ? node.closest<HTMLElement>(TRIGGER_SELECTOR) : null;
 }
 
+function anchorWhileOpen(state: PreviewState | undefined): HTMLElement | undefined {
+  return state?.phase === "open" ? state.target.anchor : undefined;
+}
+
 function inHoverZone(node: EventTarget | null): boolean {
+  const state = preview.get();
   return (
     state !== undefined && (triggerOf(node) === state.target.anchor || refPreviewCardContains(node))
   );
@@ -244,7 +242,7 @@ function attachTriggers(): () => void {
     if (!inHoverZone(event.target) || inHoverZone(event.relatedTarget)) {
       return;
     }
-    const anchor = state?.phase === "open" ? state.target.anchor : undefined;
+    const anchor = anchorWhileOpen(preview.get());
     if (
       anchor !== undefined &&
       anchorWas?.anchor === anchor &&
@@ -371,11 +369,18 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
+  const queryClient = useQueryClient();
+  const read = useMemo(() => issueQueryToFetch(queryClient, key), [queryClient, key]);
+  const { data: received } = useQuery({
+    ...read,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const { data: held } = useQuery({
+    ...heldIssueQuery(queryClient, key),
+    enabled: false,
+  });
+  const issue = held ?? received;
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -433,7 +438,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
-            <AttentionBadge count={(issue.open_asks ?? []).length} />
+            <Count attention value={(issue.open_asks ?? []).length} />
             open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
           </span>
         )}
@@ -505,7 +510,8 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
   const issue = "key" in route ? route.key : undefined;
-  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
+  const post =
+    item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -537,7 +543,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const source =
     item === undefined
       ? documentSourceOf(artifact?.id, issue)
-      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
+      : textSourceOf(
+          item.kind,
+          item.id,
+          issue,
+          node.parent?.question_document,
+          node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+        );
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -561,13 +573,15 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           <span className="block">
             {item === undefined ? "Version" : "Revision"} {pin.version}
           </span>
-          <span className="block">
-            {pin.state === "changed"
-              ? `Changed in ${unit} ${node.changed_version}`
-              : pin.state === "removed"
-                ? `Removed in ${unit} ${pin.removed_version}`
-                : `Unchanged since ${unit} ${pin.version}`}
-          </span>
+          {pin.state === "saved" ? null : (
+            <span className="block">
+              {pin.state === "changed"
+                ? `Changed in ${unit} ${node.changed_version}`
+                : pin.state === "removed"
+                  ? `Removed in ${unit} ${pin.removed_version}`
+                  : `Unchanged since ${unit} ${pin.version}`}
+            </span>
+          )}
         </span>
       )}
       {blockDeletion !== null ? (
@@ -665,7 +679,8 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
           "message",
           message.message.id,
           message.message.issue_key,
-          message.message.question_document
+          message.message.question_document,
+          message.message.author.kind
         )}
         tree={message.message.body_tree}
         wholeText
@@ -720,8 +735,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   });
   return (
     <div
-      // biome-ignore lint/plugin: the preview keeps its 12 px corner; the scale has no such step
-      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"
@@ -741,29 +755,30 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
 }
 
 export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): ReactNode {
-  const current = useSyncExternalStore(subscribe, () => state);
+  const current = useSyncExternalStore(preview.subscribe, preview.get);
   const queryClient = useQueryClient();
 
   useEffect(() => {
     const detachTriggers = attachTriggers();
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
-      if (event.key === "Escape" && state?.phase === "open") {
+      const anchor = anchorWhileOpen(preview.get());
+      if (event.key === "Escape" && anchor !== undefined) {
         const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
-        if (part !== null && !part.contains(state.target.anchor)) return;
+        if (part !== null && !part.contains(anchor)) return;
         event.preventDefault();
         event.stopPropagation();
-        const anchor = state.target.anchor;
         closeRefPreview();
         dismissed.add(anchor);
       }
     };
     const onScroll = (event: Event) => {
-      if (state?.phase !== "open") {
+      const anchor = anchorWhileOpen(preview.get());
+      if (anchor === undefined) {
         return;
       }
       if (
-        document.activeElement === state.target.anchor ||
+        document.activeElement === anchor ||
         event.timeStamp - lastInputAt > READER_INPUT_GRACE_MS
       ) {
         refPreview.reposition();
@@ -798,7 +813,7 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     return () => observer.disconnect();
   }, [queryClient, target]);
 
-  const openAnchor = current?.phase === "open" ? current.target.anchor : undefined;
+  const openAnchor = anchorWhileOpen(current);
   useEffect(() => {
     if (openAnchor === undefined) {
       return;

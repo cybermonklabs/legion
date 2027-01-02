@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package legion
 
 import (
@@ -11,8 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the line as cmd/dispatch's own handler writes it.
@@ -160,7 +164,7 @@ func TestATakeOverReadsAProjectWhoseOwedReadNoMessageHolds(t *testing.T) {
 				rig.clock.jumps(ReadRetryAfter - holdAtLeast)
 				rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 				holder := rig.lastStreamSeq()
-				if !rig.runUntil(rig.finishedThrough(holder), time.Minute, time.Minute) {
+				if !rig.runUntil(rig.finishedThrough(holder), time.Minute) {
 					t.Fatalf("the message that holds INFRA's read is not acknowledged after %d hand-backs", len(rig.logRecords(heldLine)))
 				}
 				rig.clock.jumps(0)
@@ -251,7 +255,7 @@ func requireBReadAMinuteAfterA(t *testing.T, rig *intakeRig, a, b *fakeDaemon, f
 	t.Helper()
 	wholeReads := aServed + 1
 	rig.clock.advance(advance)
-	rig.waitFor(10*time.Second, func() bool { return b.served() >= 1 && len(wholeReadsOf(t, rig.database, "INFRA")) >= wholeReads }, func() string {
+	rig.waitFor(func() bool { return b.served() >= 1 && len(wholeReadsOf(t, rig.database, "INFRA")) >= wholeReads }, func() string {
 		return fmt.Sprintf("B was not read once a minute had passed since the read of A began: it served %d reads, and INFRA's whole reads are %v",
 			b.served(), wholeReadsOf(t, rig.database, "INFRA"))
 	})
@@ -399,7 +403,7 @@ func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing
 	ahead.Store(int64(due.Add(time.Second).Sub(rig.clock.peek())))
 	write()
 	rig.wakeUp()
-	rig.waitFor(10*time.Second, func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, func() string {
+	rig.waitFor(func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, func() string {
 		return fmt.Sprintf("the second write's wake did not read B once the minute had ended: B served %d reads, and INFRA's cursor is %s",
 			b.served(), cursorOf(t, rig.database, "INFRA"))
 	})
@@ -413,7 +417,7 @@ func TestADeferredCallThatFindsTheStartingReadNotDueDefersNoOtherCall(t *testing
 	}
 
 	rig.clock.advance(time.Duration(ahead.Swap(0)))
-	rig.waitFor(5*time.Second, func() bool { _, made := rig.clock.deferrals(); return made >= 1 }, func() string {
+	rig.waitFor(func() bool { _, made := rig.clock.deferrals(); return made >= 1 }, func() string {
 		return "the first write's deferred call was not made once the minute had ended on the rig's clock"
 	})
 	rig.drained("INFRA")
@@ -456,7 +460,7 @@ func TestAGapFoundRightAfterAGoodStartingReadIsReadWhenItsMinuteEnds(t *testing.
 	if served := daemon.served(); served != 1 {
 		t.Fatalf("INFRA's daemon served %d reads within the starting read's minute, want the starting read alone", served)
 	}
-	if !rig.runUntil(func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, 50*time.Second, 70*time.Second) {
+	if !rig.runUntil(func() bool { return len(wholeReadsOf(t, rig.database, "INFRA")) >= 2 }, 50*time.Second) {
 		t.Fatalf("the gap read was not made once the starting read's minute ended: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	}
 	reads := wholeReadsOf(t, rig.database, "INFRA")
@@ -464,7 +468,22 @@ func TestAGapFoundRightAfterAGoodStartingReadIsReadWhenItsMinuteEnds(t *testing.
 	if apart := lastReadStartedAt(t, rig, "INFRA").Sub(started); apart < ReadRetryAfter || apart > ReadRetryAfter+10*time.Second {
 		t.Errorf("the gap read started %s after the starting read on the intake's clock, want a minute, within 10 s", apart)
 	}
-	rig.waitFor(5*time.Second, func() bool { return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"testing"` }, func() string {
+	rig.waitFor(func() bool { return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"testing"` }, func() string {
 		return fmt.Sprintf("INFRA-1's phase is %s after the gap read, want 12's testing", currentValues(t, rig.database, "INFRA")["INFRA-1/phase"])
 	})
+}
+
+func TestAWrittenSettingReachesTheIntakeOnItsNotification(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedProject(t, rig.database, "INFRA")
+	wake := hubtest.Wakes(t, rig.database, SettingsChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	rig.startWith(func(in *Intake) { in.settingsWake = wake })
+
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		t.Fatalf("write INFRA's setting: %v", err)
+	}
+	daemon.awaitServed(t, "the intake to read the daemon that the setting names", 1)
 }

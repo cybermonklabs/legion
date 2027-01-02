@@ -24,32 +24,107 @@ import (
 
 func TestNativeProductionLaunchLeavesReviewerWorkspaceUnread(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "", false)
+	testNativeProductionLaunch(t, "", false, false)
+}
+
+func TestATaskStartThatWaitsForReportsIsTriedAgainWhileItsPodLives(t *testing.T) {
+	t.Parallel()
+	testNativeProductionLaunch(t, "", false, true)
 }
 
 func TestNativeProductionLaunchUsesTheConfirmedProtectedJoin(t *testing.T) {
 	t.Parallel()
-	testNativeProductionLaunch(t, "", true)
+	testNativeProductionLaunch(t, "", true, false)
 }
 
 func TestNativeProductionLaunchRecoversAcrossItsClaimWrite(t *testing.T) {
 	t.Parallel()
 	for _, cut := range []string{"before_write", "after_write", "after_binding", "unmarked", "successor_bound_during_lookup"} {
-		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut, false) })
+		t.Run(cut, func(t *testing.T) { testNativeProductionLaunch(t, cut, false, false) })
 	}
 }
 
-func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
+func TestNativeSandboxTaskKeepsItsPendingLaunchAcrossRestart(t *testing.T) {
+	t.Parallel()
+	t.Run("room", func(t *testing.T) { testNativeProductionLaunch(t, "native_room", false, false) })
+	t.Run("no_room", func(t *testing.T) { testNativeProductionLaunch(t, "native_no_room", false, false) })
+}
+
+func TestThePodFailureStopEndsAPreparedNativeTaskStart(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.w.limits.LaunchFailures = 3
+	p.sup.deps.CheckProcessStart = p.w.checkProcessStart
+	p.sup.deps.Specs = pacedPodSpecs{}
+	pods := &productionPodRuntime{Runtime: p.rt, startPod: newProductionPod}
+	p.sup.deps.Runtime = pods
+	counter := failedPodRig{t: t, w: p.w, pool: p.st.Pool()}
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	at := time.Now().UTC()
+	fail := func(uid string) {
+		at = at.Add(time.Second)
+		counter.record(runtime.PodFailure{Issue: p.issue, Claim: worker, PodUID: uid, WaitedIn: uid, At: at, Cause: "pod failed"})
+	}
+	fail("first-pod")
+	fail("second-pod")
+	var preparedBinding string
+	pods.afterPrepare = func() {
+		prepared := p.launch()
+		if prepared.PreparedPod == nil || prepared.ProcessLocator != nil || prepared.ProcessGeneration == 0 {
+			t.Fatalf("the launch was not prepared when the third pod failure arrived: %+v", prepared)
+		}
+		preparedBinding = prepared.BindingID
+		fail("third-pod")
+	}
+	snapshot, err := p.dispatch.WorkflowSnapshot(p.ctx, p.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if err := p.w.launchSelectedTask(p.ctx, snapshot, snapshot.Tasks[0]); err != nil && !errors.Is(err, errPodTriesStopped) {
+			t.Fatal(err)
+		}
+	}
+	reconcile()
+	if preparedBinding == "" {
+		t.Fatal("the first two failures kept the start from reaching preparation")
+	}
+	if starts := len(p.rt.CallsOf("Spawn")); starts != 0 {
+		t.Fatalf("the third failure let the prepared task start %d times", starts)
+	}
+	reconcile()
+	launch := p.launch()
+	c, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+	if err != nil || !found || c.State != supervise.StateQueued || c.Locator != nil || c.Budgets.LaunchFailures != 0 ||
+		launch.BindingID != preparedBinding || launch.ProcessGeneration != 0 || launch.PreparedPod != nil ||
+		launch.ProcessLocator != nil || len(p.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("after recovering the stopped start: state %s, claim process %v, found %t, launch %+v, starts %d, error %v",
+			c.State, c.Locator, found, launch, len(p.rt.CallsOf("Spawn")), err)
+	}
+}
+
+func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports bool) {
 	t.Helper()
 	ctx := t.Context()
+	nativeSlot := cut == "native_room" || cut == "native_no_room"
+	availablePod := newProductionPod
+	if cut == "native_room" {
+		availablePod = oldProductionPod
+	}
 	const repo, reviewerAgent, model = "acme/widgets", "review-worker", "first/first-model"
 	const task = "generated/production/1/default/second"
 	const pull = 42
 	head, merge := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
+	var waitClock *heldClock
+	if cut == "native_no_room" {
+		waitClock = &heldClock{}
+		r.sup.deps.Clock = waitClock
+	}
 	r.sup.store, r.sup.deps.Store = st, st
-	pods := &productionPodRuntime{Runtime: r.rt}
+	pods := &productionPodRuntime{Runtime: r.rt, nativeSlot: nativeSlot, startPod: availablePod, forReports: forReports}
 	r.sup.deps.Runtime = pods
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 	stateDir := t.TempDir()
@@ -58,7 +133,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		t.Fatal(err)
 	}
 	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, prompts: composer, models: []string{model}}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +142,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		t.Fatal(err)
 	}
 	prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: reviewer, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleReviewer,
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleReviewer,
 		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +181,9 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		t.Fatal(err)
 	}
 	definition := dispatch.WorkflowTask{ID: task, Role: "tester", Type: "production", Repository: repo, PullRequest: pull, Model: model}
+	if nativeSlot {
+		definition.Type = ""
+	}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true,
 		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: pull,
@@ -125,44 +203,53 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
 	offered := make(chan error, 1)
-	w.taskIssues, err = newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
-		err := w.launchSelectedTask(ctx, read, read.Tasks[0])
-		offered <- err
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
+	newQueue := func() *taskIssueQueue {
+		t.Helper()
+		queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
+			err := w.launchSelectedTask(ctx, read, read.Tasks[0])
+			offered <- err
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queue
 	}
+	w.taskIssues = newQueue()
 	pods.held = true
 	launching := ctx
 	var fault *productionClaimWriteFault
-	if cut != "" {
+	if cut != "" && cut != "native_no_room" {
 		var interrupt context.CancelFunc
 		launching, interrupt = context.WithCancel(ctx)
 		defer interrupt()
 		fault = &productionClaimWriteFault{Store: st, before: cut == "before_write", interrupt: interrupt}
 		r.sup.deps.Store = fault
 	}
-	if err := w.launchSelectedTask(launching, snapshot, slot); err != nil && (fault == nil || !errors.Is(launching.Err(), context.Canceled)) {
-		t.Fatal(err)
-	}
+	startErr := w.launchSelectedTask(launching, snapshot, slot)
 	held, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 	if err != nil || !found || held.ProcessGeneration != 0 || held.ProcessLocator != nil {
 		t.Fatalf("the held launch bound a process: %+v found=%t err=%v", held, found, err)
 	}
-	if fault != nil {
-		if !fault.reached || len(r.rt.CallsOf("Spawn")) != 1 {
-			t.Fatalf("the interruption must hit the production claim write before any production process, hit=%t", fault.reached)
+	if startErr != nil && (fault == nil || !errors.Is(launching.Err(), context.Canceled)) {
+		t.Fatal(startErr)
+	}
+	if fault != nil || nativeSlot {
+		if fault != nil && !fault.reached || len(r.rt.CallsOf("Spawn")) != 1 {
+			t.Fatalf("the restart must come before any process for the selected task, spawns=%v", r.rt.CallsOf("Spawn"))
 		}
 		saved, ok, err := st.ClaimOfProject(ctx, r.project, held.Claim)
 		if err != nil || !ok || saved.Locator != nil {
 			t.Fatalf("read the exact persisted production claim: %+v found=%t err=%v", saved, ok, err)
 		}
 		wantState, wantBinding := supervise.StateLaunching, held.BindingID
-		if fault.before {
+		if cut == "native_no_room" {
+			wantState = supervise.StateQueued
+		}
+		if fault != nil && fault.before {
 			wantState, wantBinding = supervise.StateQueued, ""
 		}
-		if saved.State != wantState || (saved.Generation == 0) != fault.before || saved.NativeTaskStartBinding != wantBinding {
+		if saved.State != wantState || (saved.Generation == 0) != (fault != nil && fault.before) || saved.NativeTaskStartBinding != wantBinding {
 			t.Fatalf("saved production state=%s generation=%d binding=%q, want %s with binding %q on this side of the write",
 				saved.State, saved.Generation, saved.NativeTaskStartBinding, wantState, wantBinding)
 		}
@@ -187,6 +274,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 			t.Fatal(err)
 		}
 		w.outbox.supervisor = restarted
+		w.taskIssues = newQueue()
 		pods.findErr = errors.New("the production launcher has not reported in the held reviewer Pod")
 		recovered, ok := restarted.Machine(held.Claim)
 		if !ok {
@@ -209,7 +297,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 				}
 			}
 		}
-		exact, err := boot.recoverUnfinishedTaskProcess(ctx, recovered)
+		exact, err := boot.recoverUnfinishedTaskProcess(ctx, recovered, true)
 		if cut == "successor_bound_during_lookup" {
 			latest, ok, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 			current := recovered.View().Claim
@@ -233,7 +321,19 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 			t.Fatalf("unbound production must recover its own reservation: exact=%t state=%s err=%v lookups=%v",
 				exact, recovered.View().Claim.State, err, pods.finds)
 		}
-		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		if cut == "native_no_room" {
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatalf("reconcile the saved launch while its role slot is still absent: %v", err)
+			}
+			waiting, err := st.ReadTaskLaunch(ctx, held.TaskLaunch, held.TeamRun)
+			if err != nil || waiting.TaskLaunchProof != held.TaskLaunchProof || waiting.Claim != held.Claim ||
+				waiting.ProcessGeneration != 0 || waiting.ProcessLocator != nil || waiting.Session != "" ||
+				len(r.rt.CallsOf("Spawn")) != 1 {
+				t.Fatalf("the same reservation must still wait without a process: before %+v, after %+v, err=%v", held, waiting, err)
+			}
+		} else {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 	}
 	m, unpin, found, err := w.outbox.supervisor.MachineOf(ctx, held.Claim)
 	if err != nil || !found {
@@ -243,7 +343,37 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	first := m.View().Claim
 	if first.State != supervise.StateQueued || first.Locator != nil || first.Budgets.LaunchFailures != 0 ||
 		(fault == nil && (first.AwaitsPod == nil || first.AwaitsPod.Sandbox == nil || first.AwaitsPod.Sandbox.PodUID != oldProductionPod)) {
-		t.Fatalf("the held production claim did not wait for its exact Pod without charging a start: %+v", first)
+		t.Fatalf("the held task did not wait for its exact Pod without charging a start: %+v", first)
+	}
+	if waitClock != nil {
+		waitClock.advance(time.Second)
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("retry the same native task while its Pod still lacks the slot: %v", err)
+		}
+		again := m.View().Claim
+		if first.AwaitsPodSince.IsZero() || !again.AwaitsPodSince.Equal(first.AwaitsPodSince) ||
+			again.AwaitsPod == nil || again.AwaitsPod.Sandbox == nil || again.AwaitsPod.Sandbox.PodUID != oldProductionPod ||
+			len(r.rt.CallsOf("Spawn")) != 1 {
+			t.Fatalf("retry changed the wait for the same Pod: initial %+v, retried %+v", first, again)
+		}
+	}
+	if fault == nil {
+		// The pod that refused the start is still the issue's pod, so the reoffered read of the task starts
+		// nothing and keeps its reoffer, for a pod that goes without a round; once the pod is replaced, the next
+		// read starts the tester there. A pod that only keeps reports has no round to wait for, so each read
+		// tries the start.
+		tried := 1
+		if forReports || cut == "native_no_room" {
+			tried = 2
+		}
+		w.taskIssues.retry(ctx)
+		if err := testwait.Receive(t, "the native retry queue to reoffer the held production attempt", offered); err != nil {
+			t.Fatal(err)
+		}
+		if pods.podStarts != tried || m.View().Claim.State != supervise.StateQueued {
+			t.Fatalf("a read while the refusing pod lives tried %d production starts in all, want %d; claim %+v",
+				pods.podStarts, tried, m.View().Claim)
+		}
 	}
 
 	if !w.taskIssues.owesRetry() {
@@ -259,15 +389,18 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || launch.ProcessLocator.Claim != launch.Claim {
 		t.Fatalf("production verification did not start a distinct, bound worker: %+v found=%t err=%v", launch, found, err)
 	}
-	if launch.TaskLaunch != held.TaskLaunch || launch.BindingID != held.BindingID ||
-		launch.ProcessGeneration <= first.Generation || launch.ProcessLocator.Sandbox == nil ||
-		launch.ProcessLocator.Sandbox.PodUID != newProductionPod || m.View().Claim.AwaitsPod != nil {
+	current := m.View().Claim
+	if launch.TaskLaunch != held.TaskLaunch || launch.TaskLaunchProof != held.TaskLaunchProof || launch.Claim != held.Claim ||
+		!nativeSlot && launch.ProcessGeneration <= first.Generation ||
+		launch.ProcessGeneration != current.Generation || current.AwaitsPod != nil ||
+		pods.prepared == nil || !reflect.DeepEqual(launch.ProcessLocator, pods.prepared) ||
+		!reflect.DeepEqual(current.Locator, pods.prepared) {
 		t.Fatalf("retry changed the selected launch or left its Pod wait standing: held %+v, next %+v", held, launch)
 	}
 	spawns := r.rt.CallsOf("Spawn")
 	if len(spawns) != 2 || spawns[1].Spec.Claim != launch.Claim || spawns[1].Spec.Role != claim.RoleTester ||
 		spawns[1].Spec.Generation != launch.ProcessGeneration || spawns[1].Spec.Model != model ||
-		spawns[1].Spec.ReviewHead != merge || spawns[1].Spec.Repository.String() != repo || !spawns[1].Spec.WaitForPodRound {
+		spawns[1].Spec.ReviewHead != merge || spawns[1].Spec.Repository.String() != repo || spawns[1].Spec.WaitForPodRound == nativeSlot {
 		t.Fatalf("expected the reviewer and one production tester at %s with model %s, got %+v", merge, model, spawns)
 	}
 	after := prior.Claim()
@@ -307,10 +440,23 @@ const newProductionPod = "updated-pod"
 type productionPodRuntime struct {
 	*fake.Runtime
 	held         bool
+	nativeSlot   bool
+	startPod     string
+	prepared     *runtime.Locator
+	forReports   bool
+	replaced     bool
+	podStarts    int
 	findErr      error
 	finds        []uint64
 	duringFind   func()
 	afterPrepare func()
+}
+
+func (r *productionPodRuntime) IssuePod(string) (string, bool) {
+	if r.held || r.forReports && !r.replaced {
+		return oldProductionPod, true
+	}
+	return r.startPod, true
 }
 
 func (*productionPodRuntime) TaskPodPlacement(context.Context, string, claim.Agent, claim.Role) (string, runtime.PodLack, error) {
@@ -330,19 +476,25 @@ func (r *productionPodRuntime) FindTaskProcess(ctx context.Context, worker claim
 }
 
 func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if spec.WaitForPodRound {
+	if spec.WaitForPodRound || r.nativeSlot && spec.Role == claim.RoleTester {
+		r.podStarts++
 		pod := runtime.Locator{
 			Claim: spec.Claim, Runtime: runtime.RuntimeSandbox,
-			Incarnation: runtime.SandboxIncarnation(newProductionPod, spec.Generation),
+			Incarnation: runtime.SandboxIncarnation(r.startPod, spec.Generation),
 			Sandbox: &runtime.SandboxLocator{
 				Namespace: "test", Name: "issue-sandbox", Container: runtime.IssuePodContainer,
-				PodUID: newProductionPod, Generation: spec.Generation,
+				PodUID: r.startPod, Generation: spec.Generation,
 			},
 		}
 		if r.held {
 			pod.Sandbox.PodUID = oldProductionPod
 			pod.Incarnation = runtime.SandboxIncarnation(oldProductionPod, spec.Generation)
-			return runtime.Locator{}, errors.Join(runtime.ErrTaskPodHeld, &runtime.AwaitingPodRound{Pod: pod, Reason: "superseded disk shape"})
+			wait := &runtime.AwaitingPodRound{Pod: pod, Reason: "superseded disk shape", ForReports: r.forReports}
+			if r.nativeSlot {
+				wait.Reason = "the pod has no launcher for the selected role"
+				return runtime.Locator{}, wait
+			}
+			return runtime.Locator{}, errors.Join(runtime.ErrTaskPodHeld, wait)
 		}
 		if spec.PrepareTaskPodStart == nil {
 			return runtime.Locator{}, errors.New("the production launch has no preparation at the selected Pod")
@@ -350,10 +502,19 @@ func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 		if err := spec.PrepareTaskPodStart(ctx, pod); err != nil {
 			return runtime.Locator{}, errors.Join(runtime.ErrTaskPreparation, err)
 		}
+		r.prepared = &pod
 		if r.afterPrepare != nil {
 			r.afterPrepare()
-			return runtime.Locator{}, ctx.Err()
+			if err := ctx.Err(); err != nil {
+				return runtime.Locator{}, err
+			}
 		}
+		if spec.CheckProcessStart != nil {
+			if err := spec.CheckProcessStart(ctx); err != nil {
+				return runtime.Locator{}, runtime.NoProcessStarted(err)
+			}
+		}
+		r.replaced = true
 		r.Runtime.ScriptSpawn(fake.SpawnResult{Locator: pod})
 	}
 	return r.Runtime.Spawn(ctx, spec)

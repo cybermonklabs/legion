@@ -21,13 +21,13 @@ type archivedBaseFile struct {
 
 type baseFailureReader func(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error)
 
-func (c *apiClient) readRecordedBase(ctx context.Context, repo, sha string, refs []mergebot.BaseRun, read baseFailureReader) ([]archivedBaseFile, error) {
+func (c *apiClient) readRecordedBase(ctx context.Context, repo, sha, workflow string, refs []mergebot.BaseRun, read baseFailureReader) ([]archivedBaseFile, error) {
 	var archives []archivedBaseFile
 	for _, ref := range refs {
 		if ref.Run <= 0 || ref.Attempt <= 0 || sha == "" {
 			return nil, unavailableBase(ref)
 		}
-		run, err := c.pinnedWorkflowAttempt(ctx, repo, ref.Run, ref.Attempt)
+		run, err := c.pinnedWorkflowAttempt(ctx, repo, workflow, ref.Run, ref.Attempt)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", unavailableBase(ref), err)
 		}
@@ -118,16 +118,17 @@ type goalBaseLeg struct {
 	mismatch map[string]bool
 }
 
-func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archivedBaseFile) (map[int64]goalBaseLeg, error) {
+func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archivedBaseFile, actions stagingConfig) (map[int64]goalBaseLeg, error) {
 	base, err := filesForRecordedBase(refs, archives)
 	if err != nil {
 		return nil, err
 	}
 	legs := make(map[int64]goalBaseLeg)
 	var compared []mergebot.BaseRun
+	_, single := runVerdictJob(e.Jobs, actions)
 	for _, job := range e.Jobs {
 		file := e.FailedTargets[strconv.FormatInt(job.ID, 10)]
-		if job.Name == mergebot.CIOKCheck || !cievidence.Conclusion(job.Conclusion).IsExactFailure() || file == nil {
+		if (!single && actions.VerdictJob != "" && job.Name == actions.VerdictJob) || !cievidence.Conclusion(job.Conclusion).IsExactFailure() || file == nil {
 			continue
 		}
 		cause := mergebot.FindStagingCause([]mergebot.FailedJob{{Name: job.Name, Evidence: mergebot.FailedTargetEvidence{File: file}}}, nil, base)

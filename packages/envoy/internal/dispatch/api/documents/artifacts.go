@@ -2,32 +2,29 @@ package documents
 
 import (
 	"context"
-
-	"errors"
-
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	includeDeleted, ok := core.IncludeDeletedQuery(w, r)
+	includeDeleted, ok := IncludeDeletedQuery(w, r)
 	if !ok {
 		return
 	}
-	latest, err := core.SingleReadForm(r.URL.Query()["versions"], "versions", "latest")
+	latest, err := issuekit.SingleReadForm(r.URL.Query()["versions"], "versions", "latest")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -48,15 +45,15 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	reads := core.ArtifactReads(r.Context(), artifacts, reader)
+	reads := ArtifactReads(r.Context(), artifacts, reader)
 	reader.Resolve()
-	core.ApprovalsAtTheCut(r.Context(), artifacts)
-	core.WriteJSON(w, http.StatusOK, reads)
+	ApprovalsAtTheCut(r.Context(), artifacts)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 func (s *Server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request, includeDeleted bool) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	statement := core.IssueArtifactsStatement
+	statement := documentkit.IssueArtifactsStatement
 	if includeDeleted {
 		statement = issueArtifactsWithDeletedStatement
 	}
@@ -65,14 +62,14 @@ func (s *Server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	artifacts, err := core.CollectArtifacts(rows)
+	artifacts, err := documentkit.CollectArtifacts(rows)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	counts := make(map[string]int, len(artifacts))
 	batch := &pgx.Batch{}
-	apply := core.QueueLatestArtifactDetails(ctx, batch, core.ArtifactPointers(artifacts), counts)
+	apply := documentkit.QueueLatestArtifactDetails(ctx, batch, documentkit.ArtifactPointers(artifacts), counts)
 	if batch.Len() > 0 {
 		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -80,59 +77,18 @@ func (s *Server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 		}
 	}
 	apply()
-	core.ApprovalsAtTheCut(ctx, artifacts)
+	ApprovalsAtTheCut(ctx, artifacts)
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	reads := core.ArtifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
+	reads := documentkit.ArtifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
-func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
-	issueKey := r.PathValue("key")
-	s.UploadArtifactFor(w, r, core.ArtifactTarget{IssueKey: &issueKey})
-}
+//carry:part artifact_uploads.go
 
-func (s *Server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
-	s.WriteArtifactText(w, r, textNotFound)
-}
+//carry:part artifact_text.go
 
-func textNotFound(err error) error {
-	if !core.IsArtifactNotFound(err) && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	return core.Errorf(apicode.ArtifactTextNotFound, "%s", textNotFoundMessage)
-}
-
-const textNotFoundMessage = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
-
-func (s *Server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, r.PathValue("block_id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, path)
-}
-
-func (s *Server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {
-	var holds bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select content is not null or sha256 is not null from artifact_versions
-		where artifact_id = $1::uuid and number = $2
-	`, artifactID, number).Scan(&holds); err != nil {
-		return false, err
-	}
-	return holds, nil
-}
+//carry:part artifact_versions.go
 
 const issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
@@ -140,11 +96,11 @@ const issueArtifactsWithDeletedStatement = `
 	`
 
 func (s *Server) loadArtifacts(ctx context.Context, q core.Queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
-	statement := core.IssueArtifactsStatement
+	statement := documentkit.IssueArtifactsStatement
 	if includeDeleted {
 		statement = issueArtifactsWithDeletedStatement
 	}
-	return core.ListedArtifacts(ctx, q, statement, issueKey)
+	return ListedArtifacts(ctx, q, statement, issueKey)
 }
 
 func resolveDocumentReference[T any](
@@ -156,7 +112,7 @@ func resolveDocumentReference[T any](
 	bySlug func(slug string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
-	return core.ResolveDocumentReferenceMatch(ctx, s, q, target, reference, bySlug, func(matched model.Artifact) (T, error) {
+	return documentkit.ResolveDocumentReferenceMatch(ctx, s, q, target, reference, bySlug, func(matched model.Artifact) (T, error) {
 		return byID(matched.ID)
 	})
 }
@@ -173,36 +129,35 @@ func (s *Server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 		s.WriteHandlerError(w, r, err)
 		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
-	refused := func(err error) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, bool) {
-		_ = tx.Rollback(ctx)
-		s.WriteHandlerError(w, r, err)
-		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
-	}
 	var target core.ArtifactTarget
-	open := true
 	switch {
 	case artifact.IssueKey != nil:
-		target = core.ArtifactTarget{IssueKey: artifact.IssueKey}
-		if open, err = IssueArtifactWriteOpen(ctx, *artifact.IssueKey, core.LockedOwnerRead(tx), markWrite); err != nil {
-			return refused(err)
-		}
+		target.IssueKey = artifact.IssueKey
 	case artifact.Project != "":
-		target = core.ArtifactTarget{Project: artifact.Project}
-		if err := docs.LockProjectArtifacts(ctx, tx, artifact.Project); err != nil {
-			return refused(err)
-		}
-		if err := store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID)); err != nil {
-			return refused(err)
-		}
+		target.Project = artifact.Project
 	}
-	locked, err := ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
+	var locked model.Artifact
+	open := true
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		switch {
+		case target.IssueKey != nil:
+			open, err = IssueArtifactWriteOpen(ctx, *target.IssueKey, core.LockedOwnerRead(tx), markWrite)
+		case target.Project != "":
+			if err = docs.LockProjectArtifacts(ctx, tx, target.Project); err == nil {
+				err = store.LockOwner(ctx, tx, store.ArtifactOwner(artifact.ID))
+			}
+		}
+		if err == nil {
+			locked, err = ArtifactWriteRow(ctx, tx, artifact.ID, markWrite)
+		}
+		if err == nil && markWrite {
+			err = core.ClaimDocument(tx, artifact)
+		}
+		return err
+	})
 	if err != nil {
-		return refused(err)
+		s.WriteHandlerError(w, r, err)
+		return nil, model.Artifact{}, core.ArtifactTarget{}, false, false
 	}
 	return tx, locked, target, open, true
 }
@@ -221,4 +176,99 @@ func ArtifactWriteRow(ctx context.Context, q core.Queryer, id string, markWrite 
 		return locked, err
 	}
 	return locked, core.ArtifactDeletedError(locked)
+}
+
+func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
+	includeDeleted, present, valid := apiform.QueryBool(r.URL.Query(), "include_deleted", false, false)
+	if present && !valid {
+		core.WriteError(w, r, apicode.InvalidQuery, "include_deleted must be true or false")
+		return false, false
+	}
+	return includeDeleted, true
+}
+
+//carry:part artifact_uploads.go
+
+func (s *Server) GetArtifact(w http.ResponseWriter, r *http.Request) {
+	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	read := documentkit.ArtifactRead{Artifact: core.VisibleArtifactAttribution(r.Context(), artifact)}
+	read.Shape(reader)
+	reader.Resolve()
+	documentkit.ApprovalAtTheCut(r.Context(), artifact.Approval, "")
+	if artifact.Retired {
+		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+	}
+	routing.WriteJSON(w, http.StatusOK, read)
+}
+
+//carry:part artifact_text.go
+
+//carry:part artifact_versions.go
+
+//carry:part artifact_edits.go
+
+func ListedArtifacts(ctx context.Context, q core.Queryer, query string, args ...any) ([]model.Artifact, error) {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := documentkit.CollectArtifacts(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.LoadArtifactDetails(ctx, q, documentkit.ArtifactPointers(artifacts)); err != nil {
+		return nil, err
+	}
+	return artifacts, nil
+}
+
+func (s *Server) WriteArtifactList(w http.ResponseWriter, r *http.Request, query string, args ...any) {
+	artifacts, err := ListedArtifacts(r.Context(), s.Deps.Store.Pool, query, args...)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reads := ArtifactReads(r.Context(), artifacts, reader)
+	reader.Resolve()
+	ApprovalsAtTheCut(r.Context(), artifacts)
+	routing.WriteJSON(w, http.StatusOK, reads)
+}
+
+func LoadArtifactHeads(ctx context.Context, q core.Queryer, artifacts []*model.Artifact) (map[string]documentkit.ArtifactHead, error) {
+	heads := make(map[string]documentkit.ArtifactHead, len(artifacts))
+	batch := &pgx.Batch{}
+	apply := documentkit.QueueArtifactHeads(ctx, batch, artifacts, heads)
+	if batch.Len() == 0 {
+		return heads, nil
+	}
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	apply()
+	return heads, nil
+}
+
+func validateArtifactRequestRef(r *http.Request) error {
+	if r.PathValue("key") != "" {
+		return nil
+	}
+	_, err := core.ParseArtifactID(r.PathValue("id"))
+	return err
+}
+
+//carry:part artifact_versions.go
+
+//carry:part artifact_uploads.go
+
+//carry:part artifact_edits.go
+
+func RefuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	_, err := core.LiveArtifact(core.LoadArtifactRowByID(ctx, tx, artifactID))
+	return err
 }

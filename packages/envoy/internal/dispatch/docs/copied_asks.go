@@ -3,6 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -243,15 +244,29 @@ type copiedSource struct {
 	document string
 }
 
-const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
+var errCopyLockBusy = errors.New("the project's copied asks are locked by another transaction")
 
-const copiedAsksLockNamespace int32 = 0x434F5059
+type roomHeldKey struct{}
+
+func withRoomHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomHeldKey{}, true)
+}
 
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if err := store.ExecLockWait(ctx, tx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if held, _ := ctx.Value(roomHeldKey{}).(bool); held {
+		granted, err := advisorystore.TryProjectCopies(owner.Project).Try(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("try the project's copied asks lock: %w", err)
+		}
+		if !granted {
+			return errCopyLockBusy
+		}
+		return nil
+	}
+	if _, err := advisorystore.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
@@ -268,12 +283,18 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	documents, ownerKey := ownerDocuments(owner)
 	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
 	_, atCut := asof.CutFrom(ctx)
-	ofItsOwner := ""
+	source := `artifacts d
+		join ` + asks + ` a on a.block_artifact_id = d.id
+			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
+			and a.block_id = any($1)`
+	other := documents + ` and d.id <> $2`
 	switch {
-	case atCut && owner.IssueKey != nil:
-		ofItsOwner = ` and a.issue_key = $3`
+	case owner.IssueKey != nil:
+		source = asks + ` a
+		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
+		other = `a.issue_key = $3 and a.block_id = any($1) and ` + other
 	case atCut:
-		ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+		source += ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
 	}
 	place := `d`
 	joinPlace := ""
@@ -290,11 +311,8 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	return `
 		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
 		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
-		from artifacts d
-		join ` + asks + ` a on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)` + ofItsOwner + joinPlace + `
-		where ` + documents + ` and d.id <> $2
+		from ` + source + joinPlace + `
+		where ` + other + `
 		order by a.created_at, a.id
 	`, ownerKey
 }
@@ -327,6 +345,10 @@ type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
 	asks       []asks.Ask
+}
+
+func (document documentAsks) locksProjectCopies() bool {
+	return document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask asks.Ask) bool { return ask.BlockID != nil })
 }
 
 func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
@@ -365,7 +387,7 @@ func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) (
 func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
-		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
+		if document.locksProjectCopies() {
 			projects = append(projects, document.owner.Project)
 		}
 	}
@@ -406,11 +428,18 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 }
 
 func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
+	var blockIDs []string
+	for _, ask := range document.asks {
+		if ask.BlockID != nil {
+			blockIDs = append(blockIDs, *ask.BlockID)
+		}
+	}
+	if len(blockIDs) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, query, args...)
+	ids, patterns := copyOpenerArgs(blockIDs...)
+	query, ownerKey := owedCopiesQuery(document.owner)
+	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
@@ -419,21 +448,6 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
-}
-
-func copiesStatement(document documentAsks) (string, []any, bool) {
-	var blockIDs []string
-	for _, ask := range document.asks {
-		if ask.BlockID != nil {
-			blockIDs = append(blockIDs, *ask.BlockID)
-		}
-	}
-	if len(blockIDs) == 0 {
-		return "", nil, false
-	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
-	query, ownerKey := owedCopiesQuery(document.owner)
-	return query, []any{ids, document.artifactID, ownerKey, patterns}, true
 }
 
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {

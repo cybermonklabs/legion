@@ -1,6 +1,5 @@
+import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "@legion/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,
   rowAnsweredWithError,
@@ -28,6 +27,7 @@ type SwitchPhase = "posting" | "waiting" | "unanswered" | "ended";
 export interface SwitchStatus {
   readonly words: string;
   readonly reply?: {
+    readonly author: Message["author"];
     readonly body: string;
     readonly id: string;
     readonly questionDocument: string | null | undefined;
@@ -79,6 +79,7 @@ function storedAnswer(
       phase: "ended",
       status: {
         reply: {
+          author: reply.author,
           body: reply.body,
           id: reply.id,
           questionDocument: reply.question_document,

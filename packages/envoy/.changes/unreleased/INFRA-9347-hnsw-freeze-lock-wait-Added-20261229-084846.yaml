@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets how long a test process's HNSW freeze VACUUM waits behind another session's lock on a heap before it logs `lock_not_taken`.
+  It takes a positive Go duration in whole milliseconds, at most `30s`, and only in `dispatchd-test`, the build with `-tags testhooks`, whose production counterpart refuses it by name; it can only shorten the wait. A process that leaves it unset, which is every deployment, keeps the 30 seconds `hnswfreeze.LockTimeout` holds; `hnswfreeze.TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt` checks that unset default against a server.
+time: 2026-12-29T08:48:46Z
+custom:
+  Issue: INFRA-9347

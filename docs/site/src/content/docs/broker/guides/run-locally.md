@@ -54,7 +54,7 @@ To enable that service with `BROKER_NATS_URLS`, also provide nonempty
 and configured listeners.
 Project keys are separated by spaces or commas.
 Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
-Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
+Every listener, webhook-listener, dispatch, dispatch-listener and edge-listener entry of `BROKER_NATS_SERVICES`
 must have its machine id in the second list, and every proof-frontier entry's project in the first.
 
 ## Start the stack
@@ -532,7 +532,8 @@ naming up to 50,000 tokens, each answered at its position as the scalar route an
 illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
 a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
 the token's `exp` or the person's `not_held_until` comes sooner.
-`authority` states what the token may do; `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md` describes it:
+`authority` states what the token may do; `packages/envoy/internal/cipher/oauthwire/authority.go` describes it.
+Its last member is `"member":"full"` or `"member":"limited"` where the token request carried `envoy_member=true`; this one did not:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"

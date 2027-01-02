@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -525,7 +526,7 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
 	}
 	store.GrantReaders(t)
@@ -609,7 +610,7 @@ func privateChecksResultReachesNoIssueInterval(t *testing.T, store *telemetrytes
 	const noStage = "1\twait\tno stage"
 	for _, read := range []struct {
 		view  string
-		login telemetry.Login
+		login eventstoreaccess.Login
 	}{
 		{"issue_intervals", telemetrytest.DispatchReader}, {"issue_intervals_public", telemetrytest.Reader}, {"issue_timeline_public", telemetrytest.Reader},
 	} {
@@ -809,7 +810,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 	}
 	defer exec("DROP DATABASE IF EXISTS control")
 	store.CreateControlDatabase(t)
-	readControl := func(view, name, from, to string, login telemetry.Login) string {
+	readControl := func(view, name, from, to string, login eventstoreaccess.Login) string {
 		t.Helper()
 		const header = "\nDEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"
 		original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")

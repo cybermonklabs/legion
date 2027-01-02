@@ -1,0 +1,10 @@
+# nats-mailrules-changed-names-renewal: changed returns a renewal's writing instead of the list's first writing.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAWholeListNamesTheFirstWritingAcrossRenewalAndRewrite
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -137,3 +137,3 @@
+ 		answer.Name = listName(*entry)
+-		answer.WriteID = listWriteName(*entry)
++		answer.WriteID = current.WriteID
+ 		return ListDecision{Status: "changed", List: &answer, ContextID: answer.ContextID, Lacks: Lacks(f.Rights, current, r.Base, f.FirstAfterMove), BaseLost: f.BaseLost, Gap: ListAnswerGap("changed", f.BaseLost, false, f.Gap)}

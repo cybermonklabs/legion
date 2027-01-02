@@ -5,6 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type keepDecisionInput struct {
@@ -26,7 +31,16 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.keepDecisionFrom(w, r, actor, input)
+	}) {
+		return
+	}
+	s.keepDecisionFrom(w, r, actor, input)
+}
+
+func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
+	document, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -35,7 +49,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 		core.SuccessorValue(r, "key", *document.IssueKey)
 	}
 	blockID := r.PathValue("block_id")
-	decision, onNode, err := s.KeptDecision(r.Context(), actor, document, blockID)
+	decision, err := issuekit.Of(s.Server).KeptDecision(r.Context(), s.Deps.Store.Pool, actor, document, blockID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -45,10 +59,10 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }

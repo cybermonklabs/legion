@@ -57,21 +57,23 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	apitest.ReplyToAskAs(t, rig.handler, issueKey, askID, "s2", apitest.UnshownText("I **checked** it too."))
 
 	const timeoutBookkeepingStatements = 3
+	const registryClockStatements = 1
 	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
+	const recordedRecipientsStatement = 1
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         36 + 3*timeoutBookkeepingStatements,
-		"cookie-post-comment":        36 + 3*timeoutBookkeepingStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		"cookie-post-comment":        35 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
 		expertPressSendName:          24 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       48 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement,
-		expertPressBlockAnswerChange: 54 + 5*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements,
-		expertPressAskReply:          38 + 3*timeoutBookkeepingStatements,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		expertPressBlockAnswer:       48 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + registryClockStatements + recordedRecipientsStatement,
+		expertPressBlockAnswerChange: 54 + 6*timeoutBookkeepingStatements + closedAnchorRefreshStatement + coldLoadStatements + registryClockStatements + recordedRecipientsStatement,
+		expertPressAskReply:          37 + 3*timeoutBookkeepingStatements + recordedRecipientsStatement,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -83,11 +85,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         14,
 		"cookie-post-comment":        13,
 		expertPressSendName:          11,
-		expertPressBlockAnswer:       20,
-		expertPressBlockAnswerChange: 24 + coldLoadStatements,
+		expertPressBlockAnswer:       19,
+		expertPressBlockAnswerChange: 23 + coldLoadStatements,
 		expertPressAskReply:          14,
-		meInboxCookieList:            10,
-		meInboxCookieListNoTrees:     10,
+		meInboxCookieList:            9,
+		meInboxCookieListNoTrees:     9,
 		meInboxCookieCounts:          4,
 		meInboxCookieCountsNoTrees:   4,
 	}
@@ -200,7 +202,7 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
 	testserver.AwaitQuietDatabase(t, database, false)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}

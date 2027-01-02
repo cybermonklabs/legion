@@ -6,10 +6,8 @@ body: |-
   `GET /api/v2/search-results` and the settings `credential-broker`, `new-issue` and `text-model`
   now answer each refusal the API writes as an RFC 9457 problem under `application/problem+json`:
   `type`, `title`, `status` and `detail` (equal to `error`), then `code`, `error` and every member
-  the refusal carried before, in the same order. The router's own refusals at these paths, the
-  cookie-origin 403, the invalid `X-Forwarded-For` 400 and the dev-host 421, stay `{code, error}`
-  under `application/json`. `GET` and `PUT /api/v2/settings/delivery` and every `/api/v1` route keep
-  `{code, error}` under `application/json`.
+  the refusal carried before, in the same order.
+  Every `/api/v1` route keeps `{code, error}` under `application/json`.
 
   On both versions, `ENVOY_UNAVAILABLE` no longer carries an upstream's words: it says
   `the Envoy listener did not answer`. The listener's failures are logged as structured error

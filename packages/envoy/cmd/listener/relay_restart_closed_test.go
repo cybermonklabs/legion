@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -16,6 +18,9 @@ func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *t
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	relays.eventsMu.Lock()
+	relays.term = endlessTerm()
+	relays.eventsMu.Unlock()
 	const sessionID = "ses_closed_restart"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, ok := bus.SessionConsumerName(sessionID)

@@ -7,12 +7,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-var (
-	AgeFillBatch     = ageFillBatch
-	ReconcilePending = reconcilePending
-)
+var AgeFillBatch = ageFillBatch
 
 type TestWorker struct{ runner }
 
@@ -33,11 +32,19 @@ func (w *TestWorker) Activate(ctx context.Context) error      { return w.activat
 func (w *TestWorker) GateOff(ctx context.Context) error       { return w.gateOff(ctx) }
 func (w *TestWorker) FillCounts(ctx context.Context) error    { return w.fillCounts(ctx) }
 
-func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
+func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, wake <-chan struct{}) error {
+	w.Wake = wake
+	return w.underHold(ctx, hold, nil)
+}
 
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
 
 func (w *TestWorker) ReadActivityFrom(relation string) { w.activity = relation }
+
+func (w *TestWorker) ReadIssueText(ctx context.Context, tx pgx.Tx, key string) (*IssueTextState, error) {
+	states, err := w.readIssueTexts(ctx, tx, []string{key})
+	return states[key], err
+}
 
 func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) error {
 	_, err := w.applyIssues(ctx, tx, []string{key})

@@ -1,15 +1,18 @@
 import {
+  type Actor,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
-import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -24,7 +27,6 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -338,12 +340,12 @@ function post<P extends PathsOf<"post">>(
   return send(pattern, "POST", args, options);
 }
 
-function postAnswering<T, P extends PathsOf<"post">>(
+function putAnswering<T, P extends PathsOf<"put">>(
   pattern: P,
-  args: CallArgs<P, "post">,
+  args: CallArgs<P, "put">,
   options: ApiOptions
 ): Promise<T> {
-  return send(pattern, "POST", args, options);
+  return send(pattern, "PUT", args, options);
 }
 
 function put<P extends PathsOf<"put">>(
@@ -395,7 +397,7 @@ function postHook<P extends HookPathsOf<"post">>(
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v1/dashboard/builds", {}, options);
+  return get("/api/v2/dashboard-builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -436,7 +438,7 @@ export function putProjectAccessPerson(project: string, email: string, options: 
 }
 
 export async function mintAgentToken(name: string, login: string): Promise<string> {
-  const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
+  const minted = await post("/api/v2/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
 }
 
@@ -452,8 +454,14 @@ export function getIssueDecisions(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/decisions", { params: { key } }, options);
 }
 
-export function getIssueLegion(key: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
+export async function getIssueLegion(key: string, options: ApiOptions = {}) {
+  const { legion } = await get(
+    "/api/v2/issues/{key}",
+    { params: { key }, query: { exclude: ["artifacts"], include: ["legion"] } },
+    options
+  );
+  if (legion === undefined) throw new Error(`${key}'s read carries no Legion state`);
+  return legion;
 }
 
 export function getIssueEvents(
@@ -494,8 +502,8 @@ export function recordCheckResult(
   return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(
@@ -522,41 +530,41 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
 }
 
 export async function listIssues(project: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues", { query: { project } }, options);
+  const answered = await get("/api/v1/issues", { query: { project: [project] } }, options);
   if (!Array.isArray(answered)) {
     throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
   }
   return answered;
 }
 
-export function listPriorities(
-  query: Query<"/api/v1/priorities", "get"> = {},
-  options: ApiOptions = {}
-) {
-  return get("/api/v1/priorities", { query }, options);
+const EVERY_ROW = { limit: 200 } as const;
+
+export async function listPriorities(options: ApiOptions = {}) {
+  return (await get("/api/v2/priorities", { query: EVERY_ROW }, options)).items ?? [];
 }
 
 export function createPriority(
-  input: Body<"/api/v1/priorities", "post">,
+  input: Body<"/api/v2/priorities", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/priorities", { body: input }, options);
+  return post("/api/v2/priorities", { body: input }, options);
 }
 
 export function patchPriority(
   id: string,
-  input: Body<"/api/v1/priorities/{id}", "patch">,
+  input: Body<"/api/v2/priorities/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/priorities/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/priorities/{id}", { body: input, params: { id } }, options);
 }
 
 export function endPriority(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/priorities/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/priorities/{id}", { body: {}, params: { id } }, options);
 }
 
-export function getPriorityHistory(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/priorities/{id}/history", { params: { id } }, options);
+export async function listPriorityActs(id: string, options: ApiOptions = {}) {
+  const route = "/api/v2/priorities/{id}/acts";
+  return (await get(route, { params: { id }, query: EVERY_ROW }, options)).items ?? [];
 }
 
 export function getInbox(options: ApiOptions = {}) {
@@ -564,7 +572,7 @@ export function getInbox(options: ApiOptions = {}) {
 }
 
 export function search(query: string, options: ApiOptions = {}) {
-  return get("/api/v1/search", { query: { q: query } }, options);
+  return get("/api/v2/search-results", { query: { q: query } }, options);
 }
 
 export function listMyAnswers(
@@ -598,16 +606,12 @@ export function dismissInbox(
   return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
-export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/asks/{id}/snooze",
-    { body: { snoozed_until: snoozedUntil }, params: { id } },
+export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
+  return patch(
+    "/api/v2/me/marks/{kind}/{id}",
+    { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
     options
   );
-}
-
-export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 export function listAgents(options: ApiOptions = {}) {
@@ -639,6 +643,14 @@ export async function createIssue(input: Body<"/api/v1/issues", "post">, options
   const answer = await post("/api/v1/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
+}
+
+export function queueIssue(key: string) {
+  return patchIssue(key, { labels: ["legion"], status: "todo" });
+}
+
+export async function seedQueued(project: string, title: string) {
+  return queueIssue((await createIssue({ project, title })).key);
 }
 
 export function createAsk(
@@ -799,8 +811,8 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/rewrites">(
-    "/api/v1/asks/{id}/rewrites",
+  return putAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrite">(
+    "/api/v2/asks/{id}/rewrite",
     { params: { id } },
     options
   );
@@ -811,8 +823,8 @@ export function rewriteAskWithInstructions(
   instructions: string,
   options: ApiOptions = {}
 ) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/instructed-rewrites">(
-    "/api/v1/asks/{id}/instructed-rewrites",
+  return putAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrite">(
+    "/api/v2/asks/{id}/rewrite",
     { params: { id }, body: { instructions } },
     options
   );
@@ -828,9 +840,7 @@ export function getDefinition(id: string, options: ApiOptions = {}) {
 
 export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
   const pattern: PathsOf<"get"> =
-    subject === "definition"
-      ? "/api/v2/definitions/{id}/stream"
-      : "/api/v1/asks/{id}/rewrites/stream";
+    subject === "definition" ? "/api/v2/definitions/{id}" : "/api/v2/asks/{id}/rewrite";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
     expectedStatus: 200,
@@ -948,18 +958,18 @@ export function getAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listMyDefinitions(
-  query: Query<"/api/v2/me/definitions", "get"> = {},
+  query: Query<"/api/v2/definitions", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v2/me/definitions", { query }, options);
+  return get("/api/v2/definitions", { query }, options);
 }
 
 export function getReaderWords(
   login: string,
-  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
 export function getEventLog(
@@ -1154,18 +1164,18 @@ export function createAgentMessage(
 }
 
 export function createBroadcast(
-  input: Body<"/api/v1/broadcasts", "post">,
+  input: Body<"/api/v2/broadcasts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/broadcasts", { body: input }, options);
+  return post("/api/v2/broadcasts", { body: input }, options);
 }
 
-export function listBroadcasts(options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts", {}, options);
+export async function listBroadcasts(options: ApiOptions = {}) {
+  return (await get("/api/v2/broadcasts", {}, options)).items ?? [];
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts/{id}", { params: { id } }, options);
+  return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
@@ -1233,6 +1243,15 @@ export function replyToMessageDelivery(
   );
 }
 
+export function reportHeldMessages(actor: Actor, count: number, reason?: string) {
+  return request(
+    `/api/v2/agents/${encodeURIComponent(actor.id)}`,
+    "PATCH",
+    { held_messages: { count, ...(reason === undefined ? {} : { reason }) } },
+    { actor, as: "agent", idempotencyKey: crypto.randomUUID() }
+  );
+}
+
 export function acceptAgentDelivery(messageID: string, attempt: number, actor: Actor) {
   return post(
     "/api/v1/messages/{id}/deliveries/{attempt}/accept",
@@ -1287,10 +1306,10 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
   return put(
-    "/api/v1/issues/{key}/role-holders",
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );
@@ -1338,6 +1357,21 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function holdRoomLimit(full: boolean, options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/room-limit" satisfies HookPathsOf<"put">;
+  const body: HookBody<typeof pattern, "put"> = { full };
+  return send<Answer<HookOp<typeof pattern, "put">>>(pattern, "PUT", { body }, options);
+}
+
+export function listOpenRooms(options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/rooms" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
+}
+
+export function forgetDatabase(options: ApiOptions = {}) {
+  return postHook("/api/v1/database/_test/forget", {}, { as: "agent", ...options });
 }
 
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
@@ -1393,12 +1427,11 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
+  const rows = await everyRow(
+    (page) =>
+      get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options),
+    (row) => row.key,
+    "This list kept changing while it was read. Try again."
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }
@@ -1419,7 +1452,7 @@ export async function syncArchitectureSource(
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
-  return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+  return get("/api/v2/projects/{key}/architecture", { params: { key: project } }, options);
 }
 
 export function retryCommentDelivery(

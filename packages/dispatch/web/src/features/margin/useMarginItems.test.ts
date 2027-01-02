@@ -1,5 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AcceptSuggestionResponse } from "@legion/contracts";
+import type {
+  AcceptSuggestionResponse,
+  Artifact,
+  AskWithTrees,
+  Comment,
+  CommentWithTrees,
+  DecisionEntry,
+  DecisionLink,
+  DispatchEvent,
+  IssueAskRow,
+  IssueDecisions,
+} from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,20 +24,9 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type {
-  Artifact,
-  AskWithTrees,
-  Comment,
-  CommentWithTrees,
-  DecisionEntry,
-  DecisionLink,
-  DispatchEvent,
-  IssueAskRow,
-  IssueDecisions,
-} from "../../api/types";
 import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   anchoredThreadComments,
   fetchPinnedEvents,
@@ -256,6 +256,19 @@ test("pinned lookup chunks 51 ids and combines results by sequence", async () =>
 
   expect(requests).toEqual([ids.slice(0, 50), ids.slice(50)]);
   expect(events.map(({ seq }) => seq)).toEqual(ids.map(Number));
+});
+
+test("the pinned events' read keeps the marker of an event its reader may no longer see", async () => {
+  const events = await fetchPinnedEvents(
+    async () =>
+      [event("1"), { ...event("2"), payload: {}, type: "event.withheld" }] as DispatchEvent[],
+    "CORE-1",
+    ["1", "2"]
+  );
+  expect(events.map(({ seq, type }) => [seq, type as string])).toEqual([
+    [1, event("1").type],
+    [2, "event.withheld"],
+  ]);
 });
 
 test("unanchored comments and their replies leave the margin; replies to anchored roots stay", () => {
@@ -975,6 +988,17 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
       }),
       want: {
         message: "document too large to store: shorten the change, or split the document",
+        retryable: false,
+      },
+    },
+    {
+      error: leftOpenBy(
+        new ApiError(400, { code: "INVALID_OP", error: "invalid document operation" }),
+        "elsewhere"
+      ),
+      want: {
+        message:
+          'Dispatch has not confirmed this action: it may have been saved. Dispatch\'s last answer: "invalid document operation".',
         retryable: false,
       },
     },

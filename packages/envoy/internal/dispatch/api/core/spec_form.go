@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -170,7 +171,7 @@ func (r specFormResult) unread() []specFormUnread {
 	return unread
 }
 
-func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
+func (r specFormResult) Refusal(act specform.Act) *specFormRefusal {
 	findings := r.refusing()
 	if len(findings) == 0 {
 		return nil
@@ -268,7 +269,7 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string
 
 const askReaders = "some readers of this request"
 
-func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
+func (r *specFormRefusal) HeldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
 	facts, err := asks.FactsUnchecked(ctx, q, askID)
 	if err != nil {
 		return nil, fmt.Errorf("read the project of ask %s: %w", askID, err)
@@ -335,9 +336,6 @@ type TermsHold struct {
 // HoldTerms holds the terms until tx ends.
 func HoldTerms(tx pgx.Tx) TermsHold { return TermsHold{held: true, tx: tx} }
 
-// TermsUnheld reads the terms with no lock, so another approval can change them at once.
-func TermsUnheld() TermsHold { return TermsHold{} }
-
 func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.Roots) == 0 && act != ActRead {
@@ -389,7 +387,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, terms TermsHold
 	if err != nil {
 		return specFormResult{}, err
 	}
-	if refusal := result.refusal(act); refusal != nil {
+	if refusal := result.Refusal(act); refusal != nil {
 		held, err := refusal.heldTo(ctx, q)
 		if err != nil {
 			return specFormResult{}, err
@@ -554,7 +552,7 @@ func (j *specFormJudge) baseContext(ctx context.Context, project string) (specfo
 		projects := viewer.Sees
 		if !restricted {
 			var err error
-			projects, err = SpecFormStrings(ctx, j.q, `select key from projects`)
+			projects, err = access.ProjectKeys(ctx, j.q)
 			if err != nil {
 				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 			}
@@ -601,7 +599,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 		return "", 0, Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.ID, err)
 	}
 	return stored.Text, stored.SchemaVersion, nil
 }

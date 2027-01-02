@@ -15,6 +15,8 @@ import {
   armHeldControl,
   holdHandOff,
   pressIsArmedOwn,
+  pressOfWrite,
+  pressWriteOut,
   type WritePress,
 } from "./focus-place";
 
@@ -23,6 +25,12 @@ function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => voi
   const focused = document.activeElement;
   if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
   arm(currentTarget);
+}
+
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
 }
 
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {
@@ -43,19 +51,25 @@ export function heldPress(
   };
 }
 
-export function heldOrDisabled(
-  held: boolean,
-  idle: boolean
-): {
-  "aria-disabled": true | undefined;
-  disabled: boolean;
-  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
-} {
-  return {
-    "aria-disabled": held || undefined,
-    disabled: !held && idle,
-    onClickCapture: held || idle ? undefined : armHeldClick,
-  };
+export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
+  const press = useRef<WritePress>(null);
+  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
+  useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
+  useEffect(
+    () => () => {
+      left.current?.resolve();
+      left.current = undefined;
+    },
+    []
+  );
+  return heldPress(reading, () => {
+    press.current = pressOfWrite();
+    const own = read();
+    if (!(own instanceof Promise)) return;
+    left.current ??= Promise.withResolvers<void>();
+    const readOut = pressWriteOut(press.current);
+    void Promise.race([own, left.current.promise]).then(readOut, readOut);
+  });
 }
 
 export function refusedFor<Reason>(reason: Reason | undefined): {

@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
+import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Result } from "../../web/src/api/paths";
-import type { Actor } from "../../web/src/api/types";
 
 type Scope = { public_projects: string[]; issues: string[] };
 type Writer = { login: string } | { as: "agent"; actor: Actor };
@@ -569,7 +569,6 @@ async function copyIssue(key: string): Promise<void> {
           failed: result.failed || undefined,
           negative_control: result.negative_control || undefined,
           observed: result.observed || undefined,
-          role: result.role,
           run: result.run || undefined,
           skipped: result.skipped || undefined,
           surface: result.surface || undefined,

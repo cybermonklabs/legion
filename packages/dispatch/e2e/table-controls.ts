@@ -1,5 +1,5 @@
+import type { SearchResultKind } from "@legion/contracts";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-
 import { CONTROL, type ControlName, NARROW_BELOW } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import {
@@ -16,14 +16,16 @@ import {
   openDisplayMenu,
   openFilterPanel,
   rowControls,
+  sheetGroup,
   shutDisplayMenu,
 } from "./filters";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
+import { headMenu, inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { clickExpandedControl, setExpanded, settledState } from "./settled";
 import { assertPageFits } from "./unclipped";
@@ -81,7 +83,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.columnsMenu,
     CONTROL.columnFilter,
@@ -89,8 +90,8 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.selectionBar,
     CONTROL.dataTable,
   ],
-  "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
+  "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger],
+  "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.displayMenu],
   "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [
@@ -109,7 +110,6 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
-    CONTROL.chip,
     CONTROL.displayMenu,
     CONTROL.columnsMenu,
     CONTROL.columnFilter,
@@ -153,6 +153,7 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
     "Lease handover",
   ];
   const keys: string[] = [];
+  const searched: [SearchResultKind, string][] = [];
   for (const [index, title] of titles.entries()) {
     const issue = await createIssue({ project: "CORE", title });
     await patchIssue(issue.key, {
@@ -166,15 +167,23 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
         "It moved to the weekend."
       );
     }
-    await createAsk(issue.key, { question: `${title}: what is the rule?` }, SURFACE_SESSION);
+    const ask = await createAsk(
+      issue.key,
+      { question: `${title}: what is the rule?` },
+      SURFACE_SESSION
+    );
+    if (title.toLowerCase().includes(SURFACE_SEARCH_TERM)) {
+      searched.push(["issue", issue.key], ["ask", ask.id]);
+    }
     keys.push(issue.key);
   }
   const issue = keys[0] ?? "";
   for (const name of ["plan.md", "notes.md", "budget.md"]) {
-    await createIssueArtifact(issue, {
+    const { artifact } = await createIssueArtifact(issue, {
       content: `# ${name}\n\nThe rollout note this file holds.\n`,
       name,
     });
+    searched.push(["document", artifact.id]);
   }
   await createProject({ key: "BOOKS", name: "Books" }).catch((cause: unknown) => {
     if (!String(cause).includes("PROJECT_EXISTS")) throw cause;
@@ -186,6 +195,7 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
   await patchIssue(loose.key, { status: "in_progress" });
   const parked = await createIssue({ project: "BOOKS", title: SURFACE_PARKED_WORK.title });
   await patchIssue(parked.key, { advances: [priority.id], status: "backlog" });
+  for (const [kind, id] of searched) await searchable(SURFACE_SEARCH_TERM, kind, id);
   return { issue, priority: priority.id, project: "CORE" };
 }
 
@@ -481,7 +491,7 @@ export async function expectPhoneInboxOneRow(
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = card.locator("[data-ask-card-head] [data-ask-more]");
-  const itemMenu = view.locator("[data-ask-more-menu]");
+  const itemMenu = headMenu(page);
   await more.click();
   await expect(itemMenu).toBeVisible();
   await more.click();
@@ -591,7 +601,16 @@ async function gapBoxes(root: Locator, top: number, bottom: number): Promise<str
 }
 
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
+  const page = "mainFrame" in within ? within : within.page();
   const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
+  const shown = await settledState("the row's filter", [
+    ["trigger", trigger],
+    ["sheet", sheetGroup(page, "Filter")],
+  ]);
+  if (shown === "sheet") {
+    await hidePhoneOptions(page);
+    return;
+  }
   await setExpanded("the row's filter trigger", trigger, "shut");
 }
 
@@ -629,9 +648,35 @@ async function pickInboxFields(
   await closeControlPanel(within);
 }
 
-export async function pickIssueFlag(page: Page, flag: string): Promise<void> {
+export async function pickIssueFlag(
+  page: Page,
+  flag: string,
+  choice: "Any" | "Only" = "Only"
+): Promise<void> {
   await openFilterPanel(page);
-  await page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: flag }).click();
+  const row = page
+    .getByRole("dialog", { name: "Filter" })
+    .getByRole("button", { name: `Filter by ${flag.toLowerCase()}` });
+  await setExpanded(`the ${flag} filter`, row, "open");
+  await page
+    .getByRole("listbox", { name: `${flag} options` })
+    .getByRole("option", { exact: true, name: choice })
+    .click();
+  await expect(row).toHaveText(`${flag}${choice}`);
+  await closeControlPanel(page);
+}
+
+export async function pickBoardLabel(page: Page, label: string): Promise<void> {
+  await openFilterPanel(page);
+  await setExpanded(
+    "the Board's Labels filter",
+    page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: "Filter by label" }),
+    "open"
+  );
+  await page
+    .getByRole("listbox", { name: "Labels options" })
+    .getByRole("option", { exact: true, name: label })
+    .click();
   await closeControlPanel(page);
 }
 
@@ -1178,7 +1223,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     case "project Board":
       return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
-      return ['search-box "Search agents"', 'panel-trigger "Filter"'];
+      return ['search-box "Search agents"', 'panel-trigger "Filter"', 'display-menu "View"'];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
     case "Artifacts tab":
@@ -1332,7 +1377,10 @@ async function expectSurfaceNoGrowth(
     }
     if (run === surface.panel) {
       await page.keyboard.press("Escape");
-      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
+      const trigger =
+        surface.openOptions === undefined
+          ? control(rowControls(surface.root), CONTROL.panelTrigger)
+          : page.getByRole("button", { exact: true, name: "Inbox options" });
       if (unmoved) {
         await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
           "aria-expanded",

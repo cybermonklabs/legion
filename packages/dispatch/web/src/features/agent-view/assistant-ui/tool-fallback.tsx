@@ -29,9 +29,9 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, type Ref, useId, useState } from "react";
+import { DisclosureButton } from "@legion/design/ui";
+import { type ReactNode, type Ref, useCallback, useId, useState } from "react";
 
-import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
@@ -39,7 +39,9 @@ import {
   calloutDangerBorder,
   surfaceBg,
   textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
+import { FOLD_LINE, useFoundOpens } from "../fold-line";
 
 const OTHER_MARK = ["M3.5 8h.01", "M8 8h.01", "M12.5 8h.01"];
 
@@ -85,11 +87,17 @@ export interface ToolFallbackStatus {
   readonly word: string;
 }
 
+function foundRow(found: Element): Element | null {
+  return found.closest('[data-slot="tool-fallback-root"]');
+}
+
 export function ToolFallback({
+  call,
   children,
   defaultOpen = false,
   duration,
   facts = [],
+  held,
   kind,
   onOpenChange,
   open: controlledOpen,
@@ -97,10 +105,12 @@ export function ToolFallback({
   status,
   title,
 }: {
+  call?: string;
   children: ReactNode;
   defaultOpen?: boolean;
   duration?: string;
   facts?: readonly string[];
+  held?: string | undefined;
   kind?: AgentStreamToolKind;
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
@@ -111,45 +121,56 @@ export function ToolFallback({
   const [toggled, setToggled] = useState<boolean>();
   const open = controlledOpen ?? toggled ?? defaultOpen;
   const contentId = useId();
+  const opens = useCallback(() => {
+    setToggled(true);
+    onOpenChange?.(true);
+  }, [onOpenChange]);
+  const content = useFoundOpens(open, opens, foundRow);
   const tone = status.tone ?? textMutedOnCanvas;
   return (
     <div
       className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${status.failed ? calloutDangerBorder : borderDefault}`}
+      data-tool-call-id={call}
       data-kind={kind}
       data-slot="tool-fallback-root"
       data-status={status.name}
       data-testid="agent-tool-call"
       ref={ref}
     >
-      <DisclosureToggle
-        controls={contentId}
-        expanded={open}
-        onToggle={() => {
-          setToggled(!open);
-          onOpenChange?.(!open);
-        }}
-        testId="agent-tool-header"
-      >
-        <KindMark kind={kind} />
-        <TruncatedText className={`min-w-0 font-semibold ${textPrimaryOnCanvas}`} title={title}>
-          {title}
-        </TruncatedText>
-        <span className={`shrink-0 ${tone}`}>{status.word}</span>
-        {facts.map((fact) => (
-          <span className={`shrink-0 ${tone}`} key={fact}>
-            {fact}
-          </span>
-        ))}
-        {duration === undefined ? null : (
-          <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>{duration}</span>
-        )}
-      </DisclosureToggle>
-      <div data-slot="tool-fallback-content" id={contentId}>
+      <div className={`${FOLD_LINE} ${textSecondaryOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={contentId}
+          data-testid="agent-tool-header"
+          dense
+          onClick={() => {
+            setToggled(!open);
+            onOpenChange?.(!open);
+          }}
+          open={open}
+        >
+          <KindMark kind={kind} />
+          <TruncatedText className={`min-w-0 font-semibold ${textPrimaryOnCanvas}`} title={title}>
+            {title}
+          </TruncatedText>
+          <span className={`shrink-0 ${tone}`}>{status.word}</span>
+          {facts.map((fact) => (
+            <span className={`shrink-0 ${tone}`} key={fact}>
+              {fact}
+            </span>
+          ))}
+          {duration === undefined ? null : (
+            <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>{duration}</span>
+          )}
+        </DisclosureButton>
+      </div>
+      <div data-slot="tool-fallback-content" id={contentId} ref={content}>
         {open ? (
           <div className="flex flex-col gap-2 pt-1 pb-2" data-testid="agent-tool-body">
             {children}
           </div>
-        ) : null}
+        ) : (
+          held
+        )}
       </div>
     </div>
   );

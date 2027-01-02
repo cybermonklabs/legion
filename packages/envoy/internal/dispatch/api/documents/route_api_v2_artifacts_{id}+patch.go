@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPatch, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Correct a document's title name. It writes the name alone - the slug, the " +
 			"reference key it gives and the role the document plays do not move - appends artifact.renamed, and answers " +
 			"the artifact as GET /api/v2/artifacts/{id} reads it. The event records the writer: a session names itself in " +
@@ -22,19 +24,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document 400 ARTIFACT_KIND_MISMATCH, a name that is empty or too long 400 INVALID_ARTIFACT, a closed issue's " +
 			"document 409 ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).renameArtifactV2,
-		Resource: "artifacts", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: renameArtifactInput{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ArtifactV2{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs: core.V2DocumentIDs(),
+		Resource: "artifacts", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: renameArtifactInput{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: documentkit.ArtifactV2{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
+		IDs: documentkit.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, roleDocumentNameRefusal,
+			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, roleDocumentNameRefusal, core.OwnerBusyRefusal,
 			{Condition: apicode.ArtifactNameHeld, Code: apicode.ArtifactNameTaken},
 			{Condition: apicode.SpecRenamed, Code: apicode.ArtifactPrimary},
 			{Condition: apicode.RenamedNotDocument, Code: apicode.ArtifactKindMismatch},
 			{Condition: apicode.ArtifactNameInvalid, Code: apicode.InvalidArtifact},
 			{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

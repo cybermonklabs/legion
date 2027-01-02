@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { windowOfThePage } from "./rows";
 
 async function open(page: Page, width: number, surface = "") {
   await page.setViewportSize({ width, height: 900 });
@@ -87,7 +88,7 @@ for (const [width, cardWidth] of [[1440], [1440, 703], [1024], [768]] as const) 
     expect(line.right - right, "the kind's mark ends the line").toBeCloseTo(16, 0);
     const mark = await box(place(card, "kind").locator("[data-kind-mark]"));
     expect(mark.y - line.y).toBeCloseTo(12, 0);
-    await expect(card.getByRole("combobox")).toHaveCSS("height", "28px");
+    await expect(card.getByRole("button", { name: /^Priority/ })).toHaveCSS("height", "28px");
     await expect(place(card, "issue").getByRole("link")).toHaveCSS("height", "28px");
     const buttons = place(card, "actions").getByRole("button");
     expect(await buttons.count()).toBeGreaterThanOrEqual(3);
@@ -120,7 +121,7 @@ const LIMITS: readonly {
         "position",
         full ? "static" : "absolute"
       );
-      const mark = chip.locator('[data-kind-glyph="agent"]');
+      const mark = chip.locator('[data-sign="agent"]');
       await (full ? expect(mark).toBeHidden() : expect(mark).toBeVisible());
     },
   },
@@ -380,7 +381,7 @@ test("phone strip owns the issue and navigation; actions and attribution keep th
   expect(body.y - stripBox.y).toBeLessThanOrEqual(92);
   expect(byline.y - body.y).toBe(20);
   expect(byline.height).toBe(36);
-  expect((await box(card.locator("[data-card-avatar]"))).width).toBe(20);
+  expect((await box(card.locator("[data-person-avatar]"))).width).toBe(20);
   expect((await box(card.getByTestId("card-question"))).y).toBeGreaterThanOrEqual(byline.bottom);
   for (const name of ["Snooze", "Dismiss", "More"]) {
     const action = await box(place(card, "actions").getByRole("button", { name }));
@@ -469,8 +470,7 @@ test("priority is pressable even on a closed card; urgency is the open card's na
   page,
 }) => {
   let card = await open(page, 1440);
-  const priority = (target: Locator) =>
-    target.getByRole("combobox", { name: /Priority of CORE-1/ });
+  const priority = (target: Locator) => target.getByRole("button", { name: /Priority of CORE-1/ });
   const picker = page.getByRole("listbox");
   await expect(place(card, "urgency").getByRole("img", { name: "Urgency: High" })).toBeVisible();
   await expect(priority(card).locator("[data-priority-chevron]")).toBeVisible();
@@ -489,7 +489,7 @@ test("inherited priority names and links its source and selecting Unset leaves i
   page,
 }) => {
   const card = await open(page, 1440, "closed&priority=inherited");
-  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P0" });
+  const priority = card.getByRole("button", { name: "Priority of CORE-1: P0" });
   const source = place(card, "urgency").getByRole("link", { name: "CORE-2" });
   await expect(priority).toHaveText("P0");
   await expect(source).toBeVisible();
@@ -518,7 +518,7 @@ test("an inherited source without a destination is visible as text, not a link",
 
 test("pending Unset keeps the prior priority and leaves the picker available", async ({ page }) => {
   const card = await open(page, 1440, "outside&priority=pending");
-  const priority = card.getByRole("combobox", { name: "Priority of CORE-1: P1" });
+  const priority = card.getByRole("button", { name: "Priority of CORE-1: P1" });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
   await expect(priority).toHaveAttribute("aria-busy", "true");
@@ -532,7 +532,7 @@ test("failed Unset keeps the prior priority, shows the refusal and can be retrie
   page,
 }) => {
   const card = await open(page, 1440, "outside&priority=retry");
-  const priority = card.getByRole("combobox", { name: /Priority of CORE-1/ });
+  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
   await priority.press("Enter");
   await page.getByRole("option", { name: "Unset" }).click();
   await expect(priority).toHaveAccessibleName("Priority of CORE-1: P1");
@@ -548,7 +548,7 @@ test("the kind uses the port's glyph and word, including a card without an issue
 }) => {
   const card = await open(page, 1440, "no-issue");
   const kind = place(card, "kind");
-  await expect(kind.locator('[data-kind-mark] [data-kind-glyph="question"]')).toBeVisible();
+  await expect(kind.locator('[data-kind-mark] [data-sign="question"]')).toBeVisible();
   const glyph = await box(kind.locator("[data-kind-mark]"));
   const word = await box(kind.getByText("Question"));
   expect(word.x - glyph.right).toBe(8);
@@ -607,7 +607,7 @@ for (const surface of ["outside", "item"] as const) {
 
 test("an absent kind draws no empty mark frame", async ({ page }) => {
   const card = await open(page, 1440, "no-issue&kind=none");
-  await expect(card.getByRole("combobox")).toBeVisible();
+  await expect(card.getByRole("button", { name: /^Priority/ })).toBeVisible();
   await expect(card.locator("[data-kind-mark]")).toHaveCount(0);
 });
 
@@ -635,7 +635,7 @@ test.describe("coarse pointer", () => {
       right = hit.end;
     }
     expect((await box(card.locator("[data-card-byline]"))).height, "coarse byline height").toBe(44);
-    expect((await box(card.locator("[data-card-avatar]"))).height).toBe(20);
+    expect((await box(card.locator("[data-person-avatar]"))).height).toBe(20);
   });
 
   test("a narrow ordinary phone card uses four pixels above and none below the head on touch", async ({
@@ -738,6 +738,7 @@ test.describe("coarse pointer", () => {
 for (const width of [1440, 1024, 390]) {
   test(`a status change moves no place or first action at ${width} px`, async ({ page }) => {
     const card = await open(page, width);
+    await windowOfThePage(page, width);
     const room = card.locator("[data-card-badge-room]");
     const issue =
       width === 390 ? card.getByRole("navigation").getByRole("link") : place(card, "issue");
@@ -881,7 +882,7 @@ test("the empty state keeps its dashed frame, message, and one working action", 
 });
 
 const MARK = '[data-place="mark"] label';
-const PRIORITY = '[data-place="urgency"] [role="combobox"]';
+const PRIORITY = '[data-place="urgency"] button[aria-haspopup="listbox"]';
 
 async function pressAreas(
   card: Locator,
@@ -955,7 +956,7 @@ test("the priority after the mark stands 8 px from the mark, and from the urgenc
     const card = await open(page, 1440, `outside&cardWidth=${width}`);
     const mark = await box(place(card, "mark").getByRole("checkbox"));
     const faces = await place(card, "urgency")
-      .getByRole("combobox")
+      .getByRole("button", { name: /^Priority/ })
       .evaluate((node) =>
         [...node.children]
           .filter(
@@ -1017,7 +1018,7 @@ test.describe("the head's press areas with a finger", () => {
     ] as const) {
       const card = await open(page, 1440, `outside${query}`);
       const area = await place(card, "urgency")
-        .getByRole("combobox")
+        .getByRole("button", { name: /^Priority/ })
         .evaluate((node) => {
           const before = getComputedStyle(node, "::before");
           return { left: before.left, translate: before.translate };

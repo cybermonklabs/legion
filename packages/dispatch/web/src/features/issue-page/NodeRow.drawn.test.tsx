@@ -1,4 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  Actor,
+  Agent,
+  Decision,
+  DisplayTree,
+  IssueChild,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -14,17 +22,10 @@ import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerStatesRequests, seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type {
-  Actor,
-  Agent,
-  Decision,
-  DisplayTree,
-  IssueChild,
-  ReferenceTarget,
-} from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -1928,7 +1929,7 @@ test("a chip naming a deleted document draws the deleted line, not the word for 
   }
 });
 
-test("a deleted post's chip cut right after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
+test("a deleted post's chip cut inside the name after Deleted by keeps the deleted line's italic and its page-chrome mark", async () => {
   await warmMarkdownRenderer();
   const title = "legion-infra-1523-implementer";
   const by: Actor = {
@@ -1936,7 +1937,7 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
     kind: "session",
     origin: { session_title: title },
   };
-  expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by…");
+  expect(nodeRowChip.chipWords(`Deleted by ${title}`)).toBe("Deleted by legion-infra-1523-im…");
   const chips: NodeChip[] = [
     {
       answered: true,
@@ -1966,9 +1967,9 @@ test("a deleted post's chip cut right after Deleted by keeps the deleted line's 
       words: wordsByMark(name),
     }).toEqual({
       italic: true,
-      line: "CORE-1 · comment by alice · Deleted by…",
+      line: "CORE-1 · comment by alice · Deleted by legion-infra-1523-im…",
       words: {
-        author: ["core", "1", "comment", "by", "alice"],
+        author: ["core", "1", "comment", "by", "alice", "legion", "infra", "1523", "im"],
         chrome: ["deleted", "by"],
         unmarked: [],
       },
@@ -2641,15 +2642,16 @@ test("an option's press keeps the focus, and only a waiting question's are in th
     ).toBe(false);
     await user.pointer({ keys: "[/MouseLeft]" });
     expect(picked).toEqual(["1024 px"]);
-    expect(option.className).toContain("text-page-waiting-text");
+    expect(enterPresses(option), "Enter held on an option").toEqual(ONCE);
+    expect(option.parentElement?.className).toContain("text-page-waiting-text");
   } finally {
     view.unmount();
   }
   const other = drawOptions(false);
   try {
     const option = other.container.querySelector<HTMLElement>('[data-pick-option="1024 px"]');
-    expect(option?.className).toContain("text-page-quiet");
-    expect(option?.className).not.toContain("text-page-waiting-text");
+    expect(option?.parentElement?.className).toContain("text-page-quiet");
+    expect(option?.parentElement?.className).not.toContain("text-page-waiting-text");
   } finally {
     other.unmount();
   }

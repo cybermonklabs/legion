@@ -230,4 +230,56 @@ for interval in 6 8 ""; do
   check "interval '$interval': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
 done
 
+echo "case: the number of tokens is a whole number, in loss mode alone"
+run_with_tokens() {
+  status=0
+  out=$(
+    unset CIPHER_BINARY REVOCATION_CHECK_CONTROL REVOCATION_CHECK_RUN_SECONDS REVOCATION_CHECK_SCALAR_SECONDS
+    REVOCATION_CHECK_TOKENS="$2" PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" "$1" 2>&1
+  ) || status=$?
+}
+for tokens in 0 many; do
+  run_with_tokens loss "$tokens"
+  check "$tokens tokens: revocation-check.sh exits 2" "$(is "$status" 2)"
+  check "$tokens tokens: the refusal names the input" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS must be a whole number of tokens, not '$tokens'")"
+done
+run_with_tokens tenfold 200
+check "tenfold mode: the number of tokens is refused" "$(contains "$out" "refused: REVOCATION_CHECK_TOKENS is an input of loss mode alone")"
+for tokens in 200 ""; do
+  run_with_tokens loss "$tokens"
+  check "tokens '$tokens': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+done
+
+echo "case: the number of ended pods and accounts is at most 200000, in tenfold mode alone, and its control needs one"
+printf '#!/bin/sh\nexit 0\n' >"$tool_bin/patch"
+chmod +x "$tool_bin/patch"
+run_with_ended_rows() {
+  status=0
+  out=$(
+    unset CIPHER_BINARY REVOCATION_CHECK_RUN_SECONDS REVOCATION_CHECK_SCALAR_SECONDS REVOCATION_CHECK_TOKENS
+    REVOCATION_CHECK_ENDED_ROWS="$2" REVOCATION_CHECK_CONTROL="${3:-}" PATH="$tool_bin" "$BASH" "$here/revocation-check.sh" "$1" 2>&1
+  ) || status=$?
+}
+for rows in 200001 1000000 007 many; do
+  run_with_ended_rows tenfold "$rows"
+  check "$rows ended rows: revocation-check.sh exits 2" "$(is "$status" 2)"
+  check "$rows ended rows: the refusal names the input" "$(contains "$out" "refused: REVOCATION_CHECK_ENDED_ROWS must be a whole number from 0 to 200000, not '$rows'")"
+done
+run_with_ended_rows loss 1000
+check "loss mode: the number of ended rows is refused" "$(contains "$out" "refused: REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone")"
+for input in "${production_inputs[@]}"; do export "$input=example"; done
+run_with_ended_rows production 1000
+unset "${production_inputs[@]}"
+check "production mode: the number of ended rows is refused" "$(contains "$out" "refused: REVOCATION_CHECK_ENDED_ROWS is an input of tenfold mode alone")"
+for rows in "" 0; do
+  run_with_ended_rows tenfold "$rows" ends-without-index
+  check "ends-without-index with '$rows' ended rows: the refusal names the input" "$(contains "$out" "refused: the control ends-without-index needs REVOCATION_CHECK_ENDED_ROWS")"
+done
+for rows in "" 0 2000 200000; do
+  run_with_ended_rows tenfold "$rows"
+  check "ended rows '$rows': the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+done
+run_with_ended_rows tenfold 2000 ends-without-index
+check "ends-without-index with ended rows: the check passes to the next input's refusal" "$(contains "$out" "refused: set CIPHER_BINARY")"
+
 summary "revocation-check.sh selected module inputs and diagnostics"

@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext } from "@playwright/test";
 
 import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { stackBus } from "./harness-bus";
 import { type HarnessListener, listeningPort, printedPort } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
@@ -33,6 +36,28 @@ export interface IapPair {
 
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 
+async function startOwnStores(server: string, database: string, logDir: string | undefined) {
+  await createServerDatabase(server, database);
+  const dir = mkdtempSync(join(tmpdir(), "dispatch-iap-bus-"));
+  const discard = async () => {
+    rmSync(dir, { force: true, recursive: true });
+    await dropDatabase(server, database);
+  };
+  try {
+    const bus = await stackBus({ dir }).start(0, logDir);
+    return {
+      busUrl: bus.url,
+      stop: async () => {
+        await bus.stop();
+        await discard();
+      },
+    };
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+}
+
 export async function startIapPair(
   options: { readonly database?: "own" | "stack" } = {}
 ): Promise<IapPair> {
@@ -57,14 +82,12 @@ export async function startIapPair(
   }
   const server = withDatabase(stackDatabase, "postgres");
   const name = shared ? "" : `dispatch_iap_${process.pid}_${randomBytes(3).toString("hex")}`;
-  if (!shared) await createServerDatabase(server, name);
   const database = shared ? stackDatabase : withDatabase(stackDatabase, name);
-  const dropOwn = async () => {
-    if (!shared) await dropDatabase(server, name);
-  };
   const ports = harnessPorts();
   const logDir = stackValue(process.env, "DISPATCH_E2E_SERVER_LOG_DIR");
   const pairLogDir = logDir === undefined ? undefined : `${logDir}/iap`;
+  if (pairLogDir !== undefined) mkdirSync(pairLogDir, { recursive: true });
+  const own = shared ? undefined : await startOwnStores(server, name, pairLogDir);
   const env: Record<string, string> = {
     [stacksVariable]: "",
     DATABASE_URL: database,
@@ -73,7 +96,7 @@ export async function startIapPair(
     DISPATCH_E2E_IAP_AUDIENCE: iapAudience,
     DISPATCH_E2E_IAP_SERVER_BIN: binary,
     DISPATCH_E2E_IDENTITY: "iap",
-    DISPATCH_E2E_NATS_URLS: "",
+    DISPATCH_E2E_NATS_URLS: own?.busUrl ?? stackValue(process.env, "DISPATCH_E2E_NATS_URLS") ?? "",
     DISPATCH_E2E_PORT: "",
     DISPATCH_E2E_PORT_A: "",
     DISPATCH_E2E_PORT_B: "",
@@ -120,17 +143,16 @@ export async function startIapPair(
       name: "IAP Dispatch B",
     },
   ];
-  if (pairLogDir !== undefined) mkdirSync(pairLogDir, { recursive: true });
   let harness: Harness | undefined;
   try {
     harness = await startHarness({ env, listeners });
   } catch (error) {
-    await dropOwn();
+    await own?.stop();
     throw error;
   }
   const started = harness;
   const origin = `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`;
-  const own = async (path: string, init: RequestInit = {}) => {
+  const proxied = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`${origin}${path}`, init);
     if (!response.ok)
       throw new Error(`IAP fixture proxy ${path}: ${response.status} ${await response.text()}`);
@@ -140,7 +162,7 @@ export async function startIapPair(
     databaseUrl: database,
     logDir: pairLogDir,
     mint: async (id, forgery) => {
-      const response = await own("/_iap/mint", {
+      const response = await proxied("/_iap/mint", {
         body: JSON.stringify({ forgery, person: id }),
         headers: { "Content-Type": "application/json" },
         method: "POST",
@@ -153,7 +175,7 @@ export async function startIapPair(
       b: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT_B}`,
     },
     setPeople: async (people) => {
-      await own("/_iap/people", {
+      await proxied("/_iap/people", {
         body: JSON.stringify(people),
         headers: { "Content-Type": "application/json" },
         method: "PUT",
@@ -166,7 +188,7 @@ export async function startIapPair(
     },
     stop: async () => {
       await started.stop();
-      await dropOwn();
+      await own?.stop();
     },
   };
 }

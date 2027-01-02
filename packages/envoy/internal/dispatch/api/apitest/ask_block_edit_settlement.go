@@ -20,15 +20,20 @@ func SeedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, 
 }, string) {
 	t.Helper()
 	issue := CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	return issue, WriteBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, blockID, markdown, question)
+}
+
+func WriteBlockAsk(t *testing.T, handler http.Handler, issueKey, artifactID, blockID, markdown, question string) string {
+	t.Helper()
+	written := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
 	if written.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
 	}
-	AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question)
-	return issue, BlockAskID(t, handler, issue.Key, blockID)
+	AwaitIndexedAskBlock(t, handler, artifactID, blockID, question)
+	return BlockAskID(t, handler, issueKey, blockID)
 }
 
 func BlockAskID(t *testing.T, handler http.Handler, issueKey, blockID string) string {
@@ -84,6 +89,12 @@ func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 
 func SettleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string) {
 	t.Helper()
+	AppendMarkerAsk(t, handler, artifactID, marker)
+	AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
+}
+
+func AppendMarkerAsk(t *testing.T, handler http.Handler, artifactID, marker string) {
+	t.Helper()
 	edited := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
@@ -94,7 +105,6 @@ func SettleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, ma
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit the document to trigger settlement: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	AwaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
 }
 
 type AskEvent struct {

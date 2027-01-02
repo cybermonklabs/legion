@@ -1,7 +1,8 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
+
+import type { Ask, Comment, Issue } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
-import type { Ask, Comment, Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
@@ -376,6 +377,7 @@ async function expectRecordHeadNamesNoUrgency(
   record: Locator,
   seeded: SeededRecord,
   clock: number,
+  age: "long" | "short",
   strip?: Locator
 ): Promise<void> {
   await expectRecordRead(record, seeded);
@@ -386,11 +388,18 @@ async function expectRecordHeadNamesNoUrgency(
       "relative"
     ),
     seeded.ask.created_at,
-    expectedAgeWords(seeded.ask.created_at, clock, "short"),
+    expectedAgeWords(seeded.ask.created_at, clock, age),
     true
   );
   const head = card.locator("[data-ask-card-head]");
-  await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  if (seeded.state === "answered") {
+    await expect(
+      head.locator("[data-ask-state]"),
+      "the head names no end word while the card shows the answer"
+    ).toHaveCount(0);
+  } else {
+    await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  }
   await expect(
     listForm(head, "urgency", "head"),
     "a completed ask's head names no urgency"
@@ -531,8 +540,8 @@ test("Board column heads draw each full column's status pill, its rings icon hid
   }
 });
 
-// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads five pages.
-test("The tables, the board, the Inbox's rows and an issue's status draw the card's corner and their words as typed", async ({
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads four pages.
+test("The tables, the board and the Inbox's rows draw the card's corner, and the lanes' headings and an issue's status their words as typed", async ({
   browser,
 }) => {
   const seeded = await seedMatrix();
@@ -562,8 +571,10 @@ test("The tables, the board, the Inbox's rows and an issue's status draw the car
     ).toEqual([]);
 
     await page.goto(`/issues/${seeded.issues.own.key}`);
-    const status = page.locator('[data-list-part="status"]').filter({ hasText: "In progress" });
-    await expect(status.first()).toBeVisible();
+    const status = page.locator('[data-list-form="select-pill"] button');
+    await expect(status).toHaveText("In progress");
+    await expect(status, "the issue's status").toHaveCSS("letter-spacing", "normal");
+    await expect(status.locator('svg[data-status-glyph="in_progress"]')).toBeVisible();
     expect(
       await designFindings(page, '[data-list-part="status"]', "type"),
       "the issue's status"
@@ -793,7 +804,8 @@ test("Inbox drawer completed high and blocking ask cards name no urgency in the 
         card,
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
-        seeded.clock
+        seeded.clock,
+        "short"
       );
     }
   } finally {
@@ -810,6 +822,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
   try {
     const page = await readerPage(alice, seeded.clock);
     await holdReadMarks(page);
+    const age = isPhone(page) ? "short" : "long";
     await page.goto("/");
     for (const record of seeded.records) {
       const id = replyRowId(record.ask.id);
@@ -827,6 +840,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
         seeded.clock,
+        age,
         strip
       );
     }
@@ -838,6 +852,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
         seeded.clock,
+        age,
         isPhone(page) ? readingView(page).locator("[data-inbox-reading-bar]") : undefined
       );
     }

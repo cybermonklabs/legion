@@ -77,6 +77,7 @@ type stateGoldenRig struct {
 	cfg       config.Config
 	now       time.Time
 	windows   []stateGoldenWindow
+	moved     map[time.Time]time.Time
 	published int
 	seq       int64
 }
@@ -102,8 +103,7 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	r.pool, r.runner.pool = r.claims.Pool(), r.claims.Pool()
 	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, recordStore: r.records,
 		projectID: "legion", dispatchProject: cfg.Project, now: func() time.Time { return r.now }, log: quietLogger()}
-	publication := installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
-	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+	r.workflow.selectedClaims = installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow, r.workflow)
 	publishRecordStates(r.workflow, stateTestRun)
 	return r
 }
@@ -149,6 +149,24 @@ func (r *stateGoldenRig) onFixedClock(t *testing.T, at *time.Time) *time.Time {
 		}
 	}
 	fixed := r.stamped(t, *at)
+	return &fixed
+}
+
+// taskMoved gives the fixed time of a task's last move. A seeded run's start is the wall clock a
+// few minutes before its step (recordtest's SeedAt), not a time the database stamped in a window, so
+// each live time takes the fixed time of the step whose state first shows it, and keeps it after.
+func (r *stateGoldenRig) taskMoved(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	if r.moved == nil {
+		r.moved = make(map[time.Time]time.Time)
+	}
+	fixed, seen := r.moved[at.UTC()]
+	if !seen {
+		fixed = r.now
+		r.moved[at.UTC()] = fixed
+	}
 	return &fixed
 }
 
@@ -262,6 +280,9 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			moved := r.stamped(t, *issue.TreeMovedAt)
 			quiet := max(0, read.Sub(moved)).Hours()
 			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
+		}
+		for i := range issue.Tasks {
+			issue.Tasks[i].LastMovedAt = r.taskMoved(issue.Tasks[i].LastMovedAt)
 		}
 		state.Issues[key] = issue
 	}
@@ -449,6 +470,25 @@ func TestStateEventsGolden(t *testing.T) {
 				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
 					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
 					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
+			})
+		}},
+		{"the root starts a step of a role its plan defines", func(t *testing.T) {
+			root.Awaiting = nil
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				version := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 1, ArtifactID: "artifact-legion-1-plan",
+					Source: record.PlanSourceOwner, GivenBy: architect.Token, GivenAt: r.now}
+				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: version.Version,
+					BlockText: "Check the widget.", State: record.TaskWaiting}
+				step := record.PlanStep{Issue: root.Key, Generation: root.Generation, Task: task.Task, Position: 1, Role: string(stepChecker), Type: "testing"}
+				if err := r.scoped.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, []record.PlanStep{step})); err != nil {
+					return err
+				}
+				if err := r.scoped.PutPlanRoles(ctx, tx, root.Key, root.Generation, version.Version, []record.PlanRole{{Issue: root.Key,
+					Generation: root.Generation, PlanVersion: version.Version, Role: step.Role, Type: step.Type, Prompt: "# Checker"}}); err != nil {
+					return err
+				}
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.Step)
+				return err
 			})
 		}},
 	}

@@ -3,6 +3,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -10,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
@@ -22,9 +24,11 @@ import { z } from "zod";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Prebuilts, controllerP0Services } from "./controller-p0-services";
+import { dockerDaemonAnswers } from "./docker-daemon";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
+import { rigWorkRoot } from "./rig-work-root";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -41,7 +45,8 @@ const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URLS?.split(",")[0] || process.env.LEGION_TEST_NATS_URL;
-const docker = Bun.which("docker");
+if (!Bun.which("python3")) throw new Error("controller-p0: python3 is required");
+const docker = dockerDaemonAnswers();
 const services = controllerP0Services(
   postgres,
   nats,
@@ -51,8 +56,8 @@ const podServices = services.SKILL_SCENARIOS_POSTGRES_URL !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
-    docker === null &&
-    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or Docker)",
+    !docker &&
+    "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URLS or LEGION_TEST_NATS_URL, or a Docker daemon)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
 if (skip)
@@ -60,7 +65,9 @@ if (skip)
     `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
-const workRoot = temporaryDirectory("rig-controller-p0");
+const workRoot = temporaryDirectory("rig-controller-p0", {
+  root: rigWorkRoot(import.meta.file, [tmpdir(), "/tmp"]),
+});
 
 const bazelPrebuilts = controllerP0Prebuilts(process.env);
 const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
@@ -82,58 +89,63 @@ let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
 const COLD_BUILD_ROOM = 12;
 
 interface RigBuild {
-  readonly name: string;
   readonly wait: Wait;
   readonly cwd: string;
   readonly argv: (programs: string) => string[];
-  readonly program: (programs: string) => string;
+  readonly built: (programs: string) => Record<string, string>;
 }
 
 function natsServerStamp(): string[] {
   const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
   const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0)
-    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
   return result.stdout.toString().trim().split("\n");
 }
 
-function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
-  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
-  const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
+function envoyBuild(packages: Record<string, string>, slowestMs: number): RigBuild {
+  const names = Object.keys(packages).join(" and ");
+  const pkgs = Object.values(packages);
+  const tags = pkgs.includes("./cmd/dispatch") ? ["-tags", "testhooks"] : [];
+  const stamp = pkgs.includes("./internal/testnats/cmd/fixturebuckets")
+    ? natsServerStamp
+    : () => [];
   return {
-    name,
     wait: {
-      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
+      part: `building ${names} before the rows (go build ${[...tags, ...pkgs].join(" ")} in packages/envoy)`,
       boundMs: COLD_BUILD_ROOM * slowestMs,
     },
     cwd: path.join(root, "packages/envoy"),
-    argv: (programs) => [
-      "go",
-      "build",
-      "-o",
-      path.join(programs, path.basename(pkg)),
-      ...tags,
-      ...stamp(),
-      pkg,
-    ],
-    program: (programs) => path.join(programs, path.basename(pkg)),
+    argv: (programs) => ["go", "build", "-o", `${programs}/`, ...tags, ...stamp(), ...pkgs],
+    built: (programs) =>
+      Object.fromEntries(
+        Object.entries(packages).map(([name, pkg]) => [
+          name,
+          path.join(programs, path.basename(pkg)),
+        ])
+      ),
   };
 }
 
 const rigBuilds: readonly RigBuild[] = [
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "./internal/dispatch/store/cmd/connections",
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: "./internal/dispatch/store/cmd/connections" },
     47_200
   ),
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "./internal/testnats/cmd/fixturebuckets",
+    {
+      SKILL_SCENARIOS_PREBUILT_LISTENER: "./cmd/listener",
+      SKILL_SCENARIOS_PREBUILT_CIPHERFAKE: "./cmd/cipher-fake",
+    },
+    16_100
+  ),
+  envoyBuild(
+    { SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS: "./internal/testnats/cmd/fixturebuckets" },
     18_300
   ),
   {
-    name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
     wait: {
       part: "building SKILL_SCENARIOS_PREBUILT_TEXTS before the rows (go test -c -tags e2e in packages/daemon)",
       boundMs: COLD_BUILD_ROOM * 235_700,
@@ -152,12 +164,11 @@ const rigBuilds: readonly RigBuild[] = [
       "./internal/daemon",
       "./internal/api",
     ],
-    program: (programs) => programs,
+    built: (programs) => ({ SKILL_SCENARIOS_PREBUILT_TEXTS: programs }),
   },
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
+  envoyBuild({ SKILL_SCENARIOS_PREBUILT_DISPATCH: "./cmd/dispatch" }, 68_400),
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "./internal/testnats/cmd/loopbackhost",
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "./internal/testnats/cmd/loopbackhost" },
     18_300
   ),
 ];
@@ -167,10 +178,10 @@ beforeAll(async () => {
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
-  for (const { name, wait, cwd, argv, program } of rigBuilds) {
+  for (const { wait, cwd, argv, built } of rigBuilds) {
     const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
-    prebuilt[name] = program(programs);
+    Object.assign(prebuilt, built(programs));
   }
   const plugins = path.join(programs, "plugins");
   mkdirSync(plugins);
@@ -213,7 +224,8 @@ function runShell(
 ) {
   expect(missing).toEqual([]);
   const bin = path.join(workRoot, "bin");
-  const errors = path.join(workRoot, "docker-errors.txt");
+  const dockerLogs = mkdtempSync(path.join(workRoot, "docker-"));
+  const errors = path.join(dockerLogs, "errors.txt");
   mkdirSync(bin, { recursive: true });
   writeFileSync(errors, "");
   writeFileSync(
@@ -225,17 +237,29 @@ if ! [[ $limit =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 error=$(mktemp "$CONTROLLER_P0_DOCKER_ERRORS.XXXXXX") || exit 1
-started=$EPOCHSECONDS
 status=0
-PATH="$CONTROLLER_P0_DOCKER_PATH" timeout --foreground -s KILL "$limit" docker "$@" 2>"$error" || status=$?
-if [ "$status" = 137 ] && [ $((EPOCHSECONDS - started)) -ge "$limit" ]; then
-  echo "controller-p0: docker $* did not end within its bound of $limit s (SKILL_SCENARIOS_DOCKER_TIMEOUT); killed (exit $status)" >>"$error"
-elif [ "$status" != 0 ]; then
-  echo "controller-p0: docker $* failed (exit $status)" >>"$error"
+printf 'controller-p0: docker %s\\n' "$*" >"$error"
+if [ -n "\${LEGION_CALL_OWNER:-}" ]; then
+  group=$(ps -o pgid= -p "$BASHPID")
+  if [ "$LEGION_CALL_OWNER" != "$PPID" ] || [ "\${group//[[:space:]]/}" != "$BASHPID" ]; then
+    printf 'controller-p0: stale Docker supervisor identity\\n' >>"$error"
+    status=125
+  else
+    PATH="$CONTROLLER_P0_DOCKER_PATH" exec docker "$@"
+  fi
+else
+  source "$CONTROLLER_P0_DOCKER_CALL"
+  PATH="$CONTROLLER_P0_DOCKER_PATH" docker_call "$limit" \\
+    "controller-p0: docker $* did not end within its bound of $limit s (SKILL_SCENARIOS_DOCKER_TIMEOUT)" \\
+    docker "$@" 2>>"$error" || status=$?
 fi
-cat "$error" >&2
-# Readiness and cleanup can suppress stderr; keep each failed call's own error for runShell.
-if [ "$status" != 0 ]; then cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"; fi
+if [ "$status" != 0 ]; then
+  printf 'controller-p0: docker %s failed (exit %s)\\n' "$*" "$status" >>"$error"
+  cat "$error" >>"$CONTROLLER_P0_DOCKER_ERRORS"
+  cat "$error" >&2 || true
+else
+  { IFS= read -r _; cat; } <"$error" >&2 || true
+fi
 rm -f -- "$error"
 exit "$status"
 `,
@@ -258,6 +282,7 @@ exit "$status"
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
+      CONTROLLER_P0_DOCKER_CALL: path.join(root, "scripts/e2e/lib/docker-call.sh"),
       SKILL_SCENARIOS_WORK: work,
       ...services,
       SKILL_SCENARIOS_OMP: omp,
@@ -275,9 +300,15 @@ exit "$status"
       ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
       : "";
   if (stopped !== "") console.error(stopped.trimEnd());
-  const output = `${stopped}${result.stdout}${result.stderr}${
-    result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
-  }`;
+  const failedCalls =
+    result.exitCode === 0
+      ? ""
+      : readFileSync(errors, "utf8") +
+        readdirSync(dockerLogs)
+          .filter((name) => name.startsWith("errors.txt."))
+          .map((name) => readFileSync(path.join(dockerLogs, name), "utf8"))
+          .join("");
+  const output = `${stopped}${result.stdout}${result.stderr}${failedCalls}`;
   expect({
     code: result.exitCode,
     output: result.exitCode === 0 ? "" : withNamedLogs(output),
@@ -692,7 +723,7 @@ printf '%s\n' '${captureMultipart.trimEnd()}' >"$R/consolidation.md"
 run_dispatch artifact --issue "$x" --name consolidation.md --path "$R/consolidation.md" --summary 'Capture consolidation'
 alternate=$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$alternate" |
-  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v1/issues/$x" -o /dev/null
+  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v2/issues/$x" -o /dev/null
 if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
   fail "the writes log contains a bearer value"
 fi
@@ -757,6 +788,7 @@ done`,
       "services_postgres",
     ].map(assignment),
     '. "$root/scripts/e2e/lib/rig.sh"',
+    '. "$root/scripts/e2e/lib/docker-call.sh"',
     '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
     '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
     ...[
@@ -790,6 +822,9 @@ done`,
       "nats_endpoint",
       "nats_ready",
       "connections_needed",
+      "docker_daemon",
+      "services_docker",
+      "container_nats_ready",
       "services_up",
       "services_down",
       "batch_pg_url",
@@ -883,19 +918,19 @@ test.skipIf(skip)(
       expect(read("refusal-status.txt").trim()).toBe("1");
       expect(read("refusal.txt")).toContain("OAUTH_SCOPE_REQUIRED");
       const writesFile = path.join(run, "dispatch-writes.jsonl");
-      const previews = ["/api/v1/markdown/round-trip", "/api/v1/markdown/file-round-trip"];
+      const previews = ["/api/v2/markdown-round-trips", "/api/v2/markdown-file-round-trips"];
       const writes = readJsonLines<unknown>(writesFile)
         .map((value) => DispatchWriteLine.parse(value))
         .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
       const issue = `/api/v1/issues/${x}`;
+      const uploads = `/api/v2/issues/${x}/artifacts`;
       const inlineId = writes.find(
-        ({ method, path, body }) =>
-          method === "POST" && path === `${issue}/artifacts` && body !== null
+        ({ method, path, body }) => method === "POST" && path === uploads && body !== null
       )?.answerId;
       expect(typeof inlineId).toBe("string");
       expect(writes).toEqual([
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 403,
           code: "OAUTH_SCOPE_REQUIRED",
@@ -914,7 +949,7 @@ test.skipIf(skip)(
           }),
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,
@@ -923,7 +958,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ name: "inline.md", content: captureInline }),
         }),
         expect.objectContaining({
-          path: `/api/v1/artifacts/${inlineId}/edits`,
+          path: `/api/v2/artifacts/${inlineId}/edits`,
           method: "POST",
           status: 200,
           code: null,
@@ -936,7 +971,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: `${issue}/artifacts`,
+          path: uploads,
           method: "POST",
           status: 201,
           code: null,
@@ -953,7 +988,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 401,
           code: "UNAUTHORIZED",

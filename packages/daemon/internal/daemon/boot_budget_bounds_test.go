@@ -854,16 +854,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "the restore's write of "+string(token), "%", lock)
 			b.requireFailedAtBound(t, ended, lock, "put claim "+string(token)+": ")
 		}},
-		{"4", "ask live pause stops", func(t *testing.T) {
-			cfg := workflowConfig(t, workflowNATS(t))
-			project, issue := claimProjectOf(t, cfg), cfg.Project+"-901"
-			putClaim(t, cfg, earlierBootClaim(project, projectTokens(t, project)(issue, claim.RoleImplementer), issue, "ses_live", supervise.StateIdle, 1))
-			st := openTestStore(t, cfg)
-			pause := openPause(t, st, cfg)
-			b, lock := workflowRowBoot(t, cfg, st, askLivePauseStopsCall, bound, "the table project_pause_stops", "lock table project_pause_stops in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the boot's ask of the live claims' stops", "%from project_pause_stops where pause_id = $1 and claim = $2%", lock)
-			b.requireFailedAtBound(t, ended, lock, fmt.Sprintf("ask the stops of pause %d: ", pause))
-		}},
 		{"5", "expedite pause stops", func(t *testing.T) {
 			cfg := workflowConfig(t, workflowNATS(t))
 			st := openTestStore(t, cfg)

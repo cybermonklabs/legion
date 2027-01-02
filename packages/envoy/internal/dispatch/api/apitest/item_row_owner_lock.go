@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -23,11 +24,12 @@ import (
 type LockedItemWrite struct {
 	Database  *store.Store
 	Owner     store.Owner
-	Pid       uint32
+	Pid       storetest.CurrentPID
 	Writes    string
 	Call      func() string
 	Meanwhile func(t *testing.T, holder pgx.Tx)
 	Wrote     func(t *testing.T)
+	Tried     func(t *testing.T)
 	Server    http.Handler
 	Send      func(handler http.Handler) *httptest.ResponseRecorder
 	Answered  func(t *testing.T, answer *httptest.ResponseRecorder)
@@ -54,7 +56,7 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 			"before the write.",
 			writer, answer, write.Owner.LockKey(), write.Writes)
 	}
-	if HoldsTransactionID(t, holder, write.Pid) {
+	if HoldsTransactionID(t, holder, write.Pid()) {
 		t.Fatalf("%s waits for %s, the owner lock of %s, with a transaction id already open: it "+
 			"wrote before it locked, so what it wrote landed under a writer holding that owner. "+
 			"Take the owner's lock in the read phase, before the first write.",
@@ -69,6 +71,52 @@ func HoldWriterBehindOwnerLock(t *testing.T, writer string, write LockedItemWrit
 	}
 	testwait.Receive(t, writer+"'s answer once the owner lock was released", answered)
 	write.Wrote(t)
+}
+
+func CrossEarlierLockOrder(t *testing.T, write LockedItemWrite, row string, args ...any) {
+	t.Helper()
+	ExpectConflict(t)
+	ctx := context.Background()
+	earlier := HoldGateRow(t, write.Database, "the row as the earlier build locks it", row, args...)
+	if _, err := earlier.Tx.Exec(ctx, `set local deadlock_timeout = '5s'`); err != nil {
+		t.Fatalf("leave the deadlock to the write under test: %v", err)
+	}
+	answered := make(chan string, 1)
+	go func() { answered <- write.Call() }()
+	if write.Tried != nil {
+		write.Tried(t)
+	} else if answer, early := storetest.WaitForQueuedBehind(t, earlier.Tx, write.Pid, answered); early {
+		t.Fatalf("the write answered %s while the earlier build held its row", answer)
+	}
+	if err := store.LockOwner(ctx, earlier.Tx, write.Owner); err != nil && !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+		t.Fatalf("take %s as the earlier build does: %v", write.Owner.LockKey(), err)
+	}
+	earlier.Release()
+	if answer := testwait.Receive(t, "the write to answer once the earlier build let go", answered); !strings.HasPrefix(answer, "status=2") {
+		t.Fatalf("the write that met the earlier build's order of locks answered %s, want its change stored", answer)
+	}
+	write.Wrote(t)
+}
+
+func RequireOnlyEvent(t *testing.T, database *store.Store, after int64, eventType string, owner store.Owner, payload any) {
+	t.Helper()
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appended string
+	var events, matching int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(to_jsonb(e)::text, E'\n' order by id), 'none'), count(*), count(*) filter (
+			where type = $2 and coalesce('issue:' || issue_key, 'artifact:' || artifact_id, 'project:' || project_key) = $3 and payload @> $4::jsonb)
+		from events e where id > $1
+	`, after, eventType, owner.LockKey(), encoded).Scan(&appended, &events, &matching); err != nil {
+		t.Fatalf("read the events after %d: %v", after, err)
+	}
+	if events != 1 || matching != 1 {
+		t.Fatalf("the write appended %d events, %d of them %s of %s with %s, want that one alone:\n%s",
+			events, matching, eventType, owner.LockKey(), encoded, appended)
+	}
 }
 
 func HoldsTransactionID(t *testing.T, holder pgx.Tx, pid uint32) bool {
@@ -139,12 +187,12 @@ func ItemRowSessionListener(t *testing.T, capabilities ...string) *httptest.Serv
 	return listener
 }
 
-func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
+func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, storetest.CurrentPID) {
 	t.Helper()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
+	opened, pid, err := storetest.OpenFollowed(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
@@ -153,11 +201,8 @@ func OneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
-	conn, err := callStore.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
+	if backend := SingleConnectionBackend(t, context.Background(), callStore); backend != pid() {
+		t.Fatalf("the call's one connection is on backend %d, and the one followed is %d", backend, pid())
 	}
-	pid := conn.Conn().PgConn().PID()
-	conn.Release()
 	return callStore, pid
 }

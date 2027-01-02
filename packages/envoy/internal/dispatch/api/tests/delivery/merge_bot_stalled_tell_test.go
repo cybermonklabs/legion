@@ -31,7 +31,7 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			for _, text := range []string{"did not finish within its time limit", "build exceeded its budget", "may test these exact heads again at " + notice.RetryAfter.Format(time.RFC3339)} {
+			for _, text := range []string{"ended without a result that lets it merge", "build exceeded its budget", "may test this pull request at this head again at " + notice.RetryAfter.Format(time.RFC3339)} {
 				if !strings.Contains(body, text) {
 					t.Errorf("missing %q: %s", text, body)
 				}
@@ -80,7 +80,7 @@ func TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold(t *testing.T) 
 	if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "may test these exact heads again at "+notice.RetryAfter.Format(time.RFC3339)) || !strings.Contains(body, "Work with no result in the last run:") {
+	if !strings.Contains(body, "may test this pull request at this head again at "+notice.RetryAfter.Format(time.RFC3339)) || !strings.Contains(body, "Work with no result in the last run:") {
 		t.Fatalf("cancellation notice omits its cooldown: %s", body)
 	}
 	if strings.Contains(body, "held until a new head") || strings.Contains(body, "Failed test:") {

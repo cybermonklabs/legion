@@ -24,6 +24,9 @@
         "null"
       ]
     },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
     "open_questions": {
       "items": {
         "$ref": "#/components/schemas/IssueAskRow"

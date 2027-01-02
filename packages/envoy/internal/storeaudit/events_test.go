@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -158,8 +157,7 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 	if err != nil {
 		t.Fatal(err)
 	}
-	reference := contracts.GitHubCICopyReference(copied, receipt)
-	data, err := json.Marshal(reference)
+	reference, err := contracts.GitHubCICopyReference(copied, receipt, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +166,20 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 		return steps, fmt.Errorf("no durable of the session followed %s within %s", reference.Topic, eventSettle)
 	}
 	seen := len(s.Output.String())
-	if err := errors.Join(conn.Publish(reference.Topic, data), conn.Flush()); err != nil {
-		return steps, fmt.Errorf("publish the reference %s: %w", reference.Topic, err)
+	// The relay withholds a reference only with a message before it. That message is another session's here: nobody answers
+	// this session's frames, so the relay would wait on its receipt and never come to the reference.
+	beside := receipt
+	beside.Topic = contracts.LegacyAgentSubject("storeaudit-beside")
+	for _, item := range []contracts.Envelope{beside, reference} {
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(conn.Publish(item.Topic, data), conn.Flush()); err != nil {
+			return steps, fmt.Errorf("publish %s: %w", item.Topic, err)
+		}
 	}
-	steps = append(steps, "published the reference "+reference.Topic)
+	steps = append(steps, "published another session's message and the reference "+reference.Topic)
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
 		return strings.Contains(s.Output.String()[seen:], `"subject":"`+reference.Topic+`"`)
 	}) {
@@ -218,7 +226,7 @@ func (c *cluster) ciVerificationRead(t testing.TB, l *launch, s *started) ([]str
 	if err != nil {
 		return steps, err
 	}
-	path := "/api/v1/ci-verification?issue=" + key + "&owner=" + owner + "&repo=" + repo + "&number=1&sha=" + strings.Repeat("a", 40)
+	path := "/api/v2/ci-verification?issue=" + key + "&owner=" + owner + "&repo=" + repo + "&number=1&sha=" + strings.Repeat("a", 40)
 	status, body := s.call(t, http.MethodGet, path, "", dispatchPerson, eventSettle)
 	steps = append(steps, fmt.Sprintf("GET %s: %d", path, status))
 	if status != http.StatusNotFound {
@@ -279,10 +287,22 @@ func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, er
 }
 
 func namesHolder(recipients json.RawMessage) bool {
-	var named model.WriteRecipients
-	return json.Unmarshal(recipients, &named) == nil && slices.ContainsFunc(named.Items, func(item model.WriteRecipient) bool {
-		return item.Kind == "role" && item.ID == auditRole && item.SessionID != nil && *item.SessionID == auditHolder
-	})
+	var named struct {
+		Items []struct {
+			Kind      string `json:"kind"`
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(recipients, &named); err != nil {
+		return false
+	}
+	for _, item := range named.Items {
+		if item.Kind == "role" && item.ID == auditRole && item.SessionID == auditHolder {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
@@ -333,7 +353,7 @@ func outboxSettled(t testing.TB, database, issue string) (string, error) {
 	var attempts int
 	var failure string
 	if !testwait.Holds(eventSettle, eventPoll, func() bool {
-		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
+		if err := conn.QueryRow(testwait.Context(t), `select published_at is not null, attempt_count, coalesce(publish_error, '') from event_delivery where issue_key = $1 and type = 'comment.created'`, issue).Scan(&published, &attempts, &failure); err != nil {
 			t.Fatalf("read the outbox's attempts of %s's comment event: %v", issue, err)
 		}
 		return published

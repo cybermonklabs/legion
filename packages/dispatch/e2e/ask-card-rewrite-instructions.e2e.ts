@@ -7,6 +7,7 @@ import {
   askNow,
   asTester,
   badgeOf,
+  badgeTipOf,
   type Hand,
   instructed,
   keptRewrite,
@@ -66,15 +67,10 @@ function openAtWidth(page: Page, surface: Surface, seeded: Seeded): Promise<Hand
   });
 }
 
-function rewritePath(askId: string, body: unknown): string {
-  return `/api/v1/asks/${askId}/${body === null ? "rewrites" : "instructed-rewrites"}`;
-}
-
 function isRewriteOf(askId: string, request: Request): boolean {
-  const path = new URL(request.url()).pathname;
   return (
-    request.method() === "POST" &&
-    (path === rewritePath(askId, null) || path === rewritePath(askId, {}))
+    request.method() === "PUT" &&
+    new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
 }
 
@@ -139,7 +135,6 @@ async function sendsRewrite(
   await press();
   const response = await answered;
   expect(response.status()).toBe(202);
-  expect(new URL(response.url()).pathname).toBe(rewritePath(askId, body));
   const sent = response.request().postData();
   expect(sent === null ? null : JSON.parse(sent)).toEqual(body);
   await expect(instructionsBox(hand).box).toHaveCount(0);
@@ -296,7 +291,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   });
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-  await expect(badge).toHaveAttribute(
+  await expect(badgeTipOf(hand.frame)).toHaveAttribute(
     "title",
     new RegExp(`^${literal(LABEL_RULE)} .* Change the instructions \\(Shift\\+R\\)$`)
   );
@@ -501,6 +496,39 @@ test("an approval request's menu holds no Rewrite with instructions…, and Shif
   }
 });
 
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): a seed, a page and the card's rewrite box opened.
+  test("at 1280 px the ready choices that stand on two lines share no touch target", async ({
+    page,
+  }) => {
+    await seedProject();
+    const hand = await openAtWidth(page, "reading pane", await seedSurface("reading pane"));
+    await hand.grab();
+    await page.keyboard.press("Shift+R");
+    const { box } = instructionsBox(hand);
+    await expect(box).toBeVisible();
+    const targets = await box.evaluate((node) => {
+      node.style.cssText = "flex: none; width: 220px";
+      return [...node.querySelectorAll("[data-rewrite-instructions-choice]")].map((choice) => {
+        const face = choice.getBoundingClientRect();
+        const height = Math.max(
+          face.height,
+          Number.parseFloat(getComputedStyle(choice, "::before").height)
+        );
+        const middle = face.top + face.height / 2;
+        return { bottom: middle + height / 2, height, top: middle - height / 2 };
+      });
+    });
+    for (const { height } of targets) expect(height).toBeGreaterThanOrEqual(44);
+    const [first] = targets;
+    const under = targets.filter(({ top }) => first !== undefined && top > first.top + 1);
+    expect(under.length, "a choice stands on a second line").toBeGreaterThan(0);
+    for (const { top } of under) expect(top).toBeGreaterThanOrEqual(first?.bottom ?? Infinity);
+  });
+});
+
 const KEEP_LABELS = "Rename the option Ship it to Ship now.";
 
 // SLOW(>=2s): a seed, a page and a rewrite the stand-in holds for a moment.
@@ -531,8 +559,10 @@ test("a run whose reply kept a label its instructions asked to change reads Rewr
       { instructions: KEEP_LABELS },
       REWRITTEN
     );
-    const badge = badgeOf(hand.frame);
-    await expect(badge).toHaveAttribute("title", `${LABEL_RULE} Show the original wording (w)`);
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
+      "title",
+      `${LABEL_RULE} Show the original wording (w)`
+    );
     await expectRuleLine(page, hand, "reading pane", LABEL_RULE);
     expect((await askNow(seeded.askId)).rewrite).toMatchObject({
       reason: LABEL_RULE,

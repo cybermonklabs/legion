@@ -22,9 +22,7 @@ genrule(
 go_library(
     name = "telemetry",
     srcs = [
-        "client.go",
         "migrate.go",
-        "reader.go",
         "reads.go",
         "run.go",
     ],
@@ -33,8 +31,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/telemetry/reader",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -58,6 +57,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+    ],
+    "telemetry_containers_state_spans_test": [
+        "TestTheStateSpansAreWhatTheDaemonsFrozenMessagesMean",
     ],
     "telemetry_containers_recovered_launch_test": [
         "TestARecoveredLaunchStartsAtItsLaunch",
@@ -193,11 +195,17 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_body_copy_test": [
         "TestTheTypedDeliveriesLeaveOutTheBodyCopy",
     ],
+    "telemetry_containers_deliveries_repository_columns_test": [
+        "TestAPartOlderThanTheRepositoryColumnsStoresThem",
+    ],
     "telemetry_containers_tree_facts_test": [
         "TestTheStoredTreeFactsEqualTheLiveViews",
     ],
     "telemetry_containers_tree_facts_cache_test": [
         "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
+    ],
+    "telemetry_containers_one_snapshot_test": [
+        "TestTheStoredViewsReadOneSnapshotWhileARefreshStoresTheNext",
     ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
@@ -274,7 +282,11 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_2_test": [
         "TestTheMigrationsApplyBeforeTheCIStreamExists",
+    ],
+    "telemetry_containers_2_two_runners_test": [
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+    ],
+    "telemetry_containers_2_lost_key_test": [
         "TestARunnerThatLostItsKeySendsNoFurtherStatement",
     ],
     "telemetry_containers_github_use_unclosed_process_test": [
@@ -316,6 +328,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_5_test": [
         "TestTheReaderRolesReadTheStoreUnderTheirLimits",
+    ],
+    "telemetry_containers_5_runner_records_test": [
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_github_use_private_stops_test": [
@@ -400,6 +414,51 @@ CONTAINER_PARTS = {
     "telemetry_containers_repository_ci_critical_paths_test": [
         "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
     ],
+    "telemetry_containers_delivery_ledger_test": [
+        "TestTheLedgerKeepsEveryDeliveryOfAJobAndARun",
+    ],
+    "telemetry_containers_delivery_ledger_checks_test": [
+        "TestARecordIsCompleteOnlyWhenEveryCheckPasses",
+    ],
+    "telemetry_containers_delivery_ledger_first_hole_test": [
+        "TestReconciledThroughStopsAtTheFirstHole",
+    ],
+    "telemetry_containers_delivery_ledger_catch_up_test": [
+        "TestACatchUpAfterThirteenHoursDownFillsEachHole",
+    ],
+    "telemetry_containers_delivery_ledger_absent_run_test": [
+        "TestAWindowWithAnAbsentRunIsAHoleUntilTheStoreHoldsIt",
+    ],
+    "telemetry_containers_delivery_ledger_disagree_test": [
+        "TestRecordsThatDisagreeKeepTheHole",
+    ],
+    "telemetry_containers_delivery_ledger_attempts_test": [
+        "TestAnAttemptsJobSetIsCoveredOnlyByItsOwnCompleteRecord",
+    ],
+    "telemetry_containers_delivery_ledger_logins_test": [
+        "TestARecordIsTheInsertingLoginsAndCountsOnlyInItsScope",
+    ],
+    "telemetry_containers_delivery_ledger_views_test": [
+        "TestEachReaderViewHoldsItsOwnScopeAlone",
+    ],
+    "telemetry_containers_delivery_ledger_requests_test": [
+        "TestTheDeliveryLedgerSendsNoRequest",
+    ],
+    "telemetry_containers_delivery_ledger_objects_test": [
+        "TestARecordKeepsEachObjectAsGitHubReturnedIt",
+    ],
+    "telemetry_containers_delivery_ledger_answers_test": [
+        "TestAnObjectThatLacksAFieldItsReaderReadsIsNoAnswerForThatReader",
+    ],
+    "telemetry_containers_delivery_ledger_objects_checks_test": [
+        "TestReturnedObjectsChangeNoCheckAndNoCoverage",
+    ],
+    "telemetry_containers_delivery_ledger_objects_places_test": [
+        "TestAReturnedObjectIsTheListedObjectAtItsPlace",
+    ],
+    "telemetry_containers_delivery_ledger_objects_requests_test": [
+        "TestTheObjectFieldsMigrationSendsNoRequestAndLegionReaderReadsNone",
+    ],
     "telemetry_containers_50_test": [
         "TestRepositoryCIReads",
     ],
@@ -442,6 +501,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView",
     ],
+    "telemetry_containers_github_deliveries_public_test": [
+        "TestLegionReaderReadsAPublicRepositorysDeliveriesAlone",
+    ],
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
@@ -457,6 +519,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_issue_events_test": [
         "TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone",
     ],
+    "telemetry_containers_reader_batch_test": [
+        "TestTheReaderStoresABacklogInFullBatches",
+    ],
     "telemetry_containers_reader_settings_test": [
         "TestAReadersQuerySetsTheListedSettingsAlone",
     ],
@@ -471,8 +536,12 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_1_test": ("small", 60),
+    "telemetry_containers_2_test": ("small", 60),
+    "telemetry_containers_2_lost_key_test": ("small", 60),
+    "telemetry_containers_2_two_runners_test": ("small", 60),
     "telemetry_containers_4_test": ("small", 60),
     "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_5_runner_records_test": ("small", 60),
     "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_acceptance_edges_test": ("small", 60),
     "telemetry_containers_acceptance_public_test": ("small", 60),
@@ -480,12 +549,15 @@ _PART_BUDGETS = {
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_hours_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
+    "telemetry_containers_one_snapshot_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
+    "telemetry_containers_github_deliveries_public_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_ci_test": ("small", 60),
     "telemetry_containers_public_view_isolation_github_use_test": ("small", 60),
     "telemetry_containers_public_view_isolation_issue_events_test": ("small", 60),
+    "telemetry_containers_reader_batch_test": ("small", 60),
     "telemetry_containers_reader_settings_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_node_changed_audience_test": ("small", 60),
@@ -518,6 +590,22 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
     "telemetry_containers_deliveries_body_copy_test": ("small", 60),
+    "telemetry_containers_deliveries_repository_columns_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_absent_run_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_answers_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_attempts_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_catch_up_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_checks_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_disagree_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_first_hole_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_logins_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_objects_checks_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_objects_places_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_objects_requests_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_objects_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_requests_test": ("small", 60),
+    "telemetry_containers_delivery_ledger_views_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
     "telemetry_containers_github_use_copied_message_test": ("small", 60),
@@ -555,6 +643,7 @@ _PART_BUDGETS = {
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),
     "telemetry_containers_stage_segments_open_visit_test": ("small", 60),
     "telemetry_containers_stage_segments_test": ("small", 60),
+    "telemetry_containers_state_spans_test": ("small", 60),
     "telemetry_containers_step_run_launch_test": ("small", 60),
     "telemetry_containers_stored_visit_phase_mark_test": ("small", 60),
     "telemetry_containers_stored_visit_recovery_mark_test": ("small", 60),
@@ -601,10 +690,14 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_11_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_13_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_14_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_2_test": ("clickhouse_before_public_views_events_quota", 1500),
+    "telemetry_containers_2_lost_key_test": ("clickhouse_before_public_views_events_quota", 1500),
+    "telemetry_containers_2_two_runners_test": ("clickhouse_before_public_views_events_quota", 1500),
     "telemetry_containers_3_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_4_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_50_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_5_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_5_runner_records_test": ("clickhouse_before_public_views_events_quota", 1500),
     "telemetry_containers_6_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_7_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_8_test": _TIMELINE_CLICKHOUSE,
@@ -615,12 +708,15 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocked_by_edges_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_hours_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_one_snapshot_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_github_deliveries_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_ci_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_github_use_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_issue_events_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_reader_batch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_reader_settings_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_node_changed_audience_test": _MIGRATED_CLICKHOUSE,
@@ -655,6 +751,21 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_delivery_ledger_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_checks_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_first_hole_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_catch_up_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_absent_run_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_disagree_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_attempts_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_logins_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_views_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_requests_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_objects_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_answers_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_objects_checks_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_objects_places_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_delivery_ledger_objects_requests_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_body_copy_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
@@ -704,7 +815,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_test": ("clickhouse_migrated_held", 1500),
+    "telemetry_containers_state_spans_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
     "telemetry_containers_stored_visit_recovery_mark_test": ("clickhouse_before_phase_session_end", 1500),
@@ -753,7 +865,8 @@ go_test(
         "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
-        "client_test.go",
+        "delivery_ledger_objects_test.go",
+        "delivery_ledger_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
@@ -761,7 +874,9 @@ go_test(
         "github_body_copy_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
+        "github_deliveries_repository_columns_test.go",
         "github_rate_example_test.go",
+        "github_rate_hour_cells_test.go",
         "github_rate_parts_test.go",
         "github_rate_test.go",
         "github_repository_ids_test.go",
@@ -773,16 +888,20 @@ go_test(
         "linear_views_test.go",
         "no_loss_test.go",
         "node_changed_audience_test.go",
+        "one_snapshot_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "project_window_reads_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",
+        "reader_batch_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
         "snapshot_update_test.go",
         "stage_visit_lists_test.go",
         "stage_visits_next_check_test.go",
+        "state_spans_golden_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
@@ -827,10 +946,12 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/contracts",
@@ -851,15 +972,14 @@ filegroup(
     srcs = glob(["testdata/**"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/infra/eventstore:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry/listenerroute:__pkg__",
     ],
 )
 
 _PART_CASE_CAPS = {
     "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
     for part in [
-        "2",
         "3",
         "5",
         "7",
@@ -893,6 +1013,7 @@ _PART_FIXTURES = {
     "telemetry_containers_github_use_copied_message_test": _GITHUB_USE_HAND_COUNT,
     "telemetry_containers_github_use_private_rows_test": ["testdata/github-use/fixture.json"],
     "telemetry_containers_one_record_test": _ONE_RECORD_AND_REFUSED_CASES,
+    "telemetry_containers_state_spans_test": ["//packages/contracts:fixtures/daemon-api/state-events.json"],
     "telemetry_containers_visibility_bootstrap_test": _ONE_RECORD_CASES,
 }
 

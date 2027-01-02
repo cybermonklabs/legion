@@ -3,7 +3,7 @@
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
  */
-import type { Message } from "../web/src/api/types";
+import type { Message } from "@legion/contracts";
 import { agentRow, getSentMessages } from "./agents";
 import {
   createAgentMessage,
@@ -75,12 +75,13 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
   const asked = await messageTheSession(world.host.key, "What should I read next?");
   const reply = (await replyToMessageDelivery(
     asked.id,
-    { attempt: 1, body: readingText(world) },
+    { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
   )) as Message;
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-reply][data-turn="message:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and a message, then the Agents page's
@@ -88,10 +89,15 @@ test("agents-row-message: a row's targeted message card draws every form of a st
   page,
 }) => {
   const world = await seedReadingWorld();
-  const sent = await messageTheSession(world.host.key, readingText(world));
+  const sent = await messageTheSession(
+    world.host.key,
+    `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`
+  );
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-turn="message:${sent.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
+  await expect(body).toContainText("The window opens at 2026-03-08T06:30:00Z.");
+  await expect(body.locator('time[datetime="2026-03-08T06:30:00Z"]')).toHaveCount(0);
 });
 
 function messageTheSessionAlone(body: string) {
@@ -251,12 +257,16 @@ test("session-switch-answer: the header's line after a model switch draws every 
   const delivery = await sentDelivery(`/model ${SWITCHED_MODEL}`);
   await replyToMessageDelivery(
     delivery.id,
-    { attempt: delivery.attempt, body: readingText(world) },
+    {
+      attempt: delivery.attempt,
+      body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.`,
+    },
     { id: READING_SESSION_ID, kind: "session" }
   );
   await expect(status).toContainText("The session answered:");
 
   await expectReadsReferences(status.locator(".dispatch-markdown"), world, "link");
+  await expect(status.locator('time[datetime="2026-03-08T06:30:00Z"]')).toBeVisible();
 });
 
 // SLOW(>=2s): the reading world's listener and API writes and the session's replay, then the

@@ -10,13 +10,13 @@ import {
 } from "../../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import { readTogetherOptions } from "./reference-queries";
 import {
   fullBatches,
   type ReadMember,
   type ReadSeveralAnswer,
   ReadsTogether,
 } from "./reference-reads-together";
-import { readTogetherOptions } from "./reference-target";
 
 function afterTheLoadersTurn(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();

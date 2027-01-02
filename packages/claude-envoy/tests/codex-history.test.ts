@@ -1,7 +1,7 @@
 import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdir, open, readdir, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -25,13 +25,15 @@ import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
 import {
   type CodexInboxItem,
+  codexInboxDirectory,
   inboxContext,
+  inboxDeliveries,
   putInbox,
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
 import { CODEX_CALLS_KEPT } from "../src/codex/codex-tool-kinds"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import { type TranscriptFollower, transcriptReader } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { withoutToolFields } from "./codex-tool-fields"
@@ -152,7 +154,7 @@ function jsonBytes(value: unknown): number {
 
 const MAX_PAGES = 10
 
-function viewer() {
+function viewer(startedAt?: number) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => {
@@ -164,6 +166,7 @@ function viewer() {
     now: () => NOW,
     sessionId: SESSION,
     warn,
+    ...(startedAt === undefined ? {} : { startedAt }),
   })
   let follower: TranscriptFollower | undefined
   let asked = 0
@@ -726,6 +729,150 @@ test("a result longer than a frame shows is cut the same way when its failure co
   }
 })
 
+describe("a Codex call whose turn ended with no result", () => {
+  function endedTurns(): { readonly lines: string[]; readonly last: number } {
+    let index = 0
+    const line = (type: string, payload: object): string =>
+      JSON.stringify({ payload, timestamp: new Date(AFTER_KINDS + index++).toISOString(), type })
+    const call = (callId: string): string =>
+      line("response_item", {
+        arguments: JSON.stringify({ cmd: "sleep 100" }),
+        call_id: callId,
+        name: "exec_command",
+        type: "function_call",
+      })
+    const output = (callId: string, text: string): string =>
+      line("response_item", { call_id: callId, output: text, type: "function_call_output" })
+    const started = (turn: string): string =>
+      line("event_msg", { turn_id: turn, type: "task_started" })
+    const ran = (callId: string, exitCode: number, words: string): string =>
+      line("event_msg", {
+        item: {
+          aggregated_output: words,
+          command: ["printf", "%s", words],
+          exit_code: exitCode,
+          id: callId,
+          source: "unified_exec_startup",
+          status: exitCode === 0 ? "completed" : "failed",
+          type: "CommandExecution",
+        },
+        type: "item_completed",
+      })
+    const aborted = (turn: string): string =>
+      line("event_msg", { reason: "interrupted", turn_id: turn, type: "turn_aborted" })
+    const user = (id: string): string =>
+      line("event_msg", {
+        item: { content: [{ text: `Words ${id}`, type: "text" }], id, type: "UserMessage" },
+        type: "item_completed",
+      })
+    const lines = [
+      started("turn-cut"),
+      user("ask-cut"),
+      call("cut"),
+      aborted("turn-cut"),
+      started("turn-stopped"),
+      user("ask-stopped"),
+      call("stopped_after"),
+      output("stopped_after", "aborted by user after 2.5s"),
+      call("stopped_wall"),
+      output("stopped_wall", "Wall time: 0.1 seconds\naborted by user"),
+      call("stopped_before"),
+      output("stopped_before", "aborted before dispatch"),
+      call("stopped_then_ended"),
+      output("stopped_then_ended", "Wall time: 0.1 seconds\naborted by user"),
+      ran("stopped_then_ended", -1, ""),
+      ran("printed_the_words", 0, "aborted before dispatch"),
+      ran("printed_and_failed", 1, "aborted before dispatch"),
+      call("done"),
+      output("done", "Process exited with code 0\nOutput:\n"),
+      line("event_msg", { turn_id: "turn-stopped", type: "task_complete" }),
+      started("turn-after-a-kill"),
+      user("ask-killed"),
+      call("killed"),
+      started("turn-runs"),
+      user("ask-runs"),
+      call("long"),
+      call("side"),
+      user("ask-mid-turn"),
+    ]
+    return { last: AFTER_KINDS + index - 1, lines }
+  }
+
+  function callStatuses(frames: readonly AgentStreamFrame[]): Record<string, string> {
+    const calls = new Map<string, string>()
+    const results = new Map<string, string>()
+    for (const frame of frames) {
+      if (frame.kind === "tool-result") {
+        const { isError, status, toolCallId } = frame.result
+        results.set(toolCallId, status ?? (isError ? "failed" : "completed"))
+      }
+      if (frame.kind !== "message") continue
+      for (const part of frame.message.parts) {
+        if (part.type === "tool-call") calls.set(part.toolCallId, part.status ?? "none")
+      }
+    }
+    return Object.fromEntries([...calls].map(([id, status]) => [id, results.get(id) ?? status]))
+  }
+
+  const ENDED = {
+    cut: "incomplete",
+    done: "completed",
+    killed: "incomplete",
+    printed_and_failed: "failed",
+    printed_the_words: "completed",
+    stopped_after: "incomplete",
+    stopped_before: "incomplete",
+    stopped_then_ended: "incomplete",
+    stopped_wall: "incomplete",
+  }
+
+  async function read(startedAt: number | undefined, lines: readonly string[]) {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    await writeFile(path, rollout(lines))
+    const host = viewer(startedAt)
+    try {
+      await host.watch()
+      await host.follow(path, join(directory, "inbox"))
+      const replay = await host.ask<AgentStreamReplay>(replayRequest)
+      const pages = await host.pages(replay.earlier)
+      expect(host.warnings).toEqual([])
+      return {
+        live: callStatuses(host.frames()),
+        paged: older(pages).map(keyOf),
+        replayed: callStatuses([...older(pages), ...rows(replay.frames)]),
+      }
+    } finally {
+      await host.stop()
+    }
+  }
+
+  test("reads incomplete once Codex ended its turn, a stop cut it or a later turn began, live, in the replay and on a page of earlier turns, while two calls of the turn that runs stay open", async () => {
+    const { lines } = endedTurns()
+    const { live, paged, replayed } = await read(undefined, [...lines, ...padding(450, 100)])
+    const expected = { ...ENDED, long: "none", side: "none" }
+    expect(live).toEqual(expected)
+    expect(paged).toEqual(expect.arrayContaining(["t:done", "ask-mid-turn"]))
+    expect(replayed).toEqual(expected)
+  })
+
+  test("reads incomplete when the Codex process that ran it is gone, live and in the replay", async () => {
+    const { last, lines } = endedTurns()
+    const { live, replayed } = await read(last + 1, lines)
+    const expected = { ...ENDED, long: "incomplete", side: "incomplete" }
+    expect(live).toEqual(expected)
+    expect(replayed).toEqual(expected)
+  })
+
+  test("stays open when a later Codex process runs its turn", async () => {
+    const { last, lines } = endedTurns()
+    const { live, replayed } = await read(last - 4, lines)
+    const expected = { ...ENDED, long: "none", side: "none" }
+    expect(live).toEqual(expected)
+    expect(replayed).toEqual(expected)
+  })
+})
+
 const HEAP_TEST =
   "the live view keeps no more of a result it may redraw as failed than a frame shows"
 
@@ -1128,3 +1275,76 @@ test.each(changes)(
   },
   150_000,
 )
+
+test("a person's own codex queue is the person's when its line was written while a follower ran, also in a later read, and names no sender when none ran", async () => {
+  const directory = directories()
+  const inboxDirectory = join(directory, "inbox")
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, "")
+  const queuedAt = (time: number) => {
+    const line = JSON.stringify({
+      payload: {
+        item: {
+          client_id: Bun.randomUUIDv7("hex", time),
+          content: [{ text: "Ship it.", text_elements: [], type: "text" }],
+          id: "queued",
+          type: "UserMessage",
+        },
+        type: "item_completed",
+      },
+      timestamp: new Date(time).toISOString(),
+      type: "event_msg",
+    })
+    return transcriptReader(inboxDeliveries(inboxDirectory))(line).map(({ kind }) => kind)
+  }
+  const before = Date.now() - 1
+  expect(queuedAt(before)).toEqual(["event"])
+  const warnings: string[] = []
+  const follower = followRollout({
+    inboxDirectory,
+    path,
+    pollMs: 20,
+    stream: undefined,
+    warn: (text) => warnings.push(text),
+  })
+  const during = await until("a millisecond after the start", () =>
+    queuedAt(Date.now())[0] === "user" ? Date.now() : undefined,
+  )
+  expect(queuedAt(before)).toEqual(["event"])
+  await until("a millisecond after that line", () => Date.now() > during)
+  follower.stop()
+  follower.stop()
+  expect(queuedAt(during)).toEqual(["user"])
+  expect(queuedAt(Date.now() + 60_000)).toEqual(["event"])
+  expect(warnings).toEqual([])
+})
+
+test("a follower that starts or stops after the plugin's state directory was removed does not make it again", async () => {
+  const directory = directories()
+  const state = join(directory, "state")
+  const inboxDirectory = codexInboxDirectory(state, "thread-1")
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, "")
+  await mkdir(state)
+  const warned: string[] = []
+  const follow = () =>
+    followRollout({
+      inboxDirectory,
+      path,
+      pollMs: 20,
+      stream: undefined,
+      warn: (text) => warned.push(text),
+    })
+  const first = follow()
+  expect(await readdir(join(inboxDirectory, "following"))).toHaveLength(1)
+  await rename(state, join(directory, "removed"))
+  first.stop()
+  expect(existsSync(state)).toBe(false)
+  expect(warned).toEqual([])
+  const second = follow()
+  second.stop()
+  expect(existsSync(state)).toBe(false)
+  expect(warned).toEqual([
+    expect.stringContaining("the times of following a Codex session are not recorded"),
+  ])
+})

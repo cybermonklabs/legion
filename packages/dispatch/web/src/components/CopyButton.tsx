@@ -1,18 +1,12 @@
-import {
-  isValidElement,
-  type MouseEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { focusOnDocument, watchFocusLeaving } from "../features/shell/roving";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
-import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
-import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
+import { pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
+import { linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
+import { CopyNote } from "./CopyNote";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
 import { useTooltips } from "./tooltips";
 
@@ -22,9 +16,7 @@ export function CopyButton({
   copiedMark = false,
   failureIn,
   label,
-  look = "value",
-  role,
-  statusIn,
+  showsValue = false,
   value,
   what,
 }: {
@@ -33,19 +25,12 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
-  look?: "row" | "value";
-  role?: "menuitem";
-  statusIn?: Element | null;
+  showsValue?: boolean;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
 }): ReactNode {
   const tooltips = useTooltips();
-  const words =
-    look === "row"
-      ? "hover:underline"
-      : tooltips
-        ? `${linkText} ${linkHoverText}`
-        : `${pageMutedText} ${pageRowAct}`;
+  const words = tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   const trail = useRef<FocusTrail | null>(null);
   const [copyOut, setCopyOut] = useState(false);
@@ -61,47 +46,17 @@ export function CopyButton({
   const box =
     children === undefined
       ? copyIconBoxClassName
-      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 text-xs"} font-medium select-text`;
-  const statusHost =
-    typeof status === "object" && failureIn != null ? failureIn : (statusIn ?? null);
+      : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 px-1 text-xs font-medium select-text`;
+  const statusHost = typeof status === "object" ? (failureIn ?? null) : null;
   const marked = copiedMark && status === "copied";
-  const tone =
-    status === "copied"
-      ? tooltips
-        ? successText
-        : pageStatusDoneText
-      : tooltips
-        ? dangerText
-        : pageFailedText;
-  const visibleValue =
-    isValidElement<{ children?: ReactNode }>(children) && children.type === "code"
-      ? children.props.children
-      : children;
-  const statusNote =
-    status === "idle" ? null : (
-      <span
-        aria-live="polite"
-        className={
-          marked ? "sr-only" : `${statusHost == null ? "ml-1 " : ""}text-xs font-medium ${tone}`
-        }
-        data-copy-status={status === "copied" ? "copied" : "failed"}
-      >
-        {status === "copied" ? (
-          "Copied"
-        ) : visibleValue === status.failed ? (
-          "Copy failed - select the text"
-        ) : (
-          <>
-            Copy failed -{" "}
-            <code
-              className={`select-all font-mono${tooltips && statusIn == null ? "" : " max-w-full [overflow-wrap:anywhere]"}`}
-            >
-              {status.failed}
-            </code>
-          </>
-        )}
-      </span>
-    );
+  const statusNote = (
+    <CopyNote
+      className={statusHost === null ? "ml-1" : ""}
+      marked={copiedMark}
+      showsValue={showsValue}
+      status={status}
+    />
+  );
 
   return (
     <>
@@ -122,7 +77,6 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
-        role={role}
         title={tooltips ? name : undefined}
         type="button"
       >
@@ -133,7 +87,7 @@ export function CopyButton({
         )}
         <svg
           aria-hidden="true"
-          className={`${children === undefined ? "size-4" : "size-3"} shrink-0${marked ? ` ${tone}` : ""}`}
+          className={`${children === undefined ? "size-4" : "size-3"} shrink-0${marked ? ` ${tooltips ? successText : pageStatusDoneText}` : ""}`}
           data-copy-mark={marked ? "" : undefined}
           fill="none"
           viewBox="0 0 20 20"
@@ -166,7 +120,7 @@ export function CopyButton({
           )}
         </svg>
       </button>
-      {statusHost == null ? statusNote : createPortal(statusNote, statusHost)}
+      {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );
 }

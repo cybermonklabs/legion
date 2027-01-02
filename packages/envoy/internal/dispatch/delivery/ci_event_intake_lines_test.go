@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -16,69 +18,44 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/linequery"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
 // The CI intake writes one envoy.durable_ack line for each answer it sends dispatch-ci, once the
-// client sent it: ack for the acknowledgement of a message applied, parked for a missing handler or
-// refused as a copy of one applied or parked for a missing handler, and of a held message; give_up,
-// and no ack, for the acknowledgement of a message it will never apply, parked poison or undecodable
-// or refused for its subject; and nak for each hand-back, with a delay or without, held or not. A
-// copy of a held message, which the intake skips, and a message whose metadata does not parse, which
-// its reader passes over as one of another consumer, get no answer and so no line. Each row runs an
-// intake of its own and stops it before it reads the lines, so every answer the intake sent has its
-// line by then. Each message of a row is a clause of its own, and so is a line at a sequence no
-// answer of the row was sent for. Mutants, each failing its own message's clause: a held message's
-// answers write no line; a failed commit's hand-back writes none; the hand-back at the stop writes
-// none; the poison park writes ack; the refusal for its subject writes ack; the skipped copy of a
-// held message writes nak; the message whose metadata does not parse writes a line.
+// client sent it: ack for the acknowledgement of a message applied, parked for a missing handler,
+// refused as a copy of one applied or parked for a missing handler, or copied of an event the CI
+// record does not apply; give_up, and no ack, for the
+// acknowledgement of a message it will never apply, parked poison or undecodable or refused for its
+// subject; and nak for each hand-back, with a delay or without. A message whose metadata does not
+// parse, which its reader passes over as one of another consumer, gets no answer and so no line. Each
+// row runs an intake of its own and stops it before it reads the lines, so every answer the intake
+// sent has its line by then. Each message of a row is a clause of its own, and so is a line at a
+// sequence no answer of the row was sent for. Mutants, each failing its own message's clause: a
+// failed commit's hand-back writes no line; the hand-back at the stop writes none; the poison park
+// writes ack; the refusal for its subject writes ack; the message whose metadata does not parse
+// writes a line.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
-	t.Run("applied, refused, parked and held messages", func(t *testing.T) {
+	t.Run("applied, refused and parked messages", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-		var laterCalls, heldNakCalls atomic.Int64
+		var laterCalls atomic.Int64
 		r := newCIRig(t, ciLinesRegistry(func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
-			switch msg.ID {
-			case "later":
-				if laterCalls.Add(1) == 1 {
-					return fmt.Errorf("%w: at its first delivery", cievents.RetryLater)
-				}
-			case "held-ack":
-				msg.AfterCommit(func(h cievents.HeldMessage) {
-					if err := h.Ack(); err != nil {
-						t.Errorf("acknowledge the held message: %v", err)
-					}
-				})
-				return cievents.Held
-			case "held-nak":
-				first := heldNakCalls.Add(1) == 1
-				msg.AfterCommit(func(h cievents.HeldMessage) {
-					answer := h.Ack
-					if first {
-						answer = func() error { return h.NakWithDelay(10 * time.Millisecond) }
-					}
-					if err := answer(); err != nil {
-						t.Errorf("answer the held message (its first hold %t): %v", first, err)
-					}
-				})
-				return cievents.Held
+			if msg.ID == "later" && laterCalls.Add(1) == 1 {
+				return fmt.Errorf("%w: at its first delivery", cievents.RetryLater)
 			}
 			return nil
-		}), ciRigOptions{noDurable: true})
-		r.makeWiderDurable()
+		}), ciRigOptions{})
 		r.tuning.retryLaterDelay = 10 * time.Millisecond
 		applied := r.publishDelivery(ciTestKind, "applied", `{}`)
 		later := r.publishDelivery(ciTestKind, "later", `{}`)
-		heldAck := r.publishDelivery(ciTestKind, "held-ack", `{}`)
-		heldNak := r.publishDelivery(ciTestKind, "held-nak", `{}`)
 		noHandler := r.publishDelivery(contracts.GithubCheckSuite, "suite", `{"action":"completed","check_suite":{"id":7}}`)
 		undecodable := r.publishRaw(ciCopySubject(ciTestKind), "undecodable", []byte("not an envelope"))
+		notRecorded := r.publishDelivery("merge_group", "group", `{"action":"checks_requested"}`)
 		outside := r.publishDelivery(ciOutsideKind, "outside", `{}`)
 		_, stop := r.start()
 		r.awaitAckFloor(outside)
@@ -88,16 +65,18 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		stop()
 
 		assertCIAnswerLines(t, lines, []ciAnswers{
-			{"the message applied", applied, []string{"github ack 1"}},
-			{"the copy refused as a duplicate", copied, []string{"github ack 1"}},
-			{"the copy of the message parked for a missing handler, refused as a duplicate", parkedCopy, []string{"github ack 1"}},
-			{"the message handed back to retry later", later, []string{"github nak 1", "github ack 2"}},
-			{"the held message acknowledged", heldAck, []string{"github ack 1"}},
-			{"the held message handed back, then held and acknowledged", heldNak, []string{"github nak 1", "github ack 2"}},
-			{"the message parked for a missing handler", noHandler, []string{"github ack 1"}},
-			{"the message parked undecodable", undecodable, []string{"github give_up 1"}},
-			{"the message refused outside the CI subjects", outside, []string{"github give_up 1"}},
+			{"the message applied", applied, []string{"other ack 1"}},
+			{"the copy refused as a duplicate", copied, []string{"other ack 1"}},
+			{"the copy of the message parked for a missing handler, refused as a duplicate", parkedCopy, []string{"other ack 1"}},
+			{"the message handed back to retry later", later, []string{"other nak 1", "other ack 2"}},
+			{"the message parked for a missing handler", noHandler, []string{"other ack 1"}},
+			{"the message parked undecodable", undecodable, []string{"other give_up 1"}},
+			{"the copy of an event the CI record does not apply", notRecorded, []string{"other ack 1"}},
+			{"the message refused outside the CI subjects", outside, []string{"other give_up 1"}},
 		})
+		if refused := r.logged(ciRefused); len(refused) != 1 || refused[0]["stream_seq"] != float64(outside) {
+			t.Errorf("the lines of refused messages = %v, want one, for sequence %d", refused, outside)
+		}
 	})
 
 	t.Run("a batch whose commit fails", func(t *testing.T) {
@@ -153,7 +132,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		stop()
 		assertCIAnswerLines(t, lines, append(handedBackOnce("the message of the fetch whose record failed", batch),
 			ciAnswers{"the message of that fetch at its fifth delivery", alone, []string{
-				"github nak 1", "github nak 2", "github nak 3", "github nak 4", "github nak 5", "github ack 6",
+				"other nak 1", "other nak 2", "other nak 3", "other nak 4", "other nak 5", "other ack 6",
 			}}))
 	})
 
@@ -175,7 +154,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 			t.Fatalf("the message is parked as %+v (held %t), want poison", parked, ok)
 		}
 		assertCIAnswerLines(t, lines, []ciAnswers{{"the message parked poison", poison, []string{
-			"github nak 1", "github nak 2", "github nak 3", "github nak 4", "github give_up 5",
+			"other nak 1", "other nak 2", "other nak 3", "other nak 4", "other give_up 5",
 		}}})
 	})
 
@@ -197,40 +176,9 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		stop()
 		answers := make([]ciAnswers, len(batch))
 		for i, seq := range batch {
-			answers[i] = ciAnswers{fmt.Sprintf("the message of the fetched batch %d", i), seq, []string{"github nak 1"}}
+			answers[i] = ciAnswers{fmt.Sprintf("the message of the fetched batch %d", i), seq, []string{"other nak 1"}}
 		}
 		assertCIAnswerLines(t, lines, answers)
-	})
-
-	t.Run("a copy of a held message", func(t *testing.T) {
-		lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-		skipped := make(chan struct{})
-		r := newCIRig(t, ciLinesRegistry(func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
-			msg.AfterCommit(func(h cievents.HeldMessage) {
-				<-skipped
-				if err := h.Ack(); err != nil {
-					t.Errorf("acknowledge the held message: %v", err)
-				}
-			})
-			return cievents.Held
-		}), ciRigOptions{ackWait: time.Second})
-		skip := sync.OnceFunc(func() { close(skipped) })
-		counted := r.tuning.fetched.Load()
-		var brought atomic.Int64
-		skipWithTheCopy := func(n int) {
-			(*counted)(n)
-			if n > 0 && brought.Add(1) == 2 {
-				skip()
-			}
-		}
-		r.tuning.fetched.Store(&skipWithTheCopy)
-		held := r.publishDelivery(ciTestKind, "held", `{}`)
-		_, stop := r.start()
-		t.Cleanup(skip)
-		testwait.Receive(t, "the intake to fetch the copy of the held message", skipped)
-		r.awaitAckFloor(held)
-		stop()
-		assertCIAnswerLines(t, lines, []ciAnswers{{"the held message, whose copy the intake skipped", held, []string{"github ack 1"}}})
 	})
 
 	t.Run("a message whose metadata does not parse", func(t *testing.T) {
@@ -238,7 +186,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		r := newCIRig(t, ciLinesRegistry(nil), ciRigOptions{clientLogs: true})
 		r.tuning.fetchWait = time.Second
 		var answered atomic.Bool
-		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ciRigDurable, func(pull *natsgo.Msg) {
+		pulls, err := r.admin.Subscribe("$JS.API.CONSUMER.MSG.NEXT."+ciRigStream+"."+ciRigDurable, func(pull *natsgo.Msg) {
 			if answered.CompareAndSwap(false, true) {
 				if err := r.admin.Publish(pull.Reply, []byte("a message with no metadata")); err != nil {
 					t.Errorf("answer the intake's pull: %v", err)
@@ -268,7 +216,7 @@ func TestTheCIIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		after := r.publishDelivery(ciTestKind, "after", `{}`)
 		r.awaitAckFloor(after)
 		stop()
-		assertCIAnswerLines(t, lines, []ciAnswers{{"the message published after the one with no metadata", after, []string{"github ack 1"}}})
+		assertCIAnswerLines(t, lines, []ciAnswers{{"the message published after the one with no metadata", after, []string{"other ack 1"}}})
 	})
 }
 
@@ -277,17 +225,6 @@ func ciLinesRegistry(answer func(context.Context, pgx.Tx, cievents.Message) erro
 }
 
 const ciOutsideKind = "deployment"
-
-func (r *ciRig) makeWiderDurable() {
-	r.t.Helper()
-	filters := append(slices.Clone(ciDurableFilters), contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+"."+ciOutsideKind+".>")
-	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
-		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: 2 * time.Minute, MaxAckPending: 1000,
-		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: filters,
-	}); err != nil {
-		r.t.Fatalf("make %s with a filter outside the CI subjects: %v", ciRigDurable, err)
-	}
-}
 
 func (r *ciRig) publishRaw(subject, msgID string, data []byte) uint64 {
 	r.t.Helper()
@@ -324,7 +261,7 @@ func failingOnce(cause string) func() error {
 func handedBackOnce(name string, batch []uint64) []ciAnswers {
 	answers := make([]ciAnswers, len(batch))
 	for i, seq := range batch {
-		answers[i] = ciAnswers{fmt.Sprintf("%s %d", name, i), seq, []string{"github nak 1", "github ack 2"}}
+		answers[i] = ciAnswers{fmt.Sprintf("%s %d", name, i), seq, []string{"other nak 1", "other ack 2"}}
 	}
 	return answers
 }
@@ -339,7 +276,7 @@ func assertCIAnswerLines(t *testing.T, lines *eventlinetest.Lines, want []ciAnsw
 	t.Helper()
 	got := map[uint64][]string{}
 	for _, entry := range lines.Entries(t) {
-		if entry["event"] != "envoy.durable_ack" || entry["durable"] != ciIntakeDurable {
+		if entry["event"] != "envoy.durable_ack" || entry["durable"] != ciRigDurable {
 			continue
 		}
 		seq, _ := entry["stream_seq"].(float64)
@@ -348,7 +285,7 @@ func assertCIAnswerLines(t *testing.T, lines *eventlinetest.Lines, want []ciAnsw
 	for _, message := range want {
 		have, wanted := slices.Sorted(slices.Values(got[message.seq])), slices.Sorted(slices.Values(message.lines))
 		if !slices.Equal(have, wanted) {
-			t.Errorf("%s, at %d: the lines of %s are %q, want %q", message.name, message.seq, ciIntakeDurable, have, wanted)
+			t.Errorf("%s, at %d: the lines of %s are %q, want %q", message.name, message.seq, ciRigDurable, have, wanted)
 		}
 		delete(got, message.seq)
 	}
@@ -362,13 +299,13 @@ func assertCIAckCount(t *testing.T, lines *eventlinetest.Lines, answered []ciAns
 	t.Helper()
 	acked := 0
 	for _, message := range answered {
-		if slices.ContainsFunc(message.lines, func(line string) bool { return strings.HasPrefix(line, "github ack ") }) {
+		if slices.ContainsFunc(message.lines, func(line string) bool { return strings.HasPrefix(line, "other ack ") }) {
 			acked++
 		}
 	}
 	var want []string
 	if acked > 0 {
-		want = []string{fmt.Sprintf(`{"durable":%q,"subject_family":"github","acks":%d}`, ciIntakeDurable, acked)}
+		want = []string{fmt.Sprintf(`{"durable":%q,"subject_family":"other","acks":%d}`, ciRigDurable, acked)}
 	}
 	in := linequery.Input{WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Minute)}
 	for line := range strings.Lines(string(lines.Bytes())) {

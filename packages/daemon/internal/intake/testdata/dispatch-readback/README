@@ -1,7 +1,8 @@
 Dispatch events as the daemon's read-back meets them: for each variant, the Envoy envelope as
 Dispatch's outbox published it on the bus (<variant>.envelope.json) and Dispatch's answer to GET
-/api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json), the read the daemon
-makes before it applies a Dispatch fact. Every event was written and published by a real scratch
+/api/v1/issues/<KEY>/events?ids=<id> for the same event (<variant>.ids.json). Before it applies a
+Dispatch fact, the daemon makes that read under /api/v2, whose answer is a page with the list as its
+items: the tests' stand-ins wrap these files so. Every event was written and published by a real scratch
 Dispatch: on 2026-12-01, but for the four of a check's result, its retraction, a pull request's
 attribution and a deploy, on 2026-12-06 (the d1066d6d run below), and for the four rank-cue
 captures, on 2026-12-08 (the rank-cue run at the end).
@@ -89,8 +90,6 @@ capture's own):
                                 through a delivery's callback (`ask_waiting_on` human)
   not-stored-id.ids.json        GET /api/v1/issues/ACME-1/events?ids=9223372036854775807, an id
                                 Dispatch does not store: []
-  not-stored-issue.ids.json     GET /api/v1/issues/ACME-999/events?ids=3, a stored id under an
-                                issue key nobody holds: []
   artifact-approved-prekind     from the 2a89b063 build: the person's approval at the browser of
                                 ACME-1's spec on that build's own database, event 3. The envelope
                                 is the one that build published (no `kind`, no
@@ -192,7 +191,7 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
             (delivery/pull_request_heads.go, UpsertPullRequestHead), and each writer of a head row
             reads GitHub: the `pull_request` envelope's intake, idle with no App key
             (delivery/intakes.go, startIntakes), the reconcile's read of a pull request, and the
-            read-through a recorded result makes for its commit (api/issues/results.go,
+            read-through a recorded result makes for its commit (api/issues/results/results.go,
             readThroughPullRequests), the one write 83 makes. A later release added a second
             writer, the reconcile's walk of the stored merged pull requests
             (delivery/stored_attribution.go, AttributePullRequests), which reads no GitHub but moves
@@ -452,13 +451,13 @@ The writes, with ACTOR {"kind":"session","id":"00000000-0000-7000-8000-000000000
   4 agent POST /api/v2/issues/ACME-1/status-writes
       {"status":"in_progress","expected_sequence":2,"write_id":WRITE,"actor":ACTOR}
       -> 409 WRITE_ID_TAKEN. The transaction inserted event 4, then rolled back when the UUID's
-      insert failed: queueWriteID (api/core/route_api_v2_issues_{key}_status-writes+post.go) runs just
+      insert failed: queueWriteID (api/issues/issuekit/route_api_v2_issues_{key}_status-writes+post.go) runs just
       after the event insert. No SQL created this gap. Read-only SQL confirmed max(events.id)
       stayed 3, events_id_seq.last_value became 4, and events held no row of id 4.
   5 agent PATCH /api/v2/projects/ACME {"gated_steps":["spec"],"actor":ACTOR}
       -> 200, project.updated of ACME, event 5, project sequence 2. The event carries rank_order
       priority_first. rank_order is read-only; this patch changes gated_steps, not that setting
-      (api/tests/routes/v2_project_rank_order_test.go).
+      (api/tests/requests/v2_project_rank_order_test.go).
 
 The reads and the four files:
   project-updated.log.json      GET /api/v1/events/log?after=4&limit=1 -> 200, event 5

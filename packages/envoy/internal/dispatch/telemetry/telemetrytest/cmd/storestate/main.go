@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -39,7 +40,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
-	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetry.MigrateBase)")
+	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetrytest.MigrateBase)")
 	var base []string
 	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
 		base = append(base, name)
@@ -128,25 +129,25 @@ func run() error {
 	env = append(env, "CLICKHOUSE_BACKUP_ROOT="+*out)
 	url := "http://127.0.0.1:" + httpPort
 	ctx := context.Background()
-	admin := telemetry.NewClient(url, telemetrytest.Admin)
+	admin := eventstoreaccess.NewClient(url, telemetrytest.Admin)
 	migrate := func(<-chan error) error {
 		migrationURL, closeProxy, err := fixtureEndpoint(url)
 		if err != nil {
 			return err
 		}
 		defer closeProxy()
-		buildAdmin := telemetry.NewClient(migrationURL, telemetrytest.Admin)
+		buildAdmin := eventstoreaccess.NewClient(migrationURL, telemetrytest.Admin)
 		if err := telemetrytest.ResetStore(ctx, buildAdmin, []telemetrytest.Server{{Name: "clickhouse", URL: migrationURL}}); err != nil {
 			return err
 		}
-		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
+		schema := eventstoreaccess.NewClient(migrationURL, telemetrytest.Schema)
 		switch {
 		case *baseState != "":
-			_, err = telemetry.MigrateBase(ctx, schema, base)
+			_, err = telemetrytest.MigrateBase(ctx, schema, base)
 		case *before > 0:
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
 		default:
-			_, err = telemetry.Migrate(ctx, schema, telemetry.Unlocked)
+			_, err = telemetry.Migrate(ctx, schema, telemetrytest.Unlocked)
 		}
 		if err != nil {
 			return err
@@ -191,7 +192,7 @@ func run() error {
 	return serve(*launcher, restart, log, url, func(ended <-chan error) error { return settle(ctx, admin, ended) })
 }
 
-func fillStore(ctx context.Context, admin *telemetry.Client, path string) error {
+func fillStore(ctx context.Context, admin *eventstoreaccess.Client, path string) error {
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -208,7 +209,7 @@ func fillStore(ctx context.Context, admin *telemetry.Client, path string) error 
 	return nil
 }
 
-func requireMergesHeld(ctx context.Context, admin *telemetry.Client) error {
+func requireMergesHeld(ctx context.Context, admin *eventstoreaccess.Client) error {
 	limit, err := admin.Query(ctx, "SELECT value FROM system.replicated_merge_tree_settings WHERE name = 'max_replicated_merges_in_queue' FORMAT TabSeparated")
 	if err != nil {
 		return fmt.Errorf("read the restored server's merge limit: %w", err)
@@ -219,7 +220,7 @@ func requireMergesHeld(ctx context.Context, admin *telemetry.Client) error {
 	return nil
 }
 
-func settle(ctx context.Context, admin *telemetry.Client, ended <-chan error) error {
+func settle(ctx context.Context, admin *eventstoreaccess.Client, ended <-chan error) error {
 	if err := await(ctx, ended, "the events database to take DDL after its restart", func(ctx context.Context) (bool, error) {
 		return telemetrytest.PrebuiltStoreReady(ctx, admin)
 	}); err != nil {
@@ -354,7 +355,7 @@ func closePorts(held []int) {
 	}
 }
 
-func withoutInsertSyncs(ctx context.Context, admin *telemetry.Client) error {
+func withoutInsertSyncs(ctx context.Context, admin *eventstoreaccess.Client) error {
 	tables, err := admin.Query(ctx, "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name FORMAT TabSeparated")
 	if err != nil {
 		return fmt.Errorf("list the store's tables: %w", err)

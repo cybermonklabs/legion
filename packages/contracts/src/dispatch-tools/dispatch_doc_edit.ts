@@ -37,6 +37,14 @@ export function dispatch_doc_edit() {
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
       "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
       `${DOC_EDIT_ANCHOR_PLACEMENT_RULE}\n\n` +
+      "An edit that removes text that it does not quote needs a token in `precondition`. These edits do that:\n" +
+      "- a delete with a block ID, a delete_row or a delete_column\n" +
+      "- a retype of a typed block\n" +
+      "- a delete that matches a list item by its marker\n" +
+      "- a replace that rewrites the typed block around its quote\n\n" +
+      "Without a token, Dispatch refuses the batch with HTTP status 428 and writes nothing. " +
+      "Read the text with dispatch doc-read, check what the edit removes, and send the `Document token:` of that read. " +
+      "To send block tokens instead, run dispatch doc-read --blocks first and dispatch doc-read after it. A list item has no token of its own.\n\n" +
       "Use a document token for insert or move, which depend on document order. Prefer block tokens for independent edits. " +
       "Include each named or matched block in a block guard. Include the block a move relocates. " +
       "A guarded removal can delete descendants of a guarded parent. Otherwise removing an unguarded block gives PRECONDITION_FAILED. " +
@@ -51,7 +59,9 @@ export function dispatch_doc_edit() {
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "Use the returned `Document token:` and, if shown, `Delete count:` as the next edit's `precondition` and `delete_count`. " +
+      "The result shows `Document token:` only if this edit carried the document token. Use that token as the next edit's `precondition`. " +
+      "If the result shows no token, read the document again before an edit that needs one. " +
+      "If the result shows `Delete count:`, give it as the next edit's `delete_count`. " +
       "The edit preview has at most 2,000 characters, including block notes. " +
       "Moved, empty or removed blocks can have a note instead of Markdown. If the result says text is not shown, use dispatch doc-read. " +
       "A no-op batch creates no version and lists the operations that did nothing. " +
@@ -60,6 +70,7 @@ export function dispatch_doc_edit() {
       "If the result cannot confirm the edit survived, read again before relying on it. " +
       "Read `Ask block <id>:` for matches, no matches or why the check did not run. " +
       "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
+      "If a search by meaning runs out of time, the dispatch command runs those checks once more, for up to five seconds together and writing nothing, and shows each list that was searched by meaning. " +
       "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
       `Put requirements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({

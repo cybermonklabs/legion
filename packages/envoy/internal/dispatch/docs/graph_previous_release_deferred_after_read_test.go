@@ -11,12 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	appendIssueEvent(t, database)
@@ -55,7 +57,7 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 	var tick BlockIndexTick
-	if _, _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
+	if _, err := service.readEventsAfterCursor(ctx, &tick); err != nil {
 		t.Fatalf("read the events after this build's cursor: %v", err)
 	}
 	t.Logf("the read of the events after this build's cursor read %d event(s), marked %d document(s), another build %t",

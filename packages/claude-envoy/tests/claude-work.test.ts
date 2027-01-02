@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
-import { ClaudeWork } from "../src/claude-work"
+import {
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamPlanEntry,
+  type AgentStreamSubagent,
+} from "@legion/contracts"
+import { ClaudeWork, type ClaudeWorkDeps } from "../src/claude-work"
 
 type Row = Record<string, unknown>
 
@@ -26,6 +30,8 @@ const restartQueued = rows("work-2.1.311-restart-queued.jsonl")
 const stopAll = rows("work-2.1.311-stop-all.jsonl")
 const nestedAgent = rows("work-2.1.311-nested-agent.jsonl")
 const stopAllOneEnded = rows("work-2.1.311-stop-all-one-ended.jsonl")
+const nestedParent = rows("work-2.1.310-nested.jsonl")
+const nestedChild = rows("work-2.1.310-nested/subagents/agent-a1086db7cc924ddaf.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -36,9 +42,10 @@ interface Shown {
   readonly subagents: readonly AgentStreamSubagent[]
 }
 
-function watching(startedAt: number) {
+function watching(startedAt: number, more: Pick<ClaudeWorkDeps, "transcriptCursor"> = {}) {
   const shown: Shown[] = []
   const work = new ClaudeWork({
+    ...more,
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
     startedAt,
   })
@@ -254,6 +261,7 @@ const COUNT = {
   state: "completed",
   title: "Count the notes",
   toolCount: 2,
+  toolCallId: "toolu_msg_003_0",
 } as const
 const MISSING = {
   agent: "no-such-agent",
@@ -262,6 +270,7 @@ const MISSING = {
   startedAt: at("21:24:14.263"),
   state: "failed",
   title: "Use a missing agent",
+  toolCallId: "toolu_msg_010_0",
 } as const
 
 const QUEUED = tasks.findIndex(
@@ -279,6 +288,7 @@ const CHECK = {
   id: "toolu_msg_007_1",
   startedAt: at("21:24:14.169"),
   title: "Check the summary",
+  toolCallId: "toolu_msg_007_1",
 } as const
 const LONG = {
   agent: "general-purpose",
@@ -286,6 +296,7 @@ const LONG = {
   startedAt: at("21:24:14.289"),
   state: "incomplete",
   title: "Long check",
+  toolCallId: "toolu_msg_011_1",
 } as const
 
 test("each Agent call is a subagent that its result, a notification or TaskStop ends", () => {
@@ -369,6 +380,7 @@ test("a host that starts after a subagent started shows it incomplete until its 
     startedAt: at("21:24:14.169"),
     state: "incomplete",
     title: "Check the summary",
+    toolCallId: "toolu_msg_007_1",
   })
   expect(view.last().subagents[0]).toEqual(COUNT)
   view.feed(tasks.slice(QUEUED))
@@ -393,6 +405,7 @@ test("a foreground subagent with no result when the host starts is incomplete", 
       startedAt: at("21:24:13.864"),
       state: "incomplete",
       title: "Count the notes",
+      toolCallId: "toolu_msg_003_0",
     },
   ])
 })
@@ -515,6 +528,7 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
     id: "toolu_bad_agent",
     state: "incomplete",
     title: "toolu_bad_agent",
+    toolCallId: "toolu_bad_agent",
   })
   expect(plans(noisy.shown)).toEqual(plans(clean.shown))
   expect(noisy.last()).toEqual(clean.last())
@@ -559,6 +573,7 @@ test("an interrupted foreground subagent is incomplete, and the interruption sta
     startedAt: at("22:06:51.208"),
     state: "incomplete",
     title: "Hang forever",
+    toolCallId: "toolu_msg_001_0",
   } as const
   expect(view.last().subagents).toEqual([hung])
   view.feed([prompt("Go on.", "22:07:00.000")])
@@ -574,6 +589,7 @@ test("a subagent that SendMessage resumes runs again, and the notification of it
     id: "toolu_msg_001_0",
     startedAt: at("22:08:00.978"),
     title: "Check twice",
+    toolCallId: "toolu_msg_001_0",
   }
   view.feed(resumed.slice(0, first + 1))
   expect(view.last().subagents).toEqual([
@@ -594,6 +610,7 @@ test("a notice Claude Code delivers after SendMessage resumed its subagent does 
     agent: "general-purpose",
     id: "toolu_msg_thinking_1_0",
     title: "Kid",
+    toolCallId: "toolu_msg_thinking_1_0",
   }
   const absorbed = resumeRace.findIndex(
     (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
@@ -710,6 +727,7 @@ test("two subagents whose notices Claude Code queues together both show complete
     startedAt: at29("03:57:23.972"),
     state: "completed",
     title: "Ann",
+    toolCallId: "toolu_msg_twoidle_1_0",
     toolCount: 0,
   } as const
   const bob = {
@@ -718,6 +736,7 @@ test("two subagents whose notices Claude Code queues together both show complete
     id: "toolu_msg_twoidle_1_1",
     startedAt: at29("03:57:24.032"),
     title: "Bob",
+    toolCallId: "toolu_msg_twoidle_1_1",
   } as const
   const delivered = twoIdle.flatMap((row, index) =>
     says(row, "<task-notification>") ? [index] : [],
@@ -793,6 +812,667 @@ test("a notice that names a Claude Code subagent only by its task id ends it", (
   ])
 })
 
+const GRANDCHILD_CALL = "toolu_017jFhwmbDzb4zew1yXNvFMJ"
+
+test.each([
+  ["answers", false, "completed"],
+  ["fails", true, "failed"],
+] as const)(
+  "a subagent's own subagent in the foreground shows running, and ends when its call %s",
+  (_label, failed, state) => {
+    const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+    const launched = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+    view.feed(nestedParent.slice(0, launched + 1))
+    const [prompt, thinking, call, launch] = nestedChild
+    const foreground = JSON.parse(
+      JSON.stringify(call).replace('"run_in_background":true', '"run_in_background":false'),
+    ) as Row
+    for (const row of [prompt, thinking, foreground])
+      view.work.child("a1086db7cc924ddaf", row ?? {})
+    const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+    expect(states()).toEqual(["child-g running", "grandchild-g running"])
+    const answer = { content: "DONE-G", tool_use_id: GRANDCHILD_CALL, type: "tool_result" }
+    view.work.child("a1086db7cc924ddaf", {
+      ...launch,
+      message: { content: [{ ...answer, ...(failed && { is_error: true }) }], role: "user" },
+    })
+    expect(states()).toEqual(["child-g running", `grandchild-g ${state}`])
+  },
+)
+
+test("a subagent's own subagent in the background ends at the notice in the subagent's record", () => {
+  const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+  const launched = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+  view.feed(nestedParent.slice(0, launched + 1))
+  for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
+  const states = () => view.last().subagents.map(({ title, state }) => `${title} ${state}`)
+  expect(states()).toEqual(["child-g running", "grandchild-g running"])
+  const notice = nestedParent.findLast((row) => says(row, GRANDCHILD_CALL))
+  const told = {
+    ...nestedChild[0],
+    isMeta: true,
+    message: notice?.["message"],
+    timestamp: notice?.["timestamp"],
+  }
+  view.work.child("a1086db7cc924ddaf", told)
+  expect(states(), "after a prompt that quotes the notice").toEqual([
+    "child-g running",
+    "grandchild-g running",
+  ])
+  view.work.child("a1086db7cc924ddaf", { ...told, origin: notice?.["origin"] })
+  expect(states()).toEqual(["child-g running", "grandchild-g completed"])
+})
+
+const GRANDCHILD = "a9fc88c7afdbdae4f"
+const NESTED_CHILD = "a1086db7cc924ddaf"
+const SENT_CALL = "toolu_nested_send"
+const GREAT_CALL = "toolu_nested_great"
+const [, , childLaunch = {}, childAck = {}] = nestedChild
+const launchedChild = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+const noticeOf = (agent: string): string =>
+  String(
+    nestedParent.find((row) => String(row["content"]).includes(`<task-id>${agent}`))?.["content"],
+  )
+const delivered = { promptSource: "system", turnOrigin: "task_notification" }
+const DROPPED: Record<string, string[]> = {
+  none: ["<task-id>", "<tool-use-id>"],
+  task: ["<tool-use-id>"],
+  tool: ["<task-id>"],
+}
+
+type Stream = "root" | "child" | "grand"
+
+interface Step {
+  readonly stream: Stream
+  readonly row: Row
+  readonly history?: true
+}
+
+function launchOf(id: string, description: string, background: boolean): Row {
+  const input = { description, prompt: "Go.", run_in_background: background }
+  const use = { id, input: { ...input, subagent_type: "general-purpose" }, name: "Agent" }
+  return {
+    ...childLaunch,
+    message: { ...fields(childLaunch["message"]), content: [{ ...use, type: "tool_use" }] },
+  }
+}
+
+function answerOf(id: string, content: string, more: Row = {}): Row {
+  const result = { content, tool_use_id: id, type: "tool_result", ...more }
+  return { ...childAck, message: { content: [result], role: "user" } }
+}
+
+function stepOf(token: string): Step {
+  const [name = "", status = "", ids = ""] = token.replace("=", "").split(":")
+  const notice = noticeOf(GRANDCHILD)
+    .replace("<status>completed</status>", `<status>${status || "completed"}</status>`)
+    .replace(GRANDCHILD_CALL, ids === "send" ? SENT_CALL : GRANDCHILD_CALL)
+    .split("\n")
+    .filter((line) => !(DROPPED[ids] ?? []).some((open) => line.startsWith(open)))
+    .join("\n")
+  const user = (content: unknown, more: Row = {}): Row => ({
+    message: { content, role: "user" },
+    type: "user",
+    ...more,
+  })
+  const grand = (row: Row): Step => ({ row: { ...row, agentId: GRANDCHILD }, stream: "grand" })
+  const child = (row: Row): Step => ({ row, stream: "child" })
+  const root = (row: Row): Step => ({ row, stream: "root" })
+  const send = {
+    input: { message: "Again.", to: GRANDCHILD },
+    name: "SendMessage",
+    type: "tool_use",
+  }
+  const sent = JSON.stringify({ message: "Resuming.", resumedAgentId: GRANDCHILD, success: true })
+  const back = {
+    input: { message: "Again.", to: NESTED_CHILD },
+    name: "SendMessage",
+    type: "tool_use",
+  }
+  switch (name) {
+    case "launch":
+      return child(launchOf(GRANDCHILD_CALL, "grandchild-g", status !== "fg"))
+    case "ack":
+      return child(childAck)
+    case "result": {
+      const denied = status === "denied" ? { toolDenialKind: "user" } : {}
+      return child({
+        ...answerOf(GRANDCHILD_CALL, "DONE-G", { is_error: status === "failed" }),
+        ...denied,
+      })
+    }
+    case "enqueue":
+    case "remove":
+      return root({ content: notice, operation: name, type: "queue-operation" })
+    case "copy":
+      return child(
+        user(notice, {
+          agentId: NESTED_CHILD,
+          isMeta: true,
+          isSidechain: true,
+          origin: { kind: "task-notification" },
+        }),
+      )
+    case "own":
+      return grand(user("Go on.", { isSidechain: true }))
+    case "kill":
+      return root({ subtype: "agents_killed", type: "system" })
+    case "send":
+      return child({
+        ...childLaunch,
+        message: { ...fields(childLaunch["message"]), content: [{ ...send, id: SENT_CALL }] },
+      })
+    case "sent":
+      return child(answerOf(SENT_CALL, sent))
+    case "turn":
+      return root(user("Go on."))
+    case "leave":
+      return root(user(noticeOf(NESTED_CHILD), delivered))
+    case "call":
+      return root({
+        message: {
+          content: [{ ...back, id: "toolu_back" }],
+          id: "msg_back",
+          model: "claude",
+          role: "assistant",
+        },
+        type: "assistant",
+      })
+    case "back":
+      return root({
+        ...user([{ content: "Resumed.", tool_use_id: "toolu_back", type: "tool_result" }]),
+        toolUseResult: { resumedAgentId: NESTED_CHILD, success: true },
+      })
+    case "g-launch":
+      return grand(launchOf(GREAT_CALL, "great-g", true))
+    default:
+      return grand(
+        answerOf(GREAT_CALL, "Async agent launched successfully.\nagentId: agreat (internal ID)"),
+      )
+  }
+}
+
+function* interleavings(streams: readonly (readonly Step[])[]): Generator<Step[]> {
+  const live = streams.filter((stream) => stream.length > 0)
+  if (live.length === 0) yield []
+  for (const [index, [first, ...rest]] of live.entries())
+    for (const tail of interleavings(live.toSpliced(index, 1, rest)))
+      if (first !== undefined) yield [first, ...tail]
+}
+
+test.each([
+  [
+    "its own record wakes it after its notice, and a copy of that notice comes later",
+    "launch ack enqueue own copy",
+    ["grandchild-g running"],
+  ],
+  ["a kill comes before a resume", "launch ack kill send sent", ["grandchild-g running"]],
+  [
+    "a kill comes after a resume",
+    "launch ack enqueue send sent kill",
+    ["grandchild-g incomplete 5"],
+  ],
+  ["its own record goes on after a kill", "launch ack kill own", ["grandchild-g incomplete 2"]],
+  [
+    "its own record has the time of its notice",
+    "launch ack own enqueue=",
+    ["grandchild-g completed 2"],
+  ],
+  [
+    "its notice names it before its own record wakes it, with no launch answer",
+    "launch enqueue own",
+    ["grandchild-g running"],
+  ],
+  [
+    "a kill has the time of a resume",
+    "launch ack enqueue send sent kill=",
+    ["grandchild-g incomplete 4"],
+  ],
+  ["a kill has the time of its launch", "launch kill=", ["grandchild-g incomplete 0"]],
+  ["its notice names only its task id", "launch ack enqueue::task", ["grandchild-g completed 2"]],
+  [
+    "its notice names only its tool use id",
+    "launch ack enqueue::tool",
+    ["grandchild-g completed 2"],
+  ],
+  ["its notice names no id", "launch ack enqueue::none", ["grandchild-g running"]],
+  [
+    "two notices with different ends have the same time",
+    "launch ack enqueue:failed copy=",
+    ["grandchild-g failed 2"],
+  ],
+  [
+    "its subagent resumes it, and it ends again",
+    "launch ack remove send sent remove::send",
+    ["grandchild-g completed 5"],
+  ],
+  [
+    "its foreground call answers before a kill",
+    "launch:fg result kill",
+    ["grandchild-g completed 1"],
+  ],
+  ["its foreground call is refused", "launch:fg result:denied", ["grandchild-g incomplete 1"]],
+  ["its parent leaves the list", "launch ack leave turn", []],
+  [
+    "its parent comes back, and its own record goes on",
+    "launch ack leave turn call back own",
+    ["grandchild-g running"],
+  ],
+  [
+    "its parent comes back, and its own record stopped before",
+    "launch ack leave turn call back",
+    [],
+  ],
+  [
+    "it launches a subagent",
+    "launch ack g-launch g-ack",
+    ["grandchild-g running", "great-g running"],
+  ],
+  ["it and its subagent leave with its parent", "launch ack g-launch g-ack leave turn", []],
+] as const)(
+  "a subagent's own subagent shows the same list in whatever order the records are read, where %s",
+  (_label, script, expected) => {
+    const base = Date.parse("2026-12-19T18:40:00.000Z")
+    const times: number[] = []
+    const steps = script.split(" ").map((token, index): Step => {
+      times.push(token.endsWith("=") ? (times.at(-1) ?? base) : base + index * 100)
+      const { row, stream } = stepOf(token)
+      return { row: { ...row, timestamp: new Date(times[index] ?? base).toISOString() }, stream }
+    })
+    const nested = ({ subagents }: Shown) =>
+      subagents.flatMap(({ endedAt, id, state, title }) =>
+        id === GRANDCHILD_CALL || id === GREAT_CALL
+          ? [`${title} ${state}${endedAt === undefined ? "" : ` ${(endedAt - base) / 100}`}`]
+          : [],
+      )
+    for (const startedAt of [
+      Date.parse("2026-12-19T18:00:00.000Z"),
+      Date.parse("2026-12-19T20:00:00.000Z"),
+    ]) {
+      const read = (fed: readonly Step[]) => {
+        const view = watching(startedAt)
+        view.feed(nestedParent.slice(0, launchedChild + 1))
+        for (const { history, row, stream } of fed) {
+          if (history) view.work.historyRead()
+          else if (stream === "root") view.feed([row])
+          else view.work.child(stream === "child" ? NESTED_CHILD : GRANDCHILD, row)
+        }
+        view.work.publish()
+        return view.last()
+      }
+      const root = steps.filter(({ stream }) => stream === "root")
+      const others = (["child", "grand"] as const).map((name) =>
+        steps.filter(({ stream }) => stream === name),
+      )
+      for (const history of [undefined, ...root.keys(), root.length]) {
+        const marked: Step = { history: true, row: {}, stream: "root" }
+        const next = steps.indexOf(root[history ?? 0] ?? marked)
+        const ordered =
+          history === undefined
+            ? steps
+            : steps.toSpliced(next === -1 ? steps.length : next, 0, marked)
+        const rooted = history === undefined ? root : root.toSpliced(history, 0, marked)
+        const place = (fed: readonly Step[]) => fed.map((step) => ordered.indexOf(step))
+        const inTime = new Map<string, Shown>()
+        const reference = (fed: readonly Step[]) => {
+          const key = place(fed).sort((a, b) => a - b)
+          const shown = inTime.get(key.join()) ?? read(key.map((index) => ordered[index] ?? marked))
+          inTime.set(key.join(), shown)
+          return shown
+        }
+        for (const order of interleavings([rooted, ...others])) {
+          for (const index of order.keys()) {
+            const seen = order.slice(0, index + 1)
+            const label = `read ${place(seen)}, started ${startedAt}`
+            expect(read(seen).subagents, label).toEqual(reference(seen).subagents)
+          }
+          const final = nested(read(order))
+          const late = expected.map((row) => row.replace(/ running$/, " incomplete"))
+          expect(final, `read ${place(order)}`).toEqual(startedAt < base ? [...expected] : late)
+        }
+      }
+    }
+  },
+)
+
+test("a subagent's own subagent keeps the place of its launch among the session's subagents, in whatever order the records are read", () => {
+  const own = "toolu_own_launch"
+  const second = "toolu_nested_second"
+  const time = (seconds: number) =>
+    new Date(Date.parse("2026-12-19T18:40:00.000Z") + seconds * 1000).toISOString()
+  const session = (row: Row, seconds: number): Row => ({
+    ...JSON.parse(JSON.stringify(row).replaceAll(GRANDCHILD_CALL, own)),
+    agentId: undefined,
+    isSidechain: false,
+    timestamp: time(seconds),
+  })
+  const message = fields(childLaunch["message"])
+  const uses = JSON.stringify(message?.["content"] ?? [])
+  const root = [
+    session(childLaunch, 2.5),
+    session({ ...childAck, toolUseResult: { agentId: "aownlaunch", status: "async_launched" } }, 4),
+    { message: { content: "Go on.", role: "user" }, timestamp: time(5), type: "user" },
+  ]
+  const record = [
+    {
+      ...childLaunch,
+      message: {
+        ...message,
+        content: [...JSON.parse(uses), ...JSON.parse(uses.replaceAll(GRANDCHILD_CALL, second))],
+      },
+      timestamp: time(2),
+    },
+    { ...childAck, timestamp: time(3) },
+  ]
+  const launched = ["toolu_01Y7rZgsf4rMUG866nrnTQVK", GRANDCHILD_CALL, second, own]
+  const streams = [
+    root.map((row): Step => ({ row, stream: "root" })),
+    record.map((row): Step => ({ row, stream: "child" })),
+  ]
+  for (const order of interleavings(streams)) {
+    const label = `read ${order.map(({ stream }) => stream)}`
+    const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
+    view.feed(nestedParent.slice(0, launchedChild + 1))
+    for (const { row, stream } of order) {
+      const published = view.shown.length
+      if (stream === "root") view.feed([row])
+      else view.work.child(NESTED_CHILD, row)
+      if (row === record[1]) expect(view.shown.length, label).toBe(published)
+      const ids = view.last().subagents.map(({ id }) => id)
+      expect(ids, label).toEqual(launched.filter((id) => ids.includes(id)))
+    }
+  }
+})
+
+const MADE = Date.parse("2026-12-19T18:40:00.000Z")
+const ROWS_MAX = 256
+
+function called(id: string, seconds: number, owner?: string, name = "Agent"): Row {
+  const input = { description: id, prompt: "Go.", run_in_background: true }
+  const message = { id: `msg_${id}`, model: "claude", role: "assistant" }
+  return {
+    agentId: owner,
+    message: { ...message, content: [{ id, input, name, type: "tool_use" }] },
+    timestamp: new Date(MADE + seconds * 1000).toISOString(),
+    type: "assistant",
+  }
+}
+
+function answered(id: string, content: string, seconds: number, owner: string): Row {
+  return {
+    agentId: owner,
+    message: { content: [{ content, tool_use_id: id, type: "tool_result" }], role: "user" },
+    timestamp: new Date(MADE + seconds * 1000).toISOString(),
+    type: "user",
+  }
+}
+
+const acked = (id: string, seconds: number, owner: string): Row =>
+  answered(id, `Async agent launched successfully.\nagentId: a${id} (internal ID)`, seconds, owner)
+const spoke = (owner: string, seconds: number): Row => ({
+  ...answered("toolu_read", "Read.", seconds, owner),
+  isSidechain: true,
+})
+const ended = (id: string, seconds: number): Row => ({
+  content: `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>`,
+  operation: "enqueue",
+  timestamp: new Date(MADE + seconds * 1000).toISOString(),
+  type: "queue-operation",
+})
+
+function ownAgents(view: ReturnType<typeof watching>, ids: readonly string[]): void {
+  for (const [index, id] of ids.entries()) {
+    view.feed([called(id, index / 1000)])
+    view.work.linkChild(`a${id}`, id)
+  }
+}
+
+test("where the list is full the session's own subagents come first, and no nested one shows without its parent", () => {
+  const own = (count: number) => Array.from({ length: count }, (_, index) => `own${index}`)
+  const shown = (count: number) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, [...own(count - 1), "parent"])
+    view.work.child("aparent", called("mid", 10, "aparent"))
+    view.work.child("aparent", acked("mid", 11, "aparent"))
+    view.work.child("amid", called("low", 12, "amid"))
+    view.work.child("aparent", called("late", 13, "aparent"))
+    view.feed([ended("mid", 20), ended("parent", 21)])
+    return view.last().subagents.map(({ id }) => id)
+  }
+  const limit = AGENT_STREAM_WORK_LIMITS.subagents
+  const listed = (count: number, ...nested: string[]) => [...own(count - 1), "parent", ...nested]
+  expect(shown(limit)).toEqual(listed(limit))
+  expect(shown(limit - 1)).toEqual(listed(limit - 1, "late"))
+  expect(shown(limit - 2)).toEqual(listed(limit - 2, "mid", "low"))
+  expect(shown(limit - 3)).toEqual(listed(limit - 3, "mid", "low", "late"))
+})
+
+test("the record of a nested subagent takes no transcript link from a subagent of the session", () => {
+  const view = watching(MADE - 1, { transcriptCursor: (agentId) => `cursor-${agentId}` })
+  const ids = Array.from({ length: ROWS_MAX }, (_, index) => `own${index}`)
+  ownAgents(view, ids)
+  for (const id of ids) view.work.child(`a${id}`, spoke(`a${id}`, 2))
+  view.work.child("aown0", called("mid", 10, "aown0"))
+  view.work.child("aown0", acked("mid", 11, "aown0"))
+  expect(view.work.followed()).toContain("amid")
+  view.work.child("amid", spoke("amid", 12))
+  const links = view.last().subagents.map(({ transcriptCursor }) => transcriptCursor)
+  expect(links).toEqual(ids.map((id) => `cursor-a${id}`))
+})
+
+test("past every limit of the nested records the list holds the same nested subagents, states and transcript links in each order of reading", () => {
+  const launches = (owner: string, offset: number): Row[] =>
+    Array.from({ length: 150 }, (_, index) => {
+      const id = `${owner}${index}`
+      return [called(id, 10 + index * 2 + offset, owner), acked(id, 11 + index * 2 + offset, owner)]
+    }).flat()
+  const ids = ["afirst", "asecond"].flatMap((owner) =>
+    Array.from({ length: 150 }, (_, index) => `${owner}${index}`),
+  )
+  const others = Array.from({ length: 800 }, (_, index) =>
+    ended(`other${index}`, 1000 + index / 1000),
+  )
+  const last = "asecond149"
+  const taskOnly: Row = {
+    content: `<task-notification>\n<task-id>a${last}</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>`,
+    operation: "enqueue",
+    timestamp: new Date(MADE + 900_000).toISOString(),
+    type: "queue-operation",
+  }
+  const notices = ids.flatMap((id, index) =>
+    index % 10 === 0 || id === last ? [] : [ended(id, 400 + index)],
+  )
+  const records = (owner: string) =>
+    ids.flatMap((id) => (id.startsWith(owner) ? [spoke(`a${id}`, 350)] : []))
+  const own = Array.from({ length: 300 }, (_, index) => spoke(`a${last}`, 500 + index / 10))
+  const from = (rows: readonly Row[]) =>
+    rows.map((row) => ({
+      owner: typeof row["agentId"] === "string" ? row["agentId"] : undefined,
+      row,
+    }))
+  const reads = [
+    from(launches("afirst", 0)),
+    from(launches("asecond", 1)),
+    from([...notices, taskOnly, ...others]),
+    from(records("afirst")),
+    from([...records("asecond"), ...own]),
+  ]
+  const read = (order: readonly number[]) => {
+    const view = watching(MADE - 1, { transcriptCursor: (agentId) => `cursor-${agentId}` })
+    ownAgents(view, ["first", "second"])
+    for (const { owner, row } of order.flatMap((index) => reads[index] ?? [])) {
+      if (owner === undefined) view.feed([row])
+      else view.work.child(owner, row)
+    }
+    return { follow: view.work.followed().toSorted(), rows: view.last().subagents }
+  }
+  const found = read([0, 1, 2, 3, 4])
+  expect(found.rows).toHaveLength(AGENT_STREAM_WORK_LIMITS.subagents)
+  expect(found.rows.find(({ id }) => id === last)).toMatchObject({
+    endedAt: MADE + 900_000,
+    state: "completed",
+    transcriptCursor: `cursor-a${last}`,
+  })
+  const running = found.rows.filter(({ state, id }) => state === "running" && id.startsWith("a"))
+  expect(running.map(({ transcriptCursor }) => transcriptCursor)).toEqual(
+    running.map(({ id }) => `cursor-a${id}`),
+  )
+  for (const order of [
+    [4, 3, 2, 1, 0],
+    [2, 0, 1, 3, 4],
+    [3, 4, 0, 1, 2],
+    [1, 0, 4, 3, 2],
+    [2, 4, 3, 1, 0],
+  ])
+    expect(read(order), `read ${order}`).toEqual(found)
+})
+
+test.each([
+  ["SendMessage", "running"],
+  ["Bash", "incomplete"],
+] as const)(
+  "the JSON of a resumed agent in the result of %s leaves a stopped nested subagent %s",
+  (name, state) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, ["parent"])
+    for (const row of [called("mid", 10, "aparent"), acked("mid", 11, "aparent")])
+      view.work.child("aparent", row)
+    view.feed([
+      {
+        subtype: "agents_killed",
+        timestamp: new Date(MADE + 20_000).toISOString(),
+        type: "system",
+      },
+    ])
+    const words = JSON.stringify({ resumedAgentId: "amid", success: true })
+    view.work.child("aparent", called("send", 30, "aparent", name))
+    view.work.child("aparent", answered("send", words, 31, "aparent"))
+    expect(view.last().subagents.find(({ id }) => id === "mid")?.state).toBe(state)
+  },
+)
+
+const inOne = (notices: readonly string[]) => [notices.join("\n")]
+const quoted = (notices: readonly string[]) => [`Why did I get this?\n${notices.join("\n")}`]
+const apart = (notices: readonly string[]) => [notices.join("\nIs this the same run?\n")]
+const opened = (notices: readonly string[]) =>
+  notices.map((notice) => `<task-notification>: ${notice}`)
+const alone = (notices: readonly string[]) => notices
+const asked = (notices: readonly string[]) =>
+  notices.flatMap((notice) => {
+    const lines = notice.split("\n")
+    return lines.map((_, gap) => lines.toSpliced(gap, 0, "Is this run done?").join("\n"))
+  })
+const repeated = (notices: readonly string[]) =>
+  notices.flatMap((notice) => {
+    const lines = notice.split("\n")
+    return lines
+      .slice(1, -1)
+      .map((line, at) => lines.toSpliced(at + 2, 0, "Is this run done?", line).join("\n"))
+  })
+const reported = (notices: readonly string[]) =>
+  [
+    "\n<task-id>aother</task-id>\n<tool-use-id>other</tool-use-id>",
+    "\n<task-id>aother</task-id>",
+    "",
+  ].flatMap((head) =>
+    notices.map((notice) => {
+      const fields = notice.split("\n").slice(1, -1).join("\n")
+      return `<task-notification>${head}\n<status>completed</status>\n<summary>Agent other finished</summary>\n<result>It wrote:\n${fields}\nDone.</result>\n</task-notification>`
+    }),
+  )
+const fenced = (notices: readonly string[]) =>
+  [
+    ["```", "```"],
+    ["<!--", "-->"],
+  ].flatMap(([open, close]) =>
+    notices.map((notice) =>
+      notice
+        .replace("<task-notification>", `<task-notification>\n${open}`)
+        .replace("</task-notification>", `${close}\n</task-notification>`),
+    ),
+  )
+
+test.each([
+  ["a person's prompt that quotes them", "running", quoted, [{}]],
+  ["a person's queued prompt that quotes them", "running", quoted, [{ operation: "enqueue" }, {}]],
+  [
+    "a person's queued prompt that quotes them and was removed",
+    "running",
+    quoted,
+    [{ operation: "enqueue" }, { operation: "remove" }],
+  ],
+  [
+    "a person's queued prompt with words between its copies of them",
+    "running",
+    apart,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that open with the tag and then quote them",
+    "running",
+    opened,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts with words in a gap of their copy",
+    "running",
+    asked,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that quote the fields inside the tags",
+    "running",
+    fenced,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that repeat a field after other words",
+    "running",
+    repeated,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "the result of another task, queued and delivered",
+    "running",
+    reported,
+    [{ operation: "enqueue" }, { operation: "remove" }, delivered],
+  ],
+  ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
+  ["Claude Code's removed queue entries", "completed", alone, [{ operation: "remove" }]],
+  ["Claude Code's delivery of them", "completed", inOne, [delivered]],
+  [
+    "Claude Code's delivery that names its origin",
+    "completed",
+    inOne,
+    [{ ...delivered, origin: { kind: "task-notification" } }],
+  ],
+] as const)(
+  "the notices of a subagent and of its own subagent in %s leave both %s",
+  (_label, state, texts, sources) => {
+    const view = watching(MADE - 1)
+    ownAgents(view, ["parent"])
+    view.work.child("aparent", called("mid", 10, "aparent"))
+    view.work.child("aparent", acked("mid", 11, "aparent"))
+    const told = ["parent", "mid"].map(
+      (id) =>
+        `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<output-file>/tmp/a${id}.output</output-file>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n<note>It may run again.</note>\n<result>Done.</result>\n<usage><tool_uses>1</tool_uses></usage>\n</task-notification>`,
+    )
+    view.feed(
+      sources.flatMap((source, index) =>
+        texts(told).map((content) => ({
+          ...("operation" in source
+            ? { content, type: "queue-operation" }
+            : { message: { content, role: "user" }, type: "user" }),
+          timestamp: new Date(MADE + 20_000 + index).toISOString(),
+          ...source,
+        })),
+      ),
+    )
+    const rows = view.last().subagents.map(({ id, state }) => `${id} ${state}`)
+    expect(rows).toEqual([`parent ${state}`, `mid ${state}`])
+  },
+)
+
 test("a queued notice that Claude Code removes counts as delivered, so its row leaves at the next turn", () => {
   const view = watching(BEFORE_ROWS)
   const told = stopAllOneEnded.findIndex(
@@ -829,6 +1509,7 @@ test("a failed notification ends its subagent as failed", () => {
       startedAt: at("22:08:00.978"),
       state: "failed",
       title: "Check twice",
+      toolCallId: "toolu_msg_001_0",
       toolCount: 1,
     },
   ])
@@ -841,7 +1522,12 @@ test("a subagent that SendMessage resumes in a later turn comes back with its ti
   view.feed([...resumed.slice(0, first + 1), prompt("Check again later.", "22:08:03.470")])
   expect(view.last().subagents).toEqual([])
   view.feed(sent.slice(first + 1))
-  const row = { agent: "general-purpose", id: "toolu_msg_001_0", title: "Check twice" }
+  const row = {
+    agent: "general-purpose",
+    id: "toolu_msg_001_0",
+    title: "Check twice",
+    toolCallId: "toolu_msg_001_0",
+  }
   expect(view.last().subagents).toEqual([
     { ...row, startedAt: at("22:08:03.511"), state: "running" },
   ])

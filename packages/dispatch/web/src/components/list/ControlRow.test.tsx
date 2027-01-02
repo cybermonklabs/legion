@@ -22,6 +22,7 @@ import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
 import { pressArmed } from "../focus-place";
+import { MultiSelect } from "../MultiSelect";
 import { armBarFor } from "../narrow-bar";
 import {
   ControlRow,
@@ -856,6 +857,78 @@ test("an action that moves into More as the window narrows the bar hands the foc
   }
 });
 
+for (const { display, focus, name, resized } of [
+  { focus: "on More", name: "Save view", resized: true },
+  { focus: "in the open menu of More", name: "Save view", resized: true },
+  { display: true, focus: "in the open menu of More", name: "View", resized: true },
+  { focus: "on More", name: undefined, resized: false },
+]) {
+  test(`${resized ? "a window that widens the bar" : "a bar that widens alone"} takes More away and hands a focus ${focus} to ${name ?? "nothing"}`, async () => {
+    const user = userEvent.setup();
+    const sizes = installResizeObserver();
+    const bar = { width: 390 };
+    const restore = layOutBar(bar);
+    const view = render(
+      <Bar actions={[saveView(), pressAction("New document")]} narrowDisplayInMore={display} />
+    );
+    let restoreWindow = () => {};
+    try {
+      if (focus === "on More") {
+        act(() => within(row()).getByRole("button", { name: "More" }).focus());
+      } else {
+        const { menu } = await openMore(user);
+        await user.keyboard("{End}");
+        expect(within(menu).getByRole("menuitem", { name: "New document" })).toHaveFocus();
+      }
+      bar.width = 1280;
+      if (resized) restoreWindow = resizeWindow(window.innerWidth + 400);
+      sizes.resize();
+      expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+      expect(document.activeElement).toBe(
+        name === undefined ? document.body : within(row()).getByRole("button", { name })
+      );
+    } finally {
+      view.unmount();
+      restoreWindow();
+      restore();
+      sizes.restore();
+    }
+  });
+}
+
+test("a window that widens the bar takes More away, and View, open in it, stays open with the focus, which goes nowhere on the way", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const bar = { width: 390 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar actions={[]} narrowDisplayInMore />);
+  let restoreWindow = () => {};
+  const focused: EventTarget[] = [];
+  const note = ({ target }: Event) => {
+    if (target !== null) focused.push(target);
+  };
+  try {
+    const { menu } = await openMore(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "View" }));
+    document.addEventListener("focusin", note);
+    bar.width = 1280;
+    restoreWindow = resizeWindow(window.innerWidth + 400);
+    sizes.resize();
+    expect(within(row()).queryByRole("button", { name: "More" })).toBeNull();
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    expect(focused).toEqual([document.activeElement as HTMLElement]);
+    await user.keyboard("{Escape}");
+    expect(within(row()).getByRole("button", { name: "View" })).toHaveFocus();
+  } finally {
+    document.removeEventListener("focusin", note);
+    view.unmount();
+    restoreWindow();
+    restore();
+    sizes.restore();
+  }
+});
+
 test("an action that moves into More at a viewport whose resize event is still to come hands the focus to More", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };
@@ -1074,6 +1147,65 @@ test("a chip taken off in the trigger's panel hands the focus to the next chip, 
   }
 });
 
+const PLACES = ["Berth", "Crane", "Depot"];
+
+function PickedPlaces({ firstDrawn }: { readonly firstDrawn: boolean }): ReactNode {
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const [listed, setListed] = useState<string | null>(null);
+  return (
+    <Bar
+      narrowings={[]}
+      trigger={{
+        children: () => (
+          <div>
+            {firstDrawn ? <span>Pick a place</span> : null}
+            {PLACES.filter((place) => !picked.includes(place)).map((place) => (
+              <MultiSelect
+                emptyMessage="No side matches that."
+                key={place}
+                label={place}
+                mode="single"
+                onOpenChange={(open) => setListed(open ? place : null)}
+                onPick={() => setPicked((before) => [...before, place])}
+                open={listed === place}
+                options={["North", "South"]}
+                searchLabel="Search sides"
+              />
+            ))}
+          </div>
+        ),
+        onOpenChange: () => undefined,
+        open: true,
+        stacked: true,
+      }}
+    />
+  );
+}
+
+for (const firstDrawn of [false, true]) {
+  test(`a list in the trigger's panel that its own pick takes away hands the focus to the list now at its place, ${firstDrawn ? "with words" : "with nothing"} drawn before it`, async () => {
+    const user = userEvent.setup();
+    const view = render(<PickedPlaces firstDrawn={firstDrawn} />);
+    try {
+      const panel = screen.getByRole("dialog", { name: "Filter" });
+      const list = (name: string) => within(panel).getByRole("button", { name });
+      const pickIn = async (name: string) => {
+        const taken = list(name);
+        act(() => taken.focus());
+        await user.keyboard("{Enter}");
+        await user.keyboard("South{Enter}");
+        expect(taken.isConnected).toBe(false);
+      };
+      await pickIn("Berth");
+      expect(list("Crane")).toHaveFocus();
+      await pickIn("Crane");
+      expect(list("Depot")).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("the slots are drawn in the bar's own order, whatever order the page names them in", () => {
   const view = render(<Bar />);
   try {
@@ -1141,15 +1273,18 @@ function ChipsBar({
   names,
   query = "",
   searchGivesWay = false,
+  takesAlong = {},
 }: {
   held?: () => Promise<void>;
   names: readonly string[];
   query?: string;
   searchGivesWay?: boolean;
+  takesAlong?: Readonly<Record<string, string>>;
 }) {
   const [on, setOn] = useState(names);
   const [going, setGoing] = useState<string>();
-  const takeOff = (name: string) => setOn((chips) => chips.filter((each) => each !== name));
+  const takeOff = (name: string) =>
+    setOn((chips) => chips.filter((each) => each !== name && each !== takesAlong[name]));
   return (
     <>
       <ControlRow
@@ -1433,6 +1568,24 @@ test("chips past the line's room are drawn behind one +N more, named for what it
   }
 });
 
+test("a focused chip taken off the line by a key hands the focus to a chip that stays there, where the next chip is too wide for the room", async () => {
+  const user = userEvent.setup();
+  const widths = { Alpha: 100, Beta: 100, Gamma: 140, Delta: 100, Epsilon: 100 };
+  for (const key of ["{Delete}", "{Enter}", " "]) {
+    const restore = layOutLine({ width: 300 }, widths);
+    const view = render(<ChipsBar names={Object.keys(widths)} />);
+    try {
+      expect(lineChips()).toEqual(["Alpha", "Beta"]);
+      act(() => chip("Beta").focus());
+      await user.keyboard(key);
+      expect([key, lineChips(), focusName()]).toEqual([key, ["Alpha"], "Remove Alpha filter"]);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
 test("a drawn bar whose other controls leave the chips no width at all draws +N more alone", () => {
   const restore = layOutLine({ width: 0 }, FOUR, { width: 912 });
   const view = render(<ChipsBar names={["Alpha", "Beta"]} />);
@@ -1545,6 +1698,26 @@ test("the panel's last chip taken off closes the panel, and the focus goes to th
     expect(screen.queryByRole("button", { name: /more filters?$/ })).toBeNull();
     expect(lineChips()).toEqual(["Alpha", "Beta"]);
     expect(chip("Beta")).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a chip taken off at the end of the panel that takes the chip before it along leaves the focus on the panel's new last chip", async () => {
+  const user = userEvent.setup();
+  const restore = layOutLine({ width: 300 }, { ...FOUR, Epsilon: 100, Zeta: 100 });
+  const view = render(
+    <ChipsBar
+      names={["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]}
+      takesAlong={{ Zeta: "Epsilon" }}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "4 more filters" }));
+    await user.click(chip("Zeta"));
+    expect(panelChips("2 more filters")).toEqual(["Gamma", "Delta"]);
+    expect(focusName()).toBe("Remove Delta filter");
   } finally {
     view.unmount();
     restore();

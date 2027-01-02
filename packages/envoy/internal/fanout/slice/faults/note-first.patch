@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -134,7 +134,8 @@
+ 	if (!known || start+1 < first) && !c.servedIn(s, st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
+ 		return
+ 	}
+-	c.markStart(s, st, at, nil)
++	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
++	c.rowOwed(s, due{then: func() { c.markStart(s, st, at, nil) }})
+ }
+ 
+ // tellBeforeMark says whether a moved session still has to be told that mail from before its start has ended. The

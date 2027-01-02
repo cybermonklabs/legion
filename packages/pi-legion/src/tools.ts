@@ -1,33 +1,24 @@
-import { DESIGN_GATE_STEPS, isLegionRole, LEGION_ROLES, tokenAgent } from "@legion/contracts";
+import { isLegionRole, LEGION_ROLES, tokenAgent } from "@legion/contracts";
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
-  LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
-import {
-  OPEN_BLOCK_ASK_THE_HUMAN,
-  OPEN_BLOCK_SETTLES,
-  OPEN_BLOCK_WAIVED,
-  refuseOpenDecisionBlocks,
-} from "@legion/envoy-client/dispatch-commands/decision-blocks";
-import {
-  resolveIssueDocument,
-  resolveIssueDocumentId,
-} from "@legion/envoy-client/dispatch-commands/document-targets";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
-import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
+import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-commands/document-targets";
+import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
   type StateReader,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
+import { OMITTED_PARTS, omittedRecords, readGoalState } from "@legion/pi-shared/goal-context";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -45,6 +36,7 @@ import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { z } from "zod";
 import pkg from "../package.json";
+import { GOAL_CONTEXT_DEADLINE_MS } from "./goal-context-hook";
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
@@ -73,7 +65,6 @@ const AGENT_FIELDS = ["claim"] as const;
 
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
-    "register_gate",
     "register_plan",
     "take_task",
     "request_backward_move",
@@ -88,6 +79,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "acknowledge_wait",
     "read_build",
+    "read_goal_context",
   ],
   "phase-worker": [
     "request_backward_move",
@@ -113,7 +105,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 };
 
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
   take_task: ["issue", "task"],
   escalate: ["reason"],
@@ -122,6 +113,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   close_root: ["issue", "reason"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
+  read_goal_context: ["part", "after"],
   replace_pod: ["issue"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
@@ -154,7 +146,7 @@ async function agentAction(
 
 const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
-type SummaryClaim = NonNullable<LegionIssue["architect"]>;
+type SummaryClaim = NonNullable<NonNullable<NonNullable<LegionIssue["claims"]>[string]>["claim"]>;
 
 const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
   state === "retired" || (state === "queued" && phase === "done");
@@ -450,17 +442,18 @@ function toolSchema(pi: PiApi): unknown {
   return z.object({
     op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
     issue: phaseOp.issue,
+    plan_in_force: phaseOp.plan_in_force,
     artifactId: z
       .string()
       .describe(
-        "Give the issue document's artifact ID, slug or filename. Use the gate document for register_gate and the plan for register_plan."
+        "Give the issue document's artifact ID, slug or filename. Use the plan for register_plan."
       )
       .optional(),
     version: z.number().optional(),
     cancellations: z
       .array(z.object({ task: z.string(), reason: z.string() }))
       .describe(
-        "Give the ID and reason for each task removed from this task-form plan. The new version must contain at least one authored task."
+        "Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks."
       )
       .optional(),
     transfers: z
@@ -472,25 +465,7 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
-      )
-      .optional(),
-    step: z
-      .enum(DESIGN_GATE_STEPS)
-      .describe(
-        "For register_gate, use criteria for Verification or spec for the primary document. If you omit step, Legion uses the only gated step, or spec when there is no gate. A spec-only deployment also accepts an explicit criteria registration."
-      )
-      .optional(),
-    basis: z
-      .string()
-      .describe(
-        "For register_gate, give the ancestor's document for the same step: dispatch://<KEY>/spec, dispatch://<KEY>/artifact/<slug> or its artifact ID."
-      )
-      .optional(),
-    basisVersion: z
-      .number()
-      .describe(
-        "For register_gate, give the ancestor document's latest version, even if Dispatch carries approval forward from an earlier version. The latest version must have current personal approval or an open request waiting for a person."
+        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the retained commit."
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -505,7 +480,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
+        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -534,6 +509,13 @@ function toolSchema(pi: PiApi): unknown {
     claim: z
       .string()
       .describe("The agent token from `read_state`, required for an agent action")
+      .optional(),
+    part: z.enum(OMITTED_PARTS).describe("Which omitted goal context records to read").optional(),
+    after: z
+      .string()
+      .describe(
+        "read_goal_context: copy the cursor from the goal context's omission line, if it names one"
+      )
       .optional(),
     giveUp: z
       .number()
@@ -620,111 +602,31 @@ function assertOperationInput(parameters: Record<string, unknown>, operation: st
   throw new Error(unknownFieldsRefusal(operation, refused, fields));
 }
 
-type BasisDocument =
-  | { readonly id: string }
-  | { readonly issue: string; readonly document: string };
-
-function basisDocument(basis: string, version: number): BasisDocument {
-  if (LegionGateRegisterRequest.shape.basisArtifactId.safeParse(basis).success)
-    return { id: basis };
-  const ref = parseDispatchRef(basis);
-  const owner = ref?.owner;
-  if (ref === null || owner?.kind !== "issue" || (ref.kind !== "spec" && ref.kind !== "artifact")) {
-    throw new Error(
-      `register_gate's basis is the ancestor's document as dispatch://<KEY>/spec, dispatch://<KEY>/artifact/<slug> or its artifact id, not "${basis}"`
-    );
-  }
-  if (ref.version !== undefined && ref.version !== version) {
-    throw new Error(
-      `register_gate's basis ${basis} names version ${ref.version}, not basisVersion ${version}`
-    );
-  }
-  return { issue: owner.issue, document: ref.id };
-}
-
-function registrationBasis(
-  parameters: Record<string, unknown>
-):
-  | { readonly document: BasisDocument; readonly version: number; readonly reason: string }
-  | undefined {
-  const fields = ["basis", "basisVersion", "reason"] as const;
-  const given = fields.filter((name) => parameters[name] !== undefined);
-  if (given.length === 0) return undefined;
-  if (given.length < fields.length) {
-    const missing = fields.filter((name) => !given.includes(name));
-    throw new Error(
-      `register_gate takes basis, basisVersion and reason together or not at all; this call names ${given.join(" and ")} without ${missing.join(" and ")}`
-    );
-  }
-  const version = LegionGateRegisterRequest.shape.basisVersion
-    .unwrap()
-    .safeParse(parameters.basisVersion);
-  if (!version.success) {
-    throw new Error("register_gate's basisVersion is a positive integer");
-  }
-  return {
-    document: basisDocument(requiredString(parameters, "register_gate", "basis"), version.data),
-    version: version.data,
-    reason: requiredString(parameters, "register_gate", "reason"),
-  };
-}
-
-async function lookUpDocument<T>(
-  operation: "register_gate" | "register_plan",
-  issue: string,
-  reference: string,
-  read: () => Promise<T>
-): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    throw new Error(
-      `${operation} could not look up document "${reference}" on ${issue} in Dispatch: ${messageFor(error)}`
-    );
-  }
-}
-
 async function documentIdOf(
-  operation: "register_gate" | "register_plan",
   dispatch: () => Promise<DispatchClient | undefined>,
   issue: string,
   reference: string
 ): Promise<string> {
-  // The document id as the operation's own request to the daemon takes it. Only that request is
-  // read, so a call builds its own operation's lazy schema and never the other's.
-  const request =
-    operation === "register_gate" ? LegionGateRegisterRequest : LegionPlanRegisterRequest;
-  if (request.shape.artifactId.safeParse(reference).success) return reference;
+  // The document id as register_plan's own request to the daemon takes it.
+  if (LegionPlanRegisterRequest.shape.artifactId.safeParse(reference).success) return reference;
   const board = await dispatch();
   if (board === undefined) {
     throw new Error(
-      `${operation} cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
+      `register_plan cannot look up document "${reference}" on ${issue}: this pane has no Dispatch configured; pass the document's id`
     );
   }
-  return lookUpDocument(operation, issue, reference, () =>
-    resolveIssueDocumentId(board, issue, reference)
-  );
+  try {
+    return await resolveIssueDocumentId(board, issue, reference);
+  } catch (error) {
+    throw new Error(
+      `register_plan could not look up document "${reference}" on ${issue} in Dispatch: ${messageFor(error)}`
+    );
+  }
 }
-
-const OPEN_BLOCKS_UNDER_A_BASIS = {
-  call: "legion register_gate",
-  // kept for one release: stored-ask-state
-  decidedBy: "version",
-  effect:
-    "A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
-  remedy:
-    "Do not register on a basis over an open block. " +
-    OPEN_BLOCK_ASK_THE_HUMAN +
-    " " +
-    OPEN_BLOCK_SETTLES +
-    " " +
-    OPEN_BLOCK_WAIVED +
-    " and write their decision into the text with dispatch doc-edit. Then register the new version.",
-} as const;
 
 export function createLegionTool(deps: {
   readonly pi: PiApi;
-  readonly daemon: () => LegionDaemonClient;
+  readonly daemon: (signal?: AbortSignal) => LegionDaemonClient;
   readonly session: (context: SessionContext) => LegionToolSession;
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
 
@@ -733,8 +635,12 @@ export function createLegionTool(deps: {
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
-  readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
+  readonly dispatch: (
+    sessionID?: string,
+    options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
+  ) => Promise<DispatchClient | undefined>;
   readonly tellAgent?: NonNullable<PhaseOpRuntime["tellAgent"]>;
+  readonly publishWait?: PhaseOpRuntime["publishWait"];
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -763,24 +669,19 @@ export function createLegionTool(deps: {
         PHASE_OP_SENTENCES.reportDefect +
         PHASE_OP_SENTENCES.readBuild +
         "### Architect operations\n\n" +
-        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. Copy the ID from `report_defect`. " +
+        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. " +
+        "Copy the ID from `report_defect`. Legion records some reasons itself, such as one for an unmerged task commit, and gives no ID for them: " +
+        "call `withdraw_defect` with an ID the issue does not hold, such as `list`. The `DEFECT_NOT_FOUND` refusal names the ID and kind of each open defect, and changes nothing. " +
         "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
         "For a failed check, change the Verification document and obtain approval instead. " +
-        "If the defect records an unmerged task commit, it needs proof that a merge contains that commit. " +
+        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
+        "and shows the commit of each other open or merged pull request of the issue. Otherwise merge that commit. " +
         "An ordinary defect already carried by a merged change cannot be withdrawn. " +
         "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
         "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +
-        "\n#### Design gate and plan\n\n" +
-        "- `register_gate (issue, artifactId, version, step)`: Register a gate document for your own tree root. " +
-        "Use a positive version number. If no step is gated, register the current spec without requesting approval.\n" +
-        "  - If a gated step needs a person's approval of the root document, request it separately in Dispatch. `register_gate` reads approval but does not request it.\n" +
-        "  - For a basis, give `basis`, `basisVersion` and `reason` together. Give the latest versions of both documents. " +
-        "Use the nearest ancestor with a review or open approval request for the same step. " +
-        "That ancestor needs the `legion` label and must not be accepted yet. Resolve open ask blocks in the gate document. " +
-        "Put all the root's checks in its Verification document. Each must serve a requirement of that ancestor. The root defines no requirements of its own.\n" +
-        "  - Current personal approval of the root's document takes precedence over the basis. " +
-        "Otherwise the step opens on the ancestor's current personal approval or waits for its open request to a person. " +
-        "Read the recorded gate after registration to see which approval applies.\n" +
+        "\n#### Approval and plan\n\n" +
+        "- Request approval of the root's documents in Dispatch. Legion starts the work that needs the approval when a person approves. " +
+        "There is nothing to register.\n" +
         "- `register_plan (issue, artifactId, version)`: Register a Markdown plan at a positive version number. " +
         "You must own the issue or hold its `@plan` attempt. Give the artifact ID, slug or filename.\n" +
         "  - Register a root's plan before its gate opens. Register a child's plan before you set it to `todo` in Dispatch. " +
@@ -788,10 +689,13 @@ export function createLegionTool(deps: {
         "  - In a task-form plan, give each executable `plan_task` one `role`. Do not give it `steps` or `owner`. " +
         "Use `needs` for task dependencies and `attests` for the inputs a task judges. " +
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
-        "  - In a task-form plan, record what happens to removed work. To cancel a task, remove it from the next version while keeping at least one authored task in that version. " +
-        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. " +
+        "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
+        "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +
+        "  - In a task-form plan, record what happens to removed work. To cancel a task in the selected plan, remove it from the next version. The new version can have no tasks. " +
+        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
+        "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "When cancelling unmerged implementation, include `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
+        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task` so Dispatch can verify the tag reaches the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
@@ -829,12 +733,14 @@ export function createLegionTool(deps: {
         "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
         "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's experiment group is `default` or `owner-alone`, change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other change with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
+        "If the issue's newest plan records experiment group `default` or `owner-alone`, register only a version for the same run that matches it in all but the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other version with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
         "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
+        "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
+        "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
         "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
         "- `escalate (reason)`: Ask your project's controller to act on an agent or help move a tree to `backlog` under the deployment's status-write rules. " +
@@ -871,29 +777,44 @@ export function createLegionTool(deps: {
         "To stop an active child you manage, use `dispatch issue-update --issue <child> --status backlog` from your proven architect session. " +
         "The child stays open for verified close. You can return a child parked by your session to `todo` if it can run and the parent is unchanged. " +
         "To request verified close for a child you own, use `close_root`.\n" +
-        "  - If the child has unfinished work you need to cancel, use the current parent's proven session. " +
-        "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`. " +
-        "Send `dispatch api --method POST --path /api/v2/issues/<child>/close --body-file <file>`. " +
-        "Give the JSON body a new UUID `request_id`, the `last_seq` as `expected_revision`, and a nonblank `reason`. " +
-        "Dispatch records a cancellation when it finds unfinished work and no open child. " +
-        "Cancellation leaves the child's tasks in the plan and supplies no delivery or passing result.\n" +
-        "  - To fold a child, read its `last_seq` with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "  - If the child's work was abandoned or superseded, close it as ended. " +
+        "Use the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
+        "The tree of the child, and of each ancestor, is the one the daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
+        "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the child's tree, " +
+        "and before an ancestor whose tree differs from the child's. " +
+        "An ancestor whose key is the child's tree counts as reporting that tree. While the child's tree is known, an ancestor whose tree is unknown, " +
+        "as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the parent's architect. " +
+        "While the child's own tree is unknown, no tree stops the walk. " +
+        "The parent's architect may not end a child that reports itself as a tree root, a child whose key is its own tree, " +
+        "or one whose tree differs from the parent's. " +
+        "Read the child's `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`, then run " +
+        "`dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>`. " +
+        "Say in the reason why the work was abandoned or superseded. The CLI sends one reasoned close request to Dispatch. " +
+        "Dispatch records a cancellation with the request ID and the reason when it finds unfinished work and no open child. " +
+        "It refuses with `CLOSE_CHILD_OPEN` while a child of that child is not done: end that one first. " +
+        "Cancellation leaves the child's tasks in the plan and its check results, and supplies no delivery or passing result. " +
+        "If the reply is lost, read the child: `done` means the close landed. " +
+        "Delivered work whose checks fail or have not run is not ended: fix it and call `close_root`.\n" +
+        "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
+        "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before an ended close, move or remove the link of each issue that waits on the child: " +
+        "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +
-        "  - For an administrative close, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
+        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro and a merged child's production check. " +
-        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
+        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
+        "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
+        "- Say why in a Dispatch comment on the child; a fold or an ended close also records its reason on the close. Leave children already at `done` unchanged.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
-        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then set it to `todo` in Dispatch. " +
+        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then add its own `legion` label and set it to `todo` in Dispatch: " +
+        "`dispatch issue-update --issue <child> --labels-add legion --status todo`. Admission needs the child's own label. " +
         "The status confirms the write, not admission. If the child does not start, read its `why` with `read_record`.\n" +
         "- A child in another project is not yours to start or end. It runs as the top of its own tree in its own project once it has `todo` and the `legion` label. " +
         "Its own architect or a person moves it.\n" +
@@ -907,7 +828,7 @@ export function createLegionTool(deps: {
         "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
         "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path /api/v1/issues/<KEY>` and pass `--expected-sequence <last_seq>`. " +
+        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +
@@ -917,27 +838,27 @@ export function createLegionTool(deps: {
         "- To restart a root:\n" +
         "  1. Move it to `backlog`.\n" +
         "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
-        "  3. When all those claims are queued or failed to start, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
+        "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
         "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
         "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
-        "Use this instead of deleting the Sandbox and risking unpushed work. " +
+        "Use this instead of deleting the Sandbox, which gives no role time to push. " +
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
-        "Legion asks affected roles to push and answer `ready_for_update`. " +
-        "The round can proceed early if every role it asks answers, no turn runs and activity reports since the last turns show no running background work. " +
-        "At the bound Legion stops waiting for these conditions. Legion does not check the workspace before replacement.\n" +
+        "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
+        "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
+        "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
+        "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
-        "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
+        "  - An unready repository cache that the replacement needs can also hold the round. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
-        "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound. " +
-        "A `pod-wait-held` notice can instead report that an automatic round has not opened because its cache is not ready.\n" +
+        "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
-        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
-        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means Legion kept the pod. " +
-        "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
+        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
+        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
+        "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
         "No update round opens while paused.\n" +
         "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
@@ -952,36 +873,36 @@ export function createLegionTool(deps: {
         "\n#### Agents\n\n" +
         "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
         "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
-        "`stop` and `retry` return the claim state: queued, starting, running or failed to start. " +
+        "`stop` and `retry` return the claim state: queued, starting, running, failed to start or exhausted. An exhausted agent used up its restarts. " +
         "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
         "- `stop`: Stop the agent immediately, including in a turn. Its claim becomes queued and keeps its recorded session. " +
         "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. " +
         "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
-        "- `retry`: Restart a queued agent or one that failed to start with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
-        "A phase worker resumes through its current phase. Its claim can remain queued or failed to start until that phase starts. " +
+        "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
+        "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
         "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
         "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
-        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of a queued agent or one that failed to start. " +
+        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of an agent that is queued, failed to start or is exhausted. " +
         "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked `inTurn`.\n" +
         "- `fresh_session`: Replace the session of an agent that needs recovery. The old conversation is lost. " +
         "Legion can restart a claim marked `inTurn` with no live process and return the task from its interrupted turn. " +
         "It also reaches a claim that is starting and has not reported ready.\n" +
         "If a phase worker owes no task, Legion tries to start its current phase. Read `read_state` for a launch in progress or queued. " +
         "An empty result means the launch started or was queued, not that the agent is running. " +
-        "If `phaseNotRestarted` names an admission wait, a claim that failed to start keeps that state until a slot opens. " +
+        "If `phaseNotRestarted` names an admission wait, a claim that failed to start or is exhausted keeps that state until a slot opens. " +
         "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
         "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
         "\n#### Project controls\n\n" +
-        "- `pause (reason)`: Pause the project without naming an issue. Legion stops admitting issues and retains agents' conversations and pods. " +
-        "Roles other than the controller stop at turn end, or immediately if idle. Their queued tasks, wakes and notices wait for `resume`. " +
-        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused. " +
+        "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
+        "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
+        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
         "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
         "- `resume`: End the project's pause, including one the operator started. " +
-        "Legion starts the roles the pause stopped whose issues are still in the workflow and outside `backlog`. " +
-        "Starts follow the configured wake rate, or happen immediately if none is set. Roles on issues in `backlog` stay stopped. " +
+        "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
+        "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
         "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
@@ -1033,6 +954,7 @@ export function createLegionTool(deps: {
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.tellAgent === undefined ? {} : { tellAgent: deps.tellAgent }),
+              publishWait: deps.publishWait,
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters
@@ -1041,6 +963,43 @@ export function createLegionTool(deps: {
           return jsonSuccess(answer);
         }
         assertOperationInput(parameters, operation);
+        if (operation === "read_goal_context") {
+          if (
+            active.kind !== "architect" ||
+            active.issue !== active.tree ||
+            context.agent?.kind === "sub"
+          ) {
+            throw new Error("read_goal_context is available only to the registered root architect");
+          }
+          const requested = parameters.part;
+          const part = OMITTED_PARTS.find((option) => option === requested);
+          if (part === undefined) {
+            throw new Error("read_goal_context requires part: tasks, headlines, or unlinked");
+          }
+          const after =
+            parameters.after === undefined
+              ? undefined
+              : requiredString(parameters, operation, "after");
+          const { claimToken, secret, tree: root } = active;
+          const lines = await withBound(async (deadline) => {
+            const reading = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+            const goal = await readGoalState(daemon(reading), { claimToken, secret }, root);
+            if (goal.state.issues[root]?.goal === undefined)
+              throw new Error(`${root} has no open goal`);
+            const board = await dispatch(active.sessionID, {
+              deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+              retryNoRoute: false,
+              signal: reading,
+            });
+            if (board === undefined) throw new Error("this session has no Dispatch configuration");
+            return await omittedRecords(
+              { root, ...goal, dispatch: board, now: Date.now },
+              part,
+              after
+            );
+          }, GOAL_CONTEXT_DEADLINE_MS);
+          return toolSuccess(lines.join("\n"), { lines });
+        }
         const client = daemon();
         if (active.kind === "controller") {
           if (operation === "read_build") {
@@ -1106,73 +1065,6 @@ export function createLegionTool(deps: {
           throw new Error(`Unsupported legion operation: ${operation}`);
         }
         switch (operation) {
-          case "register_gate": {
-            const parsedVersion = LegionGateRegisterRequest.shape.version.safeParse(
-              parameters.version
-            );
-            if (!parsedVersion.success) {
-              throw new Error("register_gate requires a positive integer version");
-            }
-            const version = parsedVersion.data;
-            const issue = requiredString(parameters, operation, "issue");
-            if (active.issue !== active.tree) {
-              throw new Error(
-                `the design gate belongs to the tree root ${active.tree}; its root architect registers it`
-              );
-            }
-            if (issue !== active.issue) {
-              throw new Error(
-                `the design gate belongs to the tree root ${active.tree}; register it there`
-              );
-            }
-            const reference = requiredString(parameters, operation, "artifactId");
-            const named = LegionGateRegisterRequest.shape.step.safeParse(parameters.step);
-            if (!named.success) {
-              throw new Error(`register_gate's step is one of ${DESIGN_GATE_STEPS.join(", ")}`);
-            }
-            const step = named.data;
-            const basis = registrationBasis(parameters);
-            let artifactId: string;
-            let basisFields: { basisArtifactId?: string; basisVersion?: number; reason?: string } =
-              {};
-            if (basis === undefined) {
-              artifactId = await documentIdOf("register_gate", dispatch, issue, reference);
-            } else {
-              const board = await dispatch();
-              if (board === undefined) {
-                throw new Error(
-                  `register_gate cannot register ${issue} on a basis: this pane has no Dispatch configured, where the tool reads the root's document for an open ask block`
-                );
-              }
-              const own = await lookUpDocument("register_gate", issue, reference, () =>
-                resolveIssueDocument(board, issue, reference)
-              );
-              await refuseOpenDecisionBlocks(board, own, OPEN_BLOCKS_UNDER_A_BASIS);
-              artifactId = own.artifact.id;
-              const ancestor = basis.document;
-              const basisArtifactId =
-                "id" in ancestor
-                  ? ancestor.id
-                  : await lookUpDocument("register_gate", ancestor.issue, ancestor.document, () =>
-                      resolveIssueDocumentId(board, ancestor.issue, ancestor.document)
-                    );
-              basisFields = { basisArtifactId, basisVersion: basis.version, reason: basis.reason };
-            }
-            await retryWhileDaemonRestarts(
-              "register_gate",
-              async () =>
-                client.gateRegister({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  artifactId,
-                  version,
-                  ...(step === undefined ? {} : { step }),
-                  ...basisFields,
-                }),
-              restart
-            );
-            return jsonSuccess({});
-          }
           case "register_plan": {
             const issue = requiredString(parameters, operation, "issue");
             const reference = requiredString(parameters, operation, "artifactId");
@@ -1185,7 +1077,7 @@ export function createLegionTool(deps: {
             );
             const transfers = LegionPlanRegisterRequest.shape.transfers.parse(parameters.transfers);
             const archives = LegionPlanRegisterRequest.shape.archives.parse(parameters.archives);
-            const artifactId = await documentIdOf("register_plan", dispatch, issue, reference);
+            const artifactId = await documentIdOf(dispatch, issue, reference);
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
               async () =>

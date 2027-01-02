@@ -19,9 +19,11 @@ func (c *readingCross) charge(units, children int) int {
 func (s *readingSearch) readCross() bool {
 	c := &s.cross
 	c.on, c.total = false, 0
-	if s.r.exhaustive {
-		return true
-	}
+	return s.r.searchesWhole() || s.readCrossPlaces()
+}
+
+func (s *readingSearch) readCrossPlaces() bool {
+	c := &s.cross
 	live, next := s.r.live, s.r.next
 	if !s.chargeProduct(8, len(s.part.live)+len(s.part.next)+len(c.place)) {
 		return false

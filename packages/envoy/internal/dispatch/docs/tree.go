@@ -30,7 +30,7 @@ var (
 	ErrInvalidMarkdown    = errors.New("markdown is not a Proof document")
 	ErrDocSchema          = errors.New("document is outside the Proof schema")
 	ErrDocOutsideSchema   = errors.New(ErrDocSchema.Error() + ". " + outsideSchemaRepair)
-	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document")
+	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version and discards every edit made after it. A person decides whether to rebuild the document")
 	ErrDocumentLive       = errors.New("document is live")
 	ErrDocumentLoads      = errors.New("this document's stored history loads, so Dispatch refused the rebuild. Dispatch rebuilds only a document whose stored history cannot load. Stop. Ask a person what to do with this document")
 	ErrDocNewerContent    = errors.New("this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document")
@@ -52,6 +52,17 @@ type NewerContentError struct {
 	Cause    error
 	Elements []string
 	Version  int
+	rebuild  bool
+}
+
+func rebuildOfNewerContent(err error) error {
+	var newer *NewerContentError
+	if !errors.As(err, &newer) {
+		return err
+	}
+	refusal := *newer
+	refusal.rebuild = true
+	return &refusal
 }
 
 func newerContent(cause error) *NewerContentError {
@@ -59,6 +70,9 @@ func newerContent(cause error) *NewerContentError {
 }
 
 func (e *NewerContentError) Error() string {
+	if e.rebuild {
+		return "this Dispatch process's build cannot read an element of this document, so Dispatch refused the rebuild. The document can be rebuilt once a build that knows the element serves again (" + e.Cause.Error() + ")"
+	}
 	return ErrDocNewerContent.Error() + " (" + e.Cause.Error() + ")"
 }
 
@@ -78,6 +92,11 @@ func documentSchemaError(err error) error {
 	}
 	return err
 }
+
+// StoredTextError is err, which a read of a version's stored text met, as the refusal that a read of
+// the document answers: ErrDocNewerContent for an element this build does not know, and
+// ErrDocOutsideSchema for a text outside the schema. Any other error it gives back as it is.
+func StoredTextError(err error) error { return documentSchemaError(err) }
 
 func producedSchemaError(err error) error {
 	var outside *OutsideSchemaError
@@ -200,20 +219,20 @@ func parseFragmentIntoInputReferring(markdown, parent string, footnotes []string
 	return uploadedInput(pmdoc.ParseFragmentIntoReferring(markdown, parent, footnotes, budget, live))
 }
 
-func opensDocument(tree *pmdoc.Node, position int) bool {
+func opensDocument(valid pmdoc.ValidDocument, position int) bool {
 	if position == 0 {
 		return true
 	}
 	if position != 1 {
 		return false
 	}
-	at, ok := pmdoc.ContainingTextblock(tree, position)
+	at, ok := valid.ContainingTextblock(position)
 	return ok && len(at.Ancestors) == 1
 }
 
 func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, _, err := parseWrittenReplacing(live, markdown)
-	return tree, err
+	written, _, _, err := parseWrittenReplacing(live, markdown)
+	return written.tree, err
 }
 
 type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error)
@@ -226,37 +245,61 @@ type uploadReading struct {
 }
 
 func readUpload(parse uploadParser, live *pmdoc.Node, markdown string) (uploadReading, error) {
-	upload := uploadReading{live: live}
-	stored := &upload.stored
-	var err error
-	if stored.tree, upload.stands, upload.read, err = parseUploadWith(parse, live, markdown); err != nil {
+	written, stands, read, err := parseUploadWith(parse, live, markdown)
+	if err != nil {
 		return uploadReading{}, &textRefusalError{err}
 	}
-	if stored.markdown, stored.offsets, stored.layout, err = renderTreeWithLayout(stored.tree); err != nil {
-		return uploadReading{}, &textRefusalError{err}
-	}
-	stored.stagedLinks = upload.read.DroppedImageLinks
+	upload := uploadReading{live: live, stored: written, stands: stands}
+	upload.read = upload.stored.readAs(read)
 	return upload, nil
 }
 
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+func (r *renderedTree) readAs(written pmdoc.WrittenReadBack) pmdoc.WrittenReadBack {
+	read, reading := written.AsStored(&pmdoc.RenderedDocument{Tree: r.tree, Markdown: r.markdown, Offsets: r.offsets, Layout: r.layout})
+	r.layout = r.layout.WithReading(reading)
+	return read
+}
+
+func parseWrittenReplacing(live *pmdoc.Node, markdown string) (renderedTree, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	return parseUploadWith(pmdoc.ParseWritten, live, markdown)
 }
 
-func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+func parseUploadWith(parse uploadParser, live *pmdoc.Node, markdown string) (renderedTree, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
 	parsed, stands, read, err := parse(markdown, live)
-	tree, err := writtenInput(markdown, parsed, err)
+	written, err := writtenInput(markdown, parsed, read, err)
 	if err != nil {
-		return nil, nil, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
-	return tree, stands, read, nil
+	return written, stands, read, nil
 }
 
-func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
-	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
-		return nil, ask
+func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (written renderedTree, err error) {
+	if err := writtenRefusal(markdown, parseErr); err != nil {
+		return renderedTree{}, err
 	}
-	return uploadedInput(parsed, parseErr)
+	if !pmdoc.UploadTakesOut(parsed) {
+		proved := read.Rendering()
+		return renderedTree{tree: parsed, markdown: proved.Markdown, offsets: proved.Offsets, layout: proved.Layout}, nil
+	}
+	written.tree = asUploaded(parsed)
+	written.markdown, written.offsets, written.layout, err = renderTreeWithLayout(written.tree)
+	return written, err
+}
+
+func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (renderedTree, rendering, error) {
+	checked, err := writtenInput(markdown, parsed, read, parseErr)
+	size := renderingOf(checked.markdown)
+	if reading := checked.layout.Reading(); reading.Known() {
+		size.measured = func() pmdoc.DocumentSize { return reading.Size(checked.markdown) }
+	}
+	return checked, size, err
+}
+
+func writtenRefusal(markdown string, err error) error {
+	if ask := askRefusalInstead(markdown, err); ask != err {
+		return ask
+	}
+	return uploadRefusal(err)
 }
 
 func askRefusalInstead(markdown string, err error) error {
@@ -275,12 +318,16 @@ func askRefusalInstead(markdown string, err error) error {
 
 func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
-		if errors.Is(err, pmdoc.ErrSchema) {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		return nil, err
+		return nil, uploadRefusal(err)
 	}
 	return asUploaded(tree), nil
+}
+
+func uploadRefusal(err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	return err
 }
 
 func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
@@ -359,9 +406,9 @@ func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, 
 	})
 }
 
-func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
-		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) (bool, error), changes func() error) error {
+	_, err := rewriteLiveUnlessRefused(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+		return s.transactWithinItemLimit(ctx, doc, rewrite, origin, changes)
 	})
 	return err
 }
@@ -375,6 +422,10 @@ func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
 }
 
 func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
+	return rewriteLiveUnlessRefused(doc, func(live *pmdoc.Node) (bool, error) { return edit(live), nil }, write, transact)
+}
+
+func rewriteLiveUnlessRefused(doc *crdt.Doc, edit func(live *pmdoc.Node) (bool, error), write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
@@ -382,8 +433,8 @@ func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write tree
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
-		if !edit(live) {
-			return nil
+		if changed, err := edit(live); err != nil || !changed {
+			return err
 		}
 		if err := mayWrite(); err != nil {
 			return err
@@ -469,23 +520,10 @@ func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {
-	markdown, _, err := documentMarkdownValidWithOffsets(tree)
-	return markdown, err
-}
-
 func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, error) {
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
@@ -517,6 +555,14 @@ func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc 
 
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
+}
+
+func joinedCopy(doc *crdt.Doc, tooMany func(*crdt.Doc) bool, options ...crdt.DocOption) *crdt.Doc {
+	joined := doc.Clone(options...)
+	if tooMany(joined) {
+		crdt.RunGC(joined)
+	}
+	return joined
 }
 
 var emptyUpdateV1 = crdt.EncodeStateAsUpdateV1(crdt.New(), nil)

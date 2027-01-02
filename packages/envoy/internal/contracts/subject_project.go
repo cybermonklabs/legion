@@ -6,15 +6,50 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
-	exceptionPrefix = "notifications.envoy.exceptions."
-	keptPrefix      = "notifications.envoy.kept."
+	exceptionPrefix  = "notifications.envoy.exceptions."
+	keptPrefix       = "notifications.envoy.kept."
+	slackTopicPrefix = "notifications.slack."
 )
 
+// EventFamily is the kind of event that a subject names, as far as it decides who may see the message.
+type EventFamily uint8
+
+const (
+	// OtherEvents are those of every subject without a rule of its own.
+	OtherEvents EventFamily = iota
+	// GithubEvents can show what GitHub does not show to a member who sees only some projects.
+	GithubEvents
+	// ChannelEvents are those of a team or a meeting, which several projects can name.
+	ChannelEvents
+	// SlackEvents are those of a Slack channel, which several projects can name too.
+	SlackEvents
+)
+
+// VisibilityEventFamily returns the family of subject, or that of the subject behind the prefix
+// private.<project>. It reads no message, whose source can show a family too.
+func VisibilityEventFamily(subject string) EventFamily {
+	if private, ok := strings.CutPrefix(subject, PrivatePrefix); ok {
+		_, subject, _ = strings.Cut(private, ".")
+	}
+	switch {
+	case strings.HasPrefix(subject, GithubTopicPrefix):
+		return GithubEvents
+	case strings.HasPrefix(subject, slackTopicPrefix) && subject != slackTopicPrefix:
+		return SlackEvents
+	case strings.HasPrefix(subject, slackTopicPrefix), strings.HasPrefix(subject, "notifications.team."),
+		strings.HasPrefix(subject, GhostWisprTopicPrefix):
+		return ChannelEvents
+	}
+	return OtherEvents
+}
+
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
+var projectNumber = regexp.MustCompile("^" + keyshape.ProjectNumberShape + "$")
 
 func cutExceptions(topic string) (lead, wrapped string) {
 	wrapped = topic
@@ -36,10 +71,10 @@ func projectOfToken(token string) string {
 }
 
 func IssueProject(key string) (string, bool) {
-	project, number, found := strings.Cut(key, "-")
-	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectKey.MatchString(project) {
+	if !projectNumber.MatchString(key) {
 		return "", false
 	}
+	project, _, _ := strings.Cut(key, "-")
 	return project, true
 }
 
@@ -204,6 +239,16 @@ func PublicForm(name string) string {
 	return name
 }
 
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
 func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
 	wrapper, canonical, private := SplitPrivate(subject)
 	if strings.HasPrefix(subject, PrivatePrefix) && !private {
@@ -218,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	}
 	tokens := strings.Split(rest, ".")
 	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
-		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step" && tokens[2] != "milestone") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
@@ -519,6 +564,21 @@ func RoleClaimOf(role string) (RoleClaimName, error) {
 		return RoleClaimName{Project: own, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
 	}
 	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
+}
+
+// RoleNamePattern is the form of a role's name, without its project.
+const RoleNamePattern = `^[a-z0-9][a-z0-9_-]*$`
+
+var roleName = regexp.MustCompile(RoleNamePattern)
+
+// ValidRoleName reports whether role has the form of a role's name, without a project.
+func ValidRoleName(role string) bool { return roleName.MatchString(role) }
+
+// ValidRoleClaimKey reports whether key is the key of a claim: a role's name, after its project and a
+// dot where the name does not name the project itself.
+func ValidRoleClaimKey(key string) bool {
+	project, role := ParseRoleClaimKey(key)
+	return ValidRoleName(role) && RoleClaimKey(project, role) == key
 }
 
 func ParseRoleClaimKey(key string) (project, role string) {

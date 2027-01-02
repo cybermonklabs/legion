@@ -263,6 +263,52 @@ func valueStripCases() map[string]valueStripCase {
 			},
 			undeclaredIssue: Issue{Key: "SHAPES-6", Architect: &ClaimView{Session: "ses_architect_shapes_6", State: undeclaredValue}},
 		},
+		droppedExhaustedClaim: {
+			state: func(*testing.T) State { return exhaustedState() },
+			low:   entryNumber(claimsExhaustedContract) - 1, high: entryNumber(claimsExhaustedContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(exhaustedClaimsServed(t, body))), string(ClaimExhausted))
+			},
+			stays: func(t *testing.T, whole, below []byte) {
+				served := exhaustedClaimsServed(t, below)
+				for at, state := range exhaustedClaimsServed(t, whole) {
+					want := state
+					if state == string(ClaimExhausted) {
+						want = string(ClaimFailedToStart)
+					}
+					if served[at] != want {
+						t.Errorf("a caller at %d is served %s as %q, want %q: the strip rewrites the state that caller refuses and nothing else",
+							entryNumber(claimsExhaustedContract)-1, at, served[at], want)
+					}
+				}
+			},
+			undeclaredIssue: Issue{Key: "SHAPES-7", Workers: map[claim.Role]PhaseView{
+				claim.RoleImplementer: {Claim: ClaimView{Session: "ses_implementer_shapes_7", State: undeclaredValue}},
+			}},
+		},
+		droppedExhaustedReleaseEnd: {
+			state: func(*testing.T) State { return exhaustedState() },
+			low:   entryNumber(claimsExhaustedContract) - 1, high: entryNumber(claimsExhaustedContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(releasedEndsServed(t, body))), string(supervise.StateExhausted))
+			},
+			stays: func(t *testing.T, whole, below []byte) {
+				served := releasedEndsServed(t, below)
+				for token, ended := range releasedEndsServed(t, whole) {
+					want := ended
+					if ended == string(supervise.StateExhausted) {
+						want = string(supervise.StateFailed)
+					}
+					if served[token] != want {
+						t.Errorf("a caller at %d is served the end of %s as %q, want %q: the strip rewrites the word that caller refuses and nothing else",
+							entryNumber(claimsExhaustedContract)-1, token, served[token], want)
+					}
+				}
+			},
+			undeclaredState: State{ProjectRelease: &ProjectReleaseResponse{Result: ProjectReleaseResult{Claims: []ReleasedClaim{
+				{Token: "legion-shapes-shapes-8-implementer", Role: claim.RoleImplementer, Ended: undeclaredValue},
+			}}}},
+		},
 	}
 }
 

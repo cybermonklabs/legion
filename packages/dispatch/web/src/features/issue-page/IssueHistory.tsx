@@ -1,3 +1,5 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
   type UseQueryResult,
@@ -14,7 +16,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
@@ -24,23 +25,27 @@ import {
   issueStepsQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { IssueDetails, UserState } from "../../api/types";
+import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
+import { useFailedReadLine } from "../conversation/failed-read-line";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
-import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
+import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { overlaps } from "../shell/viewport-watch";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { DetailsErrorLine, retryRead } from "./details-error";
+import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -65,7 +70,7 @@ import { comparePlaces, type HistoryPlace } from "./history-place";
 import { HistoryTasks } from "./history-tasks";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
@@ -91,6 +96,7 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
@@ -124,12 +130,13 @@ export function IssueHistory({
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.getIssueEvents(
         issueKey,
         pageParam === null
           ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
+          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE },
+        signal
       ),
     getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
     structuralSharing: (current, incoming) =>
@@ -153,6 +160,10 @@ export function IssueHistory({
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  const readableConversations = useMemo(
+    () => new Set(runs.data?.conversation_sessions ?? []),
+    [runs.data?.conversation_sessions]
+  );
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
   const handoffs = useQuery(handoffsQuery(issueKey));
@@ -257,22 +268,35 @@ export function IssueHistory({
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
-  const [heldFailure, setHeldFailure] = useState<{ failure: number; pages: number }>();
+  const [heldFailure, setHeldFailure] = useState<{
+    error: Error | null;
+    failure: number;
+    pages: number;
+  }>();
   const pagesHeld = log.data?.pages.length ?? 0;
   const pageFailure =
     log.isFetchNextPageError && !log.isFetchingNextPage
       ? heldFailure?.failure === log.errorUpdateCount && heldFailure.pages === pagesHeld
         ? heldFailure
-        : { failure: log.errorUpdateCount, pages: pagesHeld }
+        : { error: log.error, failure: log.errorUpdateCount, pages: pagesHeld }
       : heldFailure !== undefined && log.hasNextPage && pagesHeld <= heldFailure.pages
         ? heldFailure
         : undefined;
   if (pageFailure !== heldFailure) setHeldFailure(pageFailure);
   const nextPageFailed = pageFailure !== undefined;
+  const moreReads = pressReads && !nextPageFailed;
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
-  const listDrawn = log.data !== undefined && !firstFill && timelineAnswered;
+  const [pagesBefore, setPagesBefore] = useState(0);
+  const refilling =
+    pagesBefore > pagesHeld &&
+    log.isFetched &&
+    (log.data === undefined || (log.hasNextPage && !readFailed));
+  if (log.data !== undefined && !refilling && pagesHeld !== pagesBefore) {
+    setPagesBefore(pagesHeld);
+  }
+  const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -303,7 +327,10 @@ export function IssueHistory({
       setOlderReadsEnded((ended) => ended + 1);
     });
   };
-  const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
+  const readsOn =
+    seeksThread ||
+    (short && settled && !log.isFetching && !readFailed) ||
+    (refilling && log.data !== undefined && !log.isFetching);
   useEffect(() => {
     if (readsOn) readOlderPage();
   });
@@ -409,6 +436,13 @@ export function IssueHistory({
       );
     }
   };
+  const listFocus = useReadAgainFocus({
+    attribute: HISTORY_ENTRY_ATTRIBUTE,
+    holder: heading,
+    land: handTo,
+    readingAgain: !listDrawn,
+    rows: anchorRoot,
+  });
   useLayoutEffect(() => {
     const press = pressed.held();
     const reads = press?.kind === "retry" || press?.reads === true;
@@ -473,6 +507,7 @@ export function IssueHistory({
     readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
   });
   const logFailed = standsFailed(log);
+  const refreshFailed = useFailedReadLine("activity", historyLogKey(issueKey), log);
   const parts = [
     {
       failed: commentsFailed,
@@ -495,9 +530,9 @@ export function IssueHistory({
   ];
   const saysFailure = logFailed || nextPageFailed;
   const failed = saysFailure ? (
-    <div ref={failure}>
+    <div ref={failure} {...listFocus}>
       <DetailsErrorLine
-        error={log.error}
+        error={(pageFailure ?? log).error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
         onRetry={() => {
@@ -543,6 +578,7 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
+      {log.data === undefined ? null : refreshFailed}
       {parts.map((part) => (
         <HistoryReadLine {...part} heading={heading} key={part.unread} />
       ))}
@@ -553,9 +589,9 @@ export function IssueHistory({
         runs={runs}
       />
       {!listDrawn && !logFailed ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <LoadingLine className="text-xs" tone="quiet" {...pageChrome}>
           {ANSWER_LINES.loading_history}
-        </p>
+        </LoadingLine>
       ) : listDrawn ? (
         <ViewportAnchor
           enabled={holdsPlace}
@@ -568,6 +604,7 @@ export function IssueHistory({
           <ol
             aria-label={CONTROL_LABELS.history_list}
             className="flex min-w-0 flex-col gap-1"
+            {...listFocus}
             {...authorText}
           >
             {drawn.days.map((day) => (
@@ -588,6 +625,7 @@ export function IssueHistory({
                         key={drawnId}
                         onPin={togglePin}
                         pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
+                        readableConversations={readableConversations}
                       />
                     );
                   })}
@@ -597,52 +635,56 @@ export function IssueHistory({
           </ol>
         </ViewportAnchor>
       ) : null}
+      {listDrawn && days.length === 0 && !log.hasNextPage ? (
+        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+          {EMPTY_STATE_LINES.no_activity}
+        </p>
+      ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <button
-          aria-busy={readsPage || undefined}
-          className={`${SHOW_MORE_CONTROL} self-start`}
-          onClick={(event) => {
-            const control = event.currentTarget;
-            if (document.activeElement === control && pressed.held()?.control !== control) {
-              pressed.start(
-                { before: heldParts(), control, kind: "more", reads: pressReads },
-                (node) => control.contains(node)
-              );
-            }
-            keepEntryBeside("under");
-            if (pressReads) {
-              setAsked(true);
-              readOlderPage();
-            } else {
-              setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
-            }
-          }}
-          ref={more}
-          type="button"
-          {...pageChrome}
-        >
-          {readsPage ? (
-            ANSWER_LINES.loading_older
-          ) : (
-            <ShowMoreWords>
-              <span data-history-left="" {...authorText}>
-                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-              </span>
-            </ShowMoreWords>
-          )}
-        </button>
+        <div className="flex self-start" {...listFocus}>
+          <Button
+            onClick={(event) => {
+              const control = event.currentTarget;
+              if (document.activeElement === control && pressed.held()?.control !== control) {
+                pressed.start(
+                  { before: heldParts(), control, kind: "more", reads: moreReads },
+                  (node) => control.contains(node)
+                );
+              }
+              keepEntryBeside("under");
+              setAsked(moreReads);
+              if (moreReads) readOlderPage();
+              else {
+                setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
+              }
+            }}
+            pending={readsPage}
+            presentation="show-more"
+            ref={more}
+            variant="inline"
+            {...pageChrome}
+          >
+            {readsPage ? (
+              ANSWER_LINES.loading_older
+            ) : (
+              <ShowMoreWords>
+                <span data-history-left="" {...authorText}>
+                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+                </span>
+              </ShowMoreWords>
+            )}
+          </Button>
+        </div>
       ) : null}
     </section>
   );
 }
 
 function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement | null> {
-  let found: HTMLElement | null = null;
   return {
     get current() {
-      if (found === null || !found.contains(list.current)) found = scrollingAncestor(list.current);
-      return found;
+      return scrollingAncestor(list.current);
     },
   };
 }

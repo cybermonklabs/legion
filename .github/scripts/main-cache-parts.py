@@ -6,8 +6,8 @@ Usage: main-cache-parts.py divide|build-parts SELECTION DIRECTORY
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
-package. The Dispatch layout suite and its shards run together outside the other web tests.
-Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
+package. Dispatch layout tests run on layout and multiprocess targets on events, apart from web.
+Expand the browser suite e2e_all first so web does not repeat tests assigned to other parts.
 The agent-session tests share a job with their control inventory.
 The listener's controls run apart from its other targets, since each compiles and links its own copy
 of a large test binary. A selection gives labels and no rule class, so the name tells a control.
@@ -20,10 +20,10 @@ A target below no named directory belongs to `rest`, so a new package needs no e
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
-that as one target where a package has a target of the name `all`, so a BUILD file that names one
-is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web, scripts and listener packages, and of each package of a runner-bound test, to separate
-their targets even on a full selection.
+that as one target where a package has a target of the name `all`, so a BUILD file that declares
+one with `name`, `exports_files` or `outs` is refused. One that a macro makes is not seen. Bazel
+lists the non-manual rules of the web, scripts and listener packages, and of each package of a
+runner-bound test, to separate their targets even on a full selection.
 """
 
 import json
@@ -47,21 +47,25 @@ PARTS = {
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
     # The Dispatch packages reached the 3,590 s step limit with 14 tests without a verdict (main
     # 52725167490). So the API and store packages get a runner of their own.
-    'api': ('packages/envoy/internal/dispatch/api', 'packages/envoy/internal/dispatch/store'),
-    'dispatch': ('packages/envoy/internal/dispatch',),
+    'api': ('dispatch/internal/api', 'dispatch/internal/store', 'packages/envoy/internal/dispatch/api',
+            'packages/envoy/internal/dispatch/store'),
+    'dispatch': ('dispatch', 'packages/envoy/internal/dispatch'),
     # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
     # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
-    # left 4 (52703791904). So the listener, the Lean event jobs and telemetry each get a runner.
+    # left 4 (52703791904). Keep the listener, event jobs and telemetry apart from the server.
+    # Main run 52899878578 left 16 tests on clients and 18 on web without a verdict. Telemetry
+    # now takes claude-envoy from clients, and events takes the multiprocess suites from web.
     'programs': ('packages/envoy/cmd',),
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
     'server': ('packages/envoy/cmd/dispatch',),
-    'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
+    'telemetry': ('dispatch/internal/telemetry', 'packages/envoy/internal/dispatch/telemetry', 'packages/claude-envoy'),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
     'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
+ALL = r'\bname\s*=\s*[\'"]all[\'"]|\b(?:exports_files\s*\(|outs\s*=)\s*\[[^\]]*[\'"]all[\'"]'
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
@@ -77,6 +81,8 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    if local == WEB + 'e2e_multiprocess' or local.startswith(WEB + 'e2e_multiprocess_'):
+        return 'events'
     if local.startswith(LISTENER + 'control_'):
         return 'controls'
     package = local.removeprefix('//').partition(':')[0]
@@ -115,9 +121,11 @@ def targets(selection):
         tracked = subprocess.check_output(
             ['git', 'ls-files', '-z', '--', ':(glob)**/BUILD.bazel', ':(glob)**/BUILD'], text=True
         ).split('\0')[:-1]
-        if named := [path for path in tracked if re.search(r'\bname\s*=\s*[\'"]all[\'"]', Path(path).read_text())]:
-            sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
         lines = [f'//{path.rpartition("/")[0]}:all' for path in tracked]
+    packages = {match[1] for line in lines if (match := re.fullmatch(r'(?:@@?)?//([^:]*):all', line))}
+    builds = [Path(package, name) for package in sorted(packages) for name in ('BUILD.bazel', 'BUILD')]
+    if named := [str(path) for path in builds if path.is_file() and re.search(ALL, path.read_text())]:
+        sys.exit(f'::error::{named}: a target named all hides the rest of its package from //<package>:all')
     selected = set()
     for line in lines:
         if not LABEL.fullmatch(line):
@@ -128,7 +136,8 @@ def targets(selection):
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             rules = package_rules(prefix)
-            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
+            shards = {f'{test}_shard_1' for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix)}
+            if missing := sorted(shards - rules):
                 sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
             selected.update(rules)
     suite = WEB + 'e2e_all'

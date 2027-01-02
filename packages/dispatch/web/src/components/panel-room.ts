@@ -1,7 +1,7 @@
 import { stuckSide, uncoveredSpan } from "@legion/design/ui";
-import { type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../features/doc/readers-place";
 import { firstFocusableIn } from "./focus-place";
 
 const EDGE = 8;
@@ -47,34 +47,47 @@ export function moveAnchor(anchor: HTMLElement, by: number): void {
   }
 }
 
+export function bringAnchorIntoSight(anchor: HTMLElement | null): void {
+  if (anchor !== null) placeInView(anchor, { block: "nearest" });
+}
+
 export function useRoomToOpen(
   popup: HTMLElement | null,
-  anchorRef: RefObject<HTMLElement | null>
+  anchorRef: RefObject<HTMLElement | null>,
+  putAt?: RefObject<DOMRect | null>
 ): void {
+  const room = useRef<() => void>(undefined);
   useLayoutEffect(() => {
     if (popup === null) return;
     let scrolled = false;
+    let stoodAt = anchorRef.current?.getBoundingClientRect().top;
     const makeRoom = () => {
       const anchor = anchorRef.current;
       if (anchor === null || scrolled) return;
-      const at = anchor.getBoundingClientRect();
+      const at = putAt?.current ?? anchor.getBoundingClientRect();
       const end = window.innerHeight - EDGE;
       const below = end - Math.max(EDGE, at.bottom + GAP);
       const above = Math.min(at.top - GAP, end) - EDGE;
       const height = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
       const short = Math.min(leastHeight(popup), height) - Math.max(below, above, 0);
-      if (short > 0) moveAnchor(anchor, below >= above ? short : -short);
+      if (short <= 0) return;
+      moveAnchor(anchor, below >= above ? short : -short);
+      stoodAt = anchor.getBoundingClientRect().top;
+      if (putAt?.current) putAt.current = anchor.getBoundingClientRect();
     };
     const leaveItThere = ({ target }: Event) => {
-      if (!(target instanceof Node && popup.contains(target))) scrolled = true;
+      if (target instanceof Node && popup.contains(target)) return;
+      if (anchorRef.current?.getBoundingClientRect().top !== stoodAt) scrolled = true;
     };
-    makeRoom();
+    room.current = makeRoom;
     const contents = new ResizeObserver(makeRoom);
     contents.observe(popup);
     window.addEventListener("scroll", leaveItThere, true);
     return () => {
+      room.current = undefined;
       contents.disconnect();
       window.removeEventListener("scroll", leaveItThere, true);
     };
-  }, [anchorRef, popup]);
+  }, [anchorRef, popup, putAt]);
+  useLayoutEffect(() => room.current?.());
 }

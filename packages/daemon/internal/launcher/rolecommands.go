@@ -25,6 +25,7 @@ type roleCommand struct {
 	Directory  string
 	Stdout     io.Writer
 	Stderr     io.Writer
+	Leave      <-chan struct{}
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -126,10 +127,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	defer m.clearCommandHome(home)
 	stdout, stderr := command.Stdout, command.Stderr
 	if stdout == nil || stderr == nil {
-		toLog, toLogErr := m.cfg.Stdout, m.stderr
-		if m.log != nil {
-			toLog, toLogErr = m.log.writers(m.role)
-		}
+		toLog, toLogErr := m.roleOutput()
 		if stdout == nil {
 			stdout = toLog
 		}
@@ -146,29 +144,8 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		env = append(env, roleCommandHomeEnv+"="+home)
 	}
 	if !m.namespaced {
-		cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
-		cmd.Env, cmd.Stdout, cmd.Stderr = env, stdout, stderr
-		cmd.Dir = command.Directory
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.WaitDelay = roleCommandDrain
-		started, err := m.startHeld(cmd)
-		if err != nil {
-			return fmt.Errorf("start %s for role %s: %w", command.Argv[0], m.role, err)
-		}
-		defer started()
-		group := cmd.Process.Pid
-		return awaitRoleCommand(ctx, command, func() error {
-			waitErr := waitForGroup(cmd)
-			if waitErr == nil {
-				return nil
-			}
-			if ended := exitedRoleCommand(command, exitOf(cmd.ProcessState, generation)); ended != nil {
-				return ended
-			}
-			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
-		}, func() {
-			_ = syscall.Kill(-group, syscall.SIGKILL)
-		})
+		command.Env, command.Generation, command.Stdout, command.Stderr = env, generation, stdout, stderr
+		return m.runInGroup(ctx, command)
 	}
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: m.cfg.cover(), Role: m.role, Generation: generation, Argv: command.Argv,
@@ -198,20 +175,74 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		started()
 		flushRoleOutput(process.output)
 		if swept := m.endSpaces(space); swept != nil && !m.letGoOfEnded(space, process.cmd.ProcessState) {
-			return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
+			return fmt.Errorf("%w: end what %s left of the role: %w", errCommandLeft, command.Argv[0], swept)
 		}
 		switch {
 		case reported != nil:
 			return exitedRoleCommand(command, exitOfStatus(*reported, generation))
+		case process.cmd.ProcessState != nil && process.cmd.ProcessState.Exited() &&
+			process.cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+			return exitedRoleCommand(command, shimwire.LauncherExit{Generation: generation, Code: shimwire.LauncherExitMissingCheckout})
 		case waitErr != nil:
 			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	return cmp.Or(unheld, awaitRoleCommand(ctx, command, wait, func() {
+	return endOfUnheld(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
 		_ = process.cmd.Process.Kill()
 		_ = m.endSpaces(space)
 	}))
+}
+
+// endOfUnheld tells why the namespace of a command was not held. A command that is left is told too: nobody
+// may take back what it wrote.
+func endOfUnheld(unheld, ended error) error {
+	if unheld != nil && errors.Is(ended, errCommandLeft) {
+		return fmt.Errorf("%w: %w", ended, unheld)
+	}
+	return cmp.Or(unheld, ended)
+}
+
+func (m *manager) roleOutput() (stdout, stderr io.Writer) {
+	if m.log != nil {
+		return m.log.writers(m.role)
+	}
+	return m.cfg.Stdout, m.stderr
+}
+
+func (m *manager) runInGroup(ctx context.Context, command roleCommand) error {
+	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
+	cmd.Env, cmd.Stdout, cmd.Stderr = command.Env, command.Stdout, command.Stderr
+	cmd.Dir = command.Directory
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = roleCommandDrain
+	started, err := m.startHeld(cmd)
+	if err != nil {
+		return fmt.Errorf("start %s for role %s: %w", command.Argv[0], m.role, err)
+	}
+	defer started()
+	group := cmd.Process.Pid
+	ended := make(chan struct{})
+	defer close(ended)
+	go func() {
+		select {
+		case <-command.Leave:
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+		case <-ended:
+		}
+	}()
+	return m.awaitRoleCommand(ctx, command, func() error {
+		waitErr := waitForGroup(cmd)
+		if waitErr == nil {
+			return nil
+		}
+		if ended := exitedRoleCommand(command, exitOf(cmd.ProcessState, command.Generation)); ended != nil {
+			return ended
+		}
+		return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
+	}, func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+	})
 }
 
 type roleCommandEnded struct {
@@ -267,19 +298,32 @@ func (m *manager) startInSpace(ctx context.Context, cmd *exec.Cmd) (started func
 	return started, space, unheld, err
 }
 
-func awaitRoleCommand(ctx context.Context, command roleCommand, wait func() error, end func()) error {
+// awaitRoleCommand waits for a command, and ends it with ctx. One that outlives its end counts as left
+// until it is gone.
+func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wait func() error, end func()) error {
 	done := make(chan error, 1)
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
+		if err != nil && ctx.Err() != nil && !errors.Is(err, errCommandLeft) {
+			return ctx.Err()
+		}
 		return err
 	case <-ctx.Done():
 	}
 	end()
 	select {
-	case <-done:
+	case err := <-done:
+		if errors.Is(err, errCommandLeft) {
+			return err
+		}
 		return ctx.Err()
 	case <-time.After(roleCommandDrain + time.Second):
+		m.commandsLeft.Add(1)
+		go func() {
+			<-done
+			m.commandsLeft.Add(-1)
+		}()
 		return fmt.Errorf("%w: %s", errCommandLeft, command.Argv[0])
 	}
 }

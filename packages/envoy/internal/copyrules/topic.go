@@ -4,13 +4,12 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ForgedTopic is the refusal of a stored message whose envelope names, by its topic or its role
 // mark, what the subject it is stored on does not.
 const ForgedTopic = "forged_topic"
-
-const teamTopicPrefix = "notifications.team."
 
 // StoredRole names the role that a stored message is for, as written before contracts.RoleClaimOf
 // reads its claim, and whether the envelope's role mark names it rather than a role lane.
@@ -46,6 +45,16 @@ func StoredRole(storedSubject, envelopeTopic, roleMark string) (role string, mar
 	return roleMark, roleMark != "", ""
 }
 
+// TopicNamesSubject reports whether an envelope's topic names the subject its message is stored on:
+// the same role claim on a role subject, the same session on a four-token agent subject in either
+// of its forms, and the same words on every other subject.
+func TopicNamesSubject(storedSubject, envelopeTopic string) bool {
+	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
+		return sameRoleClaim(lane, envelopeTopic)
+	}
+	return sameSender(storedSubject, envelopeTopic)
+}
+
 func sameRoleClaim(lane, envelopeTopic string) bool {
 	named, ok := strings.CutPrefix(envelopeTopic, contracts.RoleTopicPrefix)
 	stored, storedErr := contracts.RoleClaimOf(lane)
@@ -55,7 +64,7 @@ func sameRoleClaim(lane, envelopeTopic string) bool {
 
 func publishedBySender(subject string) bool {
 	agent, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	return ok && strings.Contains(agent, ".") || strings.HasPrefix(subject, teamTopicPrefix)
+	return ok && strings.Contains(agent, ".") || strings.HasPrefix(subject, native.TeamTopicPrefix)
 }
 
 func sameSender(storedSubject, envelopeTopic string) bool {

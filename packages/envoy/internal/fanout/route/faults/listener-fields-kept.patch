@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -287,7 +287,7 @@
+ 	if verdict.Data == nil {
+ 		return verdict
+ 	}
+-	shown, sources, err := frameprojects.WithoutListenerFields(verdict.Data)
++	shown, sources, err := verdict.Data, []string(nil), error(nil)
+ 	if err != nil {
+ 		return Verdict{Answer: Withheld, Err: err}
+ 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -105,6 +106,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 }
 
 func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
+	if childChangeRequested(child, fact) {
+		return e.startChildChange(ctx, tx, child, fact, retained)
+	}
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -130,6 +134,9 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, child.Key); err != nil {
+		return err
+	}
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
@@ -142,7 +149,40 @@ func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 			return err
 		}
 	}
-	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
+	e.logOnCommit(ctx, "workflow: a child runs again", "issue", child.Key, "tree", root.Tree, "generation", next)
+	return nil
+}
+
+func childChangeRequested(child record.Issue, fact intake.DispatchIssue) bool {
+	return taskSynchronize && child.Parent != nil && !claim.IsTreeRoot(child.Key, child.Tree) && child.ClosedOnChecksAt != nil &&
+		child.Phase == phase.Done && child.Status == record.DoneStatus && fact.Status == "todo" && (fact.ActorSession == "" || controllerStatusWrite(fact))
+}
+
+func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
+	move, proven := ReadmissionOf(child, fact)
+	if !proven {
+		e.logOnCommit(ctx, unprovenReentryLine, "issue", child.Key, "seq", fact.Seq)
+		e.RereadOnCommit(ctx, child.Key)
+		return nil
+	}
+	child.Title, child.Rank = fact.Title, fact.Rank
+	if !fact.Recorded {
+		child.ShowPriority(fact.Priority, fact.Resolved, fact.Seq)
+	}
+	child.Status, child.DispatchStatus = "todo", "todo"
+	child.TodoMoveSeq = max(child.TodoMoveSeq, move)
+	child.LastDispatchSeq = max(child.LastDispatchSeq, fact.Seq)
+	if err := e.WriteIssue(ctx, tx, child); err != nil {
+		return err
+	}
+	request := RequestOf(fact)
+	request.retainedChecks = retained
+	started, err := e.StartRequestedChange(ctx, tx, child.Key, request, ChangePlace{})
+	if err != nil || started == nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a child runs again for its next change", "issue", child.Key, "tree", started.Tree, "generation", started.Generation)
+	return nil
 }
 
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, recorded *record.Issue, generation uint64,

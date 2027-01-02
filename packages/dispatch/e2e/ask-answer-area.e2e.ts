@@ -18,14 +18,23 @@ import {
 import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { documentEditor, indexedBlockAsk } from "./editor";
+import { setDefaultFont } from "./default-font";
+import {
+  barAction,
+  composer,
+  documentEditor,
+  indexedBlockAsk,
+  openSpec,
+  selectEditorText,
+} from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { asSession } from "./inbox-threads";
+import { viewPanel } from "./issue-views";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
-import { openRefPicker, pickReference } from "./ref-picker";
+import { hiddenParts, openFresh, openRefPicker, pickReference } from "./ref-picker";
 import { resetDatabase } from "./reset";
 import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
@@ -258,7 +267,7 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     await page.keyboard.press("Escape");
 
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "Conversation");
     expect(
       await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
       "the Conversation tab's open card's header"
@@ -378,7 +387,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
     await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    const answered = viewPanel(page, "Conversation").getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
     await expect(link).toHaveAttribute("href", `/agents/${planner.session_id}/live`);
@@ -419,6 +428,166 @@ test("a decision block's answer area picks a session the same way and asks back 
   }
 });
 
+function referenceFields(page: Page, issueKey: string, askId: string) {
+  return [
+    {
+      field: viewPanel(page, "Conversation").getByTestId(`ask-${askId}`).getByLabel("Your answer"),
+      path: `/issues/${issueKey}/conversation`,
+      where: "the answer box",
+    },
+    {
+      field: page.getByTestId("agent-composer").locator("textarea"),
+      path: `/agents/${planner.session_id}/live`,
+      where: "an agent's composer",
+    },
+  ];
+}
+
+async function openPlannerRow(field: Locator) {
+  const list = await openFresh(field, "Ask @");
+  const row = list.getByRole("option", { name: /^Planner\b/ });
+  const documents = row.getByRole("button", { exact: true, name: "Documents" });
+  await expect(documents).toBeVisible();
+  await row.scrollIntoViewIfNeeded();
+  return { documents, list, row };
+}
+
+function drawnName(button: Locator): Promise<"a cut word" | "the sign" | "the word"> {
+  return button.evaluate((node) => {
+    const word = document.createTreeWalker(node, NodeFilter.SHOW_TEXT).nextNode();
+    const sign = node.querySelector("svg");
+    const letters = document.createRange();
+    letters.selectNodeContents(word ?? node);
+    const endsShown = (box: DOMRect | undefined, owner: Element | null | undefined) =>
+      box === undefined || owner == null
+        ? 0
+        : [box.left + 1, box.right - 1].filter((x) =>
+            owner.contains(document.elementFromPoint(x, box.top + box.height / 2))
+          ).length;
+    const wordEnds = endsShown(letters.getBoundingClientRect(), word?.parentElement);
+    const signEnds = endsShown(sign?.getBoundingClientRect(), sign?.parentElement);
+    if (wordEnds === 2 && signEnds === 0) return "the word";
+    return wordEnds === 0 && signEnds === 2 ? "the sign" : "a cut word";
+  });
+}
+
+// SLOW(>=2s): three pages are drawn at each of two font sizes, and the list of a writing box on each opened.
+test("the list of references is whole, nothing covers it and the line being typed stays in the window at 320 px, with a font of 16 px and of 32 px, in an answer box, an agent's composer and a comment on a document", async ({
+  browser,
+}) => {
+  await setLiveSessions([
+    planner,
+    ...["Ada", "Bea", "Cyd", "Dee", "Eve", "Fay"].map((title) => ({
+      ...planner,
+      session_id: `crew-${title.toLowerCase()}`,
+      title,
+    })),
+  ]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The words of a comment.",
+    title: "Large letters",
+  });
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, asker);
+  const alice = await asUser(browser, "alice", { viewport: { height: 700, width: 320 } });
+  try {
+    const page = await alice.newPage();
+    const expectWhole = async (field: Locator, where: string) => {
+      const list = await openFresh(field, "@");
+      await expect(list.getByRole("option", { name: /^Fay\b/ }), where).toBeAttached();
+      await expect(list, where).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => hiddenParts(list), { message: where }).toEqual([]);
+      await expect
+        .poll(() => field.evaluate((node) => node.getBoundingClientRect().top), { message: where })
+        .toBeGreaterThan(-1);
+      await field.fill("");
+    };
+    for (const font of [16, 32]) {
+      await setDefaultFont(page, font);
+      for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+        await page.goto(path);
+        await expectWhole(field, `${where}, ${font} px`);
+      }
+      await openSpec(page, issue.key, "The words of a comment.");
+      await selectEditorText(page, "The words of a comment.");
+      await barAction(page, "Comment");
+      await expectWhole(
+        composer(page).getByRole("textbox", { exact: true, name: "Comment" }),
+        `a comment on a document, ${font} px`
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed at three widths.
+test("the middle of a session's row picks the session on a narrow screen, and Documents stands beside it as a whole word or a sign @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ height: 844, width });
+        const { documents, row } = await openPlannerRow(field);
+        const past = await row.evaluate((node) => {
+          const box = node.getBoundingClientRect();
+          const button = node.querySelector("button")?.getBoundingClientRect();
+          return button === undefined ? Number.NaN : button.left - (box.left + box.width / 2);
+        });
+        const at = `${where}, ${width} px`;
+        expect(
+          Math.round(past),
+          `${at}: a finger on the middle of the row reaches Documents`
+        ).toBeGreaterThanOrEqual(20);
+        expect(await drawnName(documents), at).not.toBe("a cut word");
+        await (hasTouch ? row.tap() : row.click());
+        await expect
+          .poll(async () => (await field.inputValue()).trim(), { message: at })
+          .toBe(`Ask ${plannerMention}`);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two pages are drawn, and the list of each opened and pressed twice.
+test("on a wide touch screen a finger just above or below Documents opens the documents of the session", async ({
+  browser,
+}) => {
+  const { ask, issue } = await seedOpenAsk();
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    for (const { field, path, where } of referenceFields(page, issue.key, ask.id)) {
+      await page.goto(path);
+      for (const off of [-21, 21]) {
+        const at = `${where}, ${off} px from the middle of Documents`;
+        const { documents, list } = await openPlannerRow(field);
+        expect(await drawnName(documents), at).toBe("the word");
+        const box = await documents.boundingBox();
+        if (box === null) throw new Error(`${at}: Documents has no box`);
+        expect(box.height / 2, `${at}: the press lands on the button's own box`).toBeLessThan(20);
+        await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + off);
+        await expect(list.getByTestId("ref-picker-no-parts"), at).toBeVisible();
+        await expect(field, at).toHaveValue("Ask @");
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("the Conversation tab's copy of an ask, and the reply box under an answered ask, send a picked session @phone", async ({
   browser,
 }) => {
@@ -430,7 +599,7 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
+    const conversation = viewPanel(page, "Conversation");
 
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");

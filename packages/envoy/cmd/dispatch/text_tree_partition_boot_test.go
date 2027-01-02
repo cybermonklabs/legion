@@ -145,14 +145,14 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Fatalf("hold the partition key: %v", err)
 	}
-	const held = 1500 * time.Millisecond
-
-	result := startBootEnsure(database, version)
-	testwait.Span(t, held, "the boot's refused tries of the partition key leave no state to wait on; the span shows it neither repairs nor gives up while another session holds the key")
-	select {
-	case early := <-result:
-		t.Fatalf("the boot's ensure returned %v after %s, while another session held the partition key", early.err, early.took)
-	default:
+	tries := &storetest.StatementArgsRecorder{}
+	result := startBootEnsure(storetest.TracedStore(t, database, tries), version)
+	testwait.UntilBeforeAnswer(t, "the boot to try the held partition key a third time, after two refusals", "the boot's ensure", result, func() (int, bool) {
+		tried := len(tries.Matching("pg_try_advisory_lock"))
+		return tried, tried >= 3
+	})
+	if textTreePartitionOf(t, database, version) {
+		t.Errorf("text_trees has an attached partition of version %d while another session holds the partition key", version)
 	}
 	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, store.TextTreePartitionLockKey); err != nil {
 		t.Errorf("let go of the partition key: %v", err)
@@ -336,6 +336,9 @@ func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *te
 	env := stepEnvironment(t, database)
 	env["DISPATCH_TEXT_TREE_FILL"] = "off"
 	version := migrateWithoutThisVersionsPartition(t, database, env)
+	if err := database.EnsureMeaningVectorPartitions(testwait.Context(t)); err != nil {
+		t.Fatalf("set the meaning-vector partitions' settings: %v", err)
+	}
 	assertNoDDL := installDDLWitness(t, database)
 	catalog := publicCatalog(t, database)
 	process := stepProcess(t, database, env)
@@ -449,8 +452,8 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
 	const causeBegins = "text_trees is not partitioned (relkind "
-	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
-		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
+	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.Contains(cause, "Run release ") {
+		t.Errorf("the refusal's error is\n%s\nwant it to name the release to run first", cause)
 	}
 	if written := strings.Count(process.Output.String(), causeBegins); written != 1 {
 		t.Errorf("the process wrote the refusal's cause %d times, want it in the log line alone:\n%s", written, process.Output.String())

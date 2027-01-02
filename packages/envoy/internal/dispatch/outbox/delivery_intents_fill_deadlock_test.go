@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +12,11 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,7 +83,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 		outbox.Run(workerCtx)
 	}()
 
-	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", claimGate.Conn().PgConn().PID(), nil)
+	workerPID := awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-claim", storetest.ConnOf(claimGate).PgConn().PID(), nil)
 	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/v1/messages/"+message, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	deleteStarted = true
@@ -98,10 +97,11 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 		t.Fatalf("release the real worker's claim update: %v", err)
 	}
 	first := testwait.Receive(t, "the actual worker's first relay result", firstAnswer)
-	var deadlock *pgconn.PgError
-	if !errors.As(first.err, &deadlock) || deadlock.Code != pgerrcode.DeadlockDetected || first.outcome.Settled {
+	state := store.ReadSQLState(first.err)
+	if !state.Is(pgerrcode.DeadlockDetected) || first.outcome.Settled {
 		t.Fatalf("the actual worker returned %+v / %v, want an unsettled relay with SQLSTATE 40P01", first.outcome, first.err)
 	}
+	deadlock := state.PgError()
 	for _, pid := range []uint32{workerPID, deletePID} {
 		if !strings.Contains(deadlock.Detail, fmt.Sprintf("Process %d ", pid)) {
 			t.Fatalf("the worker's deadlock does not name backend %d: %+v", pid, deadlock)
@@ -112,7 +112,7 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	}
 	t.Logf("actual relay worker backend %d lost SQLSTATE %s to delete backend %d: %s; %s", workerPID, deadlock.Code, deletePID, deadlock.Detail, deadlock.Where)
 
-	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", deleteGate.Conn().PgConn().PID(), deleteDone)
+	awaitRelayRecoveryBackend(t, ctx, rig.database, "relay-recovery-delete", storetest.ConnOf(deleteGate).PgConn().PID(), deleteDone)
 	var attemptAfter string
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select to_jsonb(d)::text from message_deliveries d where message_id = $1 and attempt = 1

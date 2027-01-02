@@ -14,6 +14,8 @@ go_library(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -30,7 +32,17 @@ go_binary(
 go_test(
     name = "dispatch-write-counts-test_test",
     size = "small",
-    srcs = ["supervise_test.go"],
+    srcs = [
+        "mutants_test.go",
+        "supervise_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/store:reads_cmd_dispatch_write_counts_test",  # keep
+    ],
     embed = [":dispatch-write-counts-test_lib"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
+    ],
 )

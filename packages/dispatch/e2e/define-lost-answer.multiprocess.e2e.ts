@@ -32,7 +32,6 @@ test("Define ends (g): another process returns the committed definition after SI
   await checkDefineEnds(browser, testInfo, "g");
 });
 
-// Allow the browser's 15 s quiet-stream watchdog and the first reconnect delay to elapse.
 const leaseStepMs = 17_000;
 
 const reconnectHoldMs = DEFINE_ROW_TIMEOUT_MS;
@@ -58,13 +57,11 @@ for (const stops of [1, 3]) {
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     const page = await alice.newPage();
     if (stops === 3) await page.clock.install();
-    const subscriptions: string[] = [];
     const completionReads = new Set<Request>();
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
       if (!path.startsWith("/api/v2/definitions/")) return;
-      if (path.endsWith("/stream")) subscriptions.push(path);
-      else completionReads.add(request);
+      if (request.headers().accept !== "text/event-stream") completionReads.add(request);
     });
     page.on("requestfinished", (request) => completionReads.delete(request));
     page.on("requestfailed", (request) => completionReads.delete(request));
@@ -85,8 +82,10 @@ for (const stops of [1, 3]) {
       expect(created.status()).toBe(201);
       const { id } = (await created.json()) as { id: string };
       expect(id).toEqual(expect.any(String));
-      const streamPath = `/api/v2/definitions/${id}/stream`;
-      const proxiedStreams = () => routedRequests("GET", streamPath);
+      const proxiedStreams = async () =>
+        (await routedRequests("GET", `/api/v2/definitions/${id}`)).filter(
+          ({ accept }) => accept === "text/event-stream"
+        );
       let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;
@@ -105,7 +104,7 @@ for (const stops of [1, 3]) {
           String(attempt)
         );
         if (stopped !== undefined) await startProcess(stopped);
-        const forwardedBefore = stops === 3 ? (await proxiedStreams()).length : 0;
+        const forwardedBefore = (await proxiedStreams()).length;
         const survivor: DispatchProcess = owner === "a" ? "b" : "a";
         await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: survivor }]);
         await expect
@@ -134,24 +133,18 @@ for (const stops of [1, 3]) {
         owner = survivor;
         if (stops === 3) await page.clock.runFor(leaseStepMs);
         await expect
-          .poll(() => subscriptions.filter((path) => path === streamPath).length, {
-            timeout: 25_000,
-            message: "the original popover reconnects after its serving process stops",
-          })
-          .toBeGreaterThanOrEqual(attempt + 1);
+          .poll(
+            async () =>
+              (await proxiedStreams())
+                .slice(forwardedBefore)
+                .some((request) => request.upstream === owner),
+            {
+              timeout: 25_000,
+              message: "the original popover's draft stream reaches the surviving process",
+            }
+          )
+          .toBe(true);
         if (stops === 3) {
-          await expect
-            .poll(
-              async () =>
-                (await proxiedStreams())
-                  .slice(forwardedBefore)
-                  .some((request) => request.upstream === owner),
-              {
-                timeout: 25_000,
-                message: "the proxy selected the surviving process for the new draft stream",
-              }
-            )
-            .toBe(true);
           // Age the dead process's pending attempt and keep its two timestamps ordered.
           // Moving started_at also dates the recovered model record before the seeded spec,
           // so model calls 2 and 3 send an empty spec.md. The one-loss case checks recovery

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The shared checks-settlement fixtures hold settlements with check_run_details, run_counts and
+  superseded_run_ids: two workflows' results under one check name, a replaced run that has no
+  end, and a rerun of failed jobs. Dispatch's delivery tests can read these fixtures. The Envoy
+  guidance describes the fields.

@@ -6,7 +6,9 @@ import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/we
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
+import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
 const reached: string[] = [];
@@ -45,10 +47,10 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
-  http.get("/api/v1/agents/states", () =>
+  http.get("/api/v2/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),
@@ -60,12 +62,24 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
-  http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
-  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
+  http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  http.get("/api/v2/issues/:key", ({ request, params }) => {
+    const url = new URL(request.url);
+    const include = url.searchParams.getAll("include");
+    if (url.searchParams.get("exclude") !== "artifacts") return;
+    const readsCheckIn = include.includes("check_in");
+    const readsReminders = include.includes("check_in_reminders");
+    if (!readsCheckIn && !readsReminders) return;
+    return Response.json({
+      key: params.key,
+      ...(readsCheckIn ? { check_in: null } : {}),
+      ...(readsReminders ? { check_in_reminders: [] } : {}),
+    });
+  }),
   http.get(
-    "/api/v1/asks/:id/rewrites/stream",
+    "/api/v2/asks/:id/rewrite",
     () =>
       new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
   ),
@@ -75,14 +89,13 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/artifacts/:slug/text", () =>
     Response.json({ code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }, { status: 404 })
   ),
-  http.get("/api/v1/priorities", () =>
-    Response.json({
-      empty:
-        "No priority is live now, so the list is empty. Write one, then say which work advances it.",
-      priorities: [],
-      priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-      work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-    })
+  http.get("/api/v2/priorities", () =>
+    Response.json(
+      prioritiesAnswer([], {
+        empty:
+          "No priority is live now, so the list is empty. Write one, then say which work advances it.",
+      })
+    )
   ),
   http.get("/api/v1/reference-reads", async ({ request }) => {
     const reads = new URL(request.url).searchParams.getAll("read");
@@ -207,23 +220,27 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
-async function answerMyInbox(
-  query: Parameters<typeof api.getMyInbox>[0] = {}
+export function asInboxAnswers<Row extends object>(rows: readonly Row[]): Row[] {
+  return rows.map((row) => ({ ...row, labels: [...(rowLabelsOf(row) ?? [])] }));
+}
+
+export async function answerMyInbox(
+  query: Parameters<typeof api.getMyInbox>[0] = {},
+  asksWaiting = 0
 ): Promise<MyInboxRead> {
-  const [list, waiting, unread] = await Promise.all([
+  const [list, unread] = await Promise.all([
     query.shape === "counts"
       ? undefined
       : Promise.all([
           api.getInbox(),
           api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
         ]),
-    api.getAsksWaitingCount(),
     api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
   ]);
   const counts = {
-    asks_waiting: waiting.count,
+    asks_waiting: asksWaiting,
     by_type: {},
-    needs_you: waiting.count + unread.total,
+    needs_you: asksWaiting + unread.total,
     threads_unread: unread.total,
   };
   if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
@@ -234,6 +251,7 @@ async function answerMyInbox(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [...(rowLabelsOf(ask) ?? [])],
         type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
       })
     ),
@@ -241,6 +259,7 @@ async function answerMyInbox(
       (thread): MeInboxEntry => ({
         at: threads.as_of,
         kind: "thread",
+        labels: [...(rowLabelsOf(thread) ?? [])],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })
@@ -249,7 +268,7 @@ async function answerMyInbox(
   return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
 }
 
-api.getMyInbox = answerMyInbox;
+api.getMyInbox = (query) => answerMyInbox(query);
 
 const network = defineNetwork({
   sources: [

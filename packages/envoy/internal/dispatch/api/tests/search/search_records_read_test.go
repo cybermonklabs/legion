@@ -25,11 +25,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchRecordAnswer struct {
@@ -49,7 +53,7 @@ type searchRecordAnswer struct {
 	RealCaller     bool                         `json:"real_caller"`
 	Results        []map[string]json.RawMessage `json:"results"`
 	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
-	Steps          []core.SearchStepForTest     `json:"steps"`
+	Steps          []searchkit.SearchStep       `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -132,7 +136,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	for _, search := range slices.Sorted(maps.Keys(opened)) {
 		for _, rank := range opened[search] {
 			body := map[string]any{"kind": "issue", "id": fmt.Sprintf("PAGE-%d", rank), "rank": rank}
-			if response := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), body); response.Code != http.StatusCreated {
+			if response := openHit(t, handler, search, "alice", uuid.NewString(), body); response.Code != http.StatusCreated {
 				t.Fatalf("alice's opened hit at rank %d of %s answered %d %s, want 201", rank, search, response.Code, response.Body.String())
 			}
 		}
@@ -222,16 +226,13 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"an after that is no time and id", window(url.Values{"after": {"yesterday"}}), apicode.PositionInvalid},
 		{"a before whose id is no uuid", window(url.Values{"before": {from.Format(time.RFC3339Nano) + ",PAGE-1"}}), apicode.PositionInvalid},
 		{"an after above the newest record", window(url.Values{"after": {above}}), apicode.PositionInvalid},
-		{"an after that is no time and id, at /api/v1", strings.Replace(window(url.Values{"after": {"yesterday"}}), "/api/v2/", "/api/v1/", 1),
-			apicode.InvalidQuery},
 		{"a limit past 500", window(url.Values{"limit": {"501"}}), apicode.InvalidLimit},
 		{"no window", "/api/v2/search-records?limit=10", apicode.SearchRecordsWindowOver24Hours},
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
-			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(apiMoveSearch.SearchRecordsWindowMaxForTest + time.Second).Format(time.RFC3339Nano)}}.Encode(),
+			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(apisearch.SearchRecordsWindowMaxForTest + time.Second).Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
-		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, row.target, nil, "bob")
@@ -262,6 +263,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		{Source: "/api/v2/search-results", CallerKind: "broker-token", CallerID: "alice", Client: "Bun/1.3.0", Fallback: "embed_failed", Status: "timed_out"},
 		{Source: "/api/v1/search/results", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/0.0.0-dev (source)", KeywordsOnly: true, Status: "failed"},
 		{Source: "/api/v1/search", CallerKind: "token", CallerID: "bob", Client: "claude-envoy/0.3.0", Fallback: "meaning_timeout"},
+		{Source: "/api/v2/search", CallerKind: "session", CallerID: "session-0123456789abcdef", Client: "dispatch/1.5.0 (example-plugin)"},
 	}
 	started := time.Now().Add(-time.Hour)
 	for index := range records {
@@ -289,7 +291,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		rows = append(rows, row{"client_prefix " + start, url.Values{"client_prefix": {start}},
 			func(record apitest.SeededSearchRecord) bool { return strings.HasPrefix(record.Client, start) }})
 	}
-	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "answerer"} {
+	for _, source := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", "/api/v2/search", "answerer"} {
 		rows = append(rows, row{"source " + source, url.Values{"source": {source}},
 			func(record apitest.SeededSearchRecord) bool { return record.Source == source }})
 	}
@@ -327,6 +329,22 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 	}
 }
 
+// The sources that the table takes are those that the list's filter names: each address that searches, and the answer
+// runs. So no search is stored under a source that the list cannot find, and the list offers none that no row can hold.
+func TestTheTableOfSearchRecordsTakesTheSourcesThatItsListNames(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	now := time.Now().UTC()
+	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}}
+	named := func(source string) bool {
+		window.Set("source", source)
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-records?"+window.Encode(), nil, "bob").Code == http.StatusOK
+	}
+	storetest.HoldCheckRows(t, database, "search_records_source_check", storetest.StringCheckRows("source", named,
+		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String(), searchorigin.V2Search.String(),
+		searchorigin.AnswererSource, "/api/v2/search/", "/api/v2/searches", "Answerer"))
+}
+
 // A reader who may see a record reads its words, filters, caller and client, and each result and
 // opened hit only where it may see it, by the node rule of the reference graph and the project rule
 // both: alice's search for marrowquill, which names no project, answers an issue of SEEN, a public
@@ -337,12 +355,13 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // address, owner and title, in the results and as opened hits, and each of the two comments by its
 // rank alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private
 // comment, reads those three with all four, and the deleted comment by its rank alone, as everyone
-// does: it is gone. Bob, a full member who does not see HIDDEN, carol, a restricted member whom
-// SEEN's access list names, and alice's agent token that lists SEEN, which made none of her
-// searches, do not read the record at all, since it names no project, and the page's total does not
-// count it. Once HIDDEN is dan's, alice no longer sees every project and still reads the record,
-// since she made it: the issue of SEEN and her comment in full, and the issue of HIDDEN by its rank
-// alone.
+// does: it is gone. The record's step that counts the graphs the search left out names, in its
+// sample, only the projects its reader sees, and its count stays whole. Bob, a full member who does
+// not see HIDDEN, carol, a restricted member whom SEEN's access list names, and alice's agent token
+// that lists SEEN, which made none of her searches, do not read the record at all, since it names no
+// project, and the page's total does not count it. Once HIDDEN is dan's, alice no longer sees every
+// project and still reads the record, since she made it: the issue of SEEN and her comment in full,
+// the issue of HIDDEN by its rank alone, and SEEN alone in the sample.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -357,33 +376,28 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	apitest.SeedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
 	apitest.SeedExec(t, database, "bob and dan, full members", `insert into people (email, member_kind) values ('bob', 'full'), ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`, dan)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HIDDEN", access.PrincipalPerson, dan, by); err != nil {
-		t.Fatalf("name dan on HIDDEN's access list: %v", err)
-	}
-	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
-		State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
-	}); err != nil {
-		t.Fatalf("keep alice's comment to herself: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+	apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HIDDEN", access.PrincipalPerson, dan, by); err != nil {
+			return err
+		}
+		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+			Type: graphstore.TypeComment, ID: private.ID,
+			State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
 
 	const client = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=marrowquill", "alice", client))
@@ -402,7 +416,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	for _, hit := range []string{hiddenHit, seenHit} {
 		kind, id, _ := strings.Cut(hit, " ")
-		if opened := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
+		if opened := openHit(t, handler, search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
 			t.Fatalf("alice opens %s at rank %d: %d %s", hit, rank[hit], opened.Code, opened.Body.String())
 		}
 	}
@@ -429,6 +443,10 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		return apitest.DecodeBody[searchRecordsAnswer](t, response)
 	}
 
+	apitest.SeedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
+		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
+		where id = $1::uuid`, search)
+
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
@@ -436,6 +454,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		name    string
 		request func(string) *http.Request
 		sees    []string
+		leftOut [][2]string
 	}
 	requireRecord := func(reader recordReader) {
 		t.Run(reader.name, func(t *testing.T) {
@@ -452,6 +471,9 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != "alice" || record.Client != client {
 				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
 					reader.name, record.Words, record.CallerKind, record.CallerID, record.Client, client)
+			}
+			if step := record.Steps[len(record.Steps)-1]; step.Dropped == nil || step.Dropped.Count != 2 || !slices.Equal(step.Dropped.Sample, reader.leftOut) {
+				t.Errorf("%s reads the graphs left out as %+v, want a count of 2 and the sample %v", reader.name, step.Dropped, reader.leftOut)
 			}
 			byRank := map[int]string{}
 			for hit, at := range rank {
@@ -479,8 +501,8 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			}
 		})
 	}
-	requireRecord(recordReader{dan, as(dan), []string{seenHit, hiddenHit}})
-	requireRecord(recordReader{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}})
+	requireRecord(recordReader{dan, as(dan), []string{seenHit, hiddenHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}})
+	requireRecord(recordReader{"alice", as("alice"), []string{seenHit, hiddenHit, privateHit}, [][2]string{{"issue", "HIDDEN"}, {"issue", "SEEN"}}})
 
 	for name, request := range map[string]func(string) *http.Request{
 		"bob": as("bob"), carol: as(carol), "alice's token that lists SEEN": asToken,
@@ -497,7 +519,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		_, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", dan, by)
 		return err
 	})
-	requireRecord(recordReader{"alice, once HIDDEN is dan's", as("alice"), []string{seenHit, privateHit}})
+	requireRecord(recordReader{"alice, once HIDDEN is dan's", as("alice"), []string{seenHit, privateHit}, [][2]string{{"issue", "SEEN"}}})
 }
 
 // A record is listed, and counted, only to a reader who may see it as it may see every other
@@ -517,24 +539,19 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Lanternwick ledger", "Notes on the ledger.")
 	apitest.SeedExec(t, database, "carol and dave, restricted members",
 		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
-		t.Fatalf("name carol on SEEN's access list: %v", err)
-	}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
-		t.Fatalf("give HIDDEN to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make HIDDEN private: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+	apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	apitest.SeedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, database, "a session that acted in HIDDEN",
 		`insert into session_projects (session_id, project_key) values ('session-in-hidden', 'HIDDEN')`)
@@ -652,25 +669,15 @@ func TestASearchOfEveryProjectIsListedOnlyToItsMakerAndToWhoeverSeesEveryProject
 	}
 	newest := oneSearchRecord(t, database, "id = $1::uuid", hidden[len(hidden)-1])
 	afterNewest := url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + hidden[len(hidden)-1]}}.Encode()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := version + "/search-records?" + window
-			requireRead(t, path, "alice", all)
-			requireRead(t, path, dan, all)
-			requireRead(t, path, "bob", ofBob)
-			readSearchRecords(t, handler, path+"&"+afterNewest, "alice")
-			code := apicode.PositionInvalid
-			if version == "/api/v1" {
-				code = apicode.InvalidQuery
-			}
-			requireOpenedHitRefused(t, "bob's read after the service's search, which he may not read",
-				apitest.DispatchRequest(t, handler, http.MethodGet, path+"&"+afterNewest, nil, "bob"), code)
-		})
-	}
+	path := "/api/v2/search-records?" + window
+	requireRead(t, path, "alice", all)
+	requireRead(t, path, dan, all)
+	requireRead(t, path, "bob", ofBob)
+	readSearchRecords(t, handler, path+"&"+afterNewest, "alice")
+	requireOpenedHitRefused(t, "bob's read after the service's search, which he may not read",
+		apitest.DispatchRequest(t, handler, http.MethodGet, path+"&"+afterNewest, nil, "bob"), apicode.PositionInvalid)
 	visibility("make VAULT public", model.ProjectPublic)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requireRead(t, version+"/search-records?"+window, "bob", all)
-	}
+	requireRead(t, path, "bob", all)
 }
 
 // An agent is the maker only of what its own session searched, not of what another agent of the same
@@ -717,45 +724,38 @@ func TestAnAgentReadsNoSearchOfEveryProjectThatAnotherAgentOfItsPersonMade(t *te
 		}
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	newest := oneSearchRecord(t, rig.Database, "id = $1::uuid", others)
 	afterNewest := "&" + url.Values{"after": {newest.SearchedAt.UTC().Format(time.RFC3339Nano) + "," + others}}.Encode()
 	all := []string{own, naming, others}
-	for version, code := range map[string]apicode.Code{"/api/v1": apicode.InvalidQuery, "/api/v2": apicode.PositionInvalid} {
-		t.Run(version, func(t *testing.T) {
-			path := version + window
-			for name, reader := range map[string]struct {
-				send sendAs
-				want []string
-			}{
-				"the agent that lists OPEN":           {ofOpen, []string{own, naming}},
-				"the agent that lists OPEN and VAULT": {ofVault, all},
-				"alice at her sign-in":                {atSignIn, all},
-			} {
-				body := requireListedRecords(t, name, reader.send, path, reader.want)
-				requireNoSession(t, name+"'s list", body)
-				if !slices.Contains(reader.want, others) && (strings.Contains(body, overEvery) || strings.Contains(body, others)) {
-					t.Errorf("%s's list holds the words or the id of the other agent's search %s, which it must not list: %s", name, others, body)
-				}
-			}
-			requireOpenedHitRefused(t, "the read of the agent that lists OPEN after the other's search", ofOpen(http.MethodGet, path+afterNewest, nil), code)
-			readSearchRecords(t, rig.Handler, path+afterNewest, "alice")
-			opened := ofVault(http.MethodPost, version+"/search-records/"+others+"/opened-hits",
-				map[string]any{"kind": "issue", "id": issue.Key, "rank": rankOnPage(t, hits, "issue", issue.Key)})
-			if opened.Code != http.StatusCreated {
-				t.Fatalf("the agent's opened hit of its own search answered %d %s, want 201", opened.Code, opened.Body.String())
-			}
-			requireNoSession(t, "the answer to an opened hit", opened.Body.String())
-		})
+	for name, reader := range map[string]struct {
+		send sendAs
+		want []string
+	}{
+		"the agent that lists OPEN":           {ofOpen, []string{own, naming}},
+		"the agent that lists OPEN and VAULT": {ofVault, all},
+		"alice at her sign-in":                {atSignIn, all},
+	} {
+		body := requireListedRecords(t, name, reader.send, window, reader.want)
+		requireNoSession(t, name+"'s list", body)
+		if !slices.Contains(reader.want, others) && (strings.Contains(body, overEvery) || strings.Contains(body, others)) {
+			t.Errorf("%s's list holds the words or the id of the other agent's search %s, which it must not list: %s", name, others, body)
+		}
 	}
+	requireOpenedHitRefused(t, "the read of the agent that lists OPEN after the other's search", ofOpen(http.MethodGet, window+afterNewest, nil), apicode.PositionInvalid)
+	readSearchRecords(t, rig.Handler, window+afterNewest, "alice")
+	opened := ofVault(http.MethodPost, "/api/v2/search-records/"+others+"/opened-hits",
+		map[string]any{"kind": "issue", "id": issue.Key, "rank": rankOnPage(t, hits, "issue", issue.Key)})
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("the agent's opened hit of its own search answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	requireNoSession(t, "the answer to an opened hit", opened.Body.String())
 	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		requireListedRecords(t, "the agent that lists OPEN, once VAULT is public", ofOpen, version+window, all)
-		requireListedRecords(t, "the agent that lists OPEN and VAULT, once VAULT is public", ofVault, version+window, all)
-	}
+	requireListedRecords(t, "the agent that lists OPEN, once VAULT is public", ofOpen, window, all)
+	requireListedRecords(t, "the agent that lists OPEN and VAULT, once VAULT is public", ofVault, window, all)
 }
 
 // The session of a search of every project is the one its record names, or its caller where the
@@ -825,17 +825,15 @@ func TestASearchOfEveryProjectIsAnAgentsOwnOnlyByItsSession(t *testing.T) {
 		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireEach := func(when string, ofAlice, ofFirst []string) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			t.Run(version+", "+when, func(t *testing.T) {
-				requireListedRecords(t, "alice at her sign-in", atSignIn, version+window, ofAlice)
-				requireListedRecords(t, "her agent that lists OPEN and VAULT", ofVault, version+window, ofFirst)
-				requireListedRecords(t, "her agent that lists OPEN", ofOpen, version+window, idsOf(5, 6, 7))
-				requireListedRecords(t, "her personal token that lists OPEN", throughPersonal, version+window, nil)
-				requireListedRecords(t, "the service's token that lists OPEN", holderOf(t, rig, machine, "a-token-of-the-service"), version+window, idsOf(8))
-			})
-		}
+		t.Run(when, func(t *testing.T) {
+			requireListedRecords(t, "alice at her sign-in", atSignIn, window, ofAlice)
+			requireListedRecords(t, "her agent that lists OPEN and VAULT", ofVault, window, ofFirst)
+			requireListedRecords(t, "her agent that lists OPEN", ofOpen, window, idsOf(5, 6, 7))
+			requireListedRecords(t, "her personal token that lists OPEN", throughPersonal, window, nil)
+			requireListedRecords(t, "the service's token that lists OPEN", holderOf(t, rig, machine, "a-token-of-the-service"), window, idsOf(8))
+		})
 	}
 	requireEach("while alice sees every project", ids, ids)
 	apitest.AccessWrite(t, rig.Database, "give DANS to dan and make it private", func(tx pgx.Tx) error {
@@ -887,16 +885,14 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 		all[index], _ = searchPageAs(t, rig, readers[index].send, "/api/v1/search?q="+words)
 	}
 	now := time.Now().UTC()
-	window := "/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	requireEach := func(when string, finds [][]string) {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			for index, reader := range readers {
-				what := version + ", " + when + ": " + reader.what
-				body := requireListedRecords(t, what, reader.send, version+window, finds[index])
-				for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
-					if strings.Contains(body, held) {
-						t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
-					}
+		for index, reader := range readers {
+			what := when + ": " + reader.what
+			body := requireListedRecords(t, what, reader.send, window, finds[index])
+			for _, held := range []string{ofVault, ofOpen, ofNone, "acting_session"} {
+				if strings.Contains(body, held) {
+					t.Errorf("%s: the answer holds %q, want no record's session in it: %s", what, held, body)
 				}
 			}
 		}
@@ -907,6 +903,46 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 		return err
 	})
 	requireEach("once VAULT is public", [][]string{all, all, all, all, all})
+}
+
+func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDelegationAPIRig(t)
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, testserver.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
+	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Vault roster", "Notes on the roster.")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	own, subject := rig.SubjectsOwnToken(t)
+	delegated := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.Token)
+	session := holderOf(t, rig.BrokerTokenRig, subject, own)
+	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.DaemonToken)
+	search, page := searchPageAs(t, rig.BrokerTokenRig, delegated, "/api/v1/search?q=quillmarsh")
+	rank := rankOnPage(t, page, "issue", issue.Key)
+	var maker *string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select acting_session from search_records where id = $1::uuid`, search).Scan(&maker); err != nil {
+		t.Fatalf("read the search's record: %v", err)
+	}
+	if maker == nil || *maker != rig.Subject {
+		stored := "no session"
+		if maker != nil {
+			stored = fmt.Sprintf("the session %q", *maker)
+		}
+		t.Errorf("the delegated token's search holds %s, want the session it acts for, %q, not the daemon's", stored, rig.Subject)
+	}
+	now := time.Now().UTC()
+	window := "/api/v2/search-records?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	requireEach := func(when string, daemonFinds []string) {
+		requireListedRecords(t, when+": the delegated token", delegated, window, []string{search})
+		requireListedRecords(t, when+": the session's own token", session, window, []string{search})
+		requireListedRecords(t, when+": the daemon's own token", daemon, window, daemonFinds)
+	}
+	requireEach("while VAULT is private", nil)
+	requireAnsweredAsNoRecord(t, rig.BrokerTokenRig, daemon, "while VAULT is private, the daemon's own token", search, "issue", issue.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, the session's own token", session, search, "issue", issue.Key, rank)
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	requireEach("once VAULT is public", []string{search})
 }
 
 func listingAgent(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, session string, projects ...string) sendAs {
@@ -964,28 +1000,23 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	apitest.SeedExec(t, database, "alice, erin, gus and iris, full members",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'full'), ($3, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, gus, iris)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	for _, project := range []string{"OPEN2", "SECRET", "VAULT2"} {
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
-			t.Fatalf("give %s to alice: %v", project, err)
+	apitest.AccessWrite(t, database, "make the projects private", func(tx pgx.Tx) error {
+		for _, project := range []string{"OPEN2", "SECRET", "VAULT2"} {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, "alice", by); err != nil {
+				return fmt.Errorf("give %s to alice: %w", project, err)
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return fmt.Errorf("make %s private: %w", project, err)
+			}
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
+		for _, person := range []string{gus, iris} {
+			if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, person, by); err != nil {
+				return fmt.Errorf("name %s on SECRET's access list: %w", person, err)
+			}
 		}
-	}
-	for _, person := range []string{gus, iris} {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SECRET", access.PrincipalPerson, person, by); err != nil {
-			t.Fatalf("name %s on SECRET's access list: %v", person, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+		return nil
+	})
 
 	searches := []struct {
 		words, login, project string
@@ -1050,7 +1081,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	})
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
-		if (record.Shape == core.SearchShapeIssueKey) != search.direct {
+		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
 		}
 		if record.Filters.ProjectCount != search.count {
@@ -1104,7 +1135,7 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 		apitest.ServeSearch(rig.Handler, apitest.SearchAs("/api/v1/search?q=OPEN21&kind=issue", "alice", "")))
 	api.ServerDetachedForTest(rig.Served).Wait()
 	record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id)
-	if record.Shape != core.SearchShapeIssueKey || record.Total == nil {
+	if record.Shape != searchkit.SearchShapeIssueKey || record.Total == nil {
 		t.Fatalf("alice's search for OPEN21 is recorded with the shape %s and the total %v, want a direct key read with a total", record.Shape, record.Total)
 	}
 	if *record.Total != 1 {
@@ -1152,25 +1183,25 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 func TestASearchRecordsRuleReadsTheProjectsOfAKeyAsTheSearchDoes(t *testing.T) {
 	t.Parallel()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	for _, text := range []string{
+	for _, words := range []string{
 		"SECRET-999", "secret-999", "SECRET 999", "SECRET - 9", "SECRET\t-9", "SECRET999", "SECRET2999", "SECRET20", "AB12", "A12",
 		"INFRA-0042", "INFRA-0", "ABCDEFGHIJ-1", "ABCDEFGHIJ123456789", "ABCDEFGHIJK-1", "INFRA-1234567890", "INFRA-1042.",
 		"999", "A-1", "utf-8", "words of INFRA-1", `"INFRA-1"`,
 	} {
 		want := []string{}
-		keys, _ := core.SearchKeyFormsForTest(text)
+		keys, _ := searchkit.SearchKeyFormsForTest(words)
 		for _, key := range keys {
 			project, _, _ := strings.Cut(key, "-")
 			want = append(want, project)
 		}
 		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(`+core.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
-			t.Fatalf("read the projects of %q: %v", text, err)
+		if err := database.Pool.QueryRow(t.Context(), `select array`+text.WrittenKeyProjectsSQL("$1::text"), words).Scan(&got); err != nil {
+			t.Fatalf("read the projects of %q: %v", words, err)
 		}
 		slices.Sort(want)
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
-			t.Errorf("the records' rule reads the projects %q in %q, want the search's %q", got, text, want)
+			t.Errorf("the records' rule reads the projects %q in %q, want the search's %q", got, words, want)
 		}
 	}
 }
@@ -1201,26 +1232,21 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	apitest.SeedExec(t, database, "alice and erin, full members, and frank, a restricted member",
 		`insert into people (email, member_kind) values ('alice', 'full'), ($1, 'full'), ($2, 'restricted')
 		on conflict (email) do update set member_kind = excluded.member_kind`, erin, frank)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the access writes: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-		t.Fatalf("give VAULT to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make VAULT private: %v", err)
-	}
-	for _, key := range rosters {
-		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
-			t.Fatalf("name frank on %s's access list: %v", key, err)
+	apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+			return err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the access writes: %v", err)
-	}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		for _, key := range rosters {
+			if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, key, access.PrincipalPerson, frank, by); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 
 	named := url.Values{"q": {"vaultkeeper"}, "project": append(slices.Clone(rosters), "VAULT")}
 	ofEleven := apitest.SearchIDOf(t, "alice's search of the ten ROSTER projects and VAULT",
@@ -1237,8 +1263,8 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	keyOfEleven, keyOfTen := keyOf("eleven projects", named["project"]), keyOf("the ten ROSTER projects", rosters)
 	api.ServerDetachedForTest(served).Wait()
 	for _, id := range []string{keyOfEleven, keyOfTen} {
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
-			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Shape != searchkit.SearchShapeIssueKey {
+			t.Fatalf("the search for ROSTER0-1 has the shape %s, want %s", record.Shape, searchkit.SearchShapeIssueKey)
 		}
 	}
 	now := time.Now().UTC()
@@ -1417,25 +1443,23 @@ func requireSearchRecordItem(t *testing.T, what string, item map[string]json.Raw
 	}
 }
 
-// The route reads no record for a request that names no caller: GET /api/v1/search-records and
-// its /api/v2 path, with no credential and with a bearer that is nobody's, are each 401 and
-// answer no record's words.
+// The route reads no record for a request that names no caller: GET /api/v2/search-records, with no
+// credential and with a bearer that is nobody's, is 401 and answers no record's words.
 func TestTheSearchRecordsRouteRefusesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})
-	for _, path := range []string{"/api/v1/search-records", "/api/v2/search-records"} {
-		for name, bearer := range map[string]string{"no credential": "", "a bearer that is nobody's": "a-token-nobody-holds"} {
-			t.Run(path+", "+name, func(t *testing.T) {
-				request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "")
-				if bearer != "" {
-					request.Header.Set("Authorization", "Bearer "+bearer)
-				}
-				response := apitest.ServeSearch(handler, request)
-				if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), "seeded words") {
-					t.Fatalf("GET %s with %s answered %d %s, want 401 and no record", path, name, response.Code, response.Body.String())
-				}
-			})
-		}
+	const path = "/api/v2/search-records"
+	for name, bearer := range map[string]string{"no credential": "", "a bearer that is nobody's": "a-token-nobody-holds"} {
+		t.Run(name, func(t *testing.T) {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "")
+			if bearer != "" {
+				request.Header.Set("Authorization", "Bearer "+bearer)
+			}
+			response := apitest.ServeSearch(handler, request)
+			if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), "seeded words") {
+				t.Fatalf("GET %s with %s answered %d %s, want 401 and no record", path, name, response.Code, response.Body.String())
+			}
+		})
 	}
 }

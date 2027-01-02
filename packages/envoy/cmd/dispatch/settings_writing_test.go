@@ -53,16 +53,16 @@ func writingSettingCases() map[string]func(t *testing.T) {
 		handler := routerFor(t, boot, routes.AppContextOptions{RewriteDefine: rewriteDefine, Store: database})
 		ask := openAsk(t, handler, database)
 		for _, c := range []struct {
-			target string
-			body   any
-			code   string
+			method, target string
+			body           any
+			code           string
 		}{
-			{"/api/v1/asks/" + ask + "/rewrites", nil, "REWRITE_NO_MODEL"},
-			{"/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "DEFINE_NO_MODEL"},
+			{http.MethodPut, "/api/v2/asks/" + ask + "/rewrite", nil, "REWRITE_NO_MODEL"},
+			{http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "DEFINE_NO_MODEL"},
 		} {
-			response := serve(handler, personRequest(t, http.MethodPost, c.target, c.body, "alice"))
+			response := serve(handler, personRequest(t, c.method, c.target, c.body, "alice"))
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"`+c.code+`"`) {
-				t.Errorf("POST %s with no group: %d %s, want 503 %s", c.target, response.Code, response.Body.String(), c.code)
+				t.Errorf("%s %s with no group: %d %s, want 503 %s", c.method, c.target, response.Code, response.Body.String(), c.code)
 			}
 		}
 	}

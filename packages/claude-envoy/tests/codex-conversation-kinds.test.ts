@@ -59,6 +59,8 @@ const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
 const DEVELOPER_SENDERS_NOT_RECORDED =
   "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
 
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
@@ -206,7 +208,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
-  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
+  "custom-output": [
+    { tool: "apply_patch", call: "custom-call", output: "No files changed.\n[image]" },
+  ],
   "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
   "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
   "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
@@ -1479,17 +1483,31 @@ test.each(cardEndings)(
 )
 
 const typedCards = [
-  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
-  ["with no client id", undefined, "this"],
-  [
-    "with a client id made after the run ended",
-    queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1),
-    "this",
-  ],
-  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+  ["typed at the terminal", TYPED_CLIENT_ID],
+  ["with no client id", undefined],
 ] as const
 test.each(typedCards)(
   "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    recordQueued(session, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+  150_000,
+)
+
+test.each([
+  ["made after the run ended", queueClientId(QUEUED_AT + RUN_ID_MAX_MS + 1), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const)(
+  "shows a whole Envoy card block with a client id of codex queue, %s, under the senders it could be from, with all of its words",
   async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
     const session = inboxes()
@@ -1500,10 +1518,18 @@ test.each(typedCards)(
       inboxDeliveries(session),
     )
     expect(shownRows(frames)).toEqual([
-      { id: "typed-card", parts: [{ type: "text", text: words }] },
+      {
+        id: "e:typed-card",
+        parts: [
+          {
+            type: "text",
+            text: `${QUEUED_SENDER_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          },
+          { type: "text", text: words },
+        ],
+      },
     ])
   },
-  150_000,
 )
 
 async function hookRows(

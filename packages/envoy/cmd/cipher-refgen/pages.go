@@ -59,52 +59,51 @@ func writeRefusals(w io.Writer, a *api) error {
 	for _, class := range a.classes {
 		auth[class.Wrapper] = class.Refusals
 	}
-	type body struct{ code, typ string }
-	bodyTypes := map[body]struct{}{}
 	routes := make(map[string][]string, len(a.routes))
+	bodies := map[string]map[string][]string{}
 	for i, r := range a.routes {
 		codes := map[string]struct{}{}
+		fieldsByCode := map[string]map[string]struct{}{}
 		for _, outcomes := range [2][]outcome{auth[r.Wrapper], a.outcomes[i]} {
 			for _, o := range outcomes {
 				if o.Code == "" {
 					continue
 				}
 				codes[strconv.Itoa(o.Status)+" "+o.Code] = struct{}{}
-				if o.RespType != "" {
-					bodyTypes[body{o.Code, o.RespType}] = struct{}{}
+				if o.RespType == "" {
+					continue
+				}
+				ref, err := a.g.localStruct(o.RespType)
+				if err != nil {
+					return err
+				}
+				fields, err := a.g.fields(ref)
+				if err != nil {
+					return err
+				}
+				if fieldsByCode[o.Code] == nil {
+					fieldsByCode[o.Code] = make(map[string]struct{}, len(fields))
+				}
+				for _, field := range fields {
+					fieldsByCode[o.Code][field.Name] = struct{}{}
 				}
 			}
 		}
-		routes[r.Method+" "+r.Pattern] = sortedKeys(codes)
-	}
-	fieldsByCode := map[string]map[string]struct{}{}
-	for body := range bodyTypes {
-		ref, err := a.g.localStruct(body.typ)
-		if err != nil {
-			return err
+		name := r.Method + " " + r.Pattern
+		routes[name] = sortedKeys(codes)
+		if len(fieldsByCode) == 0 {
+			continue
 		}
-		fields, err := a.g.fields(ref)
-		if err != nil {
-			return err
+		bodies[name] = make(map[string][]string, len(fieldsByCode))
+		for code, fields := range fieldsByCode {
+			bodies[name][code] = sortedKeys(fields)
 		}
-		names := fieldsByCode[body.code]
-		if names == nil {
-			names = make(map[string]struct{}, len(fields))
-			fieldsByCode[body.code] = names
-		}
-		for _, field := range fields {
-			names[field.Name] = struct{}{}
-		}
-	}
-	bodies := make(map[string][]string, len(fieldsByCode))
-	for code, fields := range fieldsByCode {
-		bodies[code] = sortedKeys(fields)
 	}
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(struct {
-		Routes map[string][]string `json:"routes"`
-		Bodies map[string][]string `json:"bodies"`
+		Routes map[string][]string            `json:"routes"`
+		Bodies map[string]map[string][]string `json:"bodies"`
 	}{Routes: routes, Bodies: bodies})
 }
 
@@ -112,7 +111,7 @@ func apiPage(a *api) (string, error) {
 	g, routes, classes := a.g, a.routes, a.classes
 	var b strings.Builder
 	b.WriteString(frontMatter("HTTP API", "Every route the secrets broker serves, the credential each needs, and what each answers.", apiDir))
-	b.WriteString("The broker's API answers JSON. An error is `{\"code\": \"…\", \"error\": \"…\"}` with the HTTP status below, and one that carries more lists its body under its route. A 4xx refusal's body adds `\"answer_id\": \"…\"`, the answer's own id, and every answer the broker's code writes, refused or not, carries that id in its `X-Broker-Answer-Id` header. The answers Go's HTTP server writes itself before that code runs, such as a `400` for a malformed request, a `431` for headers over its limit and a `417` for an `Expect` header it does not know, carry none. The [error reference](/legion/broker/reference/errors/) lists every code. The broker's own approval page, whose routes take a broker sign-in session, answers a person's browser with HTML pages and redirects instead, listed by status.\n\n")
+	b.WriteString("The broker's API usually answers JSON. A broker refusal is `{\"code\": \"…\", \"error\": \"…\"}` with the HTTP status below, and one that carries more lists its body under its route. A 4xx refusal's body adds `\"answer_id\": \"…\"`, the answer's own id, and every answer the broker's code writes, refused or not, carries that id in its `X-Broker-Answer-Id` header. The answers Go's HTTP server writes itself before that code runs, such as a `400` for a malformed request, a `431` for headers over its limit and a `417` for an `Expect` header it does not know, carry none. The [error reference](/legion/broker/reference/errors/) lists every code. The broker's own approval page, whose routes take a broker sign-in session, answers a person's browser with HTML pages and redirects instead, listed by status.\n\n")
 
 	b.WriteString("## Authentication\n\nEach route takes one kind of credential, or none. These are the refusals the broker answers for the credential itself, before the route runs.\n\n")
 	b.WriteString("| Credential | Description | Refusals |\n| --- | --- | --- |\n")
@@ -197,18 +196,22 @@ func apiPage(a *api) (string, error) {
 		switch len(answers) {
 		case 0:
 		case 1:
-			ref, err := g.localStruct(answers[0])
+			ref, many, err := g.responseStruct(answers[0])
 			if err != nil {
 				return "", err
 			}
-			b.WriteString("\nResponse body (JSON):\n\n")
+			if many {
+				b.WriteString("\nResponse body (JSON array of objects):\n\n")
+			} else {
+				b.WriteString("\nResponse body (JSON):\n\n")
+			}
 			if err := g.writeFields(&b, ref, ""); err != nil {
 				return "", err
 			}
 		default:
 			b.WriteString("\nResponse body (JSON), one of:\n")
 			for _, typeName := range answers {
-				ref, err := g.localStruct(typeName)
+				ref, many, err := g.responseStruct(typeName)
 				if err != nil {
 					return "", err
 				}
@@ -217,6 +220,9 @@ func apiPage(a *api) (string, error) {
 					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", ref.src.at(ref.spec), typeName, r.Method, r.Pattern)
 				}
 				fmt.Fprintf(&b, "\n%s:\n\n", strings.TrimSuffix(lead(typeName, doc), "."))
+				if many {
+					b.WriteString("Each object in the JSON array has these fields:\n\n")
+				}
 				if err := g.writeFields(&b, ref, ""); err != nil {
 					return "", err
 				}
@@ -256,7 +262,21 @@ func (g *graph) localStruct(name string) (structRef, error) {
 	return ref, nil
 }
 
-var pathParams = regexp.MustCompile(`\{([a-z_]+)\}`)
+func (g *graph) responseStruct(name string) (structRef, bool, error) {
+	if ts, _ := g.src.typeSpec(name); ts != nil {
+		if array, ok := ts.Type.(*ast.ArrayType); ok && array.Len == nil {
+			ref, found, err := g.structOf(g.src, g.src.fileOf(ts), array.Elt)
+			if !found && err == nil {
+				err = fmt.Errorf("%s: response array %s has no named struct element", g.src.at(ts), name)
+			}
+			return ref, true, err
+		}
+	}
+	ref, err := g.localStruct(name)
+	return ref, false, err
+}
+
+var pathParams = regexp.MustCompile(`\{([a-z_]+)(\.\.\.)?\}`)
 
 func configPage(root string) (string, error) {
 	vars, err := readConfig(root)

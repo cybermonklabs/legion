@@ -1,0 +1,17 @@
+{
+  "type": "subscribe",
+  "sub": "legion-issue-1",
+  "view": {
+    "kind": "legion_issue",
+    "issue": "ACME-2"
+  },
+  "resume": {
+    "seq": "41",
+    "revs": {
+      "items": {},
+      "maps": {},
+      "counts": {},
+      "fields": {}
+    }
+  }
+}

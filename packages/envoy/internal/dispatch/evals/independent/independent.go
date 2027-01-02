@@ -18,10 +18,6 @@ type Window struct {
 	To   time.Time
 }
 
-func (w Window) String() string {
-	return w.From.UTC().Format(time.RFC3339) + " to " + w.To.UTC().Format(time.RFC3339)
-}
-
 type Reading struct {
 	Project               string             `json:"project"`
 	WindowFrom            string             `json:"window_from"`
@@ -87,31 +83,4 @@ func Read(ctx context.Context, db Querier, project string, window Window) (Readi
 		FirstSlotObservation:  held.firstSlot,
 		Measures:              m.measures(),
 	}, nil
-}
-
-func (r Reading) Measure(slug string) (Measure, bool) {
-	for _, one := range r.Measures {
-		if one.Slug == slug {
-			return one, true
-		}
-	}
-	return Measure{}, false
-}
-
-func (m Measure) Series(name string) (Statistics, bool) {
-	for _, cut := range m.Cuts {
-		if stats, held := cut.Series[name]; held {
-			return stats, true
-		}
-	}
-	return nil, false
-}
-
-func (m Measure) SeriesSince(name string) *string {
-	for _, cut := range m.Cuts {
-		if slices.Contains(cut.Unheld, name) {
-			return nil
-		}
-	}
-	return m.DataSince
 }

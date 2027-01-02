@@ -121,11 +121,10 @@ func TestAnEditAfterASchemaInstallTakesTheWholeWay(t *testing.T) {
 			} else if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 				t.Fatalf("open the document: %v", err)
 			}
-			prepared, release, err := service.LoadBeforeLock(context.Background(), artifactID, false)
+			prepared, err := loadEdit(context.Background(), service, artifactID)
 			if err != nil {
 				t.Fatalf("the load before the lock: %v", err)
 			}
-			defer release()
 			pmdoctest.UseBlockSchema(t, reversed)
 			renders, reads := countRenders(t), readForkReads(service)
 			var version int
@@ -133,8 +132,8 @@ func TestAnEditAfterASchemaInstallTakesTheWholeWay(t *testing.T) {
 				if err := applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "First", With: "Changed"})(ctx); err != nil {
 					return err
 				}
-				if got, want := readForkReads(service).minus(reads), (forkReads{read: 2}); got != want {
-					t.Errorf("the edit after the install read its document %+v under the lock, want %+v: once before its change and once after", got, want)
+				if got, want := readForkReads(service).minus(reads), (forkReads{read: 1}); got != want {
+					t.Errorf("the edit after the install read its whole document %+v under the lock, want %+v: before its change, and after it the changed blocks alone", got, want)
 				}
 				if made := renders(); len(made) != 1 {
 					t.Errorf("the edit after the install rendered %d whole documents, want one:\n%s", len(made), renderedList(made))

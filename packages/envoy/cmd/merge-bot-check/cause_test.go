@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 const (
@@ -91,9 +93,12 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	stagedFile := incidentFailedTargets()
 	baseZip, stagedZip := incidentArtifact(t, baseFile), incidentArtifact(t, stagedFile)
 	const repoPath = "/repos/cybermonklabs/legion"
+	const actions = `{"workflow":"ci.yaml","verdictJob":"ci-ok","failedTargetsStep":"Judge this leg"}`
 	stagingRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentRun)
 	baseRunPath := fmt.Sprintf("%s/actions/runs/%d", repoPath, incidentBaseRun)
-	branch := "automation/merge-bot/" + incidentStaging + "/1"
+	// A second operator's staging prefix: the command reads the bot's own tail, the staging and
+	// the push number, and never the prefix the operator gave the bot.
+	branch := "operator/verify/" + incidentStaging + "/1"
 	var origin string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -148,12 +153,46 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	t.Setenv("GH_TOKEN", "replay-test-token")
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "replay-test-token")
+	record := filepath.Join(t.TempDir(), "cause.json")
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", server.URL,
-		"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
+		"--actions-config", writeAuditActions(t, actions), "--run", fmt.Sprint(incidentRun), "--members", "12269@" + member, "--record", record}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "//:gazelle_test") ||
 		!strings.Contains(stdout.String(), "51269423827 attempt 1") || !strings.Contains(stdout.String(), "verdict: lands") {
 		t.Fatalf("replay exit %d; want Gazelle omitted using base %d attempt 1, lands\nstdout: %s\nstderr: %s", code, incidentBaseRun, &stdout, &stderr)
+	}
+	want := stdout.String()
+	stdout.Reset()
+	stderr.Reset()
+	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
+		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
+	}
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		code  int
+		want  string
+	}{
+		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
+		{"run", []string{"--run", "100"}, 3, `UNKNOWN: --run "100" differs from the recorded run "51271110132"`},
+		{"run_zero", []string{"--run=0"}, 2, "--run must be a positive workflow run ID"},
+		{"run_negative", []string{"--run=-1"}, 2, "--run must be a positive workflow run ID"},
+		{"attempt", []string{"--attempt", "2"}, 3, `UNKNOWN: --attempt "2" differs from the recorded attempt "1"`},
+		{"attempt_zero", []string{"--attempt=0"}, 2, "--attempt must be a positive run attempt number"},
+		{"attempt_negative", []string{"--attempt=-1"}, 2, "--attempt must be a positive run attempt number"},
+		{"members", []string{"--members", "12270@" + member}, 3, `UNKNOWN: --members "12270@` + member + `" differs from the recorded members "12269@` + member + `"`},
+		{"members_zero", []string{"--members", "0@" + member}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_negative", []string{"--members", "-1@" + member}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_empty", []string{"--members="}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--run", "51271110132", "--attempt", "1", "--members", "12269@" + member}, 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"cause", "--from-file", record}, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
 	}
 	t.Run("one-job archive names a different staging base", func(t *testing.T) {
 		var archive bytes.Buffer
@@ -204,12 +243,56 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 		t.Setenv("DISPATCH_URL", auditURL)
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"cause", "--repo", "cybermonklabs/legion", "--github-api", auditURL,
+			"--actions-config", writeAuditActions(t, `{"workflow":"ci.yaml","verdictJob":"ci-ok","singleJob":"ci","failedTargetsStep":"Judge this leg","buildStep":"Build and test"}`),
 			"--run", fmt.Sprint(incidentRun), "--members", "12269@" + member}, &stdout, &stderr)
 		if code == 0 || !strings.Contains(stdout.String(), "//tools/tagged-tests:ci_acceptance_failure") ||
 			!strings.Contains(stdout.String()+stderr.String(), "different comparison bases") {
 			t.Fatalf("wrong staging base: exit %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 		}
 	})
+}
+
+func TestCauseReplaysLegacyMembers(t *testing.T) {
+	r := causeRecord{
+		Run:      workflowRun{ID: incidentRun, Attempt: 1},
+		Changes:  []mergebot.MemberChange{{Number: 12269, Files: []string{incidentMD}}},
+		Jobs:     []causeJob{{Name: incidentLeg, File: incidentFailedTargets()}},
+		BaseRuns: []mergebot.BaseRun{{Run: incidentBaseRun, Attempt: 1}},
+		BaseEvidence: []archivedBaseFile{{
+			BaseRun: mergebot.BaseRun{Run: incidentBaseRun, Attempt: 1}, Job: incidentLeg, File: incidentFailedTargets(),
+		}},
+	}
+	record := filepath.Join(t.TempDir(), "cause.json")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		members string
+		code    int
+		want    string
+	}{
+		{"different_number", "12270@" + incidentMember, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded pull request numbers #12269. The record has no member heads to compare`},
+		{"extra_number", "12269@" + incidentMember + ",12270@" + incidentMember, 3, `differs from the recorded pull request numbers #12269`},
+		{"matching_number", "12269@" + incidentMember, 0, "PASS: cause"},
+		{"omitted", "", 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"cause", "--from-file", record}
+			if tc.members != "" {
+				args = append(args, "--members", tc.members)
+			}
+			code := run(t.Context(), args, &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
 }
 
 func TestCauseRefusesUnrecordedRerun(t *testing.T) {
@@ -243,22 +326,31 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		part    string
 		code    int
 		fault   string
+		nul     bool
 	}{
-		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
-		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change"},
-		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
-		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base"},
-		{baseNoResult, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
-		{baseUnknown, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
-		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
-		{retained, 1, "another hunk", 0, "PASS: goal"},
-		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
-		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
-		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1"},
+		{"matching_attempt", 1, incidentPart, 0, "", true},
+		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change", false},
+		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
+		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
+		{baseNoResult, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1", false},
+		{baseUnknown, 1, incidentPart, 3, "recorded base run 51269423827 attempt 1", false},
+		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test", false},
+		{retained, 1, "another hunk", 0, "", false},
+		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey, false},
+		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1", false},
+		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
-			goalFailedJob(incidentFailedTargets())(r)
+			landed, part := incidentFailedTargets(), tc.part
+			if tc.nul {
+				landed.Targets[0].Records[0] += "\x00"
+				part += "\uFFFD"
+			}
+			goalFailedJob(landed)(r)
+			if tc.nul {
+				r.Landed[0].Evidence.FailedTargets["31"] = goalLandedFileRead(t, r.Repo, r.Landed[0].Evidence, landed)
+			}
 			if tc.name == retained || tc.name == newFailure {
 				file := r.Landed[0].Evidence.FailedTargets["31"]
 				file.Complete = true
@@ -279,9 +371,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 				file.Targets = append(file.Targets, known)
 			}
 			if tc.name == retained {
-				goalMainRecord(func(main *mergebotgithub.MainRecord) {
-					main.FailingOnMain = append(main.FailingOnMain, mergebotgithub.MainFailure{Target: incidentTarget, InputKey: goalNewTestKey, SinceRun: 190})
-				})(r)
+				goalOnMainRecord(incidentTarget, goalNewTestKey, goalFixOwner)(r)
 			}
 			got := replayGoal(t, r, func(raw map[string]any) {
 				staging := raw["stagings"].([]any)[0].(map[string]any)
@@ -290,7 +380,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 				land := raw["landed"].([]any)[0].(map[string]any)
 				if tc.attempt != 0 {
 					f := incidentFailedTargets()
-					f.Targets[0].Records[0] = tc.part
+					f.Targets[0].Records[0] = part
 					land["base_evidence"] = []any{map[string]any{"run": incidentBaseRun, "attempt": tc.attempt, "job": "test-x86_64 (2)", "file": f}}
 					if tc.name == baseService {
 						evicted := mergebot.FailedTarget{Label: incidentTarget, Status: "FAILED_TO_BUILD", Inputs: f.Targets[0].Inputs,
@@ -307,7 +397,39 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 					}
 				}
 			})
-			checkGoalReplay(t, got, fixtureCase{tc.name, tc.code, tc.fault})
+			checkGoalWeekReplay(t, r, got, fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}
+}
+
+func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot.FailedTargetsFile) *mergebot.FailedTargetsFile {
+	t.Helper()
+	archive, leg := incidentArtifact(t, file), e.Jobs[0]
+	runPath := fmt.Sprintf("/repos/%s/actions/runs/%d", repo, e.Run.ID)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case runPath, runPath + "/attempts/1":
+			_ = json.NewEncoder(w).Encode(e.Run)
+		case runPath + "/attempts/1/jobs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
+				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)},
+				map[string]any{"id": leg.ID + 1000, "name": "ci-ok", "status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID+1000)}}})
+		case runPath + "/artifacts":
+			fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":%d,"name":"%s%d"}]}`, leg.ID, mergebot.FailedTargetsArtifactPrefix, leg.ID)
+		case fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, leg.ID):
+			_, _ = w.Write(archive)
+		default:
+			t.Errorf("unexpected read %s", req.URL)
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	c := apiClient{http: server.Client(), github: server.URL}
+	read, err := c.evidence(t.Context(), repo, e.Run.ID, *fixtureActions(t), "main", "", "", stagingRead{})
+	key := strconv.FormatInt(leg.ID, 10)
+	if err != nil || read.FailedTargets[key] == nil {
+		t.Fatalf("evidence %+v, error %v; want leg %d's failed-target file", read, err, leg.ID)
+	}
+	return read.FailedTargets[key]
 }

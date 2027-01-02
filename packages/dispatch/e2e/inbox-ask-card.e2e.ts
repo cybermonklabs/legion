@@ -19,12 +19,15 @@ import {
   reviewArtifact,
   rewriteAsk,
   snoozeAsk,
+  uploadIssueFile,
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
+import { readsDocument } from "./document-reads";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { versionPath } from "./file-kinds";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { attachShot, drawer } from "./inbox-drawer";
@@ -33,9 +36,11 @@ import {
   dragDividerTo,
   firstWordPlace,
   headControls,
+  headMenu,
   inboxPane,
   inboxRow,
   openCardMore,
+  openFootConversation,
   readingView,
   selectRow,
 } from "./inbox-pane";
@@ -276,7 +281,7 @@ for (const name of ["Priority", "Snooze", "More"] as const) {
     }
 
     await control.click();
-    const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
+    const menu = name === "More" ? headMenu(page) : listOf(control).first();
     await expect(menu, `${name} opens`).toBeVisible();
     for (const width of [1024, 1728]) {
       await cross(width);
@@ -422,7 +427,7 @@ for (const width of [1440, 1024, 390]) {
   }) => {
     const { id, key } = await seedQuestion();
     const reason = "snoozed_until must be in the future, and this deployment refuses a past moment";
-    await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+    await page.route(`**/api/v2/me/marks/ask/${id}`, (route: Route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: reason }),
         contentType: "application/json",
@@ -542,7 +547,7 @@ for (const width of [2560, 1440, 1024, 390]) {
     const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
     if (width < 2560) {
       await more.click();
-      await card.getByRole("menuitem", { exact: true, name }).click();
+      await page.getByRole("menuitem", { exact: true, name }).click();
     } else await card.getByRole("button", { exact: true, name }).click();
 
     const note = card.locator("[data-ask-head-refusal]");
@@ -573,7 +578,7 @@ for (const { fits, width } of [
     const more = head.locator("[data-ask-more]");
     const name = { exact: true, name: `Assign ${key} to me` };
     const inHead = head.getByRole("button", name);
-    const inMenu = head.getByRole("menuitem", name);
+    const inMenu = page.getByRole("menuitem", name);
     await expect(inHead, "the button in the head").toHaveCount(fits ? 1 : 0);
     await openCardMore(card);
     await expect(inMenu, "the row of More").toHaveCount(fits ? 0 : 1);
@@ -590,14 +595,55 @@ for (const { fits, width } of [
       await expect(inHead, "Tab goes from the issue to Assign to me").toBeFocused();
     } else {
       await page.keyboard.press("Enter");
-      await page.keyboard.press("Tab");
-      await expect(inMenu, "Tab goes from More to its first row").toBeFocused();
+      await expect(inMenu, "Enter on More goes to its first row").toBeFocused();
     }
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await getIssue(key)).assignee).toBe("alice");
     if (!fits) await expect(more, "the landed write shuts More").toBeFocused();
   });
 }
+
+// SLOW(>=2s): one question seeded, then More of its head opened and shut by six keys.
+test("More of the card's head opens on its first row by Enter and ArrowDown and on its last by ArrowUp, arrows, Home, End and letters walk it, and Tab and Shift+Tab shut it @webkit @firefox", async ({
+  page,
+}) => {
+  const { id } = await seedQuestion();
+  const card = await openCard(page, 1440, id);
+  const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+  const rows = headMenu(page).getByRole("menuitem");
+  await more.focus();
+  for (const [key, row] of [
+    ["Enter", rows.first()],
+    ["ArrowDown", rows.first()],
+    ["ArrowUp", rows.last()],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(row, `${key} on More`).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(rows, "Escape shuts More").toHaveCount(0);
+    await expect(more, "Escape leaves the focus on More").toBeFocused();
+  }
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.first(), "ArrowDown goes round to the first row").toBeFocused();
+  await page.keyboard.press("End");
+  await expect(rows.last(), "End goes to the last row").toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(rows.first(), "Home goes to the first row").toBeFocused();
+  const copy = headMenu(page).getByRole("menuitem", { name: /^Copy reference / });
+  await expect(copy).not.toBeFocused();
+  await page.keyboard.press("c");
+  await expect(copy, "a letter goes to the row that starts with it").toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(rows, "Shift+Tab shuts More").toHaveCount(0);
+  await expect(more, "Shift+Tab leaves the focus on More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(rows.first()).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(rows, "Tab shuts More").toHaveCount(0);
+  await expect(more, "Tab goes on from More").not.toBeFocused();
+});
 
 // SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed under its focused control.
 test("a window that narrows until Assign to me moves into More gives More the focus, and the next key opens it", async ({
@@ -623,7 +669,52 @@ test("a window that narrows until Assign to me moves into More gives More the fo
   await expect(inHead, "the head has no room for the button").toHaveCount(0);
   await expect(more, "the focus follows Assign to me to More").toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(head.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
+  await expect(page.getByRole("menuitem", name), "Assign to me is a row of More").toBeVisible();
+});
+
+// SLOW(>=2s): one question seeded on an issue nobody holds, and the window narrowed and widened under its open More.
+test("More that stands open takes Assign to me in when the window narrows, and gives it back when it widens", async ({
+  page,
+}) => {
+  const { id, key } = await seedQuestion();
+  await patchIssue(key, { priority: null });
+  await sql(
+    `UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`,
+    `UPDATE asks SET urgency = 'blocking' WHERE id = ${sqlLiteral(id)}`
+  );
+  const card = await openCard(page, 2560, id);
+  const name = { exact: true, name: `Assign ${key} to me` };
+  const inHead = card.locator("[data-ask-card-head]").getByRole("button", name);
+  const menu = await openCardMore(card);
+  const row = menu.getByRole("menuitem", name);
+  await expect(inHead, "Assign to me in a wide head").toBeVisible();
+  await expect(row, "no second Assign to me in More").toHaveCount(0);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expect(inHead, "the head has no room for the button").toHaveCount(0);
+  await expect(row, "the open More takes it in").toBeVisible();
+  await page.setViewportSize({ height: 900, width: 2560 });
+  await expect(inHead, "the head has room again").toBeVisible();
+  await expect(row, "the open More gives it back").toHaveCount(0);
+});
+
+// SLOW(>=2s): one question of an agent with a long tmux target seeded, and its card opened at 320 px.
+test("at 320 px a long tmux target with no hyphen in More breaks, and its copy sign stands inside the menu", async ({
+  page,
+}) => {
+  const { key } = await seedQuestion();
+  const tmux = `dispatch_release_candidate_${"planner_".repeat(8)}window:4.7`;
+  const ask = await createAsk(
+    key,
+    { question: "Should the canary run overnight?" },
+    { ...agent, actor: { ...agent.actor, origin: { session_title: "Planner", tmux } } }
+  );
+  const menu = await openCardMore(await openCard(page, 320, ask.id));
+  const row = menu.getByRole("menuitem", { exact: true, name: `Copy tmux target ${tmux}` });
+  const box = await boxOf(menu, "More");
+  const sign = await boxOf(row.locator("[data-icon]"), "the copy sign");
+  expect(sign.right, "the copy sign inside More").toBeLessThanOrEqual(box.right);
+  expect(box.right, "More inside the window").toBeLessThanOrEqual(320);
+  expect(sign.right - sign.left, "the copy sign keeps its size").toBe(16);
 });
 
 // SLOW(>=2s): one question seeded and opened in its issue's Threads tab at 1728 px, then the window narrowed under its focused Pin.
@@ -647,7 +738,7 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
   await expect(more, "the focus follows Pin to More").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(
-    head.getByRole("menuitem", { exact: true, name: "Pin" }),
+    page.getByRole("menuitem", { exact: true, name: "Pin" }),
     "Pin is a row of More"
   ).toBeVisible();
 });
@@ -759,7 +850,7 @@ async function expectThreadHeadStill(
 for (const width of [1440, 1024, 390, 360]) {
   const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
-  test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
+  test(`at ${width} px the head of an answered question's thread stands still when its read lands and names no end word${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -769,9 +860,10 @@ for (const width of [1440, 1024, 390, 360]) {
       title: "Lease mirror: hand a refused lease back",
     });
     const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
-    await expectThreadHeadStill(page, width, id, (pane) =>
-      expect(pane.locator("[data-ask-head-status]")).toContainText("Answered")
-    );
+    await expectThreadHeadStill(page, width, id, async (pane) => {
+      await expect(pane.locator("[data-ask-result-headline]")).toBeVisible();
+      await expect(pane.locator("[data-ask-card-head] [data-ask-state]")).toHaveCount(0);
+    });
   });
 
   // SLOW(>=2s): four open questions that wait on another person and that the reader replied to, each opened with its read held, then let go.
@@ -824,7 +916,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
       await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
     }
     if (control === "snooze") {
-      await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+      await page.route(`**/api/v2/me/marks/ask/${id}`, (route: Route) =>
         route.fulfill({ json: { code: "ISSUE_CLOSED", error: reason }, status: 409 })
       );
     } else {
@@ -843,7 +935,7 @@ for (const control of ["snooze", "priority", "Assign to me"] as const) {
     } else {
       const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
       await more.click();
-      await card.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
+      await page.getByRole("menuitem", { exact: true, name: `Assign ${key} to me` }).click();
     }
     await expectWholeReason(card, at, reason);
     await expectNoteOverTheHead(page, card, at, still);
@@ -862,7 +954,7 @@ test("the question and its options stay where they are first drawn while the car
   const { id, key } = await seedQuestion();
   const gate = Promise.withResolvers<void>();
   const held: string[] = [];
-  const ownReads = new RegExp(`^/api/v1/(asks/${id}|issues/${key})(/|$)`, "u");
+  const ownReads = new RegExp(`^/api/v[12]/(asks/${id}|issues/${key})(/|$)`, "u");
   await page.route(
     (url) => ownReads.test(url.pathname),
     async (route) => {
@@ -909,13 +1001,13 @@ for (const { covers, width } of [
 ] as const) {
   const two = covers !== "one document";
   // SLOW(>=2s): one approval request seeded, its document reads held while the card is drawn, then let go.
-  test(`at ${width} px the request, conversation and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
+  test(`at ${width} px the request, the conversation's line and Approve of an approval of ${covers} stay where they are drawn while its documents land${width < 1024 ? " @phone" : ""}`, async ({
     page,
   }) => {
     const firstApproved = covers === "two documents, the first approved,";
     const { id } = await seedApproval({ specApproved: firstApproved, withVerification: two });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    await page.route("**/api/v1/artifacts/**", async (route) => {
+    await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
       await held;
       await route.continue();
     });
@@ -925,7 +1017,9 @@ for (const { covers, width } of [
     const document = card
       .locator("[data-ask-documents]")
       .getByRole("heading", { level: 1, name: firstApproved ? "Verification" : SPEC_HEADING });
-    await expect(card.getByText(ALICE_ASKS)).toBeVisible();
+    const room = card.locator("[data-held-foot] [data-foot-line-room]");
+    await expect(room, "the conversation's line keeps its room while the item draws").toBeVisible();
+    const roomPlace = await boxOf(room, "the line's room");
     await expect(named.first().getByText("spec.md")).toBeVisible();
     await expect
       .poll(async () => Object.keys(await drawnParts(page)), {
@@ -935,8 +1029,6 @@ for (const { covers, width } of [
         expect.arrayContaining([
           "Approve",
           "a document's name",
-          "a reply's words",
-          "a reply's words 2",
           "question",
           ...(two
             ? ["a document's name 2", "a document's tab", "a document's tab 2", "the document tabs"]
@@ -947,6 +1039,12 @@ for (const { covers, width } of [
     await twoFrames(page);
     release();
     await expect(document).toBeVisible();
+    const line = card.locator("[data-held-foot] [data-foot-line]");
+    await expect(line, "the conversation's line once the item has drawn").toBeVisible();
+    expect(
+      Math.abs((await boxOf(line, "the line")).bottom - roomPlace.bottom),
+      "the line stands in the room kept for it"
+    ).toBeLessThanOrEqual(1);
     if (two) {
       await expect(named).toHaveText([
         `spec.md v1 · ${firstApproved ? "Approved" : "Awaiting approval"}`,
@@ -1018,8 +1116,8 @@ for (const width of [1440, 390]) {
 }
 
 for (const width of [1440, 1024, 390]) {
-  // SLOW(>=2s): one approval request with two replies seeded, then read at one width.
-  test(`at ${width} px an approval reads its request, its conversation, then its document, with Approve, Request changes, Reply and the note inside the card`, async ({
+  // SLOW(>=2s): one approval request with two replies seeded, then read at one width and its replies opened.
+  test(`at ${width} px an approval reads its request, then its document, with its conversation at the foot above the note, and Approve, Request changes, Reply and the note inside the card`, async ({
     page,
   }) => {
     const { id } = await seedApproval();
@@ -1027,10 +1125,13 @@ for (const width of [1440, 1024, 390]) {
     const documents = card.locator("[data-ask-documents]");
     await expect(documents.getByRole("heading", { name: SPEC_HEADING })).toBeVisible();
     const request = await boxOf(card.locator("[data-ask-question]"), "the request");
-    const reply = await boxOf(card.getByText(ALICE_ASKS), "the conversation");
     const document = await boxOf(documents, "the document");
-    expect(reply.top, "the conversation under the request").toBeGreaterThan(request.bottom);
-    expect(document.top, "the document under the conversation").toBeGreaterThan(reply.bottom);
+    expect(document.top, "the document under the request").toBeGreaterThan(request.bottom);
+    const foot = card.locator("[data-held-foot]").last();
+    await openFootConversation(foot);
+    const reply = await boxOf(foot.getByText(ALICE_ASKS), "the conversation");
+    const note = await boxOf(card.getByRole("textbox", { name: "Note (optional)" }), "the note");
+    expect(reply.bottom, "the conversation above the note").toBeLessThanOrEqual(note.top);
 
     const frame = await boxOf(card, "the card");
     const controls = [
@@ -1356,6 +1457,11 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
     project: "CARD",
     title: "Lease mirror: hand a refused lease back",
   });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(LEASE_MAP),
+    contentType: "image/svg+xml",
+    name: "lease-map",
+  });
   const ask = await createAsk(
     issue.key,
     {
@@ -1366,11 +1472,14 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
   );
   const gate = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(/\/artifacts\/lease-map\/versions\/1/u, async (route) => {
-    asked += 1;
-    await gate.promise;
-    await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
-  });
+  await page.route(
+    ({ pathname }) => pathname === versionPath(artifact),
+    async (route) => {
+      asked += 1;
+      await gate.promise;
+      await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
+    }
+  );
   const card = await openCard(page, 1440, ask.id);
   const picture = card.locator("[data-ask-question]").getByRole("img", { name: "Lease map" });
   await expect(picture, "the picture in the question").toHaveCount(1);
@@ -1404,14 +1513,24 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   for (const width of [1280, 1024, 1023]) {
     const card = await openCard(page, width, id);
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Reaches 1" })).toBeVisible();
+    await expect(
+      heldFoot(card).locator("[data-foot-line]"),
+      `${width} px: the conversation's line`
+    ).toBeVisible();
     named[width] = (
       await card
         .locator("[data-ask-card-head] button, [data-held-foot] button")
         .evaluateAll((all) =>
-          all.map((one) => one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          all.map((one) =>
+            one.hasAttribute("data-foot-line")
+              ? `the conversation's line: ${/\d+ repl(?:y|ies)/u.exec(one.textContent ?? "")?.[0] ?? ""}`
+              : (one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          )
         )
     ).sort();
   }
+  expect(named[1280], "1280 px").toContain("the conversation's line: 2 replies");
   expect(named[1024], "1024 px against 1280 px").toEqual(named[1280]);
   expect(named[1023], "1023 px against 1280 px").toEqual(named[1280]);
 });
@@ -1983,6 +2102,9 @@ const LONG_SPEC = Array.from({ length: 24 }, (_, n) => `Step ${n + 1}: ${REPLY_W
 );
 const BLOCK = "lease-window";
 const LONG_REPLY = Array.from({ length: 5 }, () => REPLY_WORDS).join(" ");
+const TALL_QUESTION = [QUESTION, ...Array.from({ length: 40 }, (_, n) => `Step ${n + 1}.`)].join(
+  "\n\n"
+);
 
 type CardType = "question" | "decision" | "approval" | "thread";
 const CARD_TYPES: readonly CardType[] = ["question", "decision", "approval", "thread"];
@@ -2002,12 +2124,12 @@ async function seedReplies(key: string, ask: string): Promise<void> {
   }
 }
 
-async function seedType(type: CardType): Promise<Seeded> {
+async function seedType(type: CardType, documentEnd = ""): Promise<Seeded> {
   await createProject({ key: "HOLD", name: "Hold" });
   if (type === "thread") {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await createIssue({ project: "HOLD", title: "Lease handover" });
-    const root = await createComment(issue.key, { body: `Root. ${LONG_REPLY}` });
+    const root = await createComment(issue.key, { body: `Root.\n\n${LONG_SPEC}` });
     for (let n = 1; n <= 6; n++) {
       await createComment(
         issue.key,
@@ -2034,6 +2156,7 @@ async function seedType(type: CardType): Promise<Seeded> {
         "",
         LONG_SPEC,
         "",
+        ...(documentEnd === "" ? [] : [documentEnd, ""]),
       ].join("\n"),
       title: "Lease handover",
     });
@@ -2060,7 +2183,7 @@ async function seedType(type: CardType): Promise<Seeded> {
     return { card: "article[data-ask-card]", row: ask.id };
   }
   const issue = await createIssue({ project: "HOLD", title: "Lease mirror" });
-  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: TALL_QUESTION }, agent);
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
 }
@@ -2095,14 +2218,18 @@ async function openType(page: Page, width: number, seeded: Seeded): Promise<Loca
   const card = inboxPane(page).locator(seeded.card).first();
   await expect(card, "the open card").toBeVisible();
   await expect(heldFoot(card).getByRole("textbox"), "the box in the held foot").toBeVisible();
+  await expect(
+    card.locator("[data-reply-box-before-read]"),
+    "the box drawn before the thread's read landed"
+  ).toHaveCount(0);
   return card;
 }
 
-async function setOrder(card: Locator, order: "oldest" | "newest"): Promise<void> {
+async function readInOrder(page: Page, order: "oldest" | "newest"): Promise<void> {
   if (order === "oldest") return;
-  const toggle = card.getByRole("button", { name: /^Thread order/ }).first();
-  await toggle.click();
-  await expect(toggle).toHaveAccessibleName("Thread order: Newest first");
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dispatch.inbox.thread-order:alice", "newest");
+  });
 }
 
 async function scrollTo(page: Page, part: number): Promise<number> {
@@ -2120,12 +2247,14 @@ for (const type of CARD_TYPES) {
         page,
       }) => {
         const seeded = await seedType(type);
+        await readInOrder(page, order);
         const card = await openType(page, width, seeded);
-        await setOrder(card, order);
-        const overflow = await scroller(page).evaluate(
-          (column) => column.scrollHeight - column.clientHeight
-        );
-        expect(overflow, "the card is longer than the column").toBeGreaterThan(200);
+        await expect
+          .poll(
+            () => scroller(page).evaluate((column) => column.scrollHeight - column.clientHeight),
+            { message: "the card is longer than the column" }
+          )
+          .toBeGreaterThan(200);
         const footTops: number[] = [];
         for (const [where, part] of [
           ["start", 0],
@@ -2170,7 +2299,7 @@ for (const width of [1440, 390]) {
     page,
   }) => {
     const seeded = await seedType("decision");
-    const refusedRead = "**/api/v1/artifacts/*";
+    const refusedRead = (url: URL) => readsDocument(url);
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({
@@ -2427,9 +2556,9 @@ async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] 
     box: held.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
     buttons: [
       ...new Set(
-        [...held.querySelectorAll("button")].map((one) =>
-          Math.round(one.getBoundingClientRect().top)
-        )
+        [...held.querySelectorAll("button")]
+          .filter((one) => one.closest("[data-foot-replies]") === null)
+          .map((one) => Math.round(one.getBoundingClientRect().top))
       ),
     ].sort((a, b) => a - b),
   }));
@@ -2502,10 +2631,10 @@ for (const type of CARD_TYPES) {
     }) => {
       await countScrollWrites(page);
       const seeded = await seedType(type);
+      await readInOrder(page, order);
       const card = await openType(page, width, seeded);
-      await setOrder(card, order);
       const foot = heldFoot(card);
-      const replies = "li[data-reply], [data-inbox-thread] > div > [data-inbox-reply]";
+      const replies = "[data-foot-replies] li[data-reply], [data-foot-replies] [data-inbox-reply]";
       if (inDocument) {
         await expect(
           card
@@ -2517,13 +2646,18 @@ for (const type of CARD_TYPES) {
         await page.waitForLoadState("networkidle");
         await placeAt(page, "[data-ask-documents]", -300);
       } else if (listFirst) {
+        await openFootConversation(foot);
         await card.locator(replies).nth(1).waitFor();
         await card.evaluate((frame, all) => {
           const [newest, next] = frame.querySelectorAll(all);
           newest?.setAttribute("data-test-newest", "");
           next?.setAttribute("data-test-next", "");
         }, replies);
-        await placeAt(page, "[data-test-newest]", 160);
+        await expect(
+          card.locator("[data-test-newest]"),
+          "the newest reply in view"
+        ).toBeInViewport();
+        await scrollTo(page, 0.5);
       } else {
         await scrollTo(page, 0.5);
       }
@@ -2609,6 +2743,78 @@ for (const type of CARD_TYPES) {
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });
   }
+}
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): one decision with six replies seeded, then read while its document still changes.
+  test(`a control the reader tabs to from a decision's foot at ${width} px stays in sight while the document still changes`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const plain = window.setTimeout;
+      window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        plain(run, ms === 3_000 ? 60_000 : ms, ...rest)) as typeof window.setTimeout;
+      let changes = 0;
+      window.setInterval(() => {
+        const heading = document.querySelector("[data-ask-documents] h1");
+        if (heading === null) return;
+        changes += 1;
+        heading.setAttribute("data-test-change", String(changes));
+      }, 50);
+      Object.assign(window, { documentChanges: () => changes });
+    });
+    const changes = () => page.evaluate<number>("documentChanges()");
+    const card = await openType(
+      page,
+      width,
+      await seedType(
+        "decision",
+        "The lease log: [the mirror's record](https://example.com/lease-log)."
+      )
+    );
+    await expect(
+      card
+        .locator("[data-ask-documents]")
+        .getByText(/^Step 24:/)
+        .first(),
+      "the document drawn"
+    ).toBeVisible();
+    await heldFoot(card).getByRole("textbox").first().focus();
+    const inColumn = () =>
+      scroller(page).evaluate((column) => column.contains(document.activeElement));
+    const path: string[] = [];
+    for (let press = 0; press < 40 && !(await inColumn()); press++) {
+      await page.keyboard.press("Shift+Tab");
+      path.push(
+        await page.evaluate(() => {
+          const at = document.activeElement;
+          if (at === null) return "nothing";
+          const name = (at.getAttribute("aria-label") ?? at.textContent ?? "").trim().slice(0, 40);
+          return `${at.localName}${at.closest("[data-held-foot]") === null ? "" : " in the foot"}: ${name}`;
+        })
+      );
+    }
+    expect(
+      await inColumn(),
+      `Shift+Tab from the foot's box reached the column, through ${path.join(" | ")}`
+    ).toBe(true);
+    await expect(page.locator(":focus"), "the control the focus reached").toHaveText(
+      "the mirror's record"
+    );
+    const below = await scroller(page).evaluate((column) => {
+      const at = document.activeElement;
+      if (!(at instanceof HTMLElement)) return -1;
+      const place =
+        at.getBoundingClientRect().top - column.getBoundingClientRect().top + column.scrollTop;
+      return Math.round(place - column.clientHeight);
+    });
+    expect(below, "px by which the control lies below the column's first screen").toBeGreaterThan(
+      0
+    );
+    const seen = await changes();
+    await expect.poll(changes, { message: "later changes" }).toBeGreaterThan(seen + 4);
+    await expect(page.locator(":focus"), "the control with the focus").toBeInViewport();
+  });
 }
 
 for (const width of [1440, 390]) {
@@ -2700,4 +2906,134 @@ test("at 1024 px Un-snooze hands its focus to Snooze, More copies the reference 
   await expect(listTrigger(drawer(page), `Priority of ${issue.key}`)).toHaveAccessibleName(
     `Priority of ${issue.key} P1`
   );
+});
+
+// SLOW(>=2s): one question seeded, its card read at 1024 and 1360 px awake and snoozed, and its clock pressed at each.
+test("in a head too narrow for Snooze's words, a snoozed question's clock wears the tint of a control that is on, in the box of the clock that snoozes, and one press takes the snooze back", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  const look = async (control: Locator, what: string) => {
+    await expect(control, what).toBeVisible();
+    return control.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const band = node.closest("[data-ask-card-actions]");
+      return {
+        band: band === null ? "" : getComputedStyle(band).backgroundColor,
+        fill: getComputedStyle(node).backgroundColor,
+        height: box.height,
+        ink: getComputedStyle(node).color,
+        width: box.width,
+      };
+    });
+  };
+  for (const width of [1024, 1360]) {
+    const at = `at ${width} px`;
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`${INBOX}&item=${ask.id}`);
+    await page.mouse.move(0, 0);
+    const head = (await headControls(page)).locator("[data-ask-card-head]");
+    const awake = await look(head.locator("[data-inbox-snooze]"), `${at} the clock that snoozes`);
+    expect(awake.width, `${at} Snooze is its clock alone`).toBeLessThanOrEqual(36);
+
+    await snoozeAsk(ask.id, new Date(Date.now() + 13 * 3_600_000).toISOString());
+    await page.reload();
+    await page.mouse.move(0, 0);
+    const back = head.locator("[data-inbox-unsnooze]");
+    const snoozed = await look(back, `${at} the clock that takes the snooze back`);
+    expect.soft(snoozed.fill, `${at} the snoozed clock's fill`).not.toBe(awake.fill);
+    expect.soft(snoozed.fill, `${at} the snoozed clock against the head`).not.toBe(snoozed.band);
+    expect.soft(snoozed.ink, `${at} the snoozed clock's ink`).not.toBe(awake.ink);
+    expect
+      .soft({ height: snoozed.height, width: snoozed.width }, `${at} the snoozed clock's box`)
+      .toEqual({ height: awake.height, width: awake.width });
+
+    await back.click();
+    await expect(
+      head.locator("[data-inbox-snooze]"),
+      `${at} one press takes the snooze back`
+    ).toBeVisible();
+  }
+});
+
+// SLOW(>=2s): one question on an issue with no priority seeded, its card opened at 1440, 1024 and 390 px.
+test("the head's priority of an issue with no priority says so in its name at every width, through its drawn empty bars", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  for (const width of [1440, 1024, 390]) {
+    const card = await openCard(page, width, ask.id);
+    const priority = card.locator(
+      "[data-ask-card-head] [data-ask-head-priority] [data-issue-priority]"
+    );
+    await expect
+      .soft(priority, `at ${width} px the priority's name`)
+      .toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect
+      .soft(priority.getByRole("img", { name: "No priority" }), `at ${width} px the empty bars`)
+      .toBeVisible();
+  }
+});
+
+// SLOW(>=2s): a question on an issue that takes its priority from its parent seeded, its card read at 1440, 1024 and 390 px.
+test("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const parent = await createIssue({ project: "CARD", title: "Rotate every signing key" });
+  await patchIssue(parent.key, { priority: 1 });
+  const child = await createIssue({
+    parent: parent.key,
+    project: "CARD",
+    title: "Revoke the leaked deploy token",
+  });
+  const ask = await createAsk(child.key, { options: OPTIONS, question: QUESTION }, agent);
+  await sql(`UPDATE asks SET urgency = 'high' WHERE id = ${sqlLiteral(ask.id)}`);
+  for (const width of [1440, 1024, 390]) {
+    const at = `at ${width} px`;
+    const card = await openCard(page, width, ask.id);
+    const head = card.locator("[data-ask-card-head]");
+    await expect
+      .soft(head.locator("[data-ask-head-priority] [data-issue-priority]"), `${at} its description`)
+      .toHaveAccessibleDescription(new RegExp(`from ${parent.key}\\b`));
+    await expect(head.locator("[data-ask-head-urgency]"), `${at} the urgency word`).toBeVisible();
+    const read = await head.evaluate((node) => {
+      const control = node.querySelector("[data-ask-head-priority] [data-priority-control]");
+      const press = control?.querySelector("[data-issue-priority]");
+      const source = [...(control?.children ?? [])].find(
+        (part) => !part.classList.contains("sr-only") && (part.textContent ?? "").includes("from")
+      );
+      const urgency = node.querySelector("[data-ask-head-urgency]");
+      if (press == null || source === undefined || urgency === null) return null;
+      const words = document.createRange();
+      words.selectNodeContents(source);
+      const text = words.getBoundingClientRect();
+      const button = press.getBoundingClientRect();
+      const next = urgency.getBoundingClientRect();
+      return {
+        gap: next.left - text.right,
+        offset: Math.abs((text.top + text.bottom) / 2 - (button.top + button.bottom) / 2),
+        sameLine: next.top < button.bottom && next.bottom > button.top,
+      };
+    });
+    expect(read, `${at} the origin, the priority and the urgency word`).not.toBeNull();
+    if (read === null) continue;
+    expect.soft(read.offset, `${at} the origin off the priority's centre`).toBeLessThanOrEqual(1);
+    expect
+      .soft(read.sameLine || width < 768, `${at} the urgency word on the priority's line`)
+      .toBe(true);
+    if (read.sameLine) {
+      expect.soft(read.gap, `${at} the origin's gap to the urgency word`).toBeGreaterThanOrEqual(4);
+    }
+  }
 });

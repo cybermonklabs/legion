@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -309,8 +311,7 @@ func TestALensOnAFindingGoesGoneWithTheFinding(t *testing.T) {
 	testserver.RequireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
 		return fmt.Sprintf("%s's %s once the finding's lens is gone answers %s, want 404 NOT_FOUND as for a lens nobody wrote", login, read, status)
 	}, testserver.LensReader{Login: "alice", As: rig.As(), Lens: onFinding})
-	apitest.RequireGoneRefused(t, "overtaken on the lens on the gone finding",
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
+	apitest.RequireGoneRefused(t, apitest.WriteStateAs(t, rig.Handler, rig.Issue, onFinding.Address, graphstore.StateOvertaken, "alice"), onFinding.Address)
 }
 
 func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
@@ -332,16 +333,17 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 			response  *httptest.ResponseRecorder
 			near, far string
 		}{
-			{"a trigger of B by A", pointer(a, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
-			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": core.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
+			{"a trigger of B by A", pointer(a, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
+			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": issuekit.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
 				b.Address, c.Address},
-			{"a trigger of B by itself", pointer(b, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
+			{"a trigger of B by itself", pointer(b, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
 		} {
-			answer := apitest.RequireRefusedNaming(t, refused.name+" "+when, refused.response, http.StatusBadRequest, "INVALID_POINTER",
-				graphstore.TupleTriggeredBy)
-			if !graphstoretest.NamesInOrder(answer.Error, refused.near, refused.far) {
-				t.Errorf("%s %s is refused %q, want it to name %s and then %s", refused.name, when, answer.Error, refused.near, refused.far)
-			}
+			t.Run(refused.name+" "+when, func(t *testing.T) {
+				answer := apitest.RequireRefused(t, refused.response, http.StatusBadRequest, "INVALID_POINTER", graphstore.TupleTriggeredBy)
+				if !graphstoretest.NamesInOrder(answer.Error, refused.near, refused.far) {
+					t.Errorf("%s %s is refused %q, want it to name %s and then %s", refused.name, when, answer.Error, refused.near, refused.far)
+				}
+			})
 		}
 		if _, after := rig.Counts(graphstore.KindLens, graphstore.TupleTriggeredBy); after != triggers {
 			t.Errorf("the store holds %d triggered_by tuples %s, and held %d before", after, when, triggers)
@@ -379,7 +381,7 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	}
 	refusals("after A moved to the requirement and back")
 
-	if taken := pointer(c, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
+	if taken := pointer(c, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
 		t.Fatalf("a trigger of C by B: status=%d body=%s", taken.Code, taken.Body.String())
 	}
 	read = rig.Lenses(rig.Spec, "alice")
@@ -530,7 +532,9 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 		"dispatch://NOPE-404/spec", "no address at all",
 	} {
 		response := rig.LensesResponse(address, "bob")
-		apitest.RequireRefusedNaming(t, "bob's read on "+address, response, http.StatusNotFound, "NOT_FOUND", address)
+		t.Run("bob's read on "+address, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusNotFound, "NOT_FOUND", address)
+		})
 		bodies[address] = strings.ReplaceAll(response.Body.String(), address, "<on>")
 	}
 	for address, body := range bodies {
@@ -547,5 +551,59 @@ func TestALensReadOfANodeNobodyMaySeeAnswersNotFound(t *testing.T) {
 	if bobs := rig.Lenses(rig.Spec, "bob"); len(bobs.Lenses) != 0 || len(bobs.Chains) != 0 || bobs.Lenses == nil || bobs.Chains == nil {
 		t.Errorf("bob reads the spec's lenses %v and chains %v, want two empty lists", testserver.ReadAddresses(bobs.Lenses), bobs.Chains)
 	}
-	apitest.RequireRefusedNaming(t, "a read on nothing", rig.LensesResponse("", "bob"), http.StatusBadRequest, "INVALID_QUERY", "on")
+	apitest.RequireRefused(t, rig.LensesResponse("", "bob"), http.StatusBadRequest, "INVALID_QUERY", "on")
+}
+
+func TestAPrivateProjectsLensesAnswerAsOnAMissingNode(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	const verdict, finding, heading = "Keep the cobaltlantern.", "The cobaltlantern costs twice.", "The cobaltlantern goes out."
+	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"verdict": verdict, "findings": []string{finding}})
+	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", map[string]any{"triggered_by": lens.Address})
+	if risk := rig.Post("/risks", map[string]any{
+		"lens": premortem.Address, "heading": heading, "early_warning": "It flickers.", "prevention": "Fill it.", "prevented_by": rig.Check,
+	}, "alice"); risk.Code != http.StatusCreated {
+		t.Fatalf("write the risk: status=%d body=%s", risk.Code, risk.Body.String())
+	}
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "full", "RSN")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "RSN")
+
+	on := func(address, login string) *httptest.ResponseRecorder {
+		return rig.LensesV2Response(url.Values{"on": {address}}, login)
+	}
+	chain := func(address, login string) *httptest.ResponseRecorder {
+		return rig.LensesV2Response(url.Values{"chain": {address}}, login)
+	}
+	noLens := "dispatch://lens/" + uuid.NewString()
+	for name, read := range map[string]struct {
+		send            func(address, login string) *httptest.ResponseRecorder
+		hidden, missing string
+	}{
+		"v1 on the spec": {rig.LensesResponse, rig.Spec, "dispatch://NOPE-404/spec"},
+		"v2 on the spec": {on, rig.Spec, "dispatch://NOPE-404/spec"},
+		"v2 of a chain":  {chain, premortem.Address, noLens},
+	} {
+		member := read.send(read.hidden, "carol@example.com")
+		for _, held := range []string{verdict, finding, heading, rig.Check} {
+			if member.Code != http.StatusOK || !strings.Contains(member.Body.String(), held) {
+				t.Errorf("%s, a member of the project: status=%d, want %q in %s", name, member.Code, held, member.Body.String())
+			}
+		}
+		outsider, absent := read.send(read.hidden, "bob"), read.send(read.missing, "bob")
+		if absent.Code != http.StatusNotFound {
+			t.Errorf("%s, of a node nobody holds: status=%d, want 404: %s", name, absent.Code, absent.Body.String())
+		}
+		for _, difference := range apitest.AnswerDifferences(outsider, absent, strings.NewReplacer(read.missing, read.hidden)) {
+			t.Errorf("%s, a full member off its list: %s", name, difference)
+		}
+	}
+	for _, address := range []string{lens.Address, premortem.Address} {
+		if member := rig.LensesResponse(address, "carol@example.com"); member.Code != http.StatusOK {
+			t.Errorf("a member's read on %s: status=%d body=%s", address, member.Code, member.Body.String())
+		}
+		for _, difference := range apitest.AnswerDifferences(rig.LensesResponse(address, "bob"), rig.LensesResponse(noLens, "bob"), strings.NewReplacer(noLens, address)) {
+			t.Errorf("v1 on %s, a full member off its list: %s", address, difference)
+		}
+	}
 }

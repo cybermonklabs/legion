@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -57,7 +59,9 @@ func isolateAWS(t *testing.T) {
 // of the write its stack; the AWS SDK's line is a WARNING of the broker's own shape, cut as a call
 // line's fields are, and its debug line is not written; grpc's error is an ERROR, cut as a call
 // line's fields are and with no newline at its end, its info and its warning are not written, and
-// its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR.
+// its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR. A credential
+// of each known form and a placeholder with nothing between them are both masked whole, in either
+// order.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
@@ -113,6 +117,20 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 		planted, ok := logtest.LineWhere(lines, message("broker: a planted line"))
 		if !ok || planted["severity"] != "INFO" || planted["planted"] != logmask.Mark || planted[logmask.Mark] == nil {
 			t.Errorf("the default logger's line = %v; want its own message, at INFO, with the value, the key and the group's name masked (log: %q)", planted, written)
+		}
+	})
+
+	t.Run("a credential and a placeholder with nothing between them", func(t *testing.T) {
+		for _, credential := range credentialformtest.Planteds(t) {
+			for _, c := range []struct{ order, text, want string }{
+				{credential.Name + " and then a placeholder", credential.Text + placeholder, credentialform.Mark + logmask.Mark},
+				{"a placeholder and then " + credential.Name, placeholder + credential.Text, logmask.Mark + credentialform.Mark},
+			} {
+				written, lines := during(t, func() { slog.Info("broker: a planted path", "path", "/v1/"+c.text) })
+				if len(lines) != 1 || lines[0]["path"] != "/v1/"+c.want {
+					t.Errorf("%s are written as %q; want the path /v1/%s", c.order, written, c.want)
+				}
+			}
 		}
 	})
 

@@ -59,6 +59,45 @@ func TestALaunchItsGateRefusesStartsNothing(t *testing.T) {
 	}
 }
 
+func TestTheTmuxServerRefusalProvesNoProcessStarted(t *testing.T) {
+	t.Parallel()
+	sendErr := errors.New("the reply to pane creation was lost")
+	for _, tc := range []struct {
+		name   string
+		result result
+		err    error
+		want   error
+		proved bool
+	}{
+		{name: "the server refused the command", result: result{stdout: "legion-start-refused"}, want: runtime.ErrProcessStartStopped, proved: true},
+		{name: "the server sent no answer", err: sendErr, want: sendErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := runtime.SpawnSpec{Issue: "TEST-1", OrderProcessStart: func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+				return func(func(context.Context) error) {}, nil
+			}}
+			rt := &Runtime{run: func(_ context.Context, argv []string) (result, error) {
+				switch {
+				case verb(argv) == "set-option":
+					return result{}, nil
+				case strings.Contains(strings.Join(argv, " "), "legion-start-refused"):
+					return tc.result, tc.err
+				case verb(argv) == "if-shell":
+					return result{}, sendErr
+				default:
+					t.Fatalf("unexpected tmux command %q", argv)
+					return result{}, nil
+				}
+			}}
+			_, err := rt.createPane(t.Context(), spec, tmuxArgv(rt.socket, "split-window"), false)
+			if !errors.Is(err, tc.want) || errors.Is(err, runtime.ErrNoProcessStarted) != tc.proved {
+				t.Fatalf("create pane returned %v with proof %t, want %v with proof %t",
+					err, errors.Is(err, runtime.ErrNoProcessStarted), tc.want, tc.proved)
+			}
+		})
+	}
+}
+
 func TestArchitectStopAtTmuxCreation(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"new-window", "split-window", "recreated session"} {
@@ -77,7 +116,7 @@ func TestArchitectStopAtTmuxCreation(t *testing.T) {
 			const key = "TEST-1"
 			if split {
 				g.rt.markers = append(g.rt.markers, "sleep 60")
-				if _, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60")); err != nil {
+				if _, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -130,14 +169,14 @@ func TestArchitectStopAtTmuxCreation(t *testing.T) {
 			}
 			pane := paneCommand([]string{"-e", "VALUE=a'b $HOME; #{}\nnext"}, `test "$VALUE" = "a'b \$HOME; #{}
 next" && exec sleep 60`)
-			if _, err := g.rt.openPane(ctx, spec, "", pane); !errors.Is(err, runtime.ErrProcessStartStopped) {
+			if _, err := g.rt.openPane(ctx, spec, "", pane, runtime.TmuxLocator{}); !errors.Is(err, runtime.ErrProcessStartStopped) {
 				t.Fatalf("delayed %s = %v, want a refusal from the server", verbWanted, err)
 			}
 			if panes, err := g.tmux("list-panes", "-a", "-F", "#{pane_id}"); split && (err != nil || strings.Count(panes, "%") != 1) || !split && err == nil {
 				t.Fatalf("after refusal, tmux panes = %q, %v", panes, err)
 			}
 			stopFirst = false
-			loc, err := g.rt.openPane(ctx, spec, "", pane)
+			loc, err := g.rt.openPane(ctx, spec, "", pane, runtime.TmuxLocator{})
 			if err != nil || loc.Tmux == nil || loc.Incarnation == "" || checked != wantChecks || finished != 2 || creates != 2 {
 				t.Fatalf("created first = %+v, %v, checks %d, finishes %d, creates %d", loc, err, checked, finished, creates)
 			}
@@ -150,7 +189,7 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 	g := newRig(t)
 	ctx := t.Context()
 	const key = "TEST-1"
-	peer, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"))
+	peer, err := g.rt.openPane(ctx, g.spec(key, key, claim.RoleTester), "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +212,7 @@ func TestLostArchitectPaneReplyReapsOnlyThatStart(t *testing.T) {
 		}
 		return res, err
 	}
-	if _, err := g.rt.openPane(ctx, spec, "", paneCommand(nil, "exec sleep 60")); err == nil || errors.Is(err, runtime.ErrProcessStartStopped) || !lost || !finished {
+	if _, err := g.rt.openPane(ctx, spec, "", paneCommand(nil, "exec sleep 60"), runtime.TmuxLocator{}); err == nil || errors.Is(err, runtime.ErrProcessStartStopped) || !lost || !finished {
 		t.Fatalf("lost reply = %v, lost %t, cleanup confirmed %t", err, lost, finished)
 	}
 	if panes := g.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); panes != peer.Tmux.Pane {
