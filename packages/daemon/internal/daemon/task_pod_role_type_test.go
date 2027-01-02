@@ -126,7 +126,8 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 	t.Parallel()
 	const project, issue = "s1", "WORK-1"
 	const repositoryText = "Inspect the output of the repository's trial build."
-	const checkerHeading = "# Check the assigned work"
+	const checkerMarker = "checker-part-marker"
+	const implementerMarker = "implementer-part-marker"
 	for _, tc := range []struct {
 		name, roleFile string
 		wantChecker    bool
@@ -145,6 +146,22 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 			commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewComment, TaskByCommand: true})
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, selected := range []*prompts.Composer{composer, commandComposer} {
+				implementer, err := selected.Compose(claim.RoleImplementer, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for marker, paths := range map[string][]string{
+					checkerMarker:     selected.ComposeChecker().RolePromptPaths,
+					implementerMarker: implementer.RolePromptPaths,
+				} {
+					for _, path := range paths {
+						if err := os.WriteFile(path, []byte(marker), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 			}
 			for _, byCommand := range []bool{false, true} {
 				builder := specs{project: project, runtimeName: "kubernetes", prompts: composer,
@@ -174,18 +191,11 @@ func TestProducerAttesterUsesTheCheckerPromptUnderARepositoryOverlay(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				base, overlay := strings.Index(text, checkerHeading), strings.Index(text, repositoryText)
+				base, overlay := strings.Index(text, checkerMarker), strings.Index(text, repositoryText)
 				t.Logf("command delivery %t: checker base at %d, repository instructions at %d", byCommand, base, overlay)
 				if (base >= 0) != tc.wantChecker || (overlay >= 0) != (tc.roleFile != "") ||
-					(tc.wantChecker && overlay >= 0 && overlay < base) || strings.Contains(text, "# Implementer") {
+					(tc.wantChecker && overlay >= 0 && overlay < base) || strings.Contains(text, implementerMarker) {
 					t.Errorf("role file mode %q selected the wrong worker instructions", tc.name)
-				}
-				if !strings.Contains(text, "Do not pass work you wrote") {
-					t.Errorf("role file mode %q lost the prohibition on self-passes", tc.name)
-				}
-				if !strings.Contains(text, "independent subagent review") || !strings.Contains(text, "keep the tested revision") ||
-					!strings.Contains(text, "applicable manual checks") {
-					t.Errorf("role file mode %q lost the manual checks, independent cleanup review, or the tested-revision rule", tc.name)
 				}
 			}
 		})

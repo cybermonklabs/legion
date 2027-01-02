@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In an ordinary test handoff, `implementerProof` assesses the implementer's handoff evidence
+  separately from the checker's own results.
+time: 2027-01-02T12:40:41Z
+custom:
+    Issue: INFRA-3570
