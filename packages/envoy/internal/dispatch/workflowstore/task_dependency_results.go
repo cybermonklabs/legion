@@ -236,9 +236,12 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
 		}
 		result := resolvedTaskDependencies{inputs: inputs, ready: ready, legacy: legacy}
 		if task.ChildIssue != "" {
-			result.delegated, err = r.verifiedClose(ctx, task.ChildIssue)
+			delivered, err := r.issueDelivery(ctx, task.ChildIssue)
 			if err != nil {
 				return err
+			}
+			if len(delivered) != 0 {
+				result.delegated = &delivered[len(delivered)-1]
 			}
 		}
 		w.dependencies[task.TaskKey()] = result
@@ -409,12 +412,12 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
 			return true, nil
 		}
-		result, err := r.verifiedClose(ctx, input.ChildIssue)
-		if err != nil || result == nil {
+		results, err := r.issueDelivery(ctx, input.ChildIssue)
+		if err != nil || len(results) == 0 {
 			return false, err
 		}
 		local[input.ChildIssue] = true
-		current = append(current, *result)
+		current = append(current, results...)
 		return true, nil
 	}
 	for _, names := range [][]string{taskNeeds(task), task.Attests} {
