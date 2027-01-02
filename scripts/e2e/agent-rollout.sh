@@ -299,11 +299,22 @@ look() {
   jq -s '.[0] + .[1]' "$dir/look-agents.json" "$dir/look-work.json" >"$1.new" && mv "$1.new" "$1"
 }
 
+last_look() {
+  jq -rs '(.[0] + .[1]) as $look | [
+      ($look.agents[] | "\(.agent) \(.generation) \(.way) \(if .living | not then "ended" elif .turn then "in a turn" else "idle" end)"),
+      ($look.tasks[] | . as $task | "task \(.key // .id): " +
+        ([$look.attempts[] | select(.task == $task.id) | "\(.launches) starts, \(if .counts then "done" elif .report then "reported" else "open" end)"] | join("; ")))
+    ] | join(" | ")' "$dir/look-agents.json" "$dir/look-work.json" 2>/dev/null || echo "nothing was read"
+}
 within() {
-  local until=$((SECONDS + $1)) what=$2
+  local until=$((SECONDS + $1)) what=$2 tell=$((SECONDS + 120))
   shift 2
   until "$@"; do
     [ "$SECONDS" -lt "$until" ] || return 1
+    if [ -n "$what" ] && [ "$SECONDS" -ge "$tell" ]; then
+      printf '   %s not yet: %s. Last seen: %s\n' "$(date -u +%FT%TZ)" "$what" "$(last_look)"
+      tell=$((SECONDS + 120))
+    fi
     sleep 10
   done
   [ -z "$what" ] || printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
