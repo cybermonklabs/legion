@@ -785,10 +785,19 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	rows.row(t, refusal.ServiceEnded, func(t *testing.T) map[refusal.Cause]int {
 		broker.EndPod("pod-ended")
 		broker.AnswersServiceEnds(nil)
-		status, body := registerPod(t, "pod-ended")
-		requireAnswer(t, "a registration by an ended pod", status, body, http.StatusUnauthorized, "the operator has ended the pod")
-		rows.requireCode(t, "a registration by an ended pod", body)
-		return oneRefusal(refusal.ServiceEnded)
+		made := map[refusal.Cause]int{}
+		testwait.Until(t, "the ended pod refused once the listener asks the broker again", func() (string, bool) {
+			status, body := registerPod(t, "pod-ended")
+			if status == http.StatusServiceUnavailable {
+				made[refusal.ServiceEndUnknown]++
+				return body, false
+			}
+			requireAnswer(t, "a registration by an ended pod", status, body, http.StatusUnauthorized, "the operator has ended the pod")
+			rows.requireCode(t, "a registration by an ended pod", body)
+			made[refusal.ServiceEnded]++
+			return body, true
+		})
+		return made
 	})
 }
 
