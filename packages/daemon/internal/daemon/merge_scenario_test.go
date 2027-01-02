@@ -679,7 +679,7 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 	reportedB := s.finish(b, bHead, 0)
 	s.idle("after b's report", onMerge)
 	s.ready("after b's report", onReport)
-	early := s.take(onReport, claim.RoleImplementer, "")
+	early := s.take(onReport, claim.RoleImplementer, bHead)
 	requireAttestationInputs(t, s.view(), early.start.Run, []dispatch.WorkflowInput{{Attempt: reportedB.Run}})
 	if early.start.Launch != 1 || !strings.Contains(early.message, " at "+bHead+": ") {
 		t.Fatalf("%s, which names b, did not get a first assignment on b's reported %s: %q", onReport, bHead, early.message)

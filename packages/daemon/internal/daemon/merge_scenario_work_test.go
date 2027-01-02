@@ -107,6 +107,35 @@ func TestAJoinWithItsOwnMergeTaskOpensThePullRequestOfItsJoinedInputs(t *testing
 	if writes := s.github.written(); len(writes) != 1 || writes[0].number != ePull {
 		t.Fatalf("protected writes %+v, want only e's", writes)
 	}
+	for _, id := range []string{"a", "c", "f", "d"} {
+		s.independentPass(view, id)
+	}
+}
+
+func (s *mergeScenario) independentPass(view dispatch.WorkflowSnapshot, id string) {
+	t := s.t
+	t.Helper()
+	key := typedPlanSlot(t, view, id).Key
+	authors := map[string]bool{}
+	for _, attempt := range view.Attempts {
+		if attempt.Definition.ID == id {
+			for _, launch := range attempt.Launches {
+				authors[launch.Agent] = true
+			}
+		}
+	}
+	for _, attempt := range view.Attempts {
+		if attempt.Definition.ID != "review-"+id || !attempt.Current || !attempt.PassStands || !slices.Equal(attempt.Independent, []string{key}) {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			if launch.Agent == "" || authors[launch.Agent] {
+				t.Fatalf("the current pass of %s came from its author's worker %q: %+v", id, launch.Agent, attempt)
+			}
+		}
+		return
+	}
+	t.Fatalf("the merged contribution %s has no current pass that is independent of its author: %+v", id, view.Attempts)
 }
 
 func (s *mergeScenario) requireJoin(head, first, second string, paths ...string) {
