@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -127,9 +128,9 @@ const newestFailedMentionsSQL = `
 	) newest
 	where state = '` + model.DeliveryStateFailed + `'
 	  and not exists (
-		select 1 from comments answer
-		where (answer.answers = newest.comment_id::uuid or answer.reply_to = newest.comment_id::uuid)
-		  and answer.author->>'kind' = 'session'
+		select 1 from (select newest.comment_id::uuid as id offset 0) post
+		join comments answer on answer.answers = post.id or answer.reply_to = post.id
+		where answer.author->>'kind' = 'session'
 		  and (answer.author->>'id' = newest.session_id or 'session:' || (answer.author->>'id') = newest.target)
 	  )
 	order by comment_id, target`
@@ -175,7 +176,15 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	return conversationkit.LoadCommentAttemptTimes(ctx, tx, timed)
 }
 
-func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (bool, bool, error) {
+func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (mayWrite, maySettle bool, err error) {
+	err = store.AsOwner(r.Context(), tx, store.OwnerJudgesNodeWrites, func(tx pgx.Tx) (err error) {
+		mayWrite, maySettle, err = s.judgeConversationWrite(r, tx, key)
+		return err
+	})
+	return mayWrite, maySettle, err
+}
+
+func (s *server) judgeConversationWrite(r *http.Request, tx pgx.Tx, key string) (bool, bool, error) {
 	ctx := r.Context()
 	_, open, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(tx))
 	if err != nil || !open {

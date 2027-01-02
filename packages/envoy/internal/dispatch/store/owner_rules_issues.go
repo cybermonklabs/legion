@@ -5,6 +5,17 @@ import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 // OwnerWalksIssueTree preserves full-path cycle, depth, status and inheritance checks through hidden issues.
 const OwnerWalksIssueTree ownerrule.Rule = "check the whole issue tree"
 
+// OwnerWalksPlanIssues finds the issues below one that the caller sees, through a hidden one too: an issue that the caller
+// sees stands in the plan under its nearest visible ancestor. It answers the visible issues alone.
+const OwnerWalksPlanIssues ownerrule.Rule = "walk the issues of a plan through hidden ones"
+
+// OwnerJudgesNodeWrites judges the caller's write of an issue's nodes as the write's own route would, and answers yes or no alone.
+const OwnerJudgesNodeWrites ownerrule.Rule = "judge whether the caller may write an issue's nodes"
+
+// OwnerReadsNodeRevisions reads the revisions of nodes and of words that the caller sees, as a later write compares them: the newest
+// row of a node can be one that the caller may not see. A revision is a number and names nothing.
+const OwnerReadsNodeRevisions ownerrule.Rule = "read the revisions that a later write compares"
+
 // OwnerRecordsIssueWrites preserves complete event ancestry and changed edges without returning hidden identities.
 const OwnerRecordsIssueWrites ownerrule.Rule = "record an issue write in full"
 

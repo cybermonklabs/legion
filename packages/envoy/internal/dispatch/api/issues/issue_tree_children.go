@@ -85,7 +85,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
