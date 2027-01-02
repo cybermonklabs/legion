@@ -1,4 +1,5 @@
-import type { AuthenticatedUser } from "../../../web/src/api/types";
+import type { AuthenticatedUser } from "@legion/contracts";
+import type { Result } from "../../../web/src/api/paths";
 import {
   answers,
   type Endpoint,

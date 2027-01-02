@@ -1,8 +1,8 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   type BodyRead,
@@ -30,7 +30,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest, type WriteRequest } from "../../api/client";
-import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { issueMarginCommentsKey } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

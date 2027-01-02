@@ -1,9 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-
+import type { InboxRow } from "@legion/contracts";
 import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
-
-import type { InboxRow } from "../web/src/api/types";
 import type { IssueField } from "../web/src/features/issue/issue-field-writes";
 import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";

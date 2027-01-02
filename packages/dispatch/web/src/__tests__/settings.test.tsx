@@ -1,14 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CreatedProject } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the focus site below reaches the picker's people list without a press, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
-import type { CreatedProject, ProjectDefaultAssignee, ProjectV2 } from "../api/types";
+import type { ProjectDefaultAssignee } from "../api/read-shapes";
 import { App } from "../app";
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";

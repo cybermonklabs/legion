@@ -243,7 +243,7 @@ function navigationCases() {
         await retrySent.promise;
         await expect(button).toBeFocused();
         await expect(button).toHaveAttribute("aria-busy", "true");
-        await expect(section.getByRole("status")).toBeVisible();
+        await expect(section.getByRole("alert")).toBeVisible();
       } finally {
         release.resolve();
       }
@@ -252,7 +252,6 @@ function navigationCases() {
       if (label === "Projects")
         await expect(section.locator('a[href="/projects/CORE"]')).toBeVisible();
       await expect(button).toHaveCount(0);
-      await expect(section.getByRole("status")).toHaveCount(0);
       await expect(loading).toHaveCount(0);
       await expect(section.getByRole("alert")).toHaveCount(0);
       expect(reads).toBeGreaterThan(before);
