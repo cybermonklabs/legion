@@ -10,14 +10,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_workflow_merge_inclusions_insert after insert on workflow_merge_inclusions
-  for each row execute function verification_owe_on_workflow_merge_inclusions();
-create trigger verification_owe_workflow_merge_inclusions_update after update on workflow_merge_inclusions
-  for each row when ((old.repo, old.reported_sha, old.head_sha, old.merge_sha, old.included, old.accepted_attempt,
-      old.repository_id, old.pull_number, old.accepted_report, old.pull_request_id)
-    is distinct from (new.repo, new.reported_sha, new.head_sha, new.merge_sha, new.included, new.accepted_attempt,
-      new.repository_id, new.pull_number, new.accepted_report, new.pull_request_id))
-  execute function verification_owe_on_workflow_merge_inclusions();
-create trigger verification_owe_workflow_merge_inclusions_delete after delete on workflow_merge_inclusions
-  for each row execute function verification_owe_on_workflow_merge_inclusions();
