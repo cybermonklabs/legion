@@ -285,9 +285,19 @@ func (m *groupMover) isDone(t *testing.T, stored readMessage) bool {
 // awaitNothingUnread returns once the log has no message of the group that a listener would still give out.
 func (m *groupMover) awaitNothingUnread(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the log to have no unread message of the group", func() (string, bool) {
-		left := m.unreadInTheLog(t, m.p.read(t, bus.Stream, "notifications.>", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 }))
-		return fmt.Sprintf("%d are left", len(left)), len(left) == 0
+	var left []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("unread in the log: %d messages, %q", len(left), left[:min(len(left), 10)])
+		}
+	}()
+	testwait.Eventually(t, "the log to have no unread message of the group", func() bool {
+		log := m.p.read(t, bus.Stream, "notifications.>", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 })
+		left = nil
+		for _, one := range m.unreadInTheLog(t, log) {
+			left = append(left, fmt.Sprintf("%s to %s, first at %d", one.item.PayloadSummary, one.role.Key(), one.at))
+		}
+		return len(left) == 0
 	})
 }
 
