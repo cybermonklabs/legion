@@ -810,8 +810,11 @@ func TestABatchCountsTheSpecMarkdownItsIssueRowsRead(t *testing.T) {
 				t.Fatal("the comment's body is one an event carries whole; the case needs one its event cuts")
 			}
 			comment := writeComment(t, database, broker, body, true)
-			edit := editComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d; the plan is in the spec.", n))
-			want = append(want, textversionstest.Written{ID: comment.event, Versions: 1}, textversionstest.Written{ID: edit, Versions: 1})
+			kept := reviseComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d; the plan is in the spec.", n))
+			unkept := editComment(t, database, broker, comment.id, fmt.Sprintf("Rotated region %d.", n))
+			for _, event := range []int64{comment.event, kept, unkept} {
+				want = append(want, textversionstest.Written{ID: event, Versions: 1})
+			}
 		}
 		batches := fillWithinTheBound(t, database, want)
 		var fromBlocks int

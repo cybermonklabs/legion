@@ -363,7 +363,7 @@ const LockCursorStatement = lockCursorQuery
 // question. It reads any JSON value without failing. readEventsQuery reads it of each ask event
 // into event.AskBody, so the body askVersion compares and the insert writes is made in SQL alone,
 // by the function the ask's column reads.
-const AskBodySQL = `(e.payload->>'question') || ' ' || ask_search_suffix(e.payload->'options', e.payload->'answer')`
+const AskBodySQL = store.AskEventWords
 
 const ItemVectorSQL = `search_vector('', search_text(r.body))`
 

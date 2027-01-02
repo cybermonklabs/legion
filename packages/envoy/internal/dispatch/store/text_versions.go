@@ -108,6 +108,9 @@ func (p TextVersionParts) Whole() string {
 // carries the old token, so the relation reads its row as an unmarked one, its stored vector as
 // search.
 //
+// body is the version's words, read from the one place that holds them (TextVersionWords), only for a row whose body the
+// reader takes.
+//
 // deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
 // messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
 // null on every version of a post that stands and of an issue or an ask: no read gives a deleted
@@ -135,7 +138,8 @@ func (v TextVersions) SQL() string {
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= `+cut+`)`
 	}
-	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at,
+        ` + TextVersionWords("v") + ` as body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s
