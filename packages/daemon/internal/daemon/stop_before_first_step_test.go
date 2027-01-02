@@ -66,6 +66,8 @@ func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *test
 			return plan != nil && plan.ID == before.Plan.ID && plan.Generation == before.Plan.Generation &&
 				reflect.DeepEqual(plan.ArtifactID, before.Plan.ArtifactID) && reflect.DeepEqual(plan.Version, before.Plan.Version)
 		}
+		architect := r.worker(claim.RoleArchitect)
+		architectStarts := len(launchesOf(r.rt, architect.token))
 		var move createdIssue
 		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, &move)
 		if move.Key != r.key || move.LastSeq <= before.Revision {
@@ -93,6 +95,14 @@ func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *test
 		if launches := implementerLaunches(); len(launches) != 0 {
 			t.Fatalf("the selected task launched while Backlog held it: %+v", launches)
 		}
+		testwait.Eventually(t, "Backlog to stop the original architect", func() bool {
+			return r.d.claim(architect.token).Locator == nil
+		})
+		if starts := launchesOf(r.rt, architect.token); len(starts) != architectStarts {
+			t.Fatalf("while Backlog held the issue, the architect had %d launch calls, want the original %d: %+v", len(starts), architectStarts, starts)
+		}
+		architect.closeConn()
+		r.ended[architect.token] = true
 
 		var resume createdIssue
 		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "todo"}, http.StatusOK, &resume)
