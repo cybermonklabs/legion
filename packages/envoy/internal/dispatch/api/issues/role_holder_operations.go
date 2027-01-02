@@ -15,7 +15,7 @@ func RoleHolderOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{routing.Bind(operations.RoleHolders, func(ctx context.Context, in *operations.RoleHoldersInput) (*operations.RoleHoldersAnswer, error) {
 		s := server()
 		return core.InWriteSchema(ctx, s, func(ctx context.Context) (*operations.RoleHoldersAnswer, error) {
-			if err := s.RefuseMissingIssueV2(ctx, in.Key); err != nil {
+			if err := s.RefuseUnseenIssueV2(ctx, in.Key); err != nil {
 				return nil, err
 			}
 			writer, err := core.WriterOf(in.Callers(), in.Body.Actor)

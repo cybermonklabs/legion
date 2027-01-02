@@ -16,16 +16,14 @@ var (
 )
 
 func (s *Server) RequireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	err := s.RefuseMissingIssueV2(r.Context(), key)
-	if err != nil {
+	if err := s.RefuseUnseenIssueV2(r.Context(), key); err != nil {
 		s.WriteHandlerError(w, r, err)
+		return false
 	}
-	return err == nil
+	return true
 }
 
-// RefuseMissingIssueV2 is the refusal of an issue that does not exist, or that the caller of ctx does
-// not see, and nil for any other.
-func (s *Server) RefuseMissingIssueV2(ctx context.Context, key string) error {
+func (s *Server) RefuseUnseenIssueV2(ctx context.Context, key string) error {
 	err := pgx.ErrNoRows
 	if !access.HidesIssue(ctx, key) {
 		err = s.RefuseMissingIssueOnPool(ctx, key)

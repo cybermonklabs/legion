@@ -38,6 +38,34 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 	return made.value
 }
 
+// InWriteSchema is UnderDecodedWriteSchema for a write that returns its answer: an operation that Huma
+// reads runs its step here. An install of a block schema that overtakes the step runs it again, with
+// its refusal, and only the run that answers reports the codes that its route does not declare. A
+// step that the Legion fence refuses has run for the last time, whichever refusal it returns.
+func InWriteSchema[T any](ctx context.Context, s *Server, step func(context.Context) (T, error)) (T, error) {
+	type attempted struct {
+		answer     T
+		refusal    error
+		violations func()
+	}
+	made, err := docs.UnderTransactionSchema(withFirstAnswers(ctx), func(ctx context.Context) (attempted, error) {
+		ctx, violations := apirefusal.HoldViolations(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
+		answer, refusal := step(ctx)
+		s.Hooks.afterDecodedWriteStep()
+		staged := attempted{answer: answer, refusal: refusal, violations: violations}
+		var refused *apicode.Refused
+		if errors.As(refusal, &refused) && refused.Code == apicode.StaleEpoch || refusal != nil && FenceRefusal(ctx) != nil {
+			return staged, store.ErrFenceRefused
+		}
+		return staged, refusal
+	})
+	if made.violations == nil {
+		return made.answer, err
+	}
+	made.violations()
+	return made.answer, made.refusal
+}
+
 // AnsweredUnderWriteSchema answers r with step under UnderDecodedWriteSchema and reports true. In a
 // step's own request it runs nothing and reports false: a handler calls it first with itself as the
 // step, returns on true, and does its work on false.
