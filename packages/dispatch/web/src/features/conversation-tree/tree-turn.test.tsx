@@ -223,3 +223,23 @@ test.each([
   await act(() => Bun.sleep(30));
   expect(notes()).toEqual([]);
 });
+
+test("a thread whose reads answer after the reader went to a field selects its row with the note and leaves the focus in the field, and a thread followed later takes the focus", async () => {
+  const comments = Promise.withResolvers<void>();
+  const tree = drawTree({ id: REPLY.id, kind: "comment" }, comments.promise);
+  await waitFor(() => expect(tree.row(PERSON_ROW)).not.toBeNull());
+  await act(() => Bun.sleep(50));
+  const field = document.body.appendChild(document.createElement("input"));
+  try {
+    act(() => field.focus());
+    comments.resolve();
+    await waitFor(() => expect(notes()).toEqual([KEY_REPORTS.agents_thread]));
+    await act(() => Bun.sleep(50));
+    expect(selected()).toEqual([HEAD_ROW]);
+    expect(document.activeElement, "the thread took the reader out of the field").toBe(field);
+    tree.turnTo({ id: HEAD.id, kind: "comment" });
+    await waitFor(() => expect(document.activeElement).toBe(tree.row(HEAD_ROW)));
+  } finally {
+    field.remove();
+  }
+});
