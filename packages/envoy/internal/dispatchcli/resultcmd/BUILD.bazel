@@ -41,6 +41,7 @@ go_test(
         "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
         "@com_github_spf13_cobra//:cobra",
