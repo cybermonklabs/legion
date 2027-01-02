@@ -80,7 +80,7 @@ func (p sightPlanter) plantPriority() {
 		}
 	}
 	p.f.Typed = append(p.f.Typed, "dispatch://"+advancing.Key)
-	p.wrote("the priority's reference to a hidden issue", p.as("alice", http.MethodPatch, "/api/v1/priorities/"+id,
+	p.wrote("the priority's reference to a hidden issue", p.as("alice", http.MethodPatch, "/api/v2/priorities/"+id,
 		map[string]any{"description": "See dispatch://" + advancing.Key + "."}), http.StatusOK)
 	p.plantAgentsPriority()
 }

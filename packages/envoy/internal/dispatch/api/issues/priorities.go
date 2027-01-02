@@ -221,24 +221,6 @@ func expectedValues(name string, sent *priorities.ExpectedText) ([]string, strin
 	return nil, fmt.Sprintf(refuses, name, name)
 }
 
-func (s *Server) patchPriority(w http.ResponseWriter, r *http.Request) {
-	var input priorities.PatchPriorityInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	priority, err := s.changePriority(r.Context(), actor, r.PathValue("id"), input, texttrees.Wanted(r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, priority)
-}
-
 func (s *Server) changePriority(ctx context.Context, actor model.Actor, id string, input priorities.PatchPriorityInput, trees bool) (displaymodel.Priority, error) {
 	var none displaymodel.Priority
 	patch := prioritystore.AttributesPatch{Description: input.Description}

@@ -129,7 +129,6 @@ go_library(
         "route_api_v1_issues_~test_task-progress-worker_pause+delete.go",
         "route_api_v1_issues_~test_task-progress-worker_pause+put.go",
         "route_api_v1_priorities+get.go",
-        "route_api_v1_priorities_{id}+patch.go",
         "route_api_v1_priorities_{id}_history+get.go",
         "route_api_v1_settings_new-issue+get.go",
         "route_api_v1_settings_new-issue_~test+post.go",

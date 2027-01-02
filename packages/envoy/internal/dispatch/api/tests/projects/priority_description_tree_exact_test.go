@@ -38,7 +38,7 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 	}
 
 	patched := apitest.DecodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPatch,
-		"/api/v1/priorities/exact-heading", map[string]any{"description": "# Why\n\n<div>now HTML</div>"}, http.StatusOK))
+		"/api/v2/priorities/exact-heading", map[string]any{"description": "# Why\n\n<div>now HTML</div>"}, http.StatusOK))
 	requireExactness(t, "the write's answer", patched, false)
 
 	plain := apitest.TreesRequest(t, handler, "/api/v1/priorities", false)

@@ -45,10 +45,10 @@ func TestPriorityPatchExpected(t *testing.T) {
 		t.Helper()
 		before := apitest.ReadTestPriority(t, handler, id)
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id, body, "alice")
 		code, text := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusConflict || code != apicode.PriorityChanged.V1Name() {
-			t.Fatalf("%s: status=%d code=%s error=%.300q, want 409 %s", what, response.Code, code, text, apicode.PriorityChanged.V1Name())
+		if response.Code != http.StatusConflict || code != apicode.PriorityChanged.Name() {
+			t.Fatalf("%s: status=%d code=%s error=%.300q, want 409 %s", what, response.Code, code, text, apicode.PriorityChanged.Name())
 		}
 		for _, quote := range quotes {
 			if !strings.Contains(text, quote) {
@@ -187,10 +187,10 @@ func TestPriorityPatchExpected(t *testing.T) {
 			},
 		} {
 			before := apitest.ReadTestPriority(t, handler, id)
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, test.body, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id, test.body, "alice")
 			code, text := testserver.RefusalOf(t, response)
-			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
-				t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, apicode.PriorityInput.V1Name())
+			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
+				t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s", what, response.Code, code, text, apicode.PriorityInput.Name())
 			}
 			if !strings.Contains(text, test.says) {
 				t.Fatalf("%s is refused with %q, want it to say %q", what, text, test.says)
@@ -208,11 +208,11 @@ func TestPriorityPatchExpected(t *testing.T) {
 			"description": {"title": "Ship it now", "expected": map[string]any{"description": "Alice's reasons"}},
 		} {
 			before := apitest.ReadTestPriority(t, handler, id)
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id, body, "alice")
 			code, text := testserver.RefusalOf(t, response)
-			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 				t.Fatalf("expected.%s with no %s written: status=%d code=%s error=%.300q, want 400 %s",
-					name, name, response.Code, code, text, apicode.PriorityInput.V1Name())
+					name, name, response.Code, code, text, apicode.PriorityInput.Name())
 			}
 			if !strings.Contains(text, "expected."+name) || !strings.Contains(text, "writes no "+name) {
 				t.Fatalf("expected.%s with no %s written is refused with %q, want it to say the write writes no %s",
@@ -223,11 +223,11 @@ func TestPriorityPatchExpected(t *testing.T) {
 				t.Fatalf("the refused write moved the priority from %+v to %+v", before, after)
 			}
 		}
-		missing := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/no-such-priority",
+		missing := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/no-such-priority",
 			map[string]any{"title": "Anything", "expected": map[string]any{"title": "Nothing"}}, "alice")
-		if code, text := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.PriorityNotFound.V1Name() {
+		if code, text := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.PriorityNotFound.Name() {
 			t.Fatalf("an expected on an id no priority carries: status=%d code=%s error=%q, want 404 %s",
-				missing.Code, code, text, apicode.PriorityNotFound.V1Name())
+				missing.Code, code, text, apicode.PriorityNotFound.Name())
 		}
 	})
 
@@ -249,17 +249,17 @@ func TestPriorityPatchExpected(t *testing.T) {
 				"description": "Written by a stranger",
 				"expected":    map[string]any{"description": test.over},
 			}
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+empty, body, "bob")
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+empty, body, "bob")
 			code, text := testserver.RefusalOf(t, response)
-			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.V1Name() {
+			if response.Code != http.StatusBadRequest || code != apicode.PriorityInput.Name() {
 				t.Fatalf("%s: status=%d code=%s error=%.300q, want 400 %s",
-					test.what, response.Code, code, text, apicode.PriorityInput.V1Name())
+					test.what, response.Code, code, text, apicode.PriorityInput.Name())
 			}
 			if stored := apitest.ReadTestPriority(t, handler, empty).Description; stored != "" {
 				t.Fatalf("%s wrote %q over the empty description", test.what, stored)
 			}
 		}
-		written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+empty,
+		written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+empty,
 			map[string]any{"description": "Written by a reader", "expected": map[string]any{"description": []any{""}}}, "bob")
 		if code, text := testserver.RefusalOf(t, written); written.Code != http.StatusOK {
 			t.Fatalf("a write naming the empty description it read: status=%d code=%s error=%.300q, want 200",
@@ -276,7 +276,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 			{"a bare null", map[string]any{"description": "Over a bare null", "expected": map[string]any{"description": nil}}, "Over a bare null"},
 			{"no expected", map[string]any{"description": "Over no expected"}, "Over no expected"},
 		} {
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+empty, test.body, "carol")
+			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+empty, test.body, "carol")
 			if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d code=%s error=%.300q, want 200: it names no precondition",
 					test.what, response.Code, code, text)
@@ -310,7 +310,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 		})
 		for index, title := range titles {
 			writes.Go(func() {
-				responses[index] = apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id,
+				responses[index] = apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/priorities/"+id,
 					map[string]any{"title": title, "expected": map[string]any{"title": from}}, logins[index])
 			})
 		}
@@ -340,8 +340,8 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 		loser := responses[1-winner]
 		code, text := testserver.RefusalOf(t, loser)
-		if loser.Code != http.StatusConflict || code != apicode.PriorityChanged.V1Name() {
-			t.Fatalf("the second write: status=%d code=%s error=%q, want 409 %s", loser.Code, code, text, apicode.PriorityChanged.V1Name())
+		if loser.Code != http.StatusConflict || code != apicode.PriorityChanged.Name() {
+			t.Fatalf("the second write: status=%d code=%s error=%q, want 409 %s", loser.Code, code, text, apicode.PriorityChanged.Name())
 		}
 		if want := `title is now "` + titles[winner] + `"`; !strings.Contains(text, want) {
 			t.Fatalf("the second write is refused with %q, want it to name %s", text, want)

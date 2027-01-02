@@ -35,7 +35,7 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 		displaymodel.DisplayTree(apitest.TreeAt(t, handler, "/api/v1/priorities", "priorities.0.description_tree")), written)
 
 	rewritten := nested("_")
-	patched := priorityTreesRequest(t, handler, http.MethodPatch, "/api/v1/priorities/nested-deep",
+	patched := priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/nested-deep",
 		map[string]any{"description": rewritten}, http.StatusOK)
 	requireTextTree(t, "the write's answer", apitest.DecodeBody[displaymodel.Priority](t, patched).DescriptionTree, rewritten)
 	if _, held := testserver.StoredTreeOf(t, database, rewritten); !held {

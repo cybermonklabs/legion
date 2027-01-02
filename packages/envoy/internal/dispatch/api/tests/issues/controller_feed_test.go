@@ -275,7 +275,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	requireNoPriorityNamed(t, "a move under a serving parent", moved, "membership", "The strategic priorities of %s changed")
 
 	since = newestEventID(t, database)
-	priority("a description edit", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"description": "Ship the board."}, http.StatusOK)
+	priority("a description edit", http.MethodPatch, "/api/v2/priorities/board", map[string]any{"description": "Ship the board."}, http.StatusOK)
 	if feeds := feedsSince(t, database, since); len(feeds) != 0 {
 		t.Fatalf("a priority description edit wrote feeds %+v, want none", feeds)
 	}
@@ -289,19 +289,19 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 		"SERVES": {servingChild.Key}, "UNRELATED": {wandererChild.Key},
 	}
 	since = newestEventID(t, database)
-	priority("a rename", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
+	priority("a rename", http.MethodPatch, "/api/v2/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
 	renamed := requireOneFeedEach(t, database, "a priority rename", since, "priority.updated", priorityWrite(), "priority", serving)
 	requireNoPriorityNamed(t, "a priority rename", renamed, "priority", "A strategic priority of %s changed")
 
 	since = newestEventID(t, database)
-	priority("a rename to the title it has", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
+	priority("a rename to the title it has", http.MethodPatch, "/api/v2/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
 	if feeds := feedsSince(t, database, since); len(feeds) != 0 {
 		t.Fatalf("a rename to the title the priority has wrote feeds %+v, want none", feeds)
 	}
 
 	priority("create a second priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
 	since = newestEventID(t, database)
-	priority("a move", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"rank": map[string]any{"after": "later"}}, http.StatusOK)
+	priority("a move", http.MethodPatch, "/api/v2/priorities/board", map[string]any{"rank": map[string]any{"after": "later"}}, http.StatusOK)
 	reordered := requireOneFeedEach(t, database, "a priority move", since, "priority.updated", priorityWrite(), "priority", serving)
 	requireNoPriorityNamed(t, "a priority move", reordered, "priority", "A strategic priority of %s changed")
 

@@ -200,8 +200,8 @@ func (w *sightWalk) answers(writer sightCaller) {
 
 		priority := "p-" + writer.who + "-" + v[len("/api/"):]
 		ask("a priority that cites a hidden issue, for "+v+"'s writes", post, "/api/v2/priorities", "/api/v2/priorities", map[string]any{"id": priority, "title": "A priority by " + writer.who, "description": "See dispatch://" + cited + "."})
-		ask("that priority reworded", patch, v+"/priorities/{id}", v+"/priorities/"+priority, map[string]any{"description": "Look at dispatch://" + cited + "."})
 		if !first {
+			ask("that priority reworded", patch, v+"/priorities/{id}", v+"/priorities/"+priority, map[string]any{"description": "Look at dispatch://" + cited + "."})
 			ask("that priority removed", remove, v+"/priorities/{id}", v+"/priorities/"+priority, nil)
 		}
 		key := fmt.Sprintf("NEW%d", w.tour.Keys.Add(1))

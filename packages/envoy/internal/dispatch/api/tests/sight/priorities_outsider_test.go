@@ -208,7 +208,7 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSeeThroughItsAgent(t *te
 		{naming.Session, http.MethodPatch, "/api/v1/issues/" + parked, map[string]any{"advances": []string{outsiderPriority}}, http.StatusOK},
 		{naming.Session, http.MethodPatch, "/api/v1/issues/" + parked, map[string]any{"status": "backlog"}, http.StatusOK},
 		{reaching.Session, http.MethodPost, "/api/v2/priorities", map[string]any{"id": agentPriority, "title": "Plant the kelp"}, http.StatusCreated},
-		{reaching.Session, http.MethodPatch, "/api/v1/priorities/" + agentPriority, map[string]any{"title": "Tend the kelp"}, http.StatusOK},
+		{reaching.Session, http.MethodPatch, "/api/v2/priorities/" + agentPriority, map[string]any{"title": "Tend the kelp"}, http.StatusOK},
 	} {
 		write.body["actor"] = map[string]any{"kind": "session", "id": write.session, "origin": origins[write.session]}
 		if answer := f.Rig.Serve(readers.caller.Presenting(t, write.method, write.path, write.session, write.body)); answer.Code != write.status {

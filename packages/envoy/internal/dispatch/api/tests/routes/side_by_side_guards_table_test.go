@@ -122,7 +122,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.alice(t, http.MethodPatch, "/api/v1/priorities/"+g.record, map[string]any{"title": "Renamed since it was read"})
+			g.alice(t, http.MethodPatch, "/api/v2/priorities/"+g.record, map[string]any{"title": "Renamed since it was read"})
 		},
 	}},
 	"revision": {

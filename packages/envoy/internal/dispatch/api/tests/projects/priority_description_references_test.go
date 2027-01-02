@@ -160,7 +160,7 @@ func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t
 	}
 	cite()
 	cite()
-	priorityTreesRequest(t, handler, http.MethodPatch, "/api/v1/priorities/cites",
+	priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/cites",
 		map[string]any{"description": describe()}, http.StatusOK)
 	if three := statements(true); three != one {
 		t.Errorf("a description citing three asks, three comments and three issues costs the listing %d statements, and one of each %d: want the same", three, one)
