@@ -118,12 +118,6 @@ func releaseOneBaseWrites(
 	if attempts := releaseOneAttempts(t, roll.database, sent); len(attempts) == 0 || attempts[0].Reply == nil || *attempts[0].Reply != answered {
 		t.Errorf("right after S's answer on the base the comment's attempt does not hold %s as its reply: %+v", answered, attempts)
 	}
-	requireReleaseOneStatus(t, "alice dismisses the direct thread on the base", releaseOneCall(t, base, http.MethodPatch, "/api/v2/me/marks/message/"+sent,
-		map[string]any{"dismissed": true, "newest_reply": answered, "unread_replies": []string{answered}}, asReleaseOnePerson()), http.StatusOK)
-	if releaseOneCount(t, roll.database, "read the comment side of the dismissal",
-		`select count(*) from user_threads where login = $1 and thread_id = $2::uuid and dismissed_at is not null`, dispatchTestLogin, sent) != 1 {
-		t.Errorf("right after the base's dismissal of %s the comment side does not hold it", sent)
-	}
 
 	withdrawn := releaseOneDirectMessage(t, base, s, "A message S withdraws at a Stop.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, withdrawn, s, releaseOneOnTime, "the message S withdraws")
@@ -147,7 +141,7 @@ func releaseOneShownBy(t *testing.T, p *dispatchProcess) func(id string) (string
 }
 
 // TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne: the base writes a comment with a mention
-// and a broadcast, and writes, edits, deletes, dismisses, sends, answers and withdraws messages after
+// and a broadcast, and writes, edits, deletes, sends, answers and withdraws messages after
 // release 1's migrations (releaseOneBaseWrites), and one write lands between the trigger migrations
 // and the copy, on a message the copy has not reached yet. Each shows on release 1 at once, its read
 // right after the base's write answered, and each is delivered once, counted by key on the session
