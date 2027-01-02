@@ -5,8 +5,12 @@ package store
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -105,40 +109,52 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	}
 }
 
+const stampFilesInAPart = 60
+
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. A new row and a changed older one get the project of their issue.
+// key. A new row and a changed older one get the project of their issue. The files run in parts side by side: the older rows
+// of each part are written before the first file of all, and the files before the part run without a write.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
+	t.Parallel()
 	const first, want = 20261229080204, "SEEDA SEEDB"
-	last := migrationBefore(t, first)
-	database := openMigratedTestStore(t, last)
-	seedContentProjects(t, database)
-	write := func(body string) {
-		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
-		changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-2', '{"kind":"user","id":"dave"}', $1)`, body)
-	}
-	keys := func(body string) string {
-		t.Helper()
-		var held string
-		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
-			from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		return held
-	}
-	write("older")
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
-			continue
-		}
-		migrateAbove(t, database, last, migration.Version)
-		last = migration.Version
-		write(migration.Name)
-		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
-		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
-		for _, body := range []string{migration.Name, "older"} {
-			if held := keys(body); held != want {
-				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)
+	before := migrationBefore(t, first)
+	migrations := shippedMigrations(t)
+	start := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version >= first })
+	for part := range slices.Chunk(migrations[start:], stampFilesInAPart) {
+		t.Run("from "+part[0].Name, func(t *testing.T) {
+			t.Parallel()
+			database := openMigratedTestStore(t, before)
+			seedContentProjects(t, database)
+			write := func(body string) {
+				changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
+				changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-2', '{"kind":"user","id":"dave"}', $1)`, body)
 			}
-		}
+			keys := func(body string) string {
+				t.Helper()
+				var held string
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
+					from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			write("older")
+			if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
+				t.Fatal(err)
+			}
+			for _, migration := range part {
+				if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
+					t.Fatalf("apply %s: %v", migration.Name, err)
+				}
+				write(migration.Name)
+				changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
+				changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
+				for _, body := range []string{migration.Name, "older"} {
+					if held := keys(body); held != want {
+						t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)
+					}
+				}
+			}
+		})
 	}
 }

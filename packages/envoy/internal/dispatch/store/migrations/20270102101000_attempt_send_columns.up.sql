@@ -1,9 +1,10 @@
 -- 20270102101000_attempt_send_columns.up.sql
 --
 -- Adds the columns that give an attempt to deliver a post its place in the queue: send_* hold what delivery_intents holds of the
--- same attempt, and send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. No program reads or writes
--- them yet. They and their indexes stand one release before the program that uses them, because its sender reads by these indexes
--- within a time limit, and no release waits for an index of a large table.
+-- same attempt, and send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. No program writes them yet,
+-- and only a read at a past time names them, as it names each column of the table. They and their indexes stand one release before
+-- the program that uses them, because its sender reads by these indexes within a time limit, and no release waits for an index of
+-- a large table.
 --
 -- send_key is the key of the sending, and an attempt without one has none. send_outcome is how the sending ended, and no value
 -- means that it waits.

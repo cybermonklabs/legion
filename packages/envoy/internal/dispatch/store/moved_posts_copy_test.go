@@ -500,6 +500,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 		{"a moved post", "A survey", "The slow reading.", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {
