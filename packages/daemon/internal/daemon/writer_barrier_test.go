@@ -282,6 +282,10 @@ var writerRows = []writerRow{
 	}),
 	{name: "store: Pause, through the pause service", prepare: pauseThroughTheService},
 	{name: "store: the resume of a pause, through the pause service", prepare: resumeThroughTheService},
+	onBarrierRig("store: the number of a start for a task", nil, func(ctx context.Context, rig *barrierRig) error {
+		_, err := rig.st.PlaceTaskStart(ctx, strings.ToLower(testpg.Project), "TEST-1")
+		return err
+	}),
 	onBarrierRig("store: StartProjectRelease", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, _, err := rig.st.StartProjectRelease(ctx, testpg.Project, time.Now, time.Minute)
 		return err

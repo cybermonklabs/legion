@@ -294,10 +294,19 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 	return taskgraph.WorkerStarting
 }
 
+// servedType is the type of the role that the worker's session serves. The type of a role that the task takes from the
+// worker says nothing of the task.
+func (s *taskStart) servedType() string {
+	if s.reuseRoleType == "" && s.c.Role != s.role {
+		return ""
+	}
+	return cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+}
+
 // needsNewProcess says that only the start of a process checks out the commit that the task works on.
 func (s *taskStart) needsNewProcess() bool {
 	d := s.attempt.Definition
-	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
+	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.servedType(), d.Type), nil)
 	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
 }
 
@@ -570,7 +579,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	}
 	if free := s.facts.Worker.Process == taskgraph.ProcessRuns && s.facts.Worker.State == taskgraph.WorkerFree; step.Way == taskgraph.AttachProcess ||
 		step.Way == taskgraph.AwaitSession && free && s.facts.Place == taskgraph.PlaceMatches {
-		roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+		roleType := s.servedType()
 		if !claim.IsBuiltin(s.role) && d.RolePrompt == nil {
 			s.binding.RoleType = roleType
 		}
@@ -675,7 +684,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	if err != nil {
 		return delivery, false, err
 	}
-	roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
+	roleType := s.servedType()
 	if step.ByCommand {
 		roleType = string(s.served.def.Type)
 	}
@@ -762,7 +771,12 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err
 	}
-	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		err = w.taskTreeHold(ctx, s.issue, m.View().Claim)
+	} else if err = s.orderInTree(ctx); err == nil {
+		err = m.KeepTaskStart(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	switch {
@@ -773,6 +787,9 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	}
 	if err := m.Handle(ctx, delivery); err != nil || s.outside {
 		return err
+	}
+	if m.View().Claim.RunsNothing() {
+		w.readTaskIssueAgain(s.snapshot.Issue)
 	}
 	return w.giveEntryOfTaskLaunch(ctx, m)
 }
@@ -911,7 +928,19 @@ func (s *taskStart) launchHold(ctx context.Context) error {
 	if err := s.w.taskLaunchHold(ctx, s.issue); err != nil {
 		return err
 	}
-	return s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim)
+	return s.orderInTree(ctx)
+}
+
+func (s *taskStart) orderInTree(ctx context.Context) error {
+	place, err := s.w.bootStore.PlaceTaskStart(ctx, s.w.projectID, s.issue)
+	if err != nil {
+		return err
+	}
+	if err := heldOutsideTree(s.issue, place.Tree, place.CleanupBegun, s.m.View().Claim); err != nil {
+		return err
+	}
+	s.m.OrderTaskStart(place.Row)
+	return nil
 }
 
 // confirmAgain asks Dispatch for the same launch right before its process starts, now with the type of the

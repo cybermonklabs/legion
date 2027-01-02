@@ -414,6 +414,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with one exception.
   The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
+- The number of an outbox row says which came first, an end of a worker or its start, so an end that runs late ends only a worker that started before it.
+  A start for a task takes its number while it holds its issue's tree and then the lock of admission (`store.PlaceTaskStart`), and the worker keeps that number (`supervise.Claim.LastStart`).
+  A transaction that writes an end holds one of these two locks, or the exclusive project barrier, when the row gets its number (`record.Postgres.EnqueueID`).
+  Without that, an end could get a lower number than a start that read the issue before it, and the worker would stay.
+  The number holds across a move of the issue to another tree and back, where its tree and its generation do not: one names the same tree again, and the other changes while the worker still runs.
+  An end that was written under no such lock says so in its row (`SuperviseRequest.Unordered`) and ends the worker whatever its number, because a worker that runs on against a decision costs more than one more start.
+  The daemon logs it as an error, and a test fails on it.
+  A worker that an earlier release started has no number, and an end judges it by its tree and its generation alone.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.
