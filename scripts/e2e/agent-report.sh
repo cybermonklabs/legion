@@ -44,6 +44,11 @@ printed_in() { jq '[.[] | select(.kind == "result" and (.text // "" | contains("
 disk_of() { jq --arg running "$1" --arg program "$2" '{pod, agent: ($running == $program), reports}'; }
 # saved_of WORKFLOW: the saved requests without those of an implementer that ran before the plan.
 saved_of() { jq --slurpfile work "$1" '(.reports, .waits) |= map(select(.attempt | IN($work[0].before_plan[]?.id) | not))'; }
+# own_waits_of WORKFLOW: the saved waits of the implementers. Another role in the pod can declare a wait too.
+own_waits_of() {
+  jq --slurpfile work "$1" '($work[0].attempts | map(select(.definition.role == "implementer").id)) as $own
+    | {pod, waits: [.waits[] | select(.attempt | IN($own[]))]}'
+}
 stays_open() {
   jq -e 'any(.[]; .msg == "an ended task launch stays open in Dispatch" and (.reason // "" | test("^its launcher sends [1-9][0-9]* reports ")))' >/dev/null
 }
@@ -710,6 +715,10 @@ self_test() {
   same "what the agents of the plan saved" \
     "$(saved_of "$work/workflow.json" <<<'{"pod":"p","reports":[{"attempt":"a"},{"attempt":"z"}],"waits":[{"attempt":"z"},{"attempt":"b"}]}' | jq -c .)" \
     '{"pod":"p","reports":[{"attempt":"a"}],"waits":[{"attempt":"b"}]}'
+  put workflow '{"attempts":[{"id":"l","definition":{"role":"planner"}},{"id":"a","definition":{"role":"implementer"}}]}'
+  same "the wait of a planner in the same pod" \
+    "$(own_waits_of "$work/workflow.json" <<<'{"pod":"p","reports":[],"waits":[{"attempt":"l"},{"attempt":"a"}]}' | jq -c .)" \
+    '{"pod":"p","waits":[{"attempt":"a"}]}'
   put heard null
   same "a list of comments that nobody read" "$(judge_heard "$work")" "UNKNOWN nobody read what Dispatch sent to the architect"
   printf '[{"id":"a"}]' >"$work/now.json"
@@ -1213,7 +1222,7 @@ stays() {
 }
 elsewhere() { look during && jq -e --slurpfile before "$dir/disk-before.json" '.pod | type == "string" and . != $before[0].pod' "$dir/disk-during.json" >/dev/null; }
 waits_of() { work_now "$dir/now.json" && declared_in "$dir/now.json" <"$dir/workflow.json" >"$dir/waits-$1.json"; }
-disk_waits() { staging read "$issue" saved | saved_of "$dir/workflow.json" | jq '{pod, waits}' >"$dir/disk-waits-$1.json"; }
+disk_waits() { staging read "$issue" saved | saved_of "$dir/workflow.json" | own_waits_of "$dir/workflow.json" >"$dir/disk-waits-$1.json"; }
 wait_saved() { disk_waits before && jq -e '.waits != []' "$dir/disk-waits-before.json" >/dev/null; }
 wait_answered() {
   disk_waits after && waits_of after &&
