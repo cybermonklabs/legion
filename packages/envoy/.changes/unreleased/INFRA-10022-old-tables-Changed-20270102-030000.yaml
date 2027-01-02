@@ -51,7 +51,7 @@ body: |-
 
   Where an answer is another one, keep the release that runs and compare the rows before you upgrade.
 
-  Three of the tables that stay and one that the tables point to are locked for a moment each: `merge_bot_marks`, `merge_bot_queue_reads`, `merge_bot_stagings` and `pull_request_heads`. Each migration waits for its table for 500 ms at most, and the runner tries again where another transaction holds it.
+  Four tables that stay are locked for a moment each: `merge_bot_marks`, `merge_bot_queue_reads`, `merge_bot_stagings` and `pull_request_heads`. Each migration waits for its table for 500 ms at most, and the runner tries again where another transaction holds it.
 time: 2027-01-02T03:00:00Z
 custom:
   Issue: INFRA-10022

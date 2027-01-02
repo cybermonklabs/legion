@@ -56,8 +56,8 @@ func requireThePreviousReleaseReadsTheMergeQueue(t *testing.T, b *twoBuilds) {
 	const repo = "acme/widgets"
 	if _, err := b.database.Pool.Exec(t.Context(), `
 		with read as (
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'base', '{merge-window}', now()) returning repo, read_at
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+			values ($1, 'main', 'base', '{merge-window}', now(), now()) returning repo, read_at
 		)
 		insert into merge_bot_queue_reads (repo, read_at, groups, entries) select repo, read_at, '[]',
 			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"},
