@@ -12,9 +12,9 @@ import {
   createNamedVersion,
   createProject,
   editArtifact,
-  getArtifact,
   getArtifactText,
   getArtifactVersion,
+  listArtifactVersions,
   patchIssue,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
@@ -175,9 +175,7 @@ test("reading a document gives its headings ids without versioning it or crediti
       session
     );
     await expect
-      .poll(async () =>
-        ((await getArtifact(artifactId)).versions ?? []).map(({ number }) => number)
-      )
+      .poll(async () => (await listArtifactVersions(artifactId)).map(({ number }) => number))
       .toEqual([1, 2, 3]);
     await readAs(alice, "One region first.");
     expect(await nameVersion("after the agent's heading")).toBe(4);
@@ -223,9 +221,7 @@ test("two users edit the same spec, see each other's text and cursor, and each v
     await expect(cursorLabel(bobPage, "alice")).toBeVisible();
 
     const upToBothTexts = async (): Promise<Version[]> => {
-      const versions = ((await getArtifact(artifactId)).versions ?? []).filter(
-        ({ number }) => number > 1
-      );
+      const versions = (await listArtifactVersions(artifactId)).filter(({ number }) => number > 1);
       for (const [index, { number }] of versions.entries()) {
         const { markdown } = await getArtifactVersion(artifactId, number);
         if (markdown.includes("hello from alice") && markdown.includes("hello from bob")) {
@@ -288,8 +284,8 @@ test("named versions, the version picker, and the diff stay current across users
     await expect(editor).toContainText("Use Postgres");
     await expect
       .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? []).find(({ number }) => number === 2)
+        listArtifactVersions(artifactId).then((versions) =>
+          versions.find(({ number }) => number === 2)
         )
       )
       .toMatchObject({ named: false, number: 2, summary: null });
@@ -301,8 +297,8 @@ test("named versions, the version picker, and the diff stay current across users
     await expect(nameDialog).toHaveCount(0);
     await expect
       .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? []).find(({ number }) => number === 3)
+        listArtifactVersions(artifactId).then((versions) =>
+          versions.find(({ number }) => number === 3)
         )
       )
       .toMatchObject({ named: true, number: 3, summary: "Decided Postgres" });

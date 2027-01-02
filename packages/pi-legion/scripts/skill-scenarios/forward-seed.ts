@@ -7,9 +7,9 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
-  getArtifact,
   getArtifactVersion,
   getIssueResults,
+  listArtifactVersions,
   listIssueAsks,
   patchIssue,
   putProjectDefaultRepository,
@@ -259,7 +259,7 @@ export async function captureForward(file: string, runDir: string): Promise<void
   const fixture = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;
   const versions: ForwardCaptured["spec"]["versions"] = [];
-  for (const version of (await getArtifact(fixture.spec.artifact, reader)).versions ?? []) {
+  for (const version of await listArtifactVersions(fixture.spec.artifact, reader)) {
     const text = await getArtifactVersion(fixture.spec.artifact, version.number, reader);
     versions.push({ version: version.number, markdown: text.markdown });
   }

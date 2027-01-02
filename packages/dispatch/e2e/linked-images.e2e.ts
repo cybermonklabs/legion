@@ -4,8 +4,8 @@ import {
   createIssueArtifact,
   createProject,
   editArtifact,
-  getArtifact,
   getIssueArtifactText,
+  latestVersion,
   uploadIssueFile,
 } from "./api";
 import {
@@ -93,8 +93,7 @@ async function expectTheSamePage(page: Page): Promise<void> {
 }
 
 async function newestVersion(artifactId: string): Promise<number> {
-  const newest = async () =>
-    Math.max(...((await getArtifact(artifactId)).versions ?? []).map(({ number }) => number));
+  const newest = () => latestVersion(artifactId);
   await expect.poll(newest).toBeGreaterThan(1);
   return newest();
 }

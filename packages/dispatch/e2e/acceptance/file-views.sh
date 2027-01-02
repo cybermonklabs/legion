@@ -70,7 +70,7 @@ while IFS=$'\t' read -r name type check <&3; do
   pass "$check" "uploaded $name as $type"
 
   status="$(curl -sS -o "$work/read" -w '%{http_code}' -H @- \
-    "$base/api/v1/artifacts/$(q "$id")/versions/1" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
+    "$base/api/v2/artifacts/$(q "$id")/versions/1" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
   want_status 200 "$check" "read $name back"
   cmp -s "$upload" "$work/read" || fail "$check" "read $name back" "its bytes differ from the upload's"
   pass "$check" "read $name back byte for byte"

@@ -61,7 +61,7 @@ test("keystrokes an open editor sends after its document's removal are stored no
   const rows = await storedRows(page, id);
 
   const origin = new URL(page.url()).origin;
-  const removed = await page.request.delete(`${origin}/api/v1/artifacts/${id}`, {
+  const removed = await page.request.delete(`${origin}/api/v2/artifacts/${id}`, {
     headers: { Origin: origin },
   });
   expect(removed.status(), await removed.text()).toBe(204);

@@ -10,12 +10,12 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
-  getArtifact,
   getArtifactText,
   getArtifactVersion,
   getIssue,
   getIssueEvents,
   getMessage,
+  listArtifactVersions,
   listComments,
   listIssueAsks,
   putIssueRoleHolders,
@@ -329,15 +329,15 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
   const json = (name: string, value: unknown) => out(name, `${JSON.stringify(value)}\n`);
 
   out("spec.md", (await getArtifactText(fixture.spec_artifact, reader)).markdown);
-  const spec = await getArtifact(fixture.spec_artifact, reader);
+  const versions = await listArtifactVersions(fixture.spec_artifact, reader);
   mkdirSync(path.join(runDir, "spec-versions"), { recursive: true });
-  for (const version of spec.versions ?? []) {
-    const text = await getArtifactVersion(spec.id, version.number, reader);
+  for (const version of versions) {
+    const text = await getArtifactVersion(fixture.spec_artifact, version.number, reader);
     out(path.join("spec-versions", `${version.number}.md`), text.markdown);
   }
   json(
     "spec-versions.json",
-    (spec.versions ?? []).map((version) => ({
+    versions.map((version) => ({
       version: version.number,
       created_at: version.created_at,
       authors: version.authors,
@@ -423,7 +423,7 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
     );
   }
   console.log(
-    `captured ${fixture.issue}: ${(spec.versions ?? []).length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
+    `captured ${fixture.issue}: ${versions.length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
   );
 }
 

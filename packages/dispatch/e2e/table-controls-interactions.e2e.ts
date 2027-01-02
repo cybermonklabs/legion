@@ -1775,7 +1775,7 @@ async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promi
           { as: "agent" }
         );
         await expect
-          .poll(async () => ((await getArtifact(id)).versions ?? []).length)
+          .poll(async () => (await getArtifact(id)).version_count)
           .toBeGreaterThanOrEqual(2);
       }
       return { ...seed, documented: documented.key };
