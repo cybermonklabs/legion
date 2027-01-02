@@ -384,6 +384,7 @@ An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
 An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
 While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
+The command needs the same right to know whether a note stands.
 Do not run the command while a writer hold stands.
 
 Run it between 08:00Z and 01:30Z.
@@ -421,7 +422,8 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Give a server an empty store only where a line says `repair its store` of it and a server that showed everything right leads at the end of that run.
+  Where a line says `repair its store` of a server, run the command once more, because fan-out can have written another note since.
+  Give the server an empty store only if this run says `repair its store` of it too, and a server that showed everything right leads at its end.
   Such a run prints a line `<store>: <server> leads` for each store that has a note.
   Wait until the repaired server has the same messages as the others, and run the command again.
   Every other server keeps its store, also one that showed a wrong message, since it can hold the last copy.
@@ -453,8 +455,8 @@ Fan-out can write a note after the command has read them all: if the alert goes 
 | `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
 | `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Repair no server, leave the note, and ask the owner of fan-out |
 | `stays: its note has a form that this release does not know` | Repair no server, and run the command of fan-out's own release |
-| `it is unknown whether sign.<slice> holds a note` | No server showed what the leader has there, or the servers did not answer. Repair no server, and run the command again |
-| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers` or a wrong address in `NATS_URLS`. Put that right, and run the command again |
+| `it is unknown whether sign.<slice> holds a note` | Repair no server. Where the line says `Permissions Violation`, the login may not read or write `sign.<slice>`: give it an operator's rights, or wait until the writer hold ends. Otherwise the servers did not answer, or the leader did not confirm what they showed. Run the command again |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`, or an address of the note's servers that leads to a server that stands alone. Put that right, and run the command again |
 | `every note of these servers stays` | The same, for the notes of one set of servers |
 
 ### Repair a server that lacks messages
@@ -467,27 +469,31 @@ From then on the command gives this server no lead, and keeps the note.
 No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
 So the way out is yours.
 
-Repair no server while the last run could not read a note or not tell which store it is about, also where the server has its entry from an earlier run.
-The server can hold the last copy of that note's message.
-The run says so with `it is unknown whether`, `has a form that this release does not know` or `nothing shows whether its store is a present one`.
-Where no line says so:
-
-1. Give the server a new disk, and wait until it has the same messages as the others.
-2. Take the entry out, in the namespace of this server:
-
-   ```sh
-   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
-     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
-   ```
-
-3. Run the command again. It removes the note when all three servers show the right message.
-
 The command names no server where none is known to be better than the others.
 That is so where no server shows the right message, and where each one that answers lacks a message that another has.
 It also names none that can hold the last copy of another note's message.
 That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note or not tell which store it is about.
 Repair no server then, not even one that has an entry from an earlier run.
 The command's own entry stays then.
+
+Where the command names a server:
+
+1. Run the command once more, right before the repair.
+   Fan-out can have written another note since, and this server can hold the last copy of that note's message.
+   This run names the server by its entry only, and exits with 1, because the note stays as long as the entry stands.
+   Go on only if the run printed a line `<store>: <server> leads` for each store that has a note.
+   It must also have printed none of `it is unknown whether`, `has a form that this release does not know` and `nothing shows whether its store is a present one`.
+   Otherwise repair no server, put right what the run says, and begin again with this step.
+2. Give the server a new disk, and wait until it has the same messages as the others.
+3. Take the entry out, in the namespace of this server:
+
+   ```sh
+   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
+     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
+   ```
+
+4. Run the command again.
+   It removes the note when all three servers show the right message.
 
 ### The command's own entry
 

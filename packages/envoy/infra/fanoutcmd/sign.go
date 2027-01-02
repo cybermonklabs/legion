@@ -47,6 +47,9 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     shows with the note. It removes a note when all servers show the right messages, or all servers show
     that they ended by age. Any other note stays. Without a note no lead moves, and none moves on a
     server that stands alone.
+  Before you repair a server that the command names, run the command once more: fan-out can have written
+    another note since. Repair the server only if that run prints "<store>: <server> leads" for each store
+    that has a note, and could read each note and tell its store.
   ` + logURLsSetting + ` and ` + nativeURLsSetting + ` are the NATS addresses of fan-out itself, comma-separated:
     the servers of the log, and the servers of the mailboxes where those are others.
   --token-file holds an operator's token for the auth service, and --seed-file the nkey seed of a
@@ -56,7 +59,8 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
   --servers names the NATS servers of a hub outside Kubernetes, each by its server_name: one server that
     stands alone, or the three of a cluster. It goes with none of the flags below and not with
     ` + nativeURLsSetting + `. Turns start at any hour there. The command keeps no record there: where it
-    knows which server to repair, a line says "repair its store" of that server. Repair no other server.
+    knows which server to repair, a line says "repair its store" of that server. Repair it once two
+    runs in a row say so. Repair no other server.
   --native-stepdown-token-file holds a token for the login ` + natscred.StepDownUser + `, which then moves the lead on the servers
     of ` + nativeURLsSetting + `. It is needed where those have the account layout native: no operator may move a lead there.
   --namespace and --statefulset name the StatefulSet of the servers of ` + logURLsSetting + `, and
@@ -338,7 +342,11 @@ func (c *check) mayStart(notes []note) error {
 		case s.alone && isClustered:
 			return errors.New("every note stays: --servers names one server, and that is one of a cluster, so name each server of the cluster")
 		case !s.alone && connected != "" && !isClustered && s.record.client != nil:
-			return fmt.Errorf("every note stays: the server %s stands alone, and in Kubernetes the check needs a cluster of three servers, so correct the addresses in %s and %s", connected, logURLsSetting, nativeURLsSetting)
+			setting := nativeURLsSetting
+			if s == c.hub[topology.LogServers] {
+				setting = logURLsSetting
+			}
+			return fmt.Errorf("every note stays: the server %s stands alone, and in Kubernetes the check needs a cluster of three servers, so correct the addresses in %s", connected, setting)
 		case !s.alone && connected != "" && !isClustered:
 			return fmt.Errorf("every note stays: the server %s stands alone, so give --servers this name and no other", connected)
 		}
