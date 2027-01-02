@@ -181,19 +181,38 @@ func (r *Runtime) endSilentPod(ctx context.Context, loc runtime.Locator) {
 	}
 	go func() {
 		defer r.asking.Delete(uid)
-		ctx := context.WithoutCancel(ctx)
-		if !r.silent(ctx, uid, r.answerWait) {
-			return
-		}
-		release, free := r.tryLockPod(loc.Sandbox.Name)
-		if !free {
-			return
-		}
-		defer release()
-		if r.silent(ctx, uid, r.lastAnswerWait) {
-			r.endOrWarn(ctx, r.lost, loc)
-		}
+		r.endIfSilent(context.WithoutCancel(ctx), loc)
 	}()
+}
+
+func (r *Runtime) endIfSilent(ctx context.Context, loc runtime.Locator) {
+	if !r.silent(ctx, loc.Sandbox.PodUID, r.answerWait) {
+		return
+	}
+	release, err := r.lockPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return
+	}
+	defer release()
+	pod := r.storedPod(loc.Sandbox.Name)
+	if r.neverReady(pod) && string(pod.UID) == loc.Sandbox.PodUID && r.silent(ctx, loc.Sandbox.PodUID, r.lastAnswerWait) {
+		r.endOrWarn(ctx, r.lost, loc)
+	}
+}
+
+func (r *Runtime) askAfterFailedStart(ctx context.Context, sandbox string, cause error) error {
+	pod := r.storedPod(sandbox)
+	if !r.neverReady(pod) || errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	loc := runtime.Locator{Sandbox: &runtime.SandboxLocator{Name: sandbox, PodUID: string(pod.UID)}}
+	r.endIfSilent(ctx, loc)
+	ctx, cancel := call(ctx)
+	defer cancel()
+	if s, err := r.readSandbox(ctx, sandbox); err == nil && frozenPod(s, loc) {
+		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
+	}
+	return cause
 }
 
 func (r *Runtime) silent(ctx context.Context, podUID string, wait time.Duration) bool {
