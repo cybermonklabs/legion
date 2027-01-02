@@ -62,7 +62,7 @@ func wayBack(all []Migration, version int) (string, error) {
 		if migration.Version != version {
 			continue
 		}
-		return wayBackOf(migration)
+		return WayBackOf(migration)
 	}
 	return "", fmt.Errorf("no migration has version %d", version)
 }
@@ -72,10 +72,6 @@ func wayBack(all []Migration, version int) (string, error) {
 // ErrNoWayBack when the header says that the migration carries no way back, and another error when
 // the header says neither.
 func WayBackOf(migration Migration) (string, error) {
-	return wayBackOf(migration)
-}
-
-func wayBackOf(migration Migration) (string, error) {
 	var paragraph []string
 	for line := range strings.SplitSeq(migration.SQL, "\n") {
 		comment, isComment := strings.CutPrefix(line, "--")
@@ -117,7 +113,7 @@ func waysBackAbove(all []Migration, version int) ([]MigrationWayBack, error) {
 		if migration.Version <= version {
 			break
 		}
-		block, err := wayBackOf(migration)
+		block, err := WayBackOf(migration)
 		if errors.Is(err, ErrNoWayBack) {
 			continue
 		}
