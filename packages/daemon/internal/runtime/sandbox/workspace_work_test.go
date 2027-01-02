@@ -271,7 +271,7 @@ type cannotRead struct{ reason string }
 
 func (e cannotRead) Error() string         { return "worker-stream: refused workspace-work: " + e.reason }
 func (e cannotRead) RefusalReason() string { return e.reason }
-func (e cannotRead) Is(target error) bool  { return target == runtime.ErrShimCannotReadWorkspace }
+func (e cannotRead) Is(target error) bool  { return target == runtime.ErrLauncherCannotReadWorkspace }
 
 const unknownCommand = "Unknown command: workspace-work"
 

@@ -150,7 +150,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
+		noPluginInstall: noPluginInstall(cfg),
 		stateRun:        stateRun,
 		standalone:      standalone,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),

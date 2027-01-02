@@ -239,7 +239,6 @@ type plan struct {
 	checkProcessStart       func(context.Context, supervise.Claim) error
 	podTriesStopped         func(context.Context, supervise.Claim) error
 	orderProcessStart       runtime.OrderProcessStart
-	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool

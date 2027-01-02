@@ -114,7 +114,7 @@ func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relau
 func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
 
 // ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
-// empty for a role of a plan or a repository that the worker shim runs, or that has not started yet.
+// empty for a role of a plan or a repository that has not started yet.
 func (c Claim) ServedRole() claim.Role {
 	if claim.IsBuiltin(c.Role) || c.Role == claim.RoleController {
 		return c.Role
@@ -122,8 +122,8 @@ func (c Claim) ServedRole() claim.Role {
 	return c.SessionRun.ServesAs
 }
 
-// ErrTaskByCommand refuses a typed task for a process that reads its tasks from Dispatch.
-var ErrTaskByCommand = errors.New("this process gets tasks by command; send a message to its session or role instead")
+// ErrTaskByCommand refuses a typed task, which no task launch of Dispatch stands behind.
+var ErrTaskByCommand = errors.New("an agent reads its task from Dispatch; send a message to its session or role instead")
 
 func (m *Machine) queueRelaunch(ctx context.Context) error {
 	ended := m.claim.EndedWork

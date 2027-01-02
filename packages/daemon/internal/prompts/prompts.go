@@ -73,7 +73,7 @@ const (
 
 // Options says for which deployment and which kind of agent a Composer writes. TaskByCommand is for
 // an agent that reads its task with a dispatch command and reports it with one. Only the texts of
-// claim.RolesByCommand are ready for it, so its Composer refuses every other role.
+// claim.LegionRoles are ready for it, so its Composer refuses every other role.
 type Options struct {
 	Review        Review
 	TaskByCommand bool
@@ -169,7 +169,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 	if c.taskByCommand {
 		parts = []string{claudePart, codexPart, podPart, commonPart}
 		for typ, part := range stepParts {
-			if claim.ByCommand(typ.ServesAs()) {
+			if claim.IsLegionRole(typ.ServesAs()) {
 				parts = append(parts, part)
 			}
 		}
@@ -186,7 +186,7 @@ func newComposer(dir string, source map[string][]byte, options Options) (*Compos
 }
 
 func (c *Composer) refuseTaskByCommand(role string) error {
-	if c.taskByCommand && !claim.ByCommand(claim.Role(role)) {
+	if c.taskByCommand && !claim.IsLegionRole(claim.Role(role)) {
 		return fmt.Errorf("compose role prompt: the text of the role %q is not ready for an agent that gets its task with a command", role)
 	}
 	return nil
@@ -391,7 +391,7 @@ var stepParts = func() map[plan.Type]string {
 }()
 
 func (c *Composer) ComposeStep(typ plan.Type, promptFile string) (Parts, error) {
-	if c.taskByCommand && typ != "" && !claim.ByCommand(typ.ServesAs()) {
+	if c.taskByCommand && typ != "" && !claim.IsLegionRole(typ.ServesAs()) {
 		return Parts{}, fmt.Errorf("compose role prompt: the text of the type %q is not ready for an agent that gets its task with a command", typ)
 	}
 	paths := []string{c.Part(podPart)}

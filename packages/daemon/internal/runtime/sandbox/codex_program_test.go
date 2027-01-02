@@ -48,7 +48,7 @@ func TestEachRoleRunsCodexInAPodWithoutAKeptVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range claim.RolesByCommand {
+	for _, role := range claim.LegionRoles {
 		spec := codexAgentSpec(t, role)
 		l := launchOf(t, r, spec)
 		l.envoyProgram = true

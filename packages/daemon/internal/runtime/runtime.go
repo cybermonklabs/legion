@@ -613,7 +613,7 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
 }
 
-var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
+var ErrLauncherCannotReadWorkspace = errors.New("the role's launcher cannot read the workspace")
 
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
 
@@ -814,7 +814,7 @@ type SpawnSpec struct {
 	Role            claim.Role
 	RoleType        string
 	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
-	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
+	// empty for a built-in role.
 	ServesAs      claim.Role
 	Generation    uint64
 	BootToken     string

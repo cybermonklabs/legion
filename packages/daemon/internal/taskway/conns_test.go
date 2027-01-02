@@ -214,11 +214,11 @@ func TestTheLayerLeavesTheWorkspaceToTheLauncherAndCountsNoModels(t *testing.T) 
 	t.Parallel()
 	conns, _ := layer(t, &fakeLauncher{sequence: 9})
 	conn := agentConnOf(t, conns)
-	if _, err := conn.WorkspaceWork(context.Background(), "LEGION-301", time.Minute, nil); !errors.Is(err, runtime.ErrShimCannotReadWorkspace) || !errors.Is(err, ErrLauncherReadsWorkspace) {
-		t.Errorf("WorkspaceWork = %v, want ErrShimCannotReadWorkspace and ErrLauncherReadsWorkspace, which send the reader to the launcher", err)
+	if _, err := conn.WorkspaceWork(context.Background(), "LEGION-301", time.Minute, nil); !errors.Is(err, runtime.ErrLauncherCannotReadWorkspace) || !errors.Is(err, ErrLauncherReadsWorkspace) {
+		t.Errorf("WorkspaceWork = %v, want ErrLauncherCannotReadWorkspace and ErrLauncherReadsWorkspace, which send the reader to the launcher", err)
 	}
-	if _, err := conn.ReadUnpushed(context.Background(), runtime.UnpushedRead{Issue: "LEGION-301"}, time.Minute); !errors.Is(err, runtime.ErrShimCannotReadWorkspace) || !errors.Is(err, ErrLauncherReadsWorkspace) {
-		t.Errorf("ReadUnpushed = %v, want ErrShimCannotReadWorkspace and ErrLauncherReadsWorkspace", err)
+	if _, err := conn.ReadUnpushed(context.Background(), runtime.UnpushedRead{Issue: "LEGION-301"}, time.Minute); !errors.Is(err, runtime.ErrLauncherCannotReadWorkspace) || !errors.Is(err, ErrLauncherReadsWorkspace) {
+		t.Errorf("ReadUnpushed = %v, want ErrLauncherCannotReadWorkspace and ErrLauncherReadsWorkspace", err)
 	}
 	if _, err := conn.ModelTotals(context.Background()); !errors.Is(err, stream.ErrNoModelTotals) {
 		t.Errorf("ModelTotals = %v, want ErrNoModelTotals, which the workflow reads as a run that is not counted", err)

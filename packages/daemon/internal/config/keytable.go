@@ -187,7 +187,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "model_key_command", Default: "Claude Code uses its existing credentials, and Codex its projected token", RequiredBy: "no",
-			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex that `acp_roles` names. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for the roles on Codex. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
 			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{
@@ -346,16 +346,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
-			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
-			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`, and its request tags with `LEGION_CODEX_TAGS_COMMAND` as `worker_backends` says.",
-			Read:        readCodexIssues,
-		},
-		{
-			Name: acpRolesKey, Default: "`[]`: every role gets its task over the daemon's own connection", RequiredBy: "no",
-			Description: "The roles whose agent the launcher runs as a program of its own, and which read their task from Dispatch instead of taking it from the daemon. `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller` are taken. `worker_backends` must give each role listed `omp`, the default, `claude` or `codex`. Codex needs Kubernetes. It needs no microVM and no kept volume there, `model_key_command` can take the place of its projected token, and the pods need `NATS_AUTH: broker`, because only Envoy's own program brings it its messages. Its requests carry no tags from `LEGION_CODEX_TAGS_COMMAND`. With `implementer` or a role on Codex listed, `codex_issues` must be empty. On Kubernetes each of them but `controller` needs `runtime.kubernetes.agent_secrets.exchange_audience`, with which the daemon registers the key that the agent reads its task with. `controller` needs `controller: daemon`; it has no task, and gets its first words as a message. Under tmux each such agent presents the token of `dispatch_token_file` to Dispatch, and for a role on Claude Code the daemon's machine also needs `claude-agent-acp` and `activate-role`, on `PATH` or named by `LEGION_CLAUDE_AGENT_ACP_PATH` and `LEGION_ACTIVATE_ROLE_PATH`. A role that is not listed keeps the way in which the daemon sends it the text of its task.",
-			Read:        reads(readACPRoles, func(f *fileConfig, v []claim.Role) { f.ACPRoles = v }),
-		},
-		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
 			Description: "Oh My Pi settings overlays one role names and no other — a model fallback chain for the roles whose output a machine checks, say: each key a role, each value absolute paths that role's `PI_CONFIG_FILES` names after the overlays every role names, so each outranks those.",
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
@@ -465,7 +455,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "tool_call_limit_seconds", RequiredBy: "no",
-			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
+			Description: "How long a tool call of an agent may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
 		},
 		{

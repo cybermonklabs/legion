@@ -107,12 +107,11 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 			return refuse("the variant instructions %q is not an absolute path", instruction.Path)
 		}
 	}
-	backend, err := LookupBackend(spec.Backend)
-	if err != nil {
+	if _, err := LookupBackend(spec.Backend); err != nil {
 		return refuse("%v", err)
 	}
-	if serves := cmp.Or(spec.ServesAs, spec.Role); !backend.Runs(serves) && !backend.RunsOrdered(serves) {
-		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
+	if !claim.IsLegionRole(cmp.Or(spec.ServesAs, spec.Role)) {
+		return refuse("the %s serves as no role of Legion, and the launcher runs the program of these roles only: %s", spec.Role, JoinRoles(claim.LegionRoles))
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
 		switch {

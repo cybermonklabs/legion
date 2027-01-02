@@ -87,7 +87,6 @@ const (
 	reasonPidMismatch
 	reasonStatUnreadable
 	reasonStartMismatch
-	reasonNotAgent
 )
 
 type verdict struct {
@@ -114,8 +113,6 @@ func describeVerdict(pane string, recorded incarnation, v verdict) string {
 		return fmt.Sprintf("pane %s pid %d has no readable /proc stat (%s)", pane, v.observedPid, identity)
 	case reasonStartMismatch:
 		return fmt.Sprintf("pane %s runs pid %d started at %d (%s)", pane, v.observedPid, v.observedTicks, identity)
-	case reasonNotAgent:
-		return fmt.Sprintf("pane %s pid %d is not running %s (%s)", pane, v.observedPid, v.detail, identity)
 	default:
 		return fmt.Sprintf("pane %s runs its recorded process", pane)
 	}

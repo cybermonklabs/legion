@@ -41,7 +41,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 }
 
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
-	noInstall := noPluginInstallWithAdmission(s.cfg, s.plan.codexIssues)
+	noInstall := noPluginInstall(s.cfg)
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
 	refused := 0

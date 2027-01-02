@@ -389,7 +389,7 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 			gated := gateLaunch(st, &projectRelease{}, nil)
 			gated.codexIssues = policy
 			sup.deps.Store = gated
-			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstallWithAdmission(cfg, policy)
+			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstall(cfg)
 			sup.deps.Worker = func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) }
 			rt.ScriptSpawn(fake.SpawnResult{Locator: locator(c.Generation + 1)})
 			if _, err := sup.restore(ctx, stored); err != nil {

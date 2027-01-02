@@ -77,8 +77,8 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if !claim.ByCommand(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
-		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
+	if !claim.IsBuiltin(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
+		return "", fmt.Errorf("the text of task %s of %s: the role %q serves as no role of Legion", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
@@ -150,7 +150,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
 	work := text.String()
 	if supervise.MergerRulesApply(taskRuntimeRole(definition.Role), "") {
-		work = supervise.MergingTaskByCommand(work, launch.Issue, options.CommentReviews)
+		work = supervise.MergingTask(work, launch.Issue, options.CommentReviews)
 	}
 	task := reportedTask(snapshot, attempt, definition, options.RoleType, p)
 	return work + "\n\n" + task.ReportSection(), nil

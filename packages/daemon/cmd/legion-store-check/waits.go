@@ -81,9 +81,6 @@ func architectHears(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, er
 }
 
 func boundElsewhere(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, payload record.SuperviseRequest, held supervise.Claim) (bool, error) {
-	if codex, err := record.NewStore().Processed(ctx, tx, daemon.CodexAdmissionSource(issue.Project), issue.Key); err != nil || codex {
-		return true, err
-	}
 	var bound, commanded bool
 	err := tx.QueryRow(ctx, `select exists (select from task_agent_launches where claim_token = $1)
 			or exists (select from workflow_report_launches where claim = $1 and not retired),

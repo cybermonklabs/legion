@@ -60,7 +60,7 @@ func ofPlan(role string, typ stepplan.Type) dispatch.WorkflowTask {
 func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 	t.Parallel()
 	retro := dispatch.WorkflowTask{ID: generatedRetroTask, BlockID: generatedRetroTask, Role: "retro"}
-	all := claim.RolesByCommand
+	all := claim.LegionRoles
 	for _, tc := range []struct {
 		name              string
 		task              dispatch.WorkflowTask
@@ -149,13 +149,13 @@ func TestAStartWithoutATaskKeepsTheProgramOfAPlansRole(t *testing.T) {
 		byCommand []claim.Role
 		want      claim.Role
 	}{
-		{name: "after a start by command", last: claim.RoleReviewer, byCommand: claim.RolesByCommand, want: claim.RoleReviewer},
-		{name: "after a start on Oh My Pi", byCommand: claim.RolesByCommand},
+		{name: "after a start by command", last: claim.RoleReviewer, byCommand: claim.LegionRoles, want: claim.RoleReviewer},
+		{name: "after a start on Oh My Pi", byCommand: claim.LegionRoles},
 		{name: "after the setting is taken back", last: claim.RoleReviewer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			spec, err := planRoleSpecs(t, "s1", claim.RolesByCommand, tc.byCommand).SpawnSpec(t.Context(),
+			spec, err := planRoleSpecs(t, "s1", claim.LegionRoles, tc.byCommand).SpawnSpec(t.Context(),
 				supervise.Claim{Token: mustClaimToken(t, "S1-2", "checker"), Issue: "S1-2", Tree: "S1-1", Role: "checker",
 					SessionRun: supervise.SessionRun{ServesAs: tc.last}})
 			if err != nil {
@@ -172,7 +172,7 @@ func TestAStartWithoutATaskIsRefusedForARoleThatOnlyItsTaskDefines(t *testing.T)
 	t.Parallel()
 	for _, role := range []claim.Role{"scout", "retro"} {
 		for _, last := range []claim.Role{"", claim.RoleImplementer} {
-			_, err := planRoleSpecs(t, "s1", claim.RolesByCommand, claim.RolesByCommand).SpawnSpec(t.Context(),
+			_, err := planRoleSpecs(t, "s1", claim.LegionRoles, claim.LegionRoles).SpawnSpec(t.Context(),
 				supervise.Claim{Token: mustClaimToken(t, "S1-2", role), Issue: "S1-2", Tree: "S1-1", Role: role,
 					SessionRun: supervise.SessionRun{ServesAs: last}})
 			if err == nil || !strings.Contains(err.Error(), "does not define the role "+string(role)) {
@@ -211,7 +211,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 			})
 			board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
 			byCommand := []claim.Role{tc.servesAs}
-			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, byCommand)
+			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles, byCommand)
 			p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == tc.servesAs }, onClaudeCode)
 			p.deliverSettled()
 			p.started(pacedLaunchHead)
@@ -253,7 +253,7 @@ func TestAnAcceptanceByAnArchitectByCommandSavesItsText(t *testing.T) {
 		grantOwnTeamPlan(s)
 	})
 	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleArchitect})
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.LegionRoles, []claim.Role{claim.RoleArchitect})
 	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RoleArchitect }, onClaudeCode)
 	p.deliverSettled()
 	calls := p.rt.CallsOf("Spawn")
@@ -291,7 +291,7 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 			reviewers := func(role claim.Role) bool { return role == claim.RoleReviewer }
 			runs, pods := newTaskwayRuns(), &launcherPods{Runtime: p.rt, registry: taskway.NewRegistry()}
 			runs.serve(taskway.NewAgents(), pods.registry, p.sup.post, p.st, time.Now, quietLogger())
-			launches := planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleReviewer})
+			launches := planRoleSpecs(t, p.project, claim.LegionRoles, []claim.Role{claim.RoleReviewer})
 			launches.runtime, launches.oldPods, launches.agentRun, launches.log = pods, &sync.Map{}, runs.ordered, quietLogger()
 			p.sup.deps.Runtime, p.sup.deps.Specs = pods, launches
 			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(agentPrograms(reviewers, onClaudeCode), pods, runs)

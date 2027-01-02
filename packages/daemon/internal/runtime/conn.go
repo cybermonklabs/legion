@@ -62,7 +62,7 @@ func ResultRefusal(err error, frame string) string {
 	return ""
 }
 
-var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
+var ErrTokenRefused = errors.New("runtime: the launcher did not read its projected token")
 
 const UnpushedReadTimeout = 5 * time.Minute
 

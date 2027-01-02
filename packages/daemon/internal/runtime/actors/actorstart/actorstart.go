@@ -1,6 +1,5 @@
 // Package actorstart builds the launcher start frame of a role that runs in an Agent Substrate actor:
-// the worker shim's argv, the generation's files, the agent's argv and environment, and the resume
-// fields. The actor's PID 1, `legion launcher --actor`, runs the frame as a pod's launcher does. The
+// the generation's files, the agent's argv and environment, and its order. The actor's PID 1, `legion launcher --actor`, runs the frame as a pod's launcher does. The
 // rules that a pod's start shares are in package rolestart. The package names no Kubernetes object,
 // and it imports neither runtime/sandbox nor runtime/actors, which calls it.
 package actorstart
@@ -33,24 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ModelToken is how an agent's model client in the actor gets the model gateway's actor token: it
-// GETs `<Route>/v1/actor-token` with no credential, and the egress gateway, which inspects the
-// route, puts the actor token for the model gateway's audience into the request. Route is
-// `runtime.actors.token_routes.model_gateway`, an https origin. CAFile is the egress gateway's trust
-// bundle that the request trusts, or empty for the system's roots.
-type ModelToken struct {
-	Route  string
-	CAFile string
-}
-
-// Codex is what a Codex role needs beside the spec: the Codex install in the image (the image's own
-// when zero), the base URL of the Responses gateway, and the model that a spec naming none runs.
-type Codex struct {
-	Install runtime.CodexInstall
-	BaseURL string
-	Model   string
-}
-
 // Input is everything one role's start frame in an actor is built from. The actors runtime fills it
 // for each start; nothing in it is read from Kubernetes.
 //
@@ -60,55 +41,38 @@ type Codex struct {
 //     as a pod's launcher opens it.
 //   - Project is the project key, LEGION_PROJECT. A spec that names its project must name this one.
 //   - ActorUID is the UID of the actor the role runs in, the role's POD_UID.
-//   - StopGrace is the worker shim's --stop-grace: config worker_stop_timeout_seconds, the same value
-//     the actor template gives the launcher.
-//   - Connect is the project's worker stream, which the worker shim dials:
-//     wss://<host>:<port>/stream, the address the launcher's own stream takes
-//     (transport.ValidateAddress). StreamCAFile is the CA file that the shim trusts for it,
-//     LEGION_WORKER_STREAM_CA_FILE.
 //   - Workspace is the issue's working directory on the actor's volume: LEGION_WORKSPACE, and the
 //     agent order's directory or the parent of the task's own worktree. The controller has none.
-//   - Session is the session ID that a start which resumes nothing gives its agent: a Claude Code
-//     session ID (claudelaunch.NewSessionID), or an Oh My Pi session ID. Oh My Pi may start without
-//     one; Claude Code may not.
+//   - Session is the Claude Code session ID that a start which resumes nothing gives its agent
+//     (claudelaunch.NewSessionID).
 //   - Legion is the legion executable in the image, and GH the gh executable, LEGION_GH_PATH.
-//   - Agent is the Oh My Pi argv before its flags: [/opt/omp/bin/omp] when empty.
 //   - Setup is the operator's setup command that runs before the agent, or empty.
 //   - BootTimeout and RegistrationIntervals bound how long an install in the start script waits for
 //     the shared cache's lock (rolestart.InstallLockWait).
 //   - DaemonURL, EnvoyURL, NATSURLs, NativeNATSURLs and DispatchURL are the addresses a role is told:
 //     the daemon's API, Envoy's API, its NATS servers and the native path's own servers, and Dispatch.
-//   - ProviderEnvDir is the directory of the providers' variables, one file each, that the shim and
-//     the agent program read, or empty. ProviderSecrets are the providers' secrets in it: the role
+//   - ProviderEnvDir is the directory of the providers' variables, one file each, that the
+//     launcher reads, or empty. ProviderSecrets are the providers' secrets in it: the role
 //     reads each by NAME_FILE there, and the generation's files leave out a spec's secret of the same
 //     name, as a pod's do.
 //   - GitHubOwner is the GitHub owner whose gh configuration GH_CONFIG_DIR names, under the gh
 //     directory that the actor's launcher fills from the adoption, or empty for that directory.
 //   - LeakCheck is the operator's leak check: when it is configured, the role runs the installed
 //     public leak check with the checker of its manifest, as a pod's role does.
-//   - SessionDSNFile is the file of the session store's DSN. Oh My Pi and Claude Code keep their
-//     sessions in the store, and the actor's launcher resumes a session only from there, so each of
-//     their starts needs it.
+//   - SessionDSNFile is the file of the session store's DSN. Claude Code keeps its sessions in the store,
+//     and the actor's launcher resumes a session only from there.
 //   - Operator are the operator's own variables for every role, NAME=value, in order.
 //     PI_CONFIG_FILES names the operator's overlays, then the role's own from RoleConfigFiles
 //     (config role_config_files), then each experiment arm's, and OTEL_RESOURCE_ATTRIBUTES reports
 //     the arms that the start carries (rolestart.StartOverlays), as in a pod.
-//   - OMPRules says that the actor's launcher writes a start's nested files (its session's
-//     NestedFiles), so that an Oh My Pi role gets the rules of package omprules, as in a pod.
-//   - Codex and ModelToken are a Codex role's. Codex.BaseURL is an https URL, since the actor's model
-//     token goes to it.
 type Input struct {
 	Spec                  runtime.SpawnSpec
 	Project               string
 	ActorUID              string
-	StopGrace             time.Duration
-	Connect               string
-	StreamCAFile          string
 	Workspace             string
 	Session               string
 	Legion                string
 	GH                    string
-	Agent                 []string
 	Setup                 []string
 	BootTimeout           time.Duration
 	RegistrationIntervals int
@@ -124,25 +88,16 @@ type Input struct {
 	SessionDSNFile        string
 	Operator              []string
 	RoleConfigFiles       map[claim.Role][]string
-	OMPRules              bool
-	Codex                 Codex
-	ModelToken            ModelToken
 }
 
 const (
 	imagePath         = "/opt/legion/bin:/opt/omp/bin:/opt/codegraph/bin:/usr/local/bin:/usr/bin:/bin"
-	defaultAgent      = "/opt/omp/bin/omp"
 	claudeBun         = "/usr/local/bin/bun"
 	claudePluginDir   = "/opt/legion/claude-envoy"
-	envoyPlugin       = "/opt/legion/pi-envoy"
 	skillInstaller    = "/opt/legion/bin/activate-role"
-	tokenCommand      = "/usr/bin/curl"
-	tokenCommandBound = "10"
 	settingsOverlays  = rolestart.SettingsOverlaysVariable
 	claudeRuntimeVar  = "XDG_RUNTIME_DIR"
 	bootTokenKey      = "LEGION_BOOT_TOKEN"
-	claudeMCPFile     = "claude-mcp.json"
-	connectFlag       = "--connect"
 	podUIDVariable    = "POD_UID"
 	workspaceVariable = "LEGION_WORKSPACE"
 	gitHubDir         = launcher.FixedRoot + "/" + launcher.RoleGHDir
@@ -156,19 +111,13 @@ const PrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
 
-// ImageCodex is the Codex install in the worker image.
-var ImageCodex = runtime.CodexInstall{
-	Binary: "/opt/legion/codex/bin/codex", Bun: "/usr/local/bin/bun", Plugin: "/opt/legion/codex-envoy",
-	RoleEntry: "/opt/legion/claude-envoy/" + runtime.CodexRoleEntry,
-}
-
 // GenerationDir is the directory of the generation's files, as the role sees it.
 func GenerationDir(generation uint64) string {
 	return PrivateDir + "/" + shimwire.GenerationDir(generation)
 }
 
-// BootTokenFile is the file of the generation's boot token, the worker shim's --boot-token-file.
-// The launcher writes it from the frame's files: it is not an input, so that it cannot name another
+// BootTokenFile is the file of the generation's boot token, by which the agent's commands know
+// its run. The launcher writes it from the frame's files: it is not an input, so that it cannot name another
 // place than the one the launcher writes.
 func BootTokenFile(generation uint64) string {
 	return GenerationDir(generation) + "/" + bootTokenKey
@@ -183,14 +132,9 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
-// Frame builds the role's launcher start frame, as a pod's is built. The worker shim runs with
-// --pod-safety, which puts Oh My Pi's sessions on the baseline and makes on the actor's fresh volume
-// the scratch, the state home and the gh extensions directory that the role's environment names. An
-// Oh My Pi role's first settings overlay is Oh My Pi's worker settings, so that the operator's, the
-// role's and the arms' files win over them. The launcher warms the CodeGraph index of an agent
-// program's workspace, as the shim's --warm-codegraph does for the agent it starts. Claude Code's
-// plugin delivers Envoy's messages, as in a pod: Envoy's own program beside an agent program
-// (shimwire.LauncherAgentOrder.Beside) waits for legion #17681.
+// Frame builds the role's launcher start frame, as a pod's is built. The launcher warms the CodeGraph index of the
+// agent's workspace. Claude Code's plugin delivers Envoy's messages, as in a pod: Envoy's own program beside an agent
+// program (shimwire.LauncherAgentOrder.Beside) waits for legion #17681.
 func Frame(in Input) (shimwire.LauncherStart, error) {
 	frame, err := in.frame()
 	if err != nil {
@@ -221,9 +165,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		return shimwire.LauncherStart{}, err
 	}
 	slot, _ := spec.Claim.Slot()
-	if runtime.Of(spec.Backend) == runtime.BackendClaude {
-		spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
-	}
+	spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
 	s := &start{in: in, spec: spec, slot: slot, stateHome: launcher.RoleStateHome(string(slot)), dir: GenerationDir(spec.Generation),
 		prompt: prompt, secrets: maps.Clone(spec.Secrets)}
 	if s.secrets == nil {
@@ -239,23 +181,9 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	s.files[runtime.SystemPromptFile] = prompt
 	s.env = s.environment()
 
-	var agent []string
-	claudeDir := ""
 	frame := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation,
 		Claim: string(spec.Claim), TaskScope: spec.TaskScope}
-	var claude claudeStart
-	switch runtime.Of(spec.Backend) {
-	case runtime.BackendOmp:
-		agent, err = s.ompArgv()
-	case runtime.BackendClaude:
-		claude, err = s.claude()
-		agent = claude.argv
-		claudeDir = rolestart.ClaudeConfigDir(slot)
-	case runtime.BackendCodex:
-		agent, err = s.codexArgv()
-	default:
-		err = fmt.Errorf("its backend %q is not one an actor runs: Oh My Pi, Claude Code or Codex", spec.Backend)
-	}
+	claude, err := s.claude()
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
@@ -264,29 +192,14 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		s.env = append(s.env, workspace.TaskDefaultBranchVariable+"="+spec.DefaultBranch,
 			workspace.TaskWorktreeNameVariable+"="+task.Name, workspace.TaskWorktreeHeadVariable+"="+task.Revision)
 	}
-	if runtime.Of(spec.Backend) == runtime.BackendOmp {
-		name := runtime.OMPWorkerSettingsFile
-		s.files[name] = runtime.OMPWorkerSettingsYAML
-		overlays := s.dir + "/" + name
-		if configured := shimwire.EnvValue(s.env, settingsOverlays); configured != "" {
-			overlays += ":" + configured
-		}
-		s.env = append(shimwire.WithoutEnv(s.env, settingsOverlays), settingsOverlays+"="+overlays)
-		if in.OMPRules {
-			maps.Copy(s.files, omprules.Files())
-		}
-	}
 	if arms != "" {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		s.files[name] = arms
 		s.env = append(s.env, runtime.SystemPromptArmsVariable+"="+s.dir+"/"+name)
 	}
-	agent = slices.Clone(agentAdapterArgv)
-	agentArgv := rolestart.StartArgv(s.stateHome, spec.Generation, spec.Plugins, claudeDir, in.Setup,
-		agent, rolestart.InstallLockWait(in.BootTimeout, in.RegistrationIntervals))
-	frame.Argv = append(s.shimArgv(), append([]string{"--"}, agentArgv...)...)
 	frame.Files = s.files
-	frame.Argv = agentArgv
+	frame.Argv = rolestart.StartArgv(s.stateHome, spec.Generation, spec.Plugins, rolestart.ClaudeConfigDir(slot), in.Setup,
+		slices.Clone(agentAdapterArgv), rolestart.InstallLockWait(in.BootTimeout, in.RegistrationIntervals))
 	if frame.Agent, err = s.agentOrder(claude); err != nil {
 		return shimwire.LauncherStart{}, err
 	}
@@ -323,12 +236,6 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("its spec names the project %q, and the actor serves the project %q", spec.Project, in.Project)
 	case in.ActorUID == "":
 		return spec, errors.New("the input names no actor UID")
-	case in.StopGrace <= 0:
-		return spec, fmt.Errorf("its stop grace %s is not positive: it is config worker_stop_timeout_seconds", in.StopGrace)
-	case in.Connect == "":
-		return spec, errors.New("the input names no worker stream to connect to")
-	case !filepath.IsAbs(in.StreamCAFile):
-		return spec, fmt.Errorf("the worker stream's CA file %q is not an absolute path: the worker shim trusts only that file (%s)", in.StreamCAFile, transport.CAFileEnv)
 	case !filepath.IsAbs(in.Legion):
 		return spec, fmt.Errorf("the legion executable %q is not an absolute path", in.Legion)
 	case !filepath.IsAbs(in.GH):
@@ -337,27 +244,16 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the %s of %s has no workspace", spec.Role, spec.Issue)
 	case spec.TaskPodUID != "":
 		return spec, fmt.Errorf("its spec starts it in the task pod %s, and an actor runs no task pod", spec.TaskPodUID)
-	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
-		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
+	case !filepath.IsAbs(in.SessionDSNFile):
+		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Claude Code keeps its sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)
 	case runtime.Of(spec.Backend) != runtime.BackendClaude:
-		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
-	case !claim.ByCommand(spec.Role):
-		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s",
-			spec.Role, runtime.JoinRoles(claim.RolesByCommand))
-	}
-	if err := transport.ValidateAddress(in.Connect); err != nil {
-		return spec, fmt.Errorf("its worker stream %q is not one the worker shim dials: %w", in.Connect, err)
-	}
-	if runtime.Of(spec.Backend) == runtime.BackendCodex {
-		if u, err := url.Parse(in.Codex.BaseURL); err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return spec, fmt.Errorf("the Responses gateway's base URL %q is not an https URL: the actor's model token goes to it", in.Codex.BaseURL)
-		}
+		return spec, fmt.Errorf("an actor runs Claude Code, and its backend is %q", runtime.Of(spec.Backend))
 	}
 	if _, ok := spec.Claim.Slot(); !ok {
 		return spec, fmt.Errorf("its claim %s names no slot", spec.Claim)
 	}
-	for _, name := range []string{bootTokenKey, runtime.SystemPromptFile, claudeMCPFile, runtime.OMPWorkerSettingsFile,
+	for _, name := range []string{bootTokenKey, runtime.SystemPromptFile,
 		runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix} {
 		if _, taken := spec.Secrets[name]; taken {
 			return spec, fmt.Errorf("its secret %s is a file the start writes itself", name)
@@ -368,18 +264,6 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, err
 	}
 	return spec, nil
-}
-
-func (s *start) shimArgv() []string {
-	shim := []string{s.in.Legion, "worker-shim", connectFlag, s.in.Connect, "--boot-token-file", BootTokenFile(s.spec.Generation),
-		"--pod-safety", "--stop-grace", s.in.StopGrace.String()}
-	if s.spec.Role != claim.RoleController {
-		shim = append(shim, "--warm-codegraph")
-	}
-	if s.in.ProviderEnvDir != "" {
-		shim = append(shim, "--provider-env-dir", s.in.ProviderEnvDir)
-	}
-	return shim
 }
 
 func (s *start) environment() []string {
@@ -430,10 +314,7 @@ func (s *start) environment() []string {
 			env = append(env, name+"_FILE="+s.in.ProviderEnvDir+"/"+name)
 		}
 	}
-	if runtime.Of(spec.Backend) != runtime.BackendCodex {
-		env = append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+s.in.SessionDSNFile)
-	}
-	return env
+	return append(env, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+s.in.SessionDSNFile)
 }
 
 func (s *start) gitHubEnvironment() []string {
@@ -472,65 +353,7 @@ func pathWith(legionDir string) string {
 
 func (s *start) promptPath() string { return s.dir + "/" + runtime.SystemPromptFile }
 
-func (s *start) ompArgv() ([]string, error) {
-	spec := s.spec
-	envoy, legion := envoyPlugin, launcher.PiLegionRoot
-	if spec.Plugins != nil {
-		generation := rolestart.PluginGenDir(s.stateHome, spec.Generation)
-		envoy, legion = generation+"/node_modules/@sjawhar/pi-envoy", generation+"/node_modules/@sjawhar/pi-legion"
-	}
-	agent := s.in.Agent
-	if len(agent) == 0 {
-		agent = []string{defaultAgent}
-	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
-	if s.in.OMPRules {
-		argv = append(argv, "--extension", s.dir+"/"+omprules.Dir)
-	}
-	argv = append(argv, "--model", spec.OhMyPiModel())
-	resumed, named := true, true
-	switch {
-	case spec.ResumeSession != "":
-		argv = append(argv, "--resume="+spec.ResumeSession)
-	case spec.ResumeSessionFile != "" && spec.ResumeSessionID != "":
-		if fault := sessionIDFault(spec.ResumeSessionID); fault != "" {
-			return nil, fmt.Errorf("the session id its claim recorded, %+q, %s: no `--resume <id>` can pass it", spec.ResumeSessionID, fault)
-		}
-		argv = append(argv, "--resume", spec.ResumeSessionID)
-	case spec.ResumeSessionFile != "":
-		argv = append(argv, "--resume="+spec.ResumeSessionFile)
-	case s.in.Session != "":
-		if fault := sessionIDFault(s.in.Session); fault != "" {
-			return nil, fmt.Errorf("the session id %+q chosen for it %s", s.in.Session, fault)
-		}
-		argv = append(argv, "--session-id", s.in.Session)
-		resumed = false
-	default:
-		resumed, named = false, false
-	}
-	if resumed {
-		argv = append(argv, "--resume-in-cwd")
-	}
-	if named {
-		s.env = append(s.env, runtime.SessionExclusiveVariable+"="+runtime.SessionExclusiveValue)
-	}
-	return append(argv, "--mode", "rpc", "--append-system-prompt", s.promptPath()), nil
-}
-
-func sessionIDFault(id string) string {
-	switch {
-	case strings.HasPrefix(id, "-"):
-		return "begins with -, which an argument parser reads as a flag"
-	case strings.ContainsFunc(id, unicode.IsSpace):
-		return "holds white space"
-	case strings.ContainsFunc(id, unicode.IsControl):
-		return "holds a control character"
-	}
-	return ""
-}
-
 type claudeStart struct {
-	argv    []string
 	session string
 	resume  bool
 	servers map[string]claudelaunch.Server
@@ -539,84 +362,23 @@ type claudeStart struct {
 func (s *start) claude() (claudeStart, error) {
 	spec := s.spec
 	configDir := rolestart.ClaudeConfigDir(s.slot)
-	mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, configDir)
-	if err != nil {
-		return claudeStart{}, fmt.Errorf("its Claude Code MCP configuration: %w", err)
-	}
 	c := claudeStart{session: s.in.Session, servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, configDir)}
 	switch {
 	case spec.ResumeSessionFile != "":
-		if c.session, err = claudelaunch.ResumeSession(configDir, spec.ResumeSessionFile); err != nil {
+		session, err := claudelaunch.ResumeSession(configDir, spec.ResumeSessionFile)
+		if err != nil {
 			return claudeStart{}, err
 		}
-		c.resume = true
+		c.session, c.resume = session, true
 	case spec.ResumeSession != "":
 		c.session, c.resume = spec.ResumeSession, true
 	}
 	if !claudelaunch.IsSessionID(c.session) {
 		return claudeStart{}, fmt.Errorf("its Claude Code session id %q is not one: a fresh start needs the input's Session", c.session)
 	}
-	s.files[claudeMCPFile] = string(mcp)
-	c.argv = claudelaunch.Argv(
-		claudelaunch.Paths{Legion: s.in.Legion, Claude: rolestart.ClaudeCodeBinary(s.stateHome, spec.Generation), PluginDir: claudePluginDir},
-		claudelaunch.Args{Role: spec.Role, MCPConfig: s.dir + "/" + claudeMCPFile, Session: c.session, Resume: c.resume,
-			PromptFile: s.promptPath(), Model: spec.Model})
 	s.env = append(s.env, claudelaunch.Environment(configDir)...)
 	s.env = append(s.env, claudelaunch.SessionVariable+"="+c.session, claudeRuntimeVar+"="+rolestart.ClaudeRuntimeDir)
 	return c, nil
-}
-
-// ModelTokenAuth is the model-gateway token command that Codex's model client runs: curl GETs the
-// route's token path over HTTPS only, follows no redirect, trusts CAFile where it is set, and prints
-// the route's answer as it is.
-func ModelTokenAuth(token ModelToken) (runtime.CodexAuth, error) {
-	u, err := url.Parse(token.Route)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawPath != "" ||
-		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(token.Route, "#") {
-		return runtime.CodexAuth{}, fmt.Errorf("the model gateway's token route %q is not an https origin: https://<host>[:port], with no path, no query and no fragment", token.Route)
-	}
-	if token.CAFile != "" && !filepath.IsAbs(token.CAFile) {
-		return runtime.CodexAuth{}, fmt.Errorf("the token route's CA file %q is not an absolute path", token.CAFile)
-	}
-	args := []string{"--fail", "--silent", "--show-error", "--proto", "=https", "--max-redirs", "0", "--max-time", tokenCommandBound}
-	if token.CAFile != "" {
-		args = append(args, "--cacert", token.CAFile)
-	}
-	return runtime.CodexAuth{Command: tokenCommand, Args: append(args, token.Route+launcher.ActorTokenPath)}, nil
-}
-
-func (s *start) codexArgv() ([]string, error) {
-	spec := s.spec
-	install := s.in.Codex.Install
-	if install == (runtime.CodexInstall{}) {
-		install = ImageCodex
-	}
-	auth, err := ModelTokenAuth(s.in.ModelToken)
-	if err != nil {
-		return nil, err
-	}
-	model, err := runtime.ResolveCodexModel(s.in.Codex.BaseURL, cmp.Or(spec.Model, s.in.Codex.Model))
-	if err != nil {
-		return nil, err
-	}
-	root := filepath.Join(s.stateHome, "codex", string(spec.Claim))
-	home, err := runtime.CodexHome(root, spec)
-	if err != nil {
-		return nil, err
-	}
-	located, err := workspace.Location(rolestart.TreeRoot, spec.Repository, spec.Issue)
-	if err != nil {
-		return nil, err
-	}
-	work := filepath.Join(root, "work")
-	roots := []string{filepath.Join(located.Clone, ".git"), filepath.Join(located.Clone, ".jj"), filepath.Dir(located.Dir), work}
-	s.env = slices.DeleteFunc(s.env, func(pair string) bool {
-		name, _, _ := strings.Cut(pair, "=")
-		return runtime.ReplacedByCodex(name)
-	})
-	s.env = append(s.env, install.Environment(home, s.promptPath(), spec)...)
-	s.env = append(s.env, runtime.CodexWorkDirectoryVariable+"="+work)
-	return install.ArgvWith(s.in.Legion, s.in.Codex.BaseURL, model, s.promptPath(), auth, roots...), nil
 }
 
 func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) {

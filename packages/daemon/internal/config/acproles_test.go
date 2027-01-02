@@ -96,11 +96,11 @@ func TestACPRolesTakesTheControllerOnlyWhereTheDaemonLaunchesIt(t *testing.T) {
 // A project whose every role runs on Oh My Pi, the default, names them all at once.
 func TestACPRolesTakesEveryRoleOfAnOhMyPiDeploymentTogether(t *testing.T) {
 	for name, file := range map[string]string{"Kubernetes": kubernetesFile + exchangeAudienceBlock, "tmux": minimalFile} {
-		cfg, err := LoadForValidation(writeConfigFile(t, file+"controller: daemon\nacp_roles: ["+runtime.JoinRoles(claim.RolesByCommand)+"]\n"), noEnv)
+		cfg, err := LoadForValidation(writeConfigFile(t, file+"controller: daemon\nacp_roles: ["+runtime.JoinRoles(claim.LegionRoles)+"]\n"), noEnv)
 		if err != nil {
 			t.Fatalf("under %s: %v", name, err)
 		}
-		for _, role := range claim.RolesByCommand {
+		for _, role := range claim.LegionRoles {
 			if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendOmp {
 				t.Errorf("under %s the %s runs %s, acp %t, want Oh My Pi over ACP", name, role, cfg.BackendFor(role), cfg.ACPRole(role))
 			}
@@ -146,7 +146,7 @@ func TestACPRolesRunsEachRoleOnCodexWithoutAMicroVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range claim.RolesByCommand {
+	for _, role := range claim.LegionRoles {
 		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendCodex {
 			t.Errorf("the %s runs %s, acp %t, want Codex over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
 		}

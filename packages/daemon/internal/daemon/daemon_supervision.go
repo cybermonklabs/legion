@@ -150,11 +150,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	p.codexIssues, err = readCodexIssuePolicy(boot, cfg, st.Pool())
-	if err != nil {
-		return nil, err
-	}
-
 	background := context.Background()
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
@@ -208,7 +203,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	conns, specs := stagedSupervision(taskway.Conns(agentRuns, launcher), launches, sup, log)
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
+	gated.podTries = p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
@@ -291,7 +286,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PodStarts:           podStarts(cfg, p.podStartClock, p.podLoadSettle),
 		PluginContract:      api.DaemonAPIVersion(),
 		PluginRelaunchable:  p.pluginRelaunchable,
-		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
+		NoPluginInstall:     noPluginInstall(cfg),
 		ProjectReleaseHolds: p.release.held,
 		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),

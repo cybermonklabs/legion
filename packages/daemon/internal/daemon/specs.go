@@ -62,7 +62,6 @@ type specs struct {
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
 	runtime                 runtime.Runtime
-	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
@@ -89,18 +88,11 @@ func (s specs) currentRepositoryOf(ctx context.Context, repo ghrepo.Repository) 
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	kept, err := s.codexIssues.checkClaim(ctx, c)
-	if err != nil {
-		return runtime.SpawnSpec{}, err
-	}
-	if kept {
-		cfg := s.codexIssues.cfg
-		s.backendFor = func(role claim.Role) runtime.Backend {
-			return cfg.BackendForIssue(c.Issue, role)
-		}
-	}
 	s.copies.refresh(ctx)
-	var spec runtime.SpawnSpec
+	var (
+		spec runtime.SpawnSpec
+		err  error
+	)
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
@@ -109,7 +101,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
-	spec.KeepIssueVolume = kept
 	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)

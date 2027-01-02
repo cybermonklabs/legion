@@ -128,8 +128,6 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -264,8 +262,6 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
-	ACPRoles                    []claim.Role
-	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -373,8 +369,6 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
-		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
-			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
@@ -1105,9 +1099,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
-	cfg.ACPRoles = file.ACPRoles
-	cfg.CodexIssues = file.CodexIssues
-	if err := checkACPRoles(cfg); err != nil {
+	if err := checkAgents(cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models

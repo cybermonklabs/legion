@@ -33,7 +33,6 @@ const (
 	PodUpdateNotRecorded
 	PodUpdateBusy
 	PodUpdatePauseHeld
-	PodUpdateAdmissionConflict
 	PodUpdateDiskIncompatible
 )
 
@@ -61,8 +60,6 @@ func podUpdateRefusal(refusal PodUpdateRefusal) (int, string) {
 		return http.StatusServiceUnavailable, "POD_UPDATE_BUSY"
 	case PodUpdatePauseHeld:
 		return http.StatusConflict, "POD_HELD_BY_PAUSE"
-	case PodUpdateAdmissionConflict:
-		return http.StatusConflict, "POD_UPDATE_ADMISSION_CONFLICT"
 	case PodUpdateDiskIncompatible:
 		return http.StatusConflict, "POD_UPDATE_DISK_INCOMPATIBLE"
 	default:
