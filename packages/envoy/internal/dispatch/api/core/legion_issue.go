@@ -131,7 +131,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, content *store.Pool, key s
 			} else if blockers, err = legionBlockersSeen(ctx, tx, blockers); err != nil {
 				return LegionIssueResponse{}, err
 			}
-			reason, err := seenHoldReason(ctx, tx, detail, current.Admission.HoldReasonOf(key))
+			reason, err := current.Admission.HoldReasonOf(key), error(nil)
 			if err != nil {
 				return LegionIssueResponse{}, err
 			}
@@ -179,27 +179,7 @@ func childStartWait(answer *LegionIssueResponse, admission *legion.Admission, bl
 	}
 }
 
-func seenHoldReason(ctx context.Context, q store.Queryer, issue *model.Issue, reason string) (string, error) {
-	if !ViewerHidesRows(ctx) {
-		return reason, nil
-	}
-	var told bool
-	var err error
-	switch reason {
-	case "label_off", "task_stopped", "close_waits", "at_work", "unclassified":
-		told = true
-	case "dispatch_blocker":
-		told = len(issue.UnmetBlockers) != 0
-	case "children_first", "awaiting_children":
-		_, told, err = issuesAroundSeen(ctx, q, issue.Key, openChildrenOf)
-	case legion.HoldDesignGate, "tree_closed", "tree_parked", "ancestry", "root_awaiting_person":
-		told, _, err = issuesAroundSeen(ctx, q, issue.Key, refs.IssueAncestors)
-	}
-	if !told {
-		reason = ""
-	}
-	return reason, err
-}
+var _ = []any{issuesAroundSeen, openChildrenOf, refs.IssueAncestors}
 
 func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around func(context.Context, store.Queryer, string) ([]string, error)) (all, some bool, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) error {
