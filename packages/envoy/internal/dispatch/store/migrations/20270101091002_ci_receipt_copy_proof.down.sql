@@ -4,6 +4,14 @@
 -- 20261230123000_ci_repair_gap_reads made it, with their grants to the read role dispatch_reader.
 set local lock_timeout = '1s';
 
+-- A row with no accepted copy (copy_seq 0) is a receipt that this release stored before it published
+-- the copy. The release before stores a receipt only after the broker accepts the copy, reads raw_seq
+-- as the copy's own sequence, and holds a context at every unanswered row. Kept, such a row would hold
+-- its context and give the repair its lower bound as an exact copy sequence. So the file deletes those
+-- rows first: the record then holds what the release before would have stored. The receipt stream's
+-- own ledger (ci_receipt_commits) keeps their sequences, so the loss evidence of the stream stays.
+delete from ci_receipt_debts where copy_seq = 0;
+
 drop view ci_repair_needs;
 drop view ci_receipt_uncovered;
 
