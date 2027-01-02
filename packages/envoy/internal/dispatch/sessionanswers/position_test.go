@@ -172,6 +172,7 @@ func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
 	f.send()
 	newest, floor := f.newest(t), f.now.Add(-7*24*time.Hour)
 	requests := storetest.Request(t, f.database)
+	storetest.OpenToRequests(t, f.database, "event_recipients")
 	for _, reader := range []struct {
 		viewer model.Viewer
 		hidden bool

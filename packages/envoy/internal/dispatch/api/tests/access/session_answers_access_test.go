@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -203,6 +204,7 @@ func TestARequestReadsAnAgentsAnswersByItsPlace(t *testing.T) {
 		`insert into session_projects (session_id, project_key) values ($1, 'ANS') on conflict do nothing`, apitest.AnswersSession)
 	const route = "/agents/{session_id}/answers"
 	handler := testserver.RoutesOnRequests(t, f.Database, f.Served, "GET /api/v1"+route, "GET /api/v2"+route)
+	storetest.OpenToRequests(t, f.Database, "event_recipients")
 	for login, want := range map[string]int{"alice": 1, "bob": 0} {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			answer := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/"+apitest.AnswersSession+"/answers?max_chars=100000", nil, login)

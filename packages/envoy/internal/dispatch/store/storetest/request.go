@@ -30,6 +30,18 @@ func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *s
 	return beside(t, database, store.OpenRequestPool, atEnd)
 }
 
+// OpenToRequests gives the roles of a request their rights on tables that their class closes, for a test of a step whose
+// route does not run as such a role yet. The change that moves the route gives it another way and takes the call out.
+func OpenToRequests(t testing.TB, database *store.Store, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		if class := store.RowSecurityClasses[table]; class.Closed == "" && class.Class != store.RowSecurityServer {
+			t.Fatalf("the class of %s does not close it: take it out of this call", table)
+		}
+		changeState(t, database, "grant select, insert, update, delete on public."+table+" to "+store.RequestRole+", "+store.OpenRole)
+	}
+}
+
 // AskAsStepTwo has the requests of a build of step 1 ask database for their role as a build of step 2, which works as
 // store.OpenRole while row security is off and nobody is limited, and not as the tables' owner. The function that the
 // migrations made goes on under the name dispatch_role_for_step. Where applications are named, only their connections ask so.
