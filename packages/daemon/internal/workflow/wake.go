@@ -34,7 +34,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if e.cfg.Pods == nil {
 		return unknown, nil
 	}
-	name, readNamed := fact.Role, e.cfg.Pods.ClaimByToken
+	name, readNamed := fact.Session, e.cfg.Pods.ClaimBySession
 	switch fact.Kind {
 	case intake.ListenerWakeAgent, intake.ListenerWakeFollowed:
 		name, readNamed = fact.Session, e.cfg.Pods.ClaimBySession
