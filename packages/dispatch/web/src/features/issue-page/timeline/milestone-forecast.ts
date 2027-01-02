@@ -134,11 +134,12 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
     })
   );
   const planned = forecasts(counted.tasks, now);
+  const missing = `${read.issue_key} has unfinished tasks without a forecast`;
+  if (open.some((task) => !planned.has(task.key))) return { missing };
   const targetKeys = new Set(open.map((task) => task.key));
   const scheduled = counted.tasks.filter((task) => targetKeys.has(task.key));
   const finish = finishOf(counted.tasks, planned, undefined, now, null, counted.leftOut, scheduled);
-  if (finish === undefined)
-    return { missing: `${read.issue_key} has unfinished tasks without a forecast` };
+  if (finish === undefined) return { missing };
   return finish.sooner ? { at: finish.at, sooner: true } : { at: finish.at };
 }
 

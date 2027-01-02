@@ -13,6 +13,7 @@ import {
 } from "./milestone-forecast";
 import {
   childIssue,
+  childTask,
   hoursFromNow,
   measuredTimelineTasks,
   TIMELINE_NOW,
@@ -804,6 +805,22 @@ test("a whole member issue has no finish while its own direct child has unmeasur
   };
   const forecast = askForecast([active], { "OPS-1": timeline }).get("deliver");
   expect(milestoneForecastWords(forecast)).toBe("No forecast: OPS-1 has 1 open child issue");
+});
+
+test("a named milestone has no forecast when only some of its tasks can be scheduled", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+  const timeline = timelineRead(
+    [
+      ...measuredTimelineTasks([1, 2, 3]),
+      timelineTask("prepare", { needs: ["OPS-1/review"] }),
+      timelineTask("deliver"),
+      childTask("OPS-1", "review", { estimate_minutes: 120 }),
+    ],
+    { issue_key: CORE, child_issues: [childIssue("OPS-1", "in_progress", { parent: CORE })] }
+  );
+  expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
+    "No forecast: CORE-1 has unfinished tasks without a forecast"
+  );
 });
 
 test("an event that adds a new linked issue gives the discovered read a background budget", async () => {
