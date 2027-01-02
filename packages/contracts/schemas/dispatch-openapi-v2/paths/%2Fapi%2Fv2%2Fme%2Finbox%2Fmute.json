@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Mute the caller's named Reply or Agent threads. Send threads (reply:\u003cthread id\u003e or agent:\u003croot message id\u003e) and seen_replies keyed by those ids. A Reply entry takes its version. An Agent entry takes newest_reply and unread_replies, using reply.id and unread_reply_ids from the list. A row whose displayed replies have changed is left as it is. A mute marks the thread read and keeps it in Dismissed through later writes. Muting a dismissed thread keeps its dismissal time. An already muted thread changes nothing. The answer's dismissed count includes each new mute. The route requires named threads and refuses filters and restore. Use dismissed false on PATCH /api/v2/me/marks or restore on POST /api/v1/me/inbox/dismiss to put a thread back and end its mute. While creation is disabled, a new request answers 503 INBOX_MUTE_HELD. An identical request under its original key can still replay its answer.",
+    "description": "Mute the caller's named Reply threads. Send threads (reply:\u003cthread id\u003e) and seen_replies keyed by those ids, each entry with the version GET /api/v2/me/threads answered for the thread. A row whose displayed replies have changed is left as it is. A mute marks the thread read and keeps it in Dismissed through later writes. Muting a dismissed thread keeps its dismissal time. An already muted thread changes nothing. The answer's dismissed count includes each thread that the mute took out of the Inbox. The route requires named threads and refuses filters and restore. An Agent thread (agent:\u003croot message id\u003e) has no mute: a request that names one answers 400 INBOX_MUTE_AGENT_THREAD and mutes nothing. Use dismissed false on PATCH /api/v2/me/marks or restore on POST /api/v1/me/inbox/dismiss to put a thread back and end its mute. While creation is disabled, a new request answers 503 INBOX_MUTE_HELD. An identical request under its original key can still replay its answer.",
     "operationId": "postApiV2MeInboxMute",
     "parameters": [
       {
@@ -54,7 +54,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -65,9 +65,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -88,6 +88,11 @@
             "schema": {
               "$ref": "#/components/schemas/InboxDismissResponse"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -103,14 +108,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -138,6 +143,7 @@
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
+      "INBOX_MUTE_AGENT_THREAD": 400,
       "INBOX_MUTE_HELD": 503,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
@@ -157,6 +163,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESTRICTED_MEMBER": 403,
@@ -166,7 +173,9 @@
       "STALE_EPOCH": 409,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   }
