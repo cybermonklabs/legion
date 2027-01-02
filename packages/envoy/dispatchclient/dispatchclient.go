@@ -1,0 +1,117 @@
+// Package dispatchclient is the one Dispatch client of the Go dispatch command and of Legion's
+// launcher. It sends the declared requests of dispatchwire/tools with their dispatchwire types, checks
+// each route against the OpenAPI document that lists it, fixes the write mode once, and keeps one
+// retry rule: reads and keyed writes go again after the fixed pauses of 1, 2, 4 and 8 seconds, with
+// the same key and the same credential, honouring Retry-After, under one deadline for the whole call.
+// It imports no package that assembles the server.
+package dispatchclient
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
+)
+
+// Doer sends one HTTP exchange with the caller's credential attached, and never sends it again by
+// itself. The command and the launcher send through the same Doer.
+type Doer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// Clock gives the time and the timers of every deadline and pause, so tests move time themselves.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+// Mode is the write mode that a command fixes once, before its first write, from the server's
+// declaration x-dispatch-invocations in the public document.
+type Mode string
+
+const (
+	// Keyed sends each write with an Idempotency-Key of its own and no invocation headers.
+	Keyed Mode = "keyed"
+	// Invocations sends each write of a call with the invocation's id and digest and a step key
+	// derived from the invocation id and the step's name.
+	Invocations Mode = "invocations"
+)
+
+// Invocation is one call of a command that makes several writes: its id and the digest of its
+// canonical command and parsed input, file bytes included (parent R11, spec R26).
+type Invocation struct {
+	ID     string
+	Digest string
+}
+
+// Request is one request of a declared step. Route comes from the step's declaration. Path fills
+// the route's {name} parameters, Query holds the query keys, and Body is a value of a dispatchwire
+// type, or nil, sent as JSON. Key is the Idempotency-Key of a write, and Invocation adds the
+// invocation headers when the mode is Invocations.
+type Request struct {
+	Route      tools.Route
+	Path       map[string]string
+	Query      url.Values
+	Body       any
+	Key        string
+	Invocation *Invocation
+}
+
+// Answer is the server's answer to one request: its status, its headers and its body as sent.
+type Answer struct {
+	Status int
+	Header http.Header
+	Body   []byte
+}
+
+// Outcome is what a write did, as a step reports it (spec R26): yes, answer_lost, no, unknown or
+// conflict.
+type Outcome string
+
+const (
+	// Applied means that the write landed and its answer was read.
+	Applied Outcome = "yes"
+	// AnswerLost means that the write landed and its answer was lost.
+	AnswerLost Outcome = "answer_lost"
+	// NotApplied means that the server refused the write and nothing changed.
+	NotApplied Outcome = "no"
+	// Unknown means that no answer settled whether the write landed.
+	Unknown Outcome = "unknown"
+	// Conflict means that the key or the invocation holds another input, or a read that builds the
+	// step changed, and the step did not run.
+	Conflict Outcome = "conflict"
+)
+
+// Error is a failed request. Problem is the server's RFC 9457 problem, or one that the client
+// made, such as SERVER_LACKS_OPERATION after a fresh read of the document. Outcome says what a
+// write did. Sent is false when no byte of the request went out.
+type Error struct {
+	Problem dispatchwire.Problem
+	Outcome Outcome
+	Sent    bool
+}
+
+func (e *Error) Error() string { return e.Problem.Detail }
+
+// Client sends declared and raw requests. Send checks req.Route against Index, sends under the one
+// retry rule and, on a success, decodes the body into answer, a pointer to a dispatchwire type, when
+// answer is not nil; a failure is an *Error. Raw sends the caller's bytes to the caller's route with
+// no skew check and no invocation, and sends again only once, after a 401 BROKER_TOKEN_NOT_ACTIVE.
+// Mode reads the write mode once and keeps it for the call.
+type Client interface {
+	Send(ctx context.Context, req Request, answer any) (Answer, error)
+	Raw(ctx context.Context, method, path string, header http.Header, body []byte) (Answer, error)
+	Mode(ctx context.Context) (Mode, error)
+}
+
+// Index is the kept route index of the public and the internal OpenAPI documents (parent R10).
+// Check returns nil when the document that lists route holds it with queryKeys and bodyMembers. A
+// miss in a kept copy reads that document again; only a miss in the fresh copy refuses, with
+// SERVER_LACKS_OPERATION or SERVER_REFUSED_FLAG and nothing sent. A server with no public document
+// is not checked, and a 404 of the internal document lets the call go as today.
+type Index interface {
+	Check(ctx context.Context, route tools.Route, queryKeys, bodyMembers []string) error
+}
