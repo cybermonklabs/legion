@@ -29,7 +29,86 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+const coldVerdictParent = "TestMergeWindowVerdictForEveryPullRequest"
+
+var coldVerdictEpoch = time.Now()
+
+const (
+	verdictSetupDatabase = iota
+	verdictSetupHarness
+	verdictSetupIssue
+	verdictGitCommit
+	verdictOpenPull
+	verdictSettlePull
+	verdictApprovePull
+	verdictReconcile
+	verdictEvaluate
+	verdictPhaseCount
+)
+
+var verdictPhaseNames = [...]string{
+	"setup_database", "setup_harness", "issue", "git_commit", "open_pull", "settle_pull", "approve_pull", "reconcile", "evaluate",
+}
+
+type verdictSiblingProfile struct {
+	start          time.Time
+	spent          [verdictPhaseCount]time.Duration
+	calls          [verdictPhaseCount]int
+	evaluatorMu    sync.Mutex
+	evaluatorSpent map[string]time.Duration
+	evaluatorCalls map[string]int
+}
+
+func (p *verdictSiblingProfile) begin() time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+func (p *verdictSiblingProfile) record(from time.Time, phase int) time.Time {
+	if p == nil {
+		return from
+	}
+	now := time.Now()
+	p.spent[phase] += now.Sub(from)
+	p.calls[phase]++
+	return now
+}
+
+func (p *verdictSiblingProfile) recordEvaluator(phase string, wall time.Duration) {
+	p.evaluatorMu.Lock()
+	defer p.evaluatorMu.Unlock()
+	p.evaluatorSpent[phase] += wall
+	p.evaluatorCalls[phase]++
+}
+
+func startVerdictSiblingProfile(t *testing.T) *verdictSiblingProfile {
+	t.Helper()
+	if !strings.HasPrefix(t.Name(), coldVerdictParent+"/") {
+		return nil
+	}
+	profile := &verdictSiblingProfile{start: time.Now(), evaluatorSpent: map[string]time.Duration{}, evaluatorCalls: map[string]int{}}
+	t.Cleanup(func() {
+		end := time.Now()
+		var phases strings.Builder
+		for phase, name := range verdictPhaseNames {
+			fmt.Fprintf(&phases, " %s_ns=%d %s_calls=%d", name, profile.spent[phase].Nanoseconds(), name, profile.calls[phase])
+		}
+		t.Logf("cold verdict small leaf: case=%q start_ns=%d end_ns=%d%s", t.Name(), profile.start.Sub(coldVerdictEpoch).Nanoseconds(), end.Sub(coldVerdictEpoch).Nanoseconds(), phases.String())
+		profile.evaluatorMu.Lock()
+		defer profile.evaluatorMu.Unlock()
+		var evaluator strings.Builder
+		for _, phase := range []string{"under", "pass", "front", "classify", "snapshot", "group", "judge", "prepare", "ask", "evaluate", "decision", "plan", "publish", "patch_finish"} {
+			fmt.Fprintf(&evaluator, " %s_ns=%d %s_calls=%d", phase, profile.evaluatorSpent[phase].Nanoseconds(), phase, profile.evaluatorCalls[phase])
+		}
+		t.Logf("cold verdict small evaluator: case=%q%s", t.Name(), evaluator.String())
+	})
+	return profile
+}
+
 type verdictRig struct {
+	profile *verdictSiblingProfile
 	h       *mergewindowtest.Harness
 	store   *mergebotstore.Store
 	results *issueResults
@@ -88,8 +167,18 @@ func (r *issueResults) readable(issue string) {
 
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
+	profile := startVerdictSiblingProfile(t)
+	began := profile.begin()
 	requireDatabaseInCI(t)
-	return newVerdictRigOn(t, storetest.Open(t))
+	database := storetest.Open(t)
+	began = profile.record(began, verdictSetupDatabase)
+	rig := newVerdictRigOn(t, database)
+	profile.record(began, verdictSetupHarness)
+	rig.profile = profile
+	if profile != nil {
+		rig.h.Evaluator.RecordVerdictPhase = profile.recordEvaluator
+	}
+	return rig
 }
 
 func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
@@ -114,9 +203,11 @@ func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
 }
 
 func (r *verdictRig) issue(key, project string, priority int, rank string) {
+	began := r.profile.begin()
 	r.h.Issue(key, project, priority, rank)
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ($1, now(), true, true)
 		on conflict (issue) do update set open = true, open_present = true`, key)
+	r.profile.record(began, verdictSetupIssue)
 }
 
 func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project string) {
@@ -135,29 +226,37 @@ func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project
 }
 
 func (r *verdictRig) open(n int, issue string, approved bool, files ...string) string {
+	began := r.profile.begin()
 	change := map[string]string{}
 	for _, f := range files {
 		change[f] = fmt.Sprintf("#%d\n", n)
 	}
 	head := r.h.Commit(r.base, fmt.Sprintf("#%d edits %s", n, strings.Join(files, " ")), change)
+	began = r.profile.record(began, verdictGitCommit)
 	if issue == "" {
 		r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
 	} else {
 		r.h.OpenLinked(n, issue, head, fmt.Sprintf("b%d", n), "main")
 	}
+	began = r.profile.record(began, verdictOpenPull)
 	r.h.Settle(n, head)
+	began = r.profile.record(began, verdictSettlePull)
 	if approved {
 		r.h.Approve(n, head)
+		r.profile.record(began, verdictApprovePull)
 	}
 	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 	return head
 }
 
 func (r *verdictRig) pass(read bool) {
+	began := r.profile.begin()
 	if read {
 		r.h.Reconcile()
+		began = r.profile.record(began, verdictReconcile)
 	}
 	r.h.Pass()
+	r.profile.record(began, verdictEvaluate)
 }
 
 func (r *verdictRig) last(t *testing.T) (mergewindow.Evaluation, mergewindow.Snapshot) {
@@ -431,12 +530,19 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 // R3), while that prerequisite's pull request, as a member of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	var largeDone time.Time
+	t.Cleanup(func() {
+		t.Logf("cold verdict parent timeline: start_ns=%d large_done_ns=%d finish_ns=%d", began.Sub(coldVerdictEpoch).Nanoseconds(),
+			largeDone.Sub(coldVerdictEpoch).Nanoseconds(), time.Since(coldVerdictEpoch).Nanoseconds())
+	})
 
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
 		const onlyLimitOnTheRealClock = 90 * time.Second
 		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
 		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
 	})
+	largeDone = time.Now()
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
 		t.Parallel()

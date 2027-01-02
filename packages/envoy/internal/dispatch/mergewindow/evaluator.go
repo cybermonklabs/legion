@@ -58,7 +58,16 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
+func (e *Evaluator) startVerdictPhase(phase string) func() {
+	if e.RecordVerdictPhase == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() { e.RecordVerdictPhase(phase, time.Since(started)) }
+}
+
 type Evaluator struct {
+	RecordVerdictPhase  func(string, time.Duration)
 	Pool                *store.Pool
 	Load                func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
 	GitHub              *githubapp.Client
@@ -148,6 +157,7 @@ func Run(ctx context.Context, e *Evaluator, leases duty.Leases, wakes ...<-chan 
 // PassUnder runs one pass under the window's lease, which it takes on a connection of leases, and
 // answers when the next is due: retry from now where another process holds the lease.
 func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	defer e.startVerdictPhase("under")()
 	next := e.clock().Now().Add(retry)
 	gate := &duty.HeldLease{Leases: leases}
 	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
@@ -180,6 +190,8 @@ func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass fun
 }
 
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
+	defer e.startVerdictPhase("pass")()
+	front := e.startVerdictPhase("front")
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
 	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
@@ -189,6 +201,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if !e.ReadOnly {
 		e.removeOwnLabels(ctx, lease, &labels)
 	}
+	front()
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -217,7 +230,9 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 		return next
 	}
+	group := e.startVerdictPhase("group")
 	groups := e.installations(lease, members)
+	group()
 	for _, m := range members {
 		next = sooner(next, m.wake)
 	}
@@ -240,6 +255,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 			e.setRecordedLabels(m.ctx, lease, m, &labels)
 		}
 	}
+	defer e.startVerdictPhase("patch_finish")()
 	e.patch(publications)
 	for _, p := range publications {
 		next = sooner(next, e.end(p))
@@ -281,6 +297,7 @@ func admissionLog(admissions []Admission) []string {
 }
 
 func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
+	defer e.startVerdictPhase("snapshot")()
 	s, err := e.Load(ctx, repo, now)
 	if err != nil {
 		return Snapshot{}, err
@@ -462,6 +479,7 @@ func (p *publication) stop(due time.Time) {
 }
 
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
+	defer e.startVerdictPhase("classify")()
 	ctx, log := m.ctx, m.log
 	m.class, m.now = classUnread, e.clock().Now()
 	undecided, err := e.undecided(ctx, lease, m.repo)
@@ -552,6 +570,8 @@ func (m *member) markGiveWayMint(state passState) {
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
+	defer e.startVerdictPhase("judge")()
+	prepare := e.startVerdictPhase("prepare")
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
@@ -600,9 +620,15 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
+	prepare()
+	ask := e.startVerdictPhase("ask")
 	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
+	ask()
 	cancel()
+	evaluate := e.startVerdictPhase("evaluate")
 	evaluation := w.evaluate(answers)
+	evaluate()
+	decision := e.startVerdictPhase("decision")
 	decisionAt := e.clock().Now()
 	peerWake, peerErr := boundPeerReads(ctx, lease, s, evaluation, decisionAt)
 	if peerErr != nil {
@@ -618,6 +644,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	decisions := decisionsOf(s, evaluation)
 	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	decision()
 	if decisionErr != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
@@ -1317,6 +1344,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 }
 
 func (e *Evaluator) plan(p *publication, verdicts []HeadVerdict, stays map[string][]int, reads *publicationReadBudget) bool {
+	defer e.startVerdictPhase("plan")()
 	rows, err := p.journal.readVerdicts(p.ctx, p.lease, p.repo, 0, nil)
 	if err != nil {
 		p.log.Error("dispatch: merge window: read the posted verdicts", "error", err)
@@ -1402,6 +1430,7 @@ func installationOrder(pubs []*publication) []publicationPost {
 }
 
 func (e *Evaluator) publish(pubs []*publication) {
+	defer e.startVerdictPhase("publish")()
 	for _, x := range installationOrder(pubs) {
 		p := x.publication
 		if e.renew(p); p.stopped {
