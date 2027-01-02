@@ -254,11 +254,11 @@ address() { jq -er "$1" "$work/addresses.json" || fail "addresses.json has no $1
 note "the stand-ins for GitHub and the model"
 bun "$standin" serve --repository "$repository" --dir "$work/github/repository" --listen 0.0.0.0 --tls-port 8443 --http-port 8770 \
   --tls-cert "$work/github/tls.pem" --tls-key "$work/github/tls.key" --log "$evidence/github.jsonl" \
-  --webhook "http://127.0.0.1:9020/webhooks/github" --webhook-secret-file "$work/webhook-secret" >"$evidence/github.log" 2>&1 &
+  --webhook "http://127.0.0.1:9020/webhook/github" --webhook-secret-file "$work/webhook-secret" >"$evidence/github.log" 2>&1 &
 children+=("$!")
 bun "$root/scripts/e2e/lib/scripted-model.ts" --listen 0.0.0.0:8790 --steps "$steps" --log "$evidence/model.jsonl" >"$evidence/model.log" 2>&1 &
 children+=("$!")
-answers "http://127.0.0.1:8770/repos/$repository" 30 || { tail -n 20 "$evidence/github.log" >&2; fail "the GitHub stand-in does not answer"; }
+answers "http://127.0.0.1:8770/__standin/state" 30 || { tail -n 20 "$evidence/github.log" >&2; fail "the GitHub stand-in does not answer"; }
 
 note "the pass-through"
 kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scripts/e2e/agent-staging.ts" >/dev/null
