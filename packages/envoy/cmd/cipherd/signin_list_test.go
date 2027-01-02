@@ -226,7 +226,7 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	r.requireListSeries(t, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
 }
 
-// overtaken is a service that has another copy apply the whole list before each of its answers.
+// overtaken is a service whose list another copy applies just before each of its answers.
 type overtaken struct {
 	signinends.Client
 	before func()

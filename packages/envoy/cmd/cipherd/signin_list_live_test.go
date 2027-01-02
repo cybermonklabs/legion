@@ -81,7 +81,8 @@ func TestWithoutTheAddressOfASignInServiceNothingOfItRuns(t *testing.T) {
 	})
 	t.Run("a-release-without-a-client-refuses-the-address", func(t *testing.T) {
 		t.Parallel()
-		exit, out := startRefusedBroker(t, buildBroker(t), slices.Concat(s.env, signInListSettings(address)))
+		env := slices.DeleteFunc(slices.Clone(s.env), func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
+		exit, out := startRefusedBroker(t, buildBroker(t), append(env, signInListSettings(address)...))
 		refusals := recordsWith(out, "broker: fatal", nil)
 		if exit == 0 || len(refusals) != 1 || !strings.Contains(fmt.Sprint(refusals[0]["error"]), errNoSignInClient.Error()) {
 			t.Errorf("the start exited %d with %v, want a refusal that says %q", exit, refusals, errNoSignInClient)
