@@ -63,16 +63,22 @@ for (const path of changed) {
     offer(m[0]);
 }
 if (found.size < wanted.size) {
-  // A caller or a fallback symbol can be defined in a file that did not change.
-  const seen = new Set();
-  const out = git("grep", "-I", "-h", "-o", "-E", "[A-Za-z_$][A-Za-z0-9_$]*", commit).toString(
-    "latin1"
-  );
-  for (const m of out.matchAll(/[^\n]+/g)) {
-    if (seen.has(m[0])) continue;
-    seen.add(m[0]);
-    offer(m[0]);
-    if (found.size === wanted.size) break;
+  // A caller or a fallback symbol can be defined in a file that did not change. Search the whole
+  // tree only for whole words of each missing value's byte length, which keeps the output small.
+  const lengths = [...new Set([...wanted].filter(([key]) => !found.has(key)).map(([, want]) => want.bytes))];
+  for (const length of lengths) {
+    if (found.size === wanted.size || length < 1) break;
+    const pattern = `[A-Za-z_$][A-Za-z0-9_$]{${length - 1}}`;
+    let out = "";
+    try {
+      out = git("grep", "-I", "-h", "-o", "-w", "-E", pattern, commit).toString("latin1");
+    } catch {
+      continue; // git grep exits 1 when nothing matches
+    }
+    for (const word of new Set(out.split("\n"))) {
+      if (word.length === length) offer(word);
+      if (found.size === wanted.size) break;
+    }
   }
 }
 
