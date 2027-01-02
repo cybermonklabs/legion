@@ -162,6 +162,7 @@ type BuildJournal interface {
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
+	TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error)
 }
 
 type buildJobState struct {

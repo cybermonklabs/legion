@@ -8,6 +8,7 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-token-expiry-warning");
 
@@ -25,8 +26,6 @@ const WARNING_IN_SIX_DAYS =
 const SESSION = "ses-1";
 
 const HOSTED = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: SESSION };
-
-const WHOAMI = { kind: "agent", owner: "alice@example.com", service: null, scopes: ["person"] };
 
 const NO_OPEN_ASKS = {
   session_id: SESSION,
@@ -59,7 +58,7 @@ async function runNaming(
   const dispatch = fakeDispatchFetch({
     handler: (call) => {
       const route = `${call.method} ${call.url.pathname}`;
-      if (route === "GET /api/v1/whoami") return Response.json(WHOAMI, { headers });
+      if (route === "GET /api/v2/me") return Response.json(WHOAMI_NO_CUT, { headers });
       if (route === "GET /api/v1/asks/open") return Response.json(NO_OPEN_ASKS, { headers });
       if (route === "POST /api/v2/markdown-round-trips") {
         const { markdown } = JSON.parse(call.body) as { markdown: unknown };

@@ -70,12 +70,13 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
 
 5. KILL ends the run 30 s after `deadline.sh`'s TERM.
 
-Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` returns.
-So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
+Go's alarm covers the tests, the fuzz targets' seed cases and the examples that `m.Run` runs: it starts in `m.Run` and stops when they end.
+So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown), or in `m.Run`'s work outside the alarm (active fuzzing, benchmarks and coverage writes), gets no alarm.
 For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs, as the binary starts, a watchdog due 2 s past `LEGION_DEADLINE_END`: it prints a line that starts `testwait: the test binary still runs`, then every goroutine's stack, and leaves the binary running on to the TERM.
 Where the end is about 5 s before the TERM, `deadline.sh`'s or Bazel's, the watchdog is due about 3 s before it.
 A binary that starts after that time arms it as it starts, and Go can run the timer late, so the stacks can come later than the watchdog is due, or not at all if the binary ends first.
 A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up by the same margin (item 1) before the `-timeout` deadline counted from the process's start, naming what it waited for.
+rules_go's wrapper process (`GO_TEST_WRAP`), which starts the test binary, arms the same watchdog with no alarm of its own, so its line can come beside the binary's.
 
 For a Bun target with no `deadline`, `bazel/bun/runner.sh` exports `LEGION_DEADLINE_END` itself where `LEGION_ACTION_DEADLINE_MS` and `TEST_TIMEOUT` are set: 4 s before the stamp, about 5 s before Bazel's TERM.
 Under rules_itest the stamp is the whole test's, so the services' startup counts.

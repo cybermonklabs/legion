@@ -1,0 +1,37 @@
+{
+  "report": {
+    "overall": "The estimate is 3 January at midday UTC, about 36 hours late. The remaining features and proofs depend on approval of statements about what the proxy must do.",
+    "finished": "The merged comparison with Envoy covers how both proxies handle 1,395 requests.",
+    "doing": "Hawk’s one full test is under way, with the test setup available until 06:00 UTC on 2 January. Work continues on the proxy for our sandbox and a container that teams can run without Hawk.",
+    "blocked": [
+      {
+        "what": "Rules that change requests, traffic limits and monitors",
+        "cause": "We must finish writing what each feature must guarantee. Each needs your approval before coding starts."
+      },
+      {
+        "what": "Proxy in our sandbox",
+        "cause": "The sandbox team must finish reviewing its design before you can approve it."
+      }
+    ],
+    "from_you": "Nothing now. Review the first proof statements once we check the final edits and send you the summary.",
+    "tasks": [
+      {
+        "task": "gateway",
+        "line": "The full proxy passed tests in an emulator. It still needs review and a test on a real machine."
+      },
+      {
+        "task": "hawk",
+        "line": "A small trial passed in our private Hawk. We still need to confirm that the speed fix cuts processor time on decrypted traffic."
+      },
+      {
+        "task": "logkinds",
+        "line": "Linux retries cut-short name lookups. The log checker still needs to read the new entries and reject endings with no matching start."
+      },
+      {
+        "task": "statements",
+        "line": "The first draft covers which sites the proxy may reach and what it must log. A third review found small fixes to make before handoff."
+      }
+    ]
+  },
+  "stray": []
+}

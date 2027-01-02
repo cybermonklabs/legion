@@ -107,7 +107,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					}
 					v.s.Bot, copiedOffers = &bot, true
 				}
-				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0, Running: value != 0}
+				v.s.Bot.Takes[v.prs[i].Number] = BotTake{Take: value != 0}
 			case replayStack:
 				if byHeadRef == nil {
 					byHeadRef = layersByHeadRef(v.prs)
@@ -127,7 +127,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 				if w.readinessNeedsStack(i) && !v.queued(i) {
 					if !copiedReads {
-						v.unreadLayer, v.strictQueueUnread, v.running = slices.Clone(w.unreadLayer), slices.Clone(w.strictQueueUnread), slices.Clone(w.running)
+						v.unreadLayer, v.strictQueueUnread = slices.Clone(w.unreadLayer), slices.Clone(w.strictQueueUnread)
 						copiedReads = true
 					}
 					replayed := v.readiness[i]

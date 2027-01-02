@@ -44,8 +44,12 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	if create.Advances, err = normalizeIssueAdvances(input.Advances); err != nil {
 		return IssueCreate{}, err
 	}
+	if _, limited := core.RestrictedPersonViewer(ctx); limited {
+		create.Advances = nil
+	}
+	targetProject := func() (string, error) { return input.Project, nil }
 	if input.Unassigned {
-		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, targetProject); err != nil {
 			return IssueCreate{}, err
 		}
 		if create.assignee != nil {
@@ -117,7 +121,7 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 		}
 	}
 	if !input.Unassigned {
-		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = parseIssueAssignee(ctx, q, input.Assignee, targetProject); err != nil {
 			return IssueCreate{}, err
 		}
 	}

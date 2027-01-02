@@ -1,0 +1,57 @@
+{
+  "report": {
+    "overall": "No, I expect to miss your morning target. The draft fix for checks after merge conflicts with main, and I can’t yet estimate the delay.",
+    "finished": "One staging issue was reviewed, merged, checked and closed in 22 minutes without human help. Changes that report agent failures to parent architects and record pull requests from signed events have merged.",
+    "doing": "I’m fixing how Dispatch counts the architect’s check on merged code and making a reviewer the default when the architect leaves the role blank.",
+    "blocked": [
+      {
+        "what": "Staging rerun",
+        "cause": "The team must test the fix through the plan editor and merge it."
+      },
+      {
+        "what": "Checking two changes together",
+        "cause": "The daemon and Dispatch must agree on the revision that combines both changes."
+      },
+      {
+        "what": "Shared work",
+        "cause": "The staging team must run compatible versions in both projects before the joint test."
+      },
+      {
+        "what": "Final test run",
+        "cause": "The remaining fixes must be on one merged revision."
+      }
+    ],
+    "from_you": "nothing",
+    "tasks": [
+      {
+        "task": "provider-delivery",
+        "line": "Both GitHub read profiles worked in staging. Next, check that Dispatch can tell whether a commit descends from another when stored evidence is incomplete."
+      },
+      {
+        "task": "event-progress",
+        "line": "Test that two events still take effect while the daemon waits for a statistics request. The fix is open."
+      },
+      {
+        "task": "issue-through-close",
+        "line": "A simulated close woke the original architect once. A real close still needs to start one retrospective and return its finding to that architect."
+      },
+      {
+        "task": "parallel-delivery",
+        "line": "The change that gives each worker its own working copy merged. Test that both workers use their assigned revisions."
+      },
+      {
+        "task": "shared-task",
+        "line": "In isolation, the waiting task started once with the right revision after Dispatch accepted the original report."
+      },
+      {
+        "task": "live-upgrade",
+        "line": "Fixes to start stranded tasks and preserve earlier results after restart are still open. An older check must resume on its recorded revision."
+      },
+      {
+        "task": "deployed-proof",
+        "line": "Ten report handoff cases passed with the daemon running, including a Dispatch restart. Sending reports directly to workers still needs a test."
+      }
+    ]
+  },
+  "stray": []
+}
