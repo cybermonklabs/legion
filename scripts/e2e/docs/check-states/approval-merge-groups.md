@@ -67,6 +67,7 @@ Each pass of the window reconcile reads the queue and then the branch rules; eac
 So the watch counts only first-page queue reads, and requires of each repository that:
 
 - each first-page queue read from the write to 30 minutes after it has a branch rules read or a census of the same repository within 60 seconds of it, and
+
 - the repository has no more first-page queue reads than branch rules reads and censuses within 60 seconds of that span.
 
 A read on a timer of its own falls outside those windows; an extra read beside a pass breaks the count.
