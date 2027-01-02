@@ -73,3 +73,12 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 ## 10:34Z
 - MY ERROR: v102.7.1 was not the newest release in d25a01fdeb; v106.1.0 (07:43Z) was. Corrected result 636db741-8dc5-4abb-b826-e8d3b932822a. ALWAYS list the releases (gh api repos/cybermonklabs/legion/releases) and test ancestry right before a launch.
 - Architect, 10:29Z: run the two-server sets AND controls on the implementer's solved scratch commit as soon as they send it, beside v102.0.0 and v106.1.0 (plus the newest release that commit contains, if later). Same tree in our files after the landing: carry. Else repeat what differs. v106.1.0 has #11493: a plain post is a comment there, so lines on message lists will read differently.
+
+## 11:12Z
+- Solved commit 93f05e817b43d170d7a1539fc903a2670629a296 (branch scratch/INFRA-10507-small-rows-train), base BASE=fd4236351981 (train group g0102-5). Not compiled yet: WAIT for the implementer's word and the commit id. Newest release in it: v107.1.0.
+- FINDING sent: TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows came back in the merge, its condition is gone; must be deleted.
+- Drivers changed: zz_prune_test uses processestest.AgeHeartbeat; the prune patch takes any parameter number; control-moved-windows is gone (its condition is gone), control-windows-base is new (main's side must change embedding_window_states, want=1); SKIP_TAIL=1 leaves out the package tests; TAGS takes a full commit id too.
+- Two jobs, one after the other at the packing:
+  A: SKIP_TAIL=1 DIRECT=1 LOGTAG=a TAGS='legion-envoy-v102.0.0 legion-envoy-v106.1.0' BASE=<full fd4236351981> one.sh <commit> legion-envoy-v107.1.0 all legion-envoy-v102.0.0
+  B: DIRECT=1 LOGTAG=b TAGS='legion-envoy-v107.1.0 <full fd4236351981>' BASE=<same> one.sh <commit> legion-envoy-v107.1.0 all legion-envoy-v102.0.0
+  then store.sh <commit>.

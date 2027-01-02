@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -40,7 +41,7 @@ func TestZTAReadmissionAndAPruneAtOneTime(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = mine.Deregister(context.Background()) })
-				ageHeartbeat(t, database, mine.ID, PruneAge+time.Second)
+				processestest.AgeHeartbeat(t, database, mine.ID, PruneAge+time.Second)
 				held, err := database.Pool.Begin(ctx)
 				if err != nil {
 					t.Fatal(err)

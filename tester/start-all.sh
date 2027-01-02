@@ -12,6 +12,7 @@ TAGS='${TAGS:-}'
 DIRECT='${DIRECT:-}'
 BASE='${BASE:-}'
 SKIP_PRUNE='${SKIP_PRUNE:-}'
+SKIP_TAIL='${SKIP_TAIL:-}'
 ONLY_KEPT='${ONLY_KEPT:-}'
 ONLY_RESTARTS='${ONLY_RESTARTS:-}'
 $(cat "$d/$script")"
