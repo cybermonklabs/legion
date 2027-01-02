@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import type { Account, BrokerHub, Token } from "../agent-broker";
 import type { Kube } from "./api";
-import { answers, freePort, type Processes, run } from "./processes";
+import { answers, freePort, type Processes, run, tell } from "./processes";
 import type { Settings } from "./services";
 
 /** How the messages of Envoy reach an agent of the copy. */
@@ -33,18 +33,19 @@ type Build = { version: string; git_commit: string };
 /** What a NATS server says of itself to each client that connects. */
 function buildOf(port: number): Promise<Build> {
   const { promise, resolve, reject } = Promise.withResolvers<Build>();
-  const socket = connect(port, "127.0.0.1");
   let said = "";
-  socket.setTimeout(5_000, () => socket.destroy(new Error(`port ${port} says nothing`)));
+  const socket = connect(port, "127.0.0.1");
+  const late = setTimeout(() => reject(new Error(`port ${port} says ${said || "nothing"}`)), 5000);
   socket.on("error", reject);
   socket.on("data", (data) => {
     said += data;
-    const info = /^INFO (\{.*\})\r?\n/.exec(said);
-    if (!info) return;
-    resolve(JSON.parse(info[1]));
+    const info = /^INFO (\{.*\})\s*\n/.exec(said);
+    if (info) resolve(JSON.parse(info[1]));
+  });
+  return promise.finally(() => {
+    clearTimeout(late);
     socket.destroy();
   });
-  return promise;
 }
 
 /** The names in the namespace of the services, one for each of Envoy's programs that signs in. */
@@ -80,6 +81,7 @@ export async function startHub(own: HubSettings) {
     });
   }
   const servers = clients.map((port) => `nats://127.0.0.1:${port}`);
+  tell(`three NATS servers with a sign-in serve ${servers.join(",")}`);
   const list = servers.join(",");
   const made = async (name: string, words: string[], env: Settings = {}) => {
     const said = await run([program(name), ...words], { env: { ...(process.env as Settings), ...env } });
@@ -100,6 +102,7 @@ export async function startHub(own: HubSettings) {
   );
   await topology();
   await stores("-mailboxes", mailboxes, "stores");
+  tell("the NATS servers have the stores of Envoy's services");
 
   const token = (name: string, of: Account): Token => ({
     ...of,
@@ -134,6 +137,7 @@ export async function startHub(own: HubSettings) {
         healthy: answers(`http://127.0.0.1:${port}/readyz`),
         within: 180,
       });
+      tell(`${name} serves`);
     };
     await begin("fanout", (port) => ({
       NATS_URLS: list,
