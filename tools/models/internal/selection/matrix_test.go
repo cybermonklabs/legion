@@ -47,25 +47,34 @@ func deepLists(t *testing.T, root string, models []manifest.Model, o Options, r 
 	return got
 }
 
-// A deep leg runs at the --jobs the fit rule gives on HostedRunner, the figure models validate
-// checked. On a runner smaller than HostedRunner it fails, naming both: it never takes a smaller
-// --jobs, so the run that finds the mismatch is the notice to correct HostedRunner.
+// Each deep leg runs at the --jobs the fit rule gives that leg on HostedRunner, the figure models
+// validate checked. The runner the leg lands on runs it at that --jobs wherever the fit rule holds
+// there, even a runner smaller than HostedRunner. Where the runner has fewer CPUs than that --jobs,
+// or the fit rule breaks on it at that --jobs, the leg fails, naming both runners: it never takes a
+// smaller --jobs, so the run that finds the mismatch is the notice to correct HostedRunner.
 func TestSelectFitsDeepLegs(t *testing.T) {
 	m := catalogModel(t, "agentsession")
-	hosted := manifest.Fit(m, "deep", "", manifest.HostedRunner)
-	if !hosted.Fits || hosted.Jobs != 4 {
-		t.Fatalf("Fit on HostedRunner = %+v, want --jobs 4", hosted)
+	legs := m.Depths["deep"].Legs
+	if len(legs) < 2 {
+		t.Fatalf("agentsession has %d deep legs, want the legs that the hosted runner runs", len(legs))
 	}
-	var checks []DeepCheck
-	for _, p := range m.Properties {
-		if p.ChecksAt("deep") {
-			checks = append(checks, DeepCheck{Name: p.Name, Check: DeepCheckID(m.ID, p.Name)})
+	var want []ListLeg
+	for _, leg := range legs {
+		hosted := manifest.Fit(m, "deep", leg.Name, manifest.HostedRunner)
+		if !hosted.Fits || hosted.Jobs != 4 {
+			t.Fatalf("leg %s: Fit on HostedRunner = %+v, want --jobs 4", leg.Name, hosted)
 		}
+		var checks []DeepCheck
+		for _, p := range m.Properties {
+			if p.ChecksAt("deep") && slices.Contains(leg.Properties, p.Name) {
+				checks = append(checks, DeepCheck{Name: p.Name, Check: DeepCheckID(m.ID, p.Name)})
+			}
+		}
+		want = append(want, ListLeg{ID: m.ID + "/" + leg.Name, Model: m.ID, Leg: leg.Name, Route: RouteRunner, Jobs: 4, Java: true, Properties: checks,
+			Reason: fmt.Sprintf("the fit rule's worst case at --jobs 4 is %g minutes and %g GiB of heaps", hosted.WorstMinutes, hosted.HeapGiB)})
 	}
 	r := manifest.HostedRunner
-	want := ListLeg{ID: m.ID, Model: m.ID, Route: RouteRunner, Jobs: 4, Java: true, Properties: checks,
-		Reason: fmt.Sprintf("the fit rule's worst case at --jobs 4 is %g minutes and %g GiB of heaps", hosted.WorstMinutes, hosted.HeapGiB)}
-	if got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &r); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	if got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &r); !reflect.DeepEqual(got, want) {
 		t.Fatalf("on HostedRunner: %+v, want %+v", got, want)
 	}
 	for _, tc := range []struct {
@@ -79,15 +88,30 @@ func TestSelectFitsDeepLegs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &tc.r)
-			if len(got) != 1 || got[0].Route != RouteUnfit || got[0].Jobs != 4 {
-				t.Fatalf("got %+v, want one unfit leg at --jobs 4", got)
+			if len(got) != len(legs) {
+				t.Fatalf("got %+v, want one unfit row for each of the %d legs", got, len(legs))
 			}
-			for _, name := range tc.names {
-				if !strings.Contains(got[0].Reason, name) {
-					t.Errorf("reason %q does not name %q", got[0].Reason, name)
+			for _, leg := range got {
+				if leg.Route != RouteUnfit || leg.Jobs != 4 {
+					t.Errorf("leg %s: %+v, want unfit at --jobs 4", leg.ID, leg)
+				}
+				for _, name := range tc.names {
+					if !strings.Contains(leg.Reason, name) {
+						t.Errorf("leg %s: reason %q does not name %q", leg.ID, leg.Reason, name)
+					}
 				}
 			}
 		})
+	}
+	smaller := manifest.Runner{CPUs: 4, MemoryGiB: 13, LimitMinutes: 360}
+	got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &smaller)
+	if len(got) != len(legs) {
+		t.Fatalf("on 13 GiB: %+v, want one row for each of the %d legs", got, len(legs))
+	}
+	for i, leg := range got {
+		if leg.Route != RouteRunner || leg.Jobs != 4 || leg.Reason != want[i].Reason {
+			t.Errorf("on 13 GiB, leg %s: %+v, want it run at --jobs 4: %s", leg.ID, leg, want[i].Reason)
+		}
 	}
 }
 
@@ -174,6 +198,7 @@ func TestSelectJavaForInductive(t *testing.T) {
 
 func TestDeepPartitionsCoverEachPropertyAndItsFaults(t *testing.T) {
 	for _, tc := range []struct{ model, property, leg string }{
+		{"agentsession", "duplicateAcknowledged", "witnesses"},
 		{"stall-notice-envoy", "toldCurrent", "confirmation"},
 		{"order-replay-fixture", "tracesDecode", "ordering-and-replay"},
 		{"order-gaps-fixture", "storeLossGapSeen", "ordering-and-gaps"},
@@ -204,29 +229,49 @@ func assertDeepPartition(t *testing.T, id, property, wantLeg string) {
 		t.Fatalf("got %d legs, want two", len(legs))
 	}
 	seen := make(map[string]int, len(m.Properties))
+	decider := make(map[string]string, len(m.Properties))
+	runs := make(map[string][]string, len(m.Faults))
 	for _, leg := range legs {
 		if leg.Route != RouteRunner || leg.Jobs < 1 {
 			t.Fatalf("leg %s cannot run: %s", leg.ID, leg.Reason)
 		}
-		runs, err := Select(t.Context(), root, models, Options{Models: []string{m.ID}, Depth: "deep", Leg: leg.Leg, Jobs: leg.Jobs}, nil, io.Discard)
-		if err != nil || len(runs) != 1 {
-			t.Fatalf("selecting %s: %v, %v", leg.ID, runs, err)
+		selected, err := Select(t.Context(), root, models, Options{Models: []string{m.ID}, Depth: "deep", Leg: leg.Leg, Jobs: leg.Jobs}, nil, io.Discard)
+		if err != nil || len(selected) != 1 {
+			t.Fatalf("selecting %s: %v, %v", leg.ID, selected, err)
 		}
-		if got := DeepChecks([]manifest.Model{runs[0].Model}); !slices.Equal(got, leg.Properties) {
+		if got := DeepChecks([]manifest.Model{selected[0].Model}); !slices.Equal(got, leg.Properties) {
 			t.Fatalf("run and list disagree for %s: %v vs %v", leg.ID, got, leg.Properties)
 		}
 		for _, check := range leg.Properties {
 			seen[check.Name]++
+			decider[check.Name] = leg.Leg
+		}
+		for _, f := range selected[0].Faults {
+			runs[f.Name] = append(runs[f.Name], leg.Leg)
 		}
 	}
+	deep := make(map[string]bool, len(m.Properties))
 	for _, p := range m.Properties {
-		if seen[p.Name] != 1 {
-			t.Errorf("%s selected %d times", p.Name, seen[p.Name])
+		want := 0
+		if deep[p.Name] = p.ChecksAt("deep"); deep[p.Name] {
+			want = 1
+		}
+		if seen[p.Name] != want {
+			t.Errorf("%s selected %d times, want %d", p.Name, seen[p.Name], want)
 		}
 	}
 	for _, f := range m.Faults {
+		if !deep[f.Violates] {
+			if len(runs[f.Name]) != 0 {
+				t.Errorf("%s runs in legs %q, though deep does not check %s", f.Name, runs[f.Name], f.Violates)
+			}
+			continue
+		}
 		if seen[f.Violates] != 1 {
 			t.Errorf("%s has no uniquely selected baseline for %s", f.Name, f.Violates)
+		}
+		if want := []string{decider[f.Violates]}; !slices.Equal(runs[f.Name], want) {
+			t.Errorf("%s runs in legs %q, want only %q, the leg that decides %s", f.Name, runs[f.Name], want, f.Violates)
 		}
 	}
 	filtered := deepLists(t, root, models, Options{Properties: []string{property}}, nil)

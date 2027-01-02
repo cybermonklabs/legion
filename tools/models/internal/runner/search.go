@@ -333,7 +333,7 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	}
 	if sim != nil {
 		sim.backed = backed
-		sim.inductive = slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool { return !p.ChecksStage("inductive") })
+		sim.inductive = witnessRunHolds(m, s.options.Depth)
 	}
 	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, ind: ind, backed: backed, base: newBaselines(props)}
 	if sim == nil && tlc == nil && ind == nil {
@@ -343,6 +343,19 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		return nil, err
 	}
 	return st, nil
+}
+
+// witnessRunHolds are the inductive holds that the witness run checks again: each one the run
+// selects at its depth. A leg's witness run checks them too where another leg decides them, as
+// the witness run of the whole depth does.
+func witnessRunHolds(m selection.Model, depth string) []manifest.Property {
+	props := m.DepthProperties
+	if props == nil {
+		props = m.Properties
+	}
+	return slices.DeleteFunc(slices.Clone(props), func(p manifest.Property) bool {
+		return p.GoTest != "" || !p.ChecksAt(depth) || !p.ChecksStage("inductive")
+	})
 }
 
 func (st *searchStages) simulationDecides(p manifest.Property) bool {

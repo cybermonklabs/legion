@@ -27,10 +27,13 @@ type Options struct {
 
 type Model struct {
 	manifest.Model
-	Unfiltered    manifest.Model
-	Stages        []string
-	Leg           manifest.Leg
-	usesPinnedBun bool
+	Unfiltered manifest.Model
+	// DepthProperties are the properties the run selects at its depth, before Leg narrows them to
+	// the ones the leg decides.
+	DepthProperties []manifest.Property
+	Stages          []string
+	Leg             manifest.Leg
+	usesPinnedBun   bool
 }
 
 func CheckDepth(command, depth string) error {
@@ -152,7 +155,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		m = leg.Select(m)
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
 		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel || leg.SeparateObligation()) {
-			candidate := Model{Model: m, Unfiltered: unfiltered, Stages: stages, Leg: leg}
+			candidate := Model{Model: m, Unfiltered: unfiltered, DepthProperties: props, Stages: stages, Leg: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"
