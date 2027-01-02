@@ -281,7 +281,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       open_asks: [],
     });
   }
-  const read = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/);
+  const read = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/);
   if (request.method === "GET" && read !== null) {
     const version = held.find((artifact) => artifact.id === read[1])?.versions[Number(read[2]) - 1];
     if (version === undefined) return refusal(404, "NOT_FOUND", "no version");

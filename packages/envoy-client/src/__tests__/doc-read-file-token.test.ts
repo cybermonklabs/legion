@@ -94,15 +94,15 @@ const issue = {
 };
 
 const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
-  "/api/v2/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
-  "/api/v2/artifacts/file-7/versions/2": ["application/json", new TextEncoder().encode(SWEEP[1])],
-  "/api/v2/artifacts/image-8/versions/1": ["image/png", new Uint8Array([...PNG, 0, 0, 0, 0])],
-  "/api/v2/artifacts/file-10/versions/1": [
+  "/api/v1/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
+  "/api/v1/artifacts/file-7/versions/2": ["application/json", new TextEncoder().encode(SWEEP[1])],
+  "/api/v1/artifacts/image-8/versions/1": ["image/png", new Uint8Array([...PNG, 0, 0, 0, 0])],
+  "/api/v1/artifacts/file-10/versions/1": [
     "application/octet-stream",
     new Uint8Array([0xff, 0xfe]),
   ],
-  "/api/v2/artifacts/file-11/versions/1": ["text/plain", new TextEncoder().encode("old\n")],
-  "/api/v2/artifacts/file-12/versions/1": ["text/plain", WITH_BOM],
+  "/api/v1/artifacts/file-11/versions/1": ["text/plain", new TextEncoder().encode("old\n")],
+  "/api/v1/artifacts/file-12/versions/1": ["text/plain", WITH_BOM],
 };
 
 const requests: string[] = [];
@@ -184,7 +184,7 @@ describe("dispatch doc-read of an uploaded file or picture", () => {
     expect(requests).toEqual([
       "GET /api/v2/issues/DSP-1",
       "GET /api/v2/artifacts/file-7",
-      "GET /api/v2/artifacts/file-7/versions/2",
+      "GET /api/v1/artifacts/file-7/versions/2",
     ]);
   });
 

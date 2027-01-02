@@ -389,7 +389,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
       if (versionReadOf(request) === "runbook-3@2") {
         return Response.json({ ...RUNBOOK, ...versionRead(VERSION, undefined, 3) });
       }
-      return new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+      return new URL(request.url).pathname === "/api/v1/artifacts/runbook-3/versions/2"
         ? new Response("First", { headers: { "Content-Type": "text/plain" } })
         : undefined;
     });
@@ -681,7 +681,7 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
 
   test("the bytes of a stored file that this server cannot read", async () => {
     answers.push((request) =>
-      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+      new URL(request.url).pathname === "/api/v1/artifacts/runbook-3/versions/2"
         ? problemAnswer(503, {
             code: "FILE_STORE_UNCONFIGURED",
             error: "no file store is configured",

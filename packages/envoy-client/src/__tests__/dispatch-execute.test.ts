@@ -10617,15 +10617,15 @@ describe("executeDispatchTool", () => {
         return response({ code: "VERSION_NOT_FOUND", error: "sweep.json has no version 3" }, 404);
       }
       const served: Record<string, [string, Uint8Array<ArrayBuffer>]> = {
-        "/api/v2/artifacts/file-7/versions/1": [
+        "/api/v1/artifacts/file-7/versions/1": [
           "application/json",
           new TextEncoder().encode('{"rows":1}'),
         ],
-        "/api/v2/artifacts/file-7/versions/2": [
+        "/api/v1/artifacts/file-7/versions/2": [
           "application/json",
           new TextEncoder().encode('{"rows": [1, 2]}\n'),
         ],
-        "/api/v2/artifacts/image-8/versions/1": [
+        "/api/v1/artifacts/image-8/versions/1": [
           "image/png",
           new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]),
         ],
@@ -10668,10 +10668,10 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/file-7?version=2&include=text",
-      "/api/v2/artifacts/file-7/versions/2",
+      "/api/v1/artifacts/file-7/versions/2",
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/file-7?version=1&include=text",
-      "/api/v2/artifacts/file-7/versions/1",
+      "/api/v1/artifacts/file-7/versions/1",
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/file-7?version=3&include=text",
     ]);
@@ -10700,7 +10700,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/image-8?version=1&include=text",
-      "/api/v2/artifacts/image-8/versions/1",
+      "/api/v1/artifacts/image-8/versions/1",
     ]);
   });
 
@@ -10734,7 +10734,7 @@ describe("executeDispatchTool", () => {
       if (versionReadOf(target) === "plan-9@1") {
         return response(versionRead(plan.versions[0] ?? { number: 1 }, undefined, 2));
       }
-      if (target.pathname === "/api/v2/artifacts/plan-9/versions/1") {
+      if (target.pathname === "/api/v1/artifacts/plan-9/versions/1") {
         return new Response(planText, {
           status: 200,
           headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -10772,7 +10772,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual([
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/plan-9?version=1&include=text",
-      "/api/v2/artifacts/plan-9/versions/1",
+      "/api/v1/artifacts/plan-9/versions/1",
       "/api/v2/issues/DSP-42?include=open_asks",
       "/api/v2/artifacts/plan-9?version=2&include=text",
       "/api/v1/issues/DSP-42/comments",
@@ -15260,7 +15260,7 @@ describe("executeDispatchTool", () => {
           )
         );
       }
-      const file = request.pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/);
+      const file = request.pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/);
       if (file !== null) {
         if (file[2] === "1") {
           return new Response("saved bytes", { headers: { "Content-Type": "text/plain" } });
@@ -15537,7 +15537,7 @@ describe("executeDispatchTool", () => {
         "GET /api/v1/projects/GREF/artifacts/stored.bin",
         "GET /api/v2/projects/GREF/artifacts?issue=none&reference=stored.bin&limit=200&offset=0",
         "GET /api/v2/artifacts/uploaded?version=3&include=text",
-        "GET /api/v2/artifacts/uploaded/versions/3",
+        "GET /api/v1/artifacts/uploaded/versions/3",
       ]);
     }
   );
@@ -15575,7 +15575,7 @@ describe("executeDispatchTool", () => {
       "GET /api/v1/projects/GREF/artifacts/converted",
       "GET /api/v2/projects/GREF/artifacts?issue=none&reference=converted&limit=200&offset=0",
       "GET /api/v2/artifacts/converted?version=1&include=text",
-      "GET /api/v2/artifacts/converted/versions/1",
+      "GET /api/v1/artifacts/converted/versions/1",
     ]);
   });
 

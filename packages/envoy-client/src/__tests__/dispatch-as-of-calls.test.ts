@@ -478,18 +478,7 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/artifacts/{id}/versions/{number}"],
     kind: "answers",
-    calledAtACutBy: [
-      "read: a picture at an issue address",
-      "read: a picture at a project address",
-      "read: a picture at an agent address",
-      "doc-read: an uploaded file",
-      "doc-read: an agent's upload",
-    ],
-  },
-  {
-    routes: ["GET /api/v2/artifacts/{id}/versions/{number}"],
-    kind: "answers",
-    calledAtThePresentBy: [
+    calledBy: [
       "read: a picture at an issue address",
       "read: a picture at a project address",
       "read: a picture at an agent address",
@@ -865,8 +854,7 @@ function answerFor(
     }
     case "GET /api/v2/artifacts/{id}/versions":
       return Response.json({ items: [versionBody()], limit: 5, offset: 0, total: 1 });
-    case "GET /api/v1/artifacts/{id}/versions/{number}":
-    case "GET /api/v2/artifacts/{id}/versions/{number}": {
+    case "GET /api/v1/artifacts/{id}/versions/{number}": {
       if (params["number"] !== "1") return NOT_FOUND();
       if (id === NOTES) {
         return new Response("Notes.\n", { headers: { "Content-Type": "text/plain" } });
