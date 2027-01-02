@@ -1135,6 +1135,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
   Both capable builds preserve and update existing facts, and rollback after activation stops at the capable build (`cmd/dispatch/README.md`, "Two builds at once").
 
+- Many messages can wait for one update and land or fall with it, under the document's lock, so the work for one of them depends on its own parts where it can.
+  A refusal looks only at the messages that hold a part of a client that it names (`docs/waiting_index.go`).
+  An append compares each stored message only with its own part of what landed, and a stored refusal reads the markers of the document once and not again for each row.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
