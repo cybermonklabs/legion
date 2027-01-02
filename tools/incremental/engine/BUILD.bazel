@@ -235,6 +235,7 @@ WATCHES = [
     "places",
     "put_back_while_formatting",
     "set_aside",
+    "store_mark",
     "watched",
     "written_to",
 ]

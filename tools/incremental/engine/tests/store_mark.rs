@@ -64,7 +64,9 @@ fn person(dir: &Path, files: &[(&str, &str)]) {
     }
 }
 
-const PLUG_IN: [&str; 3] = ["--", env!("CARGO_BIN_EXE_marked-plugin"), "all=copy:in.txt"];
+fn plug_in() -> [&'static str; 3] {
+    ["--", program_at(env!("CARGO_BIN_EXE_marked-plugin")), "all=copy:in.txt"]
+}
 
 fn engine(words: &[&str], store: &Path, more: &[&str]) -> Output {
     let mut engine = engine_program();
@@ -74,7 +76,7 @@ fn engine(words: &[&str], store: &Path, more: &[&str]) -> Output {
 /// Runs the one unit of the project, and gives what is said of it.
 fn run(scratch: &Scratch, store: &Path, more: &[&str]) -> String {
     let root = scratch.path("");
-    let ran = engine(&["run", "--watch", "--root", root.to_str().unwrap()], store, &[more, &PLUG_IN].concat());
+    let ran = engine(&["run", "--watch", "--root", root.to_str().unwrap()], store, &[more, &plug_in()].concat());
     let said = [&ran.stdout, &ran.stderr].map(|said| String::from_utf8_lossy(said).into_owned()).concat();
     assert!(ran.status.success(), "{said}");
     said
@@ -91,7 +93,7 @@ fn with_the_two_options_exchanged_no_command_touches_the_project() {
     let (st, p) = (scratch.store_dir(), scratch.dir().join("p"));
     run(&scratch, &st, &[]);
     let root = ["--root", st.to_str().unwrap()];
-    let plugged = [&root[..], &PLUG_IN].concat();
+    let plugged = [&root[..], &plug_in()].concat();
     let commands: [(&[&str], &[&str]); 8] = [
         (&["status"], &plugged),
         (&["run"], &plugged),
@@ -340,7 +342,11 @@ fn what_an_engine_leaves_that_is_killed_as_it_makes_the_mark_becomes_a_store() {
     scratch.write("in.txt", "one");
     let store = scratch.store_dir();
     let mut shell = program("/bin/sh");
-    shell.args(["-c", "ulimit -c 0; ulimit -f 0; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_incremental-engine")]);
+    shell.args([
+        "-c",
+        "ulimit -c 0; ulimit -f 0; exec \"$0\" \"$@\"",
+        program_at(env!("CARGO_BIN_EXE_incremental-engine")),
+    ]);
     let killed = shell.args(["withdraw", "--on", "--store"]).arg(&store).output().unwrap();
     assert_eq!(killed.status.signal(), Some(libc::SIGXFSZ), "{}", String::from_utf8_lossy(&killed.stderr));
     assert_eq!(names(&store), [mark::NAME]);
