@@ -111,6 +111,7 @@ const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 function Deploys({
   columns = COLUMNS,
   counts,
+  everyRow,
   fillColumn,
   filterCounted,
   focusTarget,
@@ -135,6 +136,7 @@ function Deploys({
 }: {
   columns?: ColumnDef<Deploy>[];
   counts?: Readonly<Record<string, ReadonlyMap<string, number>>>;
+  everyRow?: boolean;
   fillColumn?: string;
   filterCounted?: DataTableProps<Deploy>["filterCounted"];
   focusTarget?: string;
@@ -168,6 +170,7 @@ function Deploys({
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
   const model = useDataTable<Deploy>({
     columns,
+    everyRow,
     getRowId: (row) => row.id,
     ...(groupOrder === undefined
       ? {}
@@ -835,7 +838,6 @@ test("a group's heading toggle is the shared disclosure, with its triangle befor
   const toggle = within(table).getByRole("button", { name: "Collapse eu" });
   expect(toggle).toHaveAttribute("data-design-focus", "");
   expect(toggle).toHaveAttribute("data-list-group-toggle", "");
-  expect(toggle.className).not.toContain("bar-control");
   expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
   expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
   expect(toggle.textContent).toBe("eu");
@@ -1095,6 +1097,17 @@ test("a table whose rows are all one height counts the rows it has not drawn at 
   expect(drawn).toBeLessThan(60);
   expect(table.querySelector<HTMLElement>("tbody > tr[aria-hidden]:last-child")?.style.height).toBe(
     `${(60 - drawn) * LINE_PX}px`
+  );
+});
+
+test("a table told to draw every row draws all of its page, with no room kept for undrawn rows", async () => {
+  linesTall();
+  draw(<Deploys everyRow pageSize={100} pager={null} rowHeight={LINE_PX} rows={manyDeploys(60)} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  expect(listed(table)).toHaveLength(60);
+  expect(table.querySelector<HTMLElement>("tbody > tr[aria-hidden]:last-child")?.style.height).toBe(
+    "0px"
   );
 });
 

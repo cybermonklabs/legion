@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "approver.go",
         "broker.go",
+        "made.go",
         "outage.go",
         "profilenames.go",
         "rows.go",

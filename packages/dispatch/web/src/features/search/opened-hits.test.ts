@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, jest, type Mock, test } from "bun:test";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SearchOpenedHit,
+  SearchOpenedHitInput,
+} from "@legion/contracts/dispatch-api-internal";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { answerRoute } from "../../__tests__/send-answers";
@@ -19,7 +22,7 @@ type OpenedHitAnswer = (
 ) => Promise<SearchOpenedHit>;
 
 function answerOpenedHits(): Mock<OpenedHitAnswer> {
-  return answerRoute<OpenedHitAnswer>("POST", "/api/v2/search-records/*/opened-hits");
+  return answerRoute<OpenedHitAnswer>("PATCH", "/api/internal/search-records/*");
 }
 
 function openedHit(searchId = "search-1"): OpenedHit {
@@ -54,7 +57,10 @@ const otherFailures: ReadonlyMap<string, Error> = new Map<string, Error>([
   ],
   ["no-code", new ApiError(404, {})],
   ["no-route", new ApiError(404, { code: "NOT_FOUND", error: "no route for this request" })],
-  ["unreachable", new NetworkError("/api/v2/search-records", new TypeError("Failed to fetch"))],
+  [
+    "unreachable",
+    new NetworkError("/api/internal/search-records", new TypeError("Failed to fetch")),
+  ],
   ["internal", new ApiError(500, { code: "INTERNAL", error: "internal error" })],
   ["busy", new ApiError(503, { code: "DATABASE_BUSY", error: "database busy" })],
 ]);

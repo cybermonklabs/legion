@@ -5,7 +5,7 @@ An `Int64` is 8 bytes, little-endian two's complement. A `Bool` is one byte, 0 o
 string's byte length or a list's length, is an unsigned LEB128 varint, as Go's
 `binary.AppendUvarint` writes it. A string is its count and its UTF-8 bytes. A list is its count and
 its elements in order, so Go's nil list and empty list encode the same. A record is its fields in
-the order the Go struct declares them. `agentsession/leancopy/leancodec` reads and writes these bytes.
+the order the Go struct declares them. `core/lean/leancodec` reads and writes these bytes.
 
 `Wire.put a rest` writes `a` in front of `rest`, so encodings chain in linear time, and
 `Wire.get_put` proves that reading undoes writing, whatever follows.

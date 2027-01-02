@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,6 +28,8 @@ func DelegationPolicyFaults(table []core.ApiRoute) []string {
 func delegationFault(route core.ApiRoute) string {
 	operation, state, body := route.Delegation, route.DelegationState, route.Body
 	switch {
+	case route.DryRunKey != "":
+		return dryRunFault(route)
 	case operation == "" && state == "" && !route.DelegationRead:
 		return ""
 	case route.DelegationRead && (operation != "" || state != ""):
@@ -47,6 +50,23 @@ func delegationFault(route core.ApiRoute) string {
 		return fmt.Sprintf("names the state %s for a delegated write, which it does not declare", state)
 	case state == "" && body.Kind != routing.BodyJSON:
 		return "does not read a text answer's JSON body"
+	}
+	return ""
+}
+
+func dryRunFault(route core.ApiRoute) string {
+	if route.DelegationRead || route.Delegation != "" || route.DelegationState != "" {
+		return "states a dry run beside another delegation grant"
+	}
+	if route.Method == http.MethodGet || route.Kind == routing.KindComputation {
+		return "states a dry run and stores nothing without one"
+	}
+	if !route.Decoded() {
+		return "states a dry run, and the decoder does not read it"
+	}
+	query, err := route.QuerySchema()
+	if key, declared := query.Field(route.DryRunKey); err != nil || !declared || query.Type.FieldByIndex(key.Index).Type.Kind() != reflect.Bool {
+		return fmt.Sprintf("states a dry run by %s, which is no boolean of its query", route.DryRunKey)
 	}
 	return ""
 }

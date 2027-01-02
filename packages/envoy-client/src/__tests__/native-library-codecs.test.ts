@@ -100,6 +100,7 @@ async function signsIn(): Promise<CanonicalScope | undefined> {
       pathPlace: null,
       pathProblem: "",
       listDiffers: "",
+      sends: "",
       authority: RIGHTS,
     },
     key,

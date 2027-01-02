@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where Huma reads the request of a Dispatch operation whose handler checks its text, a text that holds U+0000 reaches that handler, so its own refusal and its headers stand. No operation of this form is served yet. Every other operation refuses such a text before its handler, as before. In a JSON body that Huma reads, a byte that is not UTF-8 and half of a surrogate pair are stored as U+FFFD, as everywhere else in Dispatch.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10464

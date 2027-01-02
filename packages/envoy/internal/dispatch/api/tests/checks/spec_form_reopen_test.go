@@ -65,9 +65,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				reviews := readFormState(t, tree.Database, issue.Key).reviews
 				actor := model.Actor{Kind: "user", ID: "alice"}
 				if path == "the reopen" {
-					if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
-						t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
-					}
+					apitest.ChangeIssue(t, tree.Handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 				} else {
 					repair := testserver.RepairFixture{Handler: tree.Handler, Database: tree.Database, Documents: documents, Deps: tree.Deps}
 					actor = apitest.RepairActor("session-reopener")
@@ -140,9 +138,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 					}
 					testserver.AwaitSettled(t, tree.Database, issue.PrimaryArtifactID)
 				}
-				if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
-					t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
-				}
+				apitest.ChangeIssue(t, tree.Handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 				// The settlement that the reopen leaves owed waits on the fake clock of the tree's server,
 				// which moves only in the awaitSettled below, so the request reads as the reopen left it.
 				if state, named := testserver.ReadBlockAsk(t, tree.Handler, request).State, apitest.ReadCarriedAsk(t, tree.Handler, request).Approval.Version; state != "open" || named != 1 {

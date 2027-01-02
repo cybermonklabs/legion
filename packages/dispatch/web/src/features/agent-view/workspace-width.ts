@@ -3,7 +3,6 @@ import { SHELL_MAIN_INSET_STEPS, SHELL_RAIL_INSET_STEPS } from "../../theme/shel
 export const DEFAULT_COLUMN_WIDTH = 240;
 export const MIN_COLUMN_WIDTH = 200;
 export const MAX_COLUMN_WIDTH = 480;
-export const WORKSPACE_WIDTH_STEP = 24;
 
 export const MIN_PANE_WIDTH = 390;
 export const PANE_GAP = 24;
