@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { HandoffSummary, LegionIssueResponse } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
-import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";

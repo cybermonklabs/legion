@@ -1,8 +1,7 @@
+import type { Actor } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode, RefCallback } from "react";
-
-import type { Actor } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
