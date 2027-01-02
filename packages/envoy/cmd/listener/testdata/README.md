@@ -34,6 +34,7 @@ These hold the listener's own answers that Dispatch's tests read: the send route
 A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
 The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
 `TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it, and `-update` writes the file only when both subtests ran.
+`TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored` reads the same file for the two answers of a send with an idempotency key.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 
 ```sh
