@@ -503,7 +503,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		return "", false
 	}
 	switch unversionedRoute(route) {
-	case "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "PUT /projects/{key}/spec-sources/{owner}/{repo}":
+	case "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "PUT /projects/{key}/spec-sources/{owner}/{repo}", "PUT /projects/{key}/sources/{owner}/{repo}":
 		return "", false
 	}
 	for _, place := range []struct{ named, wildcard, object string }{
@@ -518,6 +518,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
+		{"/projects/{key}/sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 			"{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", owned.attestationKey},
 	} {

@@ -78,6 +78,11 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 			ask("every source read again", post, v+key+"/architecture-syncs", at+"/architecture-syncs", map[string]any{})
 		}
 		ask("the source removed", remove, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{})
+		if !first {
+			both := map[string]any{"architecture": map[string]any{"branch": "main"}, "spec": map[string]any{"branch": "main"}}
+			ask("both parts of a source", put, v+key+"/sources/{owner}/{repo}", at+"/sources/"+repo, both)
+			ask("both parts of the source removed", remove, v+key+"/sources/{owner}/{repo}", at+"/sources/"+repo, map[string]any{})
+		}
 		ask("the address of the daemon", put, v+key+"/legion/daemon", at+"/legion/daemon", map[string]any{"state_url": sightHiddenDaemon(w.t)})
 		ask("the daemon removed", remove, v+key+"/legion/daemon", at+"/legion/daemon", nil)
 

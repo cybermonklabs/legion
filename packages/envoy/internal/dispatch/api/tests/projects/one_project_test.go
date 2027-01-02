@@ -1,0 +1,201 @@
+//go:build testhooks
+
+package projects_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/dispatchops/projects"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// TestOneProjectAnswersEachCallerInEachStateOfRowSecurity reads a public project, a private one and one that doesn't
+// exist, each with everything that include adds, with row security off, off with a member limited, and on. A project that
+// the caller may not see answers like the one that doesn't exist. A limited member gets the key and what include adds, a
+// caller without the person scope gets no default assignee, and left_out names what each doesn't get. An agent of the
+// private project, which wrote the public one's settings, is shown to those who see the private project alone.
+func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
+	t.Parallel()
+	const (
+		outsider, listed, unlisted = "erin@example.com", "carol@example.com", "dave@example.com"
+		ownDaemon                  = "the private project's own daemon"
+		missing                    = "NOSUCH"
+		hiddenWriter               = "ses_an_agent_of_the_private_project"
+		included                   = "?include=sources,labels,daemon"
+	)
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
+	})
+	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
+		rig.Issue(t, project, "An issue with a label", map[string]any{"labels": []string{"label-of-" + project}})
+		const writer = `jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text)`
+		for _, row := range []string{
+			`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by) values ($1, 'acme/app', 'main', true, 77, ` + writer + `)`,
+			`insert into spec_sources (project_key, repo, branch, enabled, created_by) values ($1, 'acme/app', 'release', true, ` + writer + `)`,
+			`insert into legion_settings (project, state_url, created_by, updated_at) values ($1, 'http://daemon.example:8080', ` + writer + `, now())`,
+		} {
+			apitest.SeedExec(t, rig.Database, "a setting of "+project, row, project, hiddenWriter, apitest.PrivateTestProject)
+		}
+	}
+	rig.MakePrivate(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	daemon := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	daemon.Person = apitest.UnlistedPerson
+	rig.Broker.Says(ownDaemon, daemon)
+
+	path := func(project string) string { return "/api/v2/projects/" + project + included }
+	type caller struct {
+		name            string
+		send            func(project string) *httptest.ResponseRecorder
+		public, private bool
+		leftOut         []string
+	}
+	person := func(name, login string, public, private bool, leftOut ...string) caller {
+		return caller{name, func(project string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path(project), nil, login)
+		}, public, private, leftOut}
+	}
+	full := []caller{
+		person("a member", apitest.BrokerTestPerson, true, true),
+		person("a full member who isn't on the list", outsider, true, false),
+		{ownDaemon + ", whose person isn't on the list", func(project string) *httptest.ResponseRecorder {
+			return rig.Send(t, ownDaemon, http.MethodGet, path(project), nil)
+		}, true, true, []string{"default_assignee"}},
+	}
+	ofTheProject := []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
+	limited := []caller{
+		person("a limited member on the list", listed, false, true, ofTheProject...),
+		person("a limited member who isn't on the list", unlisted, true, false, ofTheProject...),
+	}
+	requireProject := func(who, project string, as caller, answer *httptest.ResponseRecorder) {
+		t.Helper()
+		if answer.Code != http.StatusOK {
+			t.Errorf("%s: %d %s, want 200", who, answer.Code, answer.Body)
+			return
+		}
+		read := apitest.DecodeStrict[projects.Project](t, answer)
+		if read.Key != project || !slices.Equal(read.LeftOut, as.leftOut) {
+			t.Errorf("%s: the key %q without %q, want %q without %q", who, read.Key, read.LeftOut, project, as.leftOut)
+		}
+		if shown := read.Facts != nil; shown == slices.Contains(as.leftOut, "name") {
+			t.Errorf("%s: the answer holds the project's own members: %t, and left_out is %q", who, shown, read.LeftOut)
+		}
+		if shown := read.DefaultAssignee != nil; shown == slices.Contains(as.leftOut, "default_assignee") {
+			t.Errorf("%s: the answer holds the default assignee: %t, and left_out is %q", who, shown, read.LeftOut)
+		}
+		if read.Labels == nil || !slices.Equal(*read.Labels, []string{"label-of-" + project}) {
+			t.Errorf("%s: %s, want the label of the project's one issue", who, answer.Body)
+		}
+		if read.Sources == nil || len(*read.Sources) != 1 {
+			t.Errorf("%s: %s, want the project's one source", who, answer.Body)
+		} else if source := (*read.Sources)[0]; source.Repo != "acme/app" || source.Architecture == nil || source.Architecture.Branch != "main" || source.Spec == nil || source.Spec.Branch != "release" {
+			t.Errorf("%s: the source %+v, want both parts of acme/app", who, source)
+		}
+		if read.DaemonPart == nil || read.Daemon == nil || read.Daemon.StateURL != "http://daemon.example:8080" {
+			t.Errorf("%s: %s, want the project's daemon", who, answer.Body)
+		}
+		if names := strings.Count(answer.Body.String(), hiddenWriter); names != 3 && as.private || names != 0 && !as.private {
+			t.Errorf("%s: the answer names the private project's agent %d times, and the caller sees that project: %t", who, names, as.private)
+		}
+	}
+	limit := func() {
+		testserver.SeedMember(t, rig.Database, rig.Deps, listed, "restricted", apitest.PrivateTestProject)
+		testserver.SeedMember(t, rig.Database, rig.Deps, unlisted, "restricted", apitest.BrokerTestProject)
+	}
+	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
+		callers := full
+		if state.Policies {
+			callers = slices.Concat(full, limited)
+		}
+		state.RequireRole(t, "the project", func() {
+			for _, caller := range callers {
+				who := "while " + state.Name + ", " + caller.name
+				gone := caller.send(missing)
+				apitest.RequireRefused(t, gone, http.StatusNotFound, apicode.ProjectNotFound.Name())
+				for project, sees := range map[string]bool{apitest.BrokerTestProject: caller.public, apitest.PrivateTestProject: caller.private} {
+					answer := caller.send(project)
+					if sees {
+						requireProject(who+", at "+project, project, caller, answer)
+						continue
+					}
+					if got := strings.ReplaceAll(answer.Body.String(), project, missing); answer.Code != gone.Code || got != gone.Body.String() {
+						t.Errorf("%s, at %s: %d %s, want what a project that doesn't exist answers, %d %s", who, project, answer.Code, answer.Body, gone.Code, gone.Body)
+					}
+				}
+			}
+		})
+	})
+
+	for table, column := range map[string]string{"issues": "project_key", "architecture_sources": "project_key", "spec_sources": "project_key", "legion_settings": "project"} {
+		storetest.HideFromRequests(t, rig.Database, table, column+` = '`+apitest.BrokerTestProject+`'`)
+	}
+	bare := full[0].send(apitest.BrokerTestProject)
+	apitest.RequireTaken(t, "a member, with the rows of the included parts hidden from the role of requests", bare, http.StatusOK)
+	if read := apitest.DecodeStrict[projects.Project](t, bare); len(*read.Labels) != 0 || len(*read.Sources) != 0 || read.Daemon != nil {
+		t.Errorf("the included parts are %s, want none: the route reads them in the role of requests", bare.Body)
+	}
+	storetest.HideFromRequests(t, rig.Database, "projects", `key = '`+apitest.BrokerTestProject+`'`)
+	apitest.RequireRefused(t, full[0].send(apitest.BrokerTestProject), http.StatusNotFound, apicode.ProjectNotFound.Name())
+}
+
+func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	members := func(query string) map[string]any {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE"+query, nil, "alice")
+		apitest.RequireTaken(t, "the project with "+query, answer, http.StatusOK)
+		return apitest.DecodeBody[map[string]any](t, answer)
+	}
+	plain := members("")
+	for _, member := range []string{"sources", "labels", "daemon", "left_out"} {
+		if value, held := plain[member]; held {
+			t.Errorf("the project alone holds %s = %v", member, value)
+		}
+	}
+	empty := members("?include=sources,labels,daemon")
+	daemon, held := empty["daemon"]
+	if !held || daemon != nil {
+		t.Errorf("the daemon of a project that names none is %v, held: %t, want null", daemon, held)
+	}
+	for _, member := range []string{"sources", "labels"} {
+		if list, ok := empty[member].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s of a project with none is %v, want an empty list", member, empty[member])
+		}
+	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/CORE?include=colour", nil, "alice"), http.StatusBadRequest, apicode.InvalidInput.Name())
+}
+
+// TestTheRoutesOfOneProjectRefuseAnUnknownQueryKey holds the routes that take the place of GET, PUT and DELETE
+// /projects/{key}/legion/daemon to the refusal that those three lack.
+func TestTheRoutesOfOneProjectRefuseAnUnknownQueryKey(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	for _, call := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/api/v2/projects/CORE", nil},
+		{http.MethodPatch, "/api/v2/projects/CORE", map[string]any{"default_assignee": "alice"}},
+		{http.MethodPut, "/api/v2/projects/CORE/sources/acme/app", map[string]any{"architecture": nil, "spec": map[string]any{"branch": "main"}}},
+		{http.MethodDelete, "/api/v2/projects/CORE/sources/acme/app", nil},
+	} {
+		t.Run(call.method, func(t *testing.T) {
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, call.method, call.path+"?colour=blue", call.body, "alice"), http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
+		})
+	}
+}

@@ -179,6 +179,27 @@ func projectsTourSteps() []TourStep {
 			Setup: putSource, Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				project, _ := tour.SpecSource(t)
+				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"include": {"sources,labels,daemon"}}, As: alice}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/sources/{owner}/{repo}", Status: http.StatusNoContent,
+			Setup: onSource((*RouteTour).SpecSource, nil), Missing: sourceMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/sources/{owner}/{repo}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := putSource(t, tour)
+				request.Body = map[string]any{"architecture": request.Body, "spec": nil}
+				return request
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/spec-sources", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				project, _ := tour.SpecSource(t)
