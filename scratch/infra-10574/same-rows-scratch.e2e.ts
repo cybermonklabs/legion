@@ -6,15 +6,18 @@ import { promisify } from "node:util";
 import {
   createArtifactComment,
   createComment,
+  createDirectPost,
   createProject,
   createProjectDocument,
   listComments,
+  replyToDirectPost,
   resolveComment,
 } from "./api";
+import { agentRow, listedSession, setLiveSessions } from "./agents";
 import { seedLargeConversation } from "./conversation-large-seed";
 import { stackValue } from "./harness-ports";
 import { inboxAt } from "./inbox-pane-scroll";
-import { asSession, replyRowId } from "./inbox-threads";
+import { asSession, replyRowId, sessionActor } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { seedThreads } from "./issue-page-threads";
 import { withDatabase } from "./pg-url";
@@ -56,6 +59,8 @@ interface Scenario {
   readonly outline?: boolean;
   readonly delay?: number;
   readonly least: number;
+  readonly act?: (page: Page) => Promise<void>;
+  readonly also?: string;
 }
 interface Load {
   readonly at: number;
@@ -193,7 +198,7 @@ async function contextOf(browser: Browser, served: Served, scenario: Scenario): 
       requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
-  }, ROWS.map((name) => `[${name}]`).join(","));
+  }, [...ROWS.map((name) => `[${name}]`), ...(scenario.also === undefined ? [] : [scenario.also])].join(","));
   return context;
 }
 
@@ -258,9 +263,13 @@ async function load(
     page.on("requestfinished", ended);
     page.on("requestfailed", ended);
     await page.goto(scenario.path);
+    await scenario.act?.(page);
     const { at, first } = await settled(page, () => open, least, `${served.name} ${scenario.name}`);
-    const rows = await page.evaluate((names) => {
-      const selector = names.map((name) => `[${name}]`).join(",");
+    await page.screenshot({
+      path: `${OUT}/${served.name}-${scenario.name.replace(/[^a-z0-9]+/g, "-")}${prepare === undefined ? "" : "-cut"}.png`,
+    });
+    const rows = await page.evaluate(({ also, names }) => {
+      const selector = [...names.map((name) => `[${name}]`), ...(also === null ? [] : [also])].join(",");
       return Array.from(document.querySelectorAll(selector), (row) => {
         const copy = row.cloneNode(true) as Element;
         for (const time of copy.querySelectorAll("time,[data-relative-time]")) time.remove();
@@ -269,7 +278,7 @@ async function load(
           .map((name) => `${name}=${row.getAttribute(name)}`);
         return `${marks.join(" ")} | ${(copy.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 600)}`;
       });
-    }, ROWS);
+    }, { also: scenario.also ?? null, names: ROWS });
     return { at, first, requests, rows };
   } finally {
     await context.close();
@@ -295,7 +304,7 @@ function differences(left: readonly string[], right: readonly string[]): string[
   return found;
 }
 
-async function seedInbox(issue: string): Promise<{ readonly anchored: string; readonly thread: string }> {
+async function seedInbox(issue: string): Promise<{ readonly anchored: string; readonly slug: string; readonly thread: string }> {
   const root = await createComment(issue, { body: "How far back does a cold start replay?" });
   for (let index = 1; index <= 30; index += 1) {
     await createComment(
@@ -308,7 +317,7 @@ async function seedInbox(issue: string): Promise<{ readonly anchored: string; re
   const line = "The mirror replays the ledger on a cold start, window by window.";
   const notes = Array.from({ length: 20 }, (_, index) => [`Note ${index + 1}: the ledger keeps a clock.`, ""]).flat();
   const document = await createProjectDocument("ROWS", {
-    content: ["# Mirror runbook", "", ...notes, line, "", ...notes].join("\n"),
+    content: ["# Mirror runbook", "", ...notes, line, "", ...notes.map((note) => note.replace("Note", "Later note"))].join("\n"),
     name: "mirror-runbook.md",
   });
   const head = await createArtifactComment(document.artifact.id, {
@@ -322,7 +331,23 @@ async function seedInbox(issue: string): Promise<{ readonly anchored: string; re
       asSession()
     );
   }
-  return { anchored: head.id, thread: root.id };
+  for (let index = 1; index <= 12; index += 1) {
+    await createArtifactComment(document.artifact.id, {
+      anchor: { artifact: document.artifact.slug, quote: `Later note ${index + 1}: the ledger` },
+      body: `Note ${index}: see dispatch://${issue}/comment/${root.id} and dispatch://${issue}.`,
+    });
+  }
+  const session = sessionActor();
+  await setLiveSessions([listedSession(session.id, "Release bot")]);
+  for (let index = 1; index <= 8; index += 1) {
+    const asked = await createDirectPost(
+      session.id,
+      { body: `Question ${index} about dispatch://${issue}/comment/${root.id}.`, delivery: "aside" },
+      { login: READER }
+    );
+    await replyToDirectPost(asked.id, { attempt: 1, body: `Answer ${index}, as dispatch://${issue} says.` }, session);
+  }
+  return { anchored: head.id, slug: document.artifact.slug, thread: root.id };
 }
 
 test("the new page draws the rows of the old page, in their order, as fast", async ({ browser }) => {
@@ -349,6 +374,15 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
     { least: 10, name: "long threads tab", path: `/issues/${long.key}/threads?threads=1` },
     { least: 6, name: "inbox thread", path: inboxAt(replyRowId(inbox.thread)) },
     { least: 5, name: "inbox document thread", path: inboxAt(replyRowId(inbox.anchored)) },
+    { least: 10, name: "project document", path: `/projects/ROWS/documents/${inbox.slug}` },
+    {
+      act: (page) =>
+        agentRow(page, sessionActor().id).getByRole("button", { exact: true, name: "Release bot" }).click(),
+      also: '[data-agent-row] ol[aria-label^="Conversation with"] > li',
+      least: 2,
+      name: "agent conversation",
+      path: "/agents",
+    },
     { least: 10, name: "small outline", outline: true, path: `/issues/${small.key}/conversation` },
     { least: 1, name: "small outline spec", outline: true, path: `/issues/${small.key}/spec` },
     { least: 10, name: "small outline threads", outline: true, path: `/issues/${small.key}/threads` },
@@ -437,6 +471,21 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
             });
           });
           if (!control.name.startsWith("inbox")) return;
+          await page.route(/\/api\/v2\/reference-reads\?/, async (route) => {
+            const answer = await route.fetch();
+            const body = (await answer.json()) as { items: { body: { replies?: unknown[] }; read: string }[] };
+            await route.fulfill({
+              json: {
+                ...body,
+                items: body.items.map((item) =>
+                  item.read.startsWith("/api/v2/comments/")
+                    ? { ...item, body: { ...item.body, replies: item.body.replies?.slice(0, 20) } }
+                    : item
+                ),
+              },
+              response: answer,
+            });
+          });
           await page.route(/\/api\/v2\/comments\/[0-9a-f-]+$/, async (route) => {
             if (route.request().method() !== "GET") return route.fallback();
             const answer = await route.fetch();
