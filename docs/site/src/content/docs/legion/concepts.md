@@ -798,11 +798,11 @@ An own pull request merged before `merging` also keeps those steps.
 An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
 An old pull request approval certifies no changed external evidence.
 
-A next change that opens no pull request ends when the owner withdraws the last reason it carries.
+A next change that opens no pull request can end when the owner withdraws the last reason it carries.
 Legion has no verification-results read of its own, so no read is needed before that end.
-Where the change opened no pull request of its own and is neither parked nor stopped, the withdrawal ends it at once: Legion ends every task of the change and returns the issue to `verifying` at the same generation.
-Legion then asks Dispatch for the verified close of that generation; a later generation of the issue drops that request.
-Dispatch's close conditions judge the checks at that close, so a check with no standing pass keeps the issue open.
+Where the daemon records no pull request of the change and the change is neither parked nor stopped, the withdrawal asks Dispatch for the verified close of that generation; a later generation of the issue drops that request.
+The change stays open until Dispatch closes the issue. Then it ends like any other close: its running agents are released, and the issue is done at the same generation.
+Dispatch's close conditions decide. An open pull request of the issue, a planned task with no delivery, or a check with no standing pass keeps the issue open, and the issue architect is told what Dispatch named.
 A parked change stays parked: a withdrawal neither restarts it nor requests a close or new work.
 
 A change started by a failure from the daemon's former production check needs a corrective pull request, because the daemon no longer starts assessments of the retained merge.

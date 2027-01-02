@@ -7,11 +7,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +35,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-const changeEndWithdrawal = "The earlier delivery already handles this case."
+const (
+	changeEndWithdrawal = "The earlier delivery already handles this case."
+	changeEndPlan       = ":::plan_task{#a merges=\"true\"}\nBuild the widget.\n:::\n"
+	changeEndNextTask   = "\n:::plan_task{#b merges=\"true\"}\nHandle the empty widget.\n:::\n"
+)
 
 func TestTheOwnersWithdrawalEndsTheControllersNextChangeAndNotAPersons(t *testing.T) {
 	t.Parallel()
@@ -41,10 +47,27 @@ func TestTheOwnersWithdrawalEndsTheControllersNextChangeAndNotAPersons(t *testin
 	t.Run("the controller's only request", func(t *testing.T) {
 		s := r.startedChange(t, true)
 		r.withdrawTheControllersRequest(t, s)
-		r.endedWithNoPullRequest(t, s, "after the withdrawal")
+		r.askedCloseAndStaysOpen(t, s, "after the withdrawal")
 		r.reload(t, s.key)
-		r.endedWithNoPullRequest(t, s, "after the issue worker read the issue again")
+		r.askedCloseAndStaysOpen(t, s, "after the issue worker read the issue again")
 		r.closesAtItsVerifiedClose(t, s)
+	})
+	t.Run("a running attempt", func(t *testing.T) {
+		s := r.startedChange(t, true)
+		attempt := r.runningAttempt(t, s)
+		r.withdrawTheControllersRequest(t, s)
+		r.askedCloseAndStaysOpen(t, s, "with attempt "+attempt+" of task b running")
+		code := r.refusedClose(t, s, "")
+		if slot := typedPlanSlot(t, readTypedPlan(t, r.client, s.key), "b"); slot.Attempt != attempt || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseRequired {
+			t.Fatalf("after Dispatch refused the close of %s (%s), task b is %+v; want attempt %s still running", s.key, code, slot, attempt)
+		}
+	})
+	t.Run("an open pull request the daemon has not recorded", func(t *testing.T) {
+		s := r.startedChange(t, true)
+		pull := r.unrecordedOpenPull(t, s)
+		r.withdrawTheControllersRequest(t, s)
+		r.askedCloseAndStaysOpen(t, s, "with "+pull+" open")
+		r.refusedClose(t, s, "CLOSE_PULL_REQUEST_OPEN")
 	})
 	t.Run("a person's request", func(t *testing.T) {
 		s := r.startedChange(t, false)
@@ -174,7 +197,7 @@ func (r *changeEndRig) defects(t *testing.T, key string) []record.Defect {
 func (r *changeEndRig) deliver(t *testing.T, key string) record.Merge {
 	t.Helper()
 	ctx := t.Context()
-	artifact := (&personHandoverRig{t: t, baseURL: r.board.base}).writeDocument(key, "plan.md", ":::plan_task{#a merges=\"true\"}\nBuild the widget.\n:::\n")
+	artifact := (&personHandoverRig{t: t, baseURL: r.board.base}).writeDocument(key, "plan.md", changeEndPlan)
 	task := dispatch.WorkflowTask{ID: "a", Role: "implementer", Merges: new(true), Needs: []string{}, Text: "Build the widget."}
 	plan, err := r.client.PutTaskPlan(ctx, key, uuid.NewString(), dispatch.TaskPlanWrite{Generation: 3, Source: record.PlanSourceOwner,
 		PlanDocument: &dispatch.PlanDocument{ArtifactID: artifact, Version: 1}, Tasks: []dispatch.WorkflowTask{task}})
@@ -316,27 +339,109 @@ func (r *changeEndRig) withdrawTheControllersRequest(t *testing.T, s changeEndSt
 	}
 }
 
-func (r *changeEndRig) endedWithNoPullRequest(t *testing.T, s changeEndStarted, when string) {
+func (r *changeEndRig) askedCloseAndStaysOpen(t *testing.T, s changeEndStarted, when string) {
 	t.Helper()
 	got := recordOf(t, r.pool, r.records, s.key)
-	if got.NextChange != 0 || got.Phase != phase.Verifying {
-		t.Fatalf("%s of the controller's only request, the change of %s stays open: next change %d of %d at %s, Dispatch %s; want the change ended with no pull request and the issue in verifying",
+	if got.NextChange != 4 || !workflow.RunsNextChange(got) {
+		t.Fatalf("%s, the daemon ended the change of %s before Dispatch took its close: next change %d of %d at %s, Dispatch %s; want the change open until Dispatch closes the issue",
 			when, s.key, got.NextChange, got.NextChanges, got.Phase, scratchIssueOf(t, r.board.base, s.key).Status)
 	}
-	if got.Generation != 4 || got.NextChanges != 1 || got.Status != "in_progress" || got.Merge.Number != s.merge.Number || got.Merge.SHA != s.merge.SHA {
-		t.Fatalf("%s, %s = generation %d with %d changes, status %s and merge %+v; want its one change at generation 4 ended in progress with no merge past #%d",
-			when, s.key, got.Generation, got.NextChanges, got.Status, got.Merge, s.merge.Number)
-	}
-	var wait record.StoredWait
-	if err := json.Unmarshal(got.CloseWait, &wait); err != nil || wait.Ended == nil || wait.Ended.Generation != 4 || wait.Ended.PullRequest != 0 ||
-		len(wait.Withdrawn) != 1 || wait.Withdrawn[0].Reason != changeEndWithdrawal {
-		t.Fatalf("%s, the stored wait of %s is %s (%v); want the end of change 4 with no pull request and the withdrawal with its reason", when, s.key, got.CloseWait, err)
+	if got.Generation != 4 || got.NextChanges != 1 || got.Merge.Number != s.merge.Number || got.Merge.SHA != s.merge.SHA {
+		t.Fatalf("%s, %s = generation %d with %d changes and merge %+v; want its one change at generation 4 with no merge past #%d",
+			when, s.key, got.Generation, got.NextChanges, got.Merge, s.merge.Number)
 	}
 	if writes := r.statusWrites(t, s.key); len(writes) != 1 || writes[0].Kind != record.CloseStatusRow || writes[0].Status != record.DoneStatus ||
 		writes[0].ObservedStatus != "todo" || writes[0].CloseGeneration != 4 {
 		t.Fatalf("%s, %s queues the status writes %+v; want one verified close request of generation 4 over the todo", when, s.key, writes)
 	}
-	r.noPullRequestPast(t, s)
+	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != "todo" {
+		t.Fatalf("%s, Dispatch shows %s as %s before the daemon asked its close; want todo", when, s.key, shown.Status)
+	}
+}
+
+func (r *changeEndRig) closeRunner() *outbox {
+	return &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.client, handlers: []intake.Handler{r.engine},
+		requestClose: r.client.RequestClose, closeState: r.client.ReadCloseState,
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+}
+
+func (r *changeEndRig) refusedClose(t *testing.T, s changeEndStarted, want string) string {
+	t.Helper()
+	err := r.closeRunner().execute(t.Context(), r.statusRows(t, s.key)[0])
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || !strings.HasPrefix(refusal.Code, "CLOSE_") ||
+		refusal.Code == dispatch.CloseRevisionStale || want != "" && refusal.Code != want {
+		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v; want Dispatch to refuse it with %q", s.key, err, want)
+	}
+	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != "todo" {
+		t.Fatalf("after Dispatch refused the close of %s with %s, it shows the issue %s; want todo", s.key, refusal.Code, shown.Status)
+	}
+	got := recordOf(t, r.pool, r.records, s.key)
+	if got.Generation != 4 || got.NextChange != 4 || got.NextChanges != 1 || !workflow.RunsNextChange(got) {
+		t.Fatalf("after Dispatch refused the close of %s with %s, the daemon holds generation %d, next change %d of %d at %s; want the change open",
+			s.key, refusal.Code, got.Generation, got.NextChange, got.NextChanges, got.Phase)
+	}
+	return refusal.Code
+}
+
+func (r *changeEndRig) runningAttempt(t *testing.T, s changeEndStarted) string {
+	t.Helper()
+	ctx := t.Context()
+	artifact := (&personHandoverRig{t: t, baseURL: r.board.base}).writeDocument(s.key, "plan.md", changeEndPlan+changeEndNextTask)
+	a := dispatch.WorkflowTask{ID: "a", Role: "implementer", Merges: new(true), Needs: []string{}, Text: "Build the widget."}
+	b := dispatch.WorkflowTask{ID: "b", Role: "implementer", Merges: new(true), Needs: []string{}, Text: "Handle the empty widget."}
+	plan, err := r.client.PutTaskPlan(ctx, s.key, uuid.NewString(), dispatch.TaskPlanWrite{Generation: 4, Source: record.PlanSourceOwner,
+		PlanDocument: &dispatch.PlanDocument{ArtifactID: artifact, Version: 2}, Tasks: []dispatch.WorkflowTask{a, b}})
+	if err != nil {
+		t.Fatalf("select the plan of change 4 of %s: %v", s.key, err)
+	}
+	slot := typedPlanSlot(t, readTypedPlan(t, r.client, s.key), "b").Key
+	attempt := uuid.NewString()
+	conn, err := pgx.Connect(ctx, r.board.database)
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, 'b', gen_random_uuid(), 'LEGION', $4, 2, '{"id":"b","role":"implementer"}')`, s.key, attempt, slot, plan.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, 'widget-worker-b', gen_random_uuid())`, s.key, attempt); err != nil {
+			return err
+		}
+		var updated string
+		return tx.QueryRow(ctx, `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2 returning task_key`,
+			s.key, slot, attempt).Scan(&updated)
+	}); err != nil {
+		t.Fatalf("seed the running attempt of task b of %s: %v", s.key, err)
+	}
+	if got := typedPlanSlot(t, readTypedPlan(t, r.client, s.key), "b"); got.Attempt != attempt || got.ClosedAt != nil {
+		t.Fatalf("premise: task b of %s is %+v, want attempt %s running", s.key, got, attempt)
+	}
+	return attempt
+}
+
+func (r *changeEndRig) unrecordedOpenPull(t *testing.T, s changeEndStarted) string {
+	t.Helper()
+	r.pulls++
+	number := r.pulls
+	r.dispatchExec(t, "record an open pull request of "+s.key, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, opened_at, attribution_complete,
+		verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+		values ('acme/widgets', $1, $2, $3, 'main', 'open', $4, now(), now(), now(), true, 'acme/widgets', $2, now(), 1, $5)`,
+		number, fmt.Sprintf("%040x", number), claim.IssueBranch(s.key), s.key, 1000+number)
+	var recorded []record.PullRequest
+	r.transact(t, "read the pull requests the daemon holds for "+s.key, func(ctx context.Context, tx pgx.Tx) error {
+		sets, err := r.records.PullRequestSetsOf(ctx, tx, []string{s.key})
+		recorded = sets[s.key]
+		return err
+	})
+	if len(recorded) != 0 {
+		t.Fatalf("premise: the daemon holds the pull requests %+v of %s, want none", recorded, s.key)
+	}
+	return fmt.Sprintf("acme/widgets#%d", number)
 }
 
 func (r *changeEndRig) statusRows(t *testing.T, key string) []record.OutboxRow {
@@ -372,15 +477,11 @@ func (r *changeEndRig) statusWrites(t *testing.T, key string) []record.StatusWri
 
 func (r *changeEndRig) closesAtItsVerifiedClose(t *testing.T, s changeEndStarted) {
 	t.Helper()
-	rows := r.statusRows(t, s.key)
-	runner := &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.client, handlers: []intake.Handler{r.engine},
-		requestClose: r.client.RequestClose, closeState: r.client.ReadCloseState,
-		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.execute(t.Context(), rows[0]); err != nil {
+	if err := r.closeRunner().execute(t.Context(), r.statusRows(t, s.key)[0]); err != nil {
 		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v", s.key, err)
 	}
 	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != record.DoneStatus {
-		t.Fatalf("after the change of %s ended, Dispatch shows it %s and the daemon holds %+v; want the verified close of the ended change",
+		t.Fatalf("after the close request of %s, Dispatch shows it %s and the daemon holds %+v; want the verified close of its change",
 			s.key, shown.Status, recordOf(t, r.pool, r.records, s.key))
 	}
 	r.reconcile(t, r.event(t, s.key, "issue.closed", s.todo.Revision, ""))
