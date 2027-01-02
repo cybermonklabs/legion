@@ -295,7 +295,7 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 			}
 		}
 	}
-	if len(pending) > 0 {
+	if pending = append(pending, mergeChecks...); len(pending) > 0 {
 		slices.Sort(pending)
 		return "checks_pending", slices.Compact(pending)
 	}

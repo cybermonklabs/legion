@@ -223,6 +223,11 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             daemon_test_data,
         )
+    for name, test in [
+        ("review_pass_merge_only_joined", "TestAReviewPassWithOnlyMergeChecksLeftStartsOwnerAcceptanceLive"),
+        ("review_pass_ci_ok_joined", "TestAReviewPassWaitsForQueuedCIOKBeforeOwnerAcceptanceLive"),
+    ]:
+        _composed_workflow_test_part(name, name.replace("_", "-"), anchored([test]), daemon_test_env, daemon_test_data)
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
