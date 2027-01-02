@@ -44,6 +44,16 @@ type timelineOutsideAnswer struct {
 	SignsIncomplete     bool                  `json:"signs_incomplete"`
 }
 
+// outsideWritesBudget is the budget of a timeline's optional reads in these cases. Each case
+// decides by what the reads answer; under the production second a loaded machine can end the
+// reads first and answer null with signs_incomplete true.
+const outsideWritesBudget = 15 * time.Second
+
+// cutOffBudget is the budget of the read that a held lock stops: the reads before the outside
+// writes read few rows and end well within it, and the outside writes read can end only when
+// the database cuts it off at the budget's end.
+const cutOffBudget = 3 * time.Second
+
 func timelineCount(count *int) string {
 	if count == nil {
 		return "null"
@@ -90,6 +100,7 @@ func outsideSpanWords(spans []timelineOutsideSpan, start time.Time) []string {
 func TestIssueTimelineOutsideWritesJoinAnOutsideSessionsWritesAndLeaveOutLegionsSessionsAndPeople(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	started, finished := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-24 * time.Hour).Truncate(time.Second)
@@ -152,6 +163,7 @@ func TestIssueTimelineOutsideWritesJoinAnOutsideSessionsWritesAndLeaveOutLegions
 func TestIssueTimelineOutsideWritesShowNoHiddenIssuesWritesAndNoHiddenSessionsTitle(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	private := tour.Project(t)
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
@@ -212,6 +224,7 @@ func TestIssueTimelineOutsideWritesTakeNoWriteWhoseActorTheFeedShowsAsDispatch(t
 		t.Run(world.name, func(t *testing.T) {
 			t.Parallel()
 			tour := testserver.NewRouteTour(t)
+			testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 			root := tour.Issue(t)
 			foreign := tour.Project(t)
 			if world.reader == "bob" {
@@ -296,6 +309,7 @@ func TestIssueTimelineOutsideWritesTakeNoWriteWhoseActorTheFeedShowsAsDispatch(t
 func TestIssueTimelineOutsideWritesLeaveOutALegionTitledSessionOnlyWhereTheReaderSeesIt(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	private := tour.Project(t)
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, private)
@@ -335,7 +349,8 @@ func TestIssueTimelineOutsideWritesLeaveOutALegionTitledSessionOnlyWhereTheReade
 // of their own elsewhere, in one transaction: one write.
 func TestIssueTimelineOutsideWritesCountAReplyThatReopensAThreadOnce(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	testserver.TimelineBudget(served, outsideWritesBudget)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply reopens its thread", "before")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "root"}, "alice")
 	apitest.WantStatus(t, "resolve the thread", apitest.PutCommentState(t, handler, root.ID, "resolved", "alice"), http.StatusOK)
@@ -363,6 +378,7 @@ func TestIssueTimelineOutsideWritesCountAReplyThatReopensAThreadOnce(t *testing.
 func TestIssueTimelineOutsideWritesCountAnEditThatMovesAnAskOnce(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, apitest.AnchorEventSpec)
+	testserver.TimelineBudget(rig.Served, outsideWritesBudget)
 	rig.Ask(t, "Is beta right?", "beta")
 	before := apitest.LastEventID(t, rig.Database)
 	apitest.WantStatus(t, "edit the anchored text as a session", apitest.SessionRequest(t, rig.Handler, http.MethodPost,
@@ -430,6 +446,7 @@ func TestIssueTimelineOutsideWritesGiveACarriedApprovalToTheSessionThatApproved(
 func TestIssueTimelineOutsideWritesCountOneWriteForATransactionAndNoneForAnEventDispatchAddsLater(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	session := uuid.NewString()
 	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour).Truncate(time.Second)
@@ -453,6 +470,7 @@ func TestIssueTimelineOutsideWritesCountOneWriteForATransactionAndNoneForAnEvent
 func TestIssueTimelineOutsideWritesTakeTheWritesOfASessionOfAnyName(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.TimelineBudget(rig.Served, outsideWritesBudget)
 	root := rig.Issue(t, apitest.BrokerTestProject, "Outside writers on one issue", nil)
 	named := "outside-session-using-a-non-uuid-id"
 	sessions := []string{uuid.NewString(), named}
@@ -484,6 +502,7 @@ func TestIssueTimelineOutsideWritesNotReadInTheBudgetAreNullAndMarked(t *testing
 	t.Parallel()
 	fault := &apitest.FailingStatement{Marker: "/* timeline outside writes */", Passes: 1}
 	tour := testserver.NewRouteTourTracing(t, fault)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	started, finished := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-time.Hour)
@@ -522,10 +541,12 @@ func TestIssueTimelineOutsideWritesNotReadInTheBudgetAreNullAndMarked(t *testing
 }
 
 // A lock that the read waits on until the budget runs out cuts the writes off by a real timeout
-// of the database.
+// of the database. The control read, of 201 events, has the long budget, so that only its answer
+// decides; the read that the lock stops has the short one, which ends while it waits.
 func TestIssueTimelineOutsideWritesThatADatabaseTimeoutCutOffCountNothing(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	started, finished := writeTimelineChildren(t, tour, root)
 	start := apitest.DatabaseClock(t, tour.Database).Add(-1000 * time.Hour)
@@ -564,6 +585,7 @@ func TestIssueTimelineOutsideWritesThatADatabaseTimeoutCutOffCountNothing(t *tes
 	if _, err := lock.Exec(t.Context(), "lock table public.issue_sessions in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
+	testserver.TimelineBudget(tour.Served, cutOffBudget)
 	faulted, childOmitted := read()
 	if !faulted.SignsIncomplete || faulted.OutsideWrites != nil || faulted.FoldedOutsideWrites != nil || faulted.child(t, started) != nil ||
 		faulted.Omitted != nil || faulted.FoldedOmitted != nil || childOmitted != "null" {
@@ -579,6 +601,7 @@ func TestIssueTimelineOutsideWritesAreNotReadWhereTheChildrensRunsWereNot(t *tes
 	fault := &apitest.FailingStatement{Marker: "ranked_groups", Passes: 1}
 	recorder := &apitest.FailingStatement{Marker: "/* timeline outside writes */", Passes: 1 << 30}
 	tour := testserver.NewRouteTourTracing(t, multitracer.New(fault, recorder))
+	testserver.TimelineBudget(tour.Served, outsideWritesBudget)
 	root := tour.Issue(t)
 	started, _ := writeTimelineChildren(t, tour, root)
 	writer := uuid.NewString()

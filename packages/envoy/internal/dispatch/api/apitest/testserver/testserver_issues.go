@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -24,6 +25,13 @@ func issuesTestInput(options apitest.IssuesTestOptions) issues.IssuesDepsInput {
 func issuesTestServed(options apitest.IssuesTestOptions, served *api.ServerForTest) {
 	(*api.ServerDuplicateBoundForTest(served)) = options.DuplicateBound
 	api.ServerDepsForTest(served).AdviceBound = options.AdviceBound
+}
+
+// TimelineBudget gives the optional reads of each issue timeline that served answers from now on
+// the budget that the test chose (core.Deps.IssueTimelineBudget); zero gives back the production
+// second. Set it only between requests.
+func TimelineBudget(served *api.ServerForTest, budget time.Duration) {
+	api.ServerDepsForTest(served).IssueTimelineBudget = budget
 }
 
 func issuesTestIssueMapLimit(options apitest.IssuesTestOptions, served *api.ServerForTest) {

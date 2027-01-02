@@ -196,6 +196,11 @@ type Deps struct {
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
 	AdviceBound time.Duration
+	// IssueTimelineBudget replaces the one second that the optional reads of one issue timeline
+	// share (issueTimelineOptionalBudget, timeline.go). Zero keeps one second; a deployment leaves
+	// it zero, and only a test sets another, so that the test's verdict comes from a deadline that
+	// the test chose and not from how fast its machine is.
+	IssueTimelineBudget time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
