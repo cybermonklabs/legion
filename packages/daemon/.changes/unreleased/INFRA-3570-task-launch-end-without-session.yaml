@@ -7,8 +7,8 @@ body: >-
   daemon sends the observed end of the exact process bound to the launch, also when the launch has
   no session or a missing checkout took the process back. When no process ran for a launch that
   Dispatch holds, the daemon sends a no-start if the launch has no session, and retires the launch
-  if it has one. A task release also retires a launch whose end an older daemon kept only locally,
-  and it reopens the task without the launches it retired.
+  if it has one. When the plan drops a task, the daemon also retires a launch whose end an older
+  daemon kept only locally, and a task release reopens the task without the launches it retired.
 time: 2027-01-02T07:30:13Z
 custom:
     Issue: INFRA-3570
