@@ -311,14 +311,14 @@ func threadsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Status: http.StatusCreated,
+			Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Status: http.StatusCreated, Unowned: true,
 			Setup: on("id", directPost, nil, map[string]any{
 				"actor": asRecipient, "attempt": 1, "body": "The tour's direct post is answered.",
 			}, recipient),
 			Missing: commentMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				post := writtenPostID(t, "the tour's direct post to take", apitest.DispatchRequest(t, tour.Handler, http.MethodPost,
 					"/api/v2/agents/"+apitest.TourRecipient+"/comments", map[string]any{"body": "A direct post the tour takes.", "delivery": "steer"}, "alice"),
