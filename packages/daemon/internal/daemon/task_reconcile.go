@@ -2645,7 +2645,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	if takes, err := q.takesStops(ctx, snapshot); err != nil || !takes {
 		return false, err
 	}
-	if stop && change.RemovedLabel {
+	if stop && change.RemovedLabel && !change.Parked {
 		if err := q.takeCloseBeforeStop(ctx, snapshot, hint.Revision-1); err != nil {
 			return false, err
 		}
